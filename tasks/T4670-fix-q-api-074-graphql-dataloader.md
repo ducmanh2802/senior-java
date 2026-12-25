@@ -1,4 +1,4 @@
-# T4668 — Sửa api-074 (GraphQL N+1, DataLoader): cùng các lỗi đã sửa ở api-043
+# T4670 — Sửa api-074 (GraphQL N+1, DataLoader): cùng các lỗi đã sửa ở api-043
 
 Status: TODO
 Agent: claude
@@ -33,7 +33,7 @@ Reviewer của T4666 (commit 516a1512) đã sửa api-043. Họ thấy api-074 g
 - KHÔNG git commit/push/stash/checkout/restore/reset/clean.
 
 ## Nghiệm thu
-`node --check js/data/q-api.js`; `node scripts/qtool.js check js/data/q-api.js api-074`; `node scripts/validate.js` → `OK — không có lỗi.` (lỗi ở file người khác thì ghi lại); `node scripts/check-owned.js tasks/T4668-fix-q-api-074-graphql-dataloader.md` → `check-owned: OK`.
+`node --check js/data/q-api.js`; `node scripts/qtool.js check js/data/q-api.js api-074`; `node scripts/validate.js` → `OK — không có lỗi.` (lỗi ở file người khác thì ghi lại); `node scripts/check-owned.js tasks/T4670-fix-q-api-074-graphql-dataloader.md` → `check-owned: OK`.
 Xong: `Status: DONE`. Notes: bảng `điểm | lỗi | đã sửa | nguồn kiểm chứng`.
 
 ## Notes
