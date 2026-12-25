@@ -5251,6 +5251,8 @@ window.DATA_INDEX = {
     ["lab-gc-079","gc","Allocation rate cao do ghép chuỗi log: Pause Young mỗi 300ms, JFR top allocation StringBuilder từ log.debug","senior"],
     ["lab-gc-080","gc","Pause Full (Ergonomics) 4.2 giây trên heap 24 GB do cờ -XX:+UseParallelGC còn sót từ template batch","senior"],
     ["lab-gc-081","gc","Pause Young 300 ms do log.debug nối chuỗi với stream Collectors.joining, bỏ sót guard isDebugEnabled","senior"],
+    ["lab-gc-082","gc","Pause Young (Concurrent Start) (G1 Humongous Allocation): region size 4M, mảng byte 3MB từ export Excel","senior"],
+    ["lab-gc-083","gc","Metaspace tăng mãi do tạo class động từ reload script/Groovy, Full GC (Metadata GC Threshold)","senior"],
     ["lab-sql-001","sql","Báo cáo giao dịch trong ngày quét 42 triệu dòng dù đã có index","senior"],
     ["lab-sql-002","sql","Đơn hàng seller console chậm dù optimizer đã dùng index","mid"],
     ["lab-sql-003","sql","Lịch sử giao dịch ví: 101 câu SQL cho một request","senior"],
