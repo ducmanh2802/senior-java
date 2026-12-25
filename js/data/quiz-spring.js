@@ -20901,6 +20901,315 @@ exclude được áp sau include và luôn thắng, nên /actuator/env, /actuato
 
 > Senior tip: trên production không dùng include=*. Chỉ expose endpoint thực sự cần (health, info, prometheus), che env/heapdump/beans/mappings, và tách Actuator sang cổng riêng management.server.port không mở ra internet. Kết hợp Spring Security để yêu cầu xác thực/phân quyền trên các endpoint quản trị.`
 },
+{
+  id: 'qz-spring-124',
+  topic: 'spring', level: 'senior',
+  q: `Class cấu hình dưới đây được đăng ký bằng một method @Bean có initMethod = "customInit". Class đó có @PostConstruct, implements InitializingBean với afterPropertiesSet, và customInit. Khi Spring khởi tạo bean singleton này, thứ tự ba callback nào đúng?`,
+  options: [
+    'afterPropertiesSet → @PostConstruct → customInit',
+    '@PostConstruct → customInit → afterPropertiesSet',
+    '@PostConstruct → afterPropertiesSet → customInit',
+    'customInit → @PostConstruct → afterPropertiesSet'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: @PostConstruct → afterPropertiesSet → customInit.**
+
+### Tóm tắt
+Khi Spring khởi tạo một bean singleton, nó chạy ba bước khởi tạo theo thứ tự: (1) callback JSR-250 @PostConstruct, (2) phương thức InitializingBean.afterPropertiesSet(), (3) custom init-method khai báo trong cấu hình. Trong ví dụ, customInit là init-method của @Bean.
+
+### Vì sao đúng
+Spring instantiate bean (gọi constructor hoặc factory method) rồi inject dependency, sau đó gọi initializeBean. Bước này đầu tiên chạy các BeanPostProcessor trước khởi tạo; CommonAnnotationBeanPostProcessor tìm method @PostConstruct và gọi nó. Sau đó invokeInitMethods: nếu bean instanceof InitializingBean thì gọi afterPropertiesSet(), rồi nếu có initMethod trong bean definition thì invokeCustomInitMethod gọi customInit. Vì vậy @PostConstruct luôn trước afterPropertiesSet, và afterPropertiesSet trước custom init-method.
+
+Lý do thiết kế: @PostConstruct là chuẩn JSR-250, độc lập với Spring, nên cần chạy sớm nhất sau khi dependency xong; InitializingBean là giao diện riêng của Spring; init-method là cơ chế cấu hình tuỳ chọn, nên để sau cùng.
+
+### Ví dụ
+~~~java
+@Component
+class Boot implements InitializingBean {
+    @PostConstruct
+    void post() { System.out.println("1 post"); }
+    public void afterPropertiesSet() { System.out.println("2 after"); }
+    void customInit() { System.out.println("3 custom"); }
+}
+~~~
+Khi bean được tạo, console in đúng 1, 2, 3. Nếu đảo thứ tự trong câu trả lời, ít nhất một bước sẽ chạy sau bước phụ thuộc nó.
+
+### Vì sao các phương án còn lại sai
+- Cách 0 đặt afterPropertiesSet trước @PostConstruct: sai, @PostConstruct là callback trước khởi tạo, sau khi dependency inject xong nhưng trước invokeInitMethods.
+- Cách 1 đặt customInit trước afterPropertiesSet: sai, invokeInitMethods gọi afterPropertiesSet trước rồi mới tới initMethod.
+- Cách 3 đảo hoàn toàn: sai, cả hai callback chuẩn đều chạy trước init-method tuỳ chọn.
+
+### Lưu ý production
+@PostConstruct và các callback này không mở transaction cho bạn. Nếu trong đó gọi method @Transactional qua this, proxy chưa được tạo (hoặc self-invocation), nên không có transaction. Nếu cần dữ liệu DB đã commit, hãy làm sau khi bean sẵn sàng hoặc tách ra service khác được inject. Đừng đặt I/O nặng trong init vì làm chậm khởi động và có thể treo startup.
+
+> Senior tip: cần bean khác chắc chắn khởi tạo xong thì dùng @DependsOn hoặc constructor injection, đừng đoán qua thứ tự callback; thứ tự này chỉ bảo đảm giữa các callback của cùng một bean, không bảo đảm bean khác sẵn sàng.`
+},
+{
+  id: 'qz-spring-125',
+  topic: 'spring', level: 'mid',
+  q: `Auto-configuration của một starter có @ConditionalOnProperty(name = "feature.legacy", havingValue = "true") trên một @Bean. Trong application.yml không có feature.legacy. Phát biểu nào đúng?`,
+  options: [
+    'Không có matchIfMissing nên mặc định true; bean được tạo dù property không có.',
+    'Không có matchIfMissing nên mặc định false; property không có → điều kiện sai, bean không được tạo.',
+    'Nếu thêm matchIfMissing = true nhưng feature.legacy = false trong yml, điều kiện vẫn true và bean được tạo.',
+    'Nếu thêm matchIfMissing = true và feature.legacy không có, điều kiện vẫn false nên bean không tạo.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: không có matchIfMissing nên mặc định false; property không có thì điều kiện sai và bean không được tạo.**
+
+### Tóm tắt
+@ConditionalOnProperty kiểm tra một property. Mặc định, nếu property không tồn tại thì điều kiện sai (matchIfMissing = false), nên @Bean sau annotation không được đăng ký. matchIfMissing = true chỉ đổi hành vi khi property **không có**: khi đó điều kiện được coi là true. Nó không làm property có giá trị "false" trở thành true.
+
+### Vì sao đúng
+Spring Boot đánh giá điều kiện khi xử lý configuration class/@Bean. Với havingValue = "true", điều kiện cần property tồn tại và bằng "true". Nếu property thiếu và matchIfMissing false thì điều kiện sai. Nếu property có giá trị "false" thì nó khác "true" nên sai, kể cả khi matchIfMissing true, vì matchIfMissing chỉ áp cho trường hợp thiếu.
+
+### Vì sao các phương án còn lại sai
+- Cách 0: sai, matchIfMissing mặc định false, không phải true.
+- Cách 2: sai, matchIfMissing chỉ áp khi property thiếu; có "false" thì so sánh với "true" không khớp.
+- Cách 3: sai, matchIfMissing true và property thiếu thì điều kiện true, bean được tạo.
+
+### Khi nào dùng
+Dùng matchIfMissing = true cho mặc định bật (feature on trừ khi tắt rõ), false cho mặc định tắt (chỉ bật khi set true). Với auto-config, thường dùng false để không lấn chiếm hành vi của ứng dụng; với @Bean trong @Configuration của ứng dụng, điều kiện cũng được đánh giá nhưng thứ tự đăng ký và nguy cơ xung đột cần cân nhắc.
+
+> Senior tip: hãy đặt tên property rõ ràng và có default trong tài liệu; đừng dùng matchIfMissing = true cho bean ảnh hưởng dữ liệu vì "không cấu hình" sẽ bật hành vi mặc định mà người dùng không biết.`
+},
+{
+  id: 'qz-spring-126',
+  topic: 'spring', level: 'senior', multi: true,
+  q: `Starter có @Bean @ConditionalOnSingleCandidate(CacheManager.class) CacheManager defaultCacheManager(). Ứng dụng khai báo hai bean CacheManager, không bean nào @Primary. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'defaultCacheManager không được tạo vì điều kiện sai; điểm inject CacheManager vẫn lỗi NoUniqueBeanDefinitionException nếu không có @Primary hoặc @Qualifier.',
+    'Điều kiện chỉ yêu cầu có ít nhất một bean CacheManager nên defaultCacheManager luôn được tạo.',
+    '@ConditionalOnSingleCandidate làm Spring tự bỏ hai bean app, chỉ giữ defaultCacheManager.',
+    'Nếu một trong hai bean app được đánh dấu @Primary, điều kiện thành công và defaultCacheManager được tạo; inject vẫn chọn bean @Primary.',
+    'Điều kiện chỉ áp dụng cho bean prototype, không áp cho bean singleton do auto-config tạo.'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng (Chọn 2): defaultCacheManager không được tạo và điểm inject vẫn lỗi nếu không có @Primary/@Qualifier; nếu có bean @Primary thì điều kiện thành công và default được tạo, inject vẫn chọn bean @Primary.**
+
+### Tóm tắt
+@ConditionalOnSingleCandidate đúng khi loại bean có đúng một candidate, hoặc có nhiều bean nhưng có một bean @Primary làm duy nhất một ứng viên. Với hai CacheManager không @Primary, điều kiện sai → defaultCacheManager không tạo. Việc inject CacheManager ở chỗ khác vẫn cần một candidate; nếu không có @Primary/@Qualifier, Spring ném NoUniqueBeanDefinitionException. Thêm @Primary vào một bean app thì điều kiện thành công; default bean được thêm vào, nhưng @Primary vẫn quyết định inject.
+
+### Vì sao đúng
+Điều kiện được đánh giá khi xử lý auto-configuration, sau khi user configuration đã đăng ký bean definition. Nó không tạo instance; nó nhìn bean definition. "Candidate" xét theo @Primary và số bean. Hai bean không @Primary → không có candidate duy nhất → sai. Khi có @Primary, có một candidate duy nhất (người đó) → đúng, và @Bean default được tạo. Lưu ý: default bean không tự @Primary, nên nó không phá thế @Primary sẵn có.
+
+### Vì sao các phương án còn lại sai
+- Cách 1: sai, có hai bean nên không có candidate duy nhất nếu không @Primary.
+- Cách 2: sai, @ConditionalOnSingleCandidate không phải "có ít nhất một bean"; nó yêu cầu một candidate duy nhất.
+- Cách 4: sai, điều kiện không xoá bean của app; nó chỉ quyết định bean của mình có được tạo hay không.
+- Cách 5: sai, annotation áp cho mọi bean definition, không riêng prototype.
+
+### Vài điểm production
+Nếu có nhiều CacheManager (ví dụ Redis và Caffeine), hãy dùng @Primary hoặc @Qualifier rõ ràng; đừng phụ thuộc vào thứ tự registration. @ConditionalOnSingleCandidate giúp auto-config không chen vào khi người dùng đã tự cấu hình, nhưng không giải quyết xung đột inject ở điểm sử dụng.
+
+> Senior tip: khi viết starter, dùng @ConditionalOnSingleCandidate cho bean "mặc định" và luôn hướng @Primary/@Qualifier; đồng thời kiểm tra Condition Evaluation Report để thấy điều kiện true/false và lý do.`
+},
+{
+  id: 'qz-spring-127',
+  topic: 'spring', level: 'mid',
+  q: `application.yml có dòng app.pool.max-size: 20. Class cấu hình có @Value đặt với key app.pool.maxSize cho một int. Không có định dạng nào khác cho key này. Khởi động ứng dụng thì sao?`,
+  options: [
+    'Chạy bình thường, maxSize = 20, vì @Value tự chuyển camelCase thành kebab-case.',
+    'Chạy bình thường, maxSize = 20, vì Spring Boot áp relaxed binding cho mọi @Value.',
+    'Khởi động fail vì @Value không nhận key có dấu gạch nối.',
+    'Khởi động fail vì không resolve được placeholder app.pool.maxSize; @Value không áp relaxed binding, key phải khớp đúng app.pool.max-size.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: khởi động fail vì không resolve được placeholder app.pool.maxSize; @Value không áp relaxed binding, key phải khớp đúng app.pool.max-size.**
+
+### Tóm tắt
+@Value lấy giá trị từ Environment bằng tên key chính xác. Relaxed binding (chấp nhận max-size, maxSize, max_size, biến môi trường APP_POOL_MAXSIZE...) là cơ chế của Spring Boot Binder dùng cho @ConfigurationProperties, không phải của @Value. Vì vậy yml có app.pool.max-size mà code hỏi app.pool.maxSize sẽ không tìm thấy và khởi động fail.
+
+### Vì sao đúng
+Khi có @Value, Spring cấu hình placeholder resolver để resolve giá trị từ Environment. Resolver tra property source với đúng key app.pool.maxSize. Boot không tự map camelCase sang kebab-case cho @Value. @ConfigurationProperties dùng Binder và relaxed semantic, nên nó đọc được cả các dạng viết khác nhau của cùng một logical property. Hệ quả: key trong @Value phải khớp chính xác với key trong property source (hoặc dùng SpEL/giá trị mặc định nếu cần).
+
+### Vì sao các phương án còn lại sai
+- Cách 0: sai, @Value không tự chuyển camelCase thành kebab-case.
+- Cách 1: sai, relaxed binding không áp cho @Value.
+- Cách 2: sai, @Value không phải lúc nào cũng nhận key có dấu gạch nối; vấn đề ở đây là key không khớp, không phải dấu gạch nối tự nó không hợp lệ.
+
+### Cách sửa
+Dùng đúng key app.pool.max-size trong @Value, hoặc tốt hơn dùng @ConfigurationProperties để có type safety, validation và relaxed binding. Nếu chỉ cần một giá trị đơn, @Value với đúng key là ổn.
+
+> Senior tip: thống nhất một quy ước tên property (thường kebab-case trong yml) và dùng @ConfigurationProperties cho nhóm cấu hình; đừng trộn @Value và @ConfigurationProperties cho cùng một nhóm vì dễ lệch key.`
+},
+{
+  id: 'qz-spring-128',
+  topic: 'spring', level: 'senior',
+  q: `Class @Component có private static int timeoutMs gắn @Value với key app.timeout.ms (property có trong application.yml). Thời gian timeout dùng trong các method của class thì giá trị là gì?`,
+  options: [
+    'Spring inject giá trị vào field static và mọi method đọc thấy đúng.',
+    '@Value không inject được vào field static; field giữ giá trị khởi tạo (0), không lỗi khởi động, nên timeout bằng 0 nếu code dùng field đó.',
+    'Spring inject nhưng mỗi thread có giá trị riêng.',
+    'Spring bỏ qua cả class và lỗi khởi động vì có @Value trên field static.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: @Value không inject được vào field static; field giữ giá trị khởi tạo (0), không lỗi khởi động, nên timeout bằng 0 nếu code dùng field đó.**
+
+### Tóm tắt
+@Value được xử lý trên field/constructor/setter của instance bean. Field static không thuộc instance, nên BeanFactory không inject; field giữ giá trị khai báo (hoặc 0 nếu không có). Không có lỗi khởi động, nhưng giá trị không bao giờ cập nhật → lỗi logic ngầm.
+
+### Vì sao đúng
+Spring liên kết dependency cho từng singleton instance; static field không thuộc đối tượng được quản lý. Ngoài ra static field không thể inject an toàn theo thread/scope. Nếu code đọc static timeoutMs, nó là 0 (hoặc giá trị mặc định), có thể gây timeout 0 hoặc hành vi vô nghĩa tuỳ logic.
+
+### Vì sao các phương án còn lại sai
+- Cách 0: sai, @Value không làm việc với static.
+- Cách 2: sai, không có cơ chế thread-local cho static @Value.
+- Cách 3: sai, Spring không bỏ qua cả class hay lỗi khởi động chỉ vì @Value trên static; nó đơn giản không inject.
+
+### Cách sửa
+Dùng instance field (bean thường) hoặc record @ConfigurationProperties immutable; nếu cần giá trị static, đọc một lần từ Environment trong static initializer hoặc dùng constant class có static block đọc Environment (nhớ giữ đơn giản và test). Tránh static mutable config.
+
+> Senior tip: lỗi "config không ăn" thường do static @Value hoặc key lệch; khi debugging, in ra giá trị thật từ Environment/Binder và so với key trong file cấu hình, đừng chỉ nhìn code.`
+},
+{
+  id: 'qz-spring-129',
+  topic: 'spring', level: 'mid',
+  q: `Cấu hình có @Profile("default") cho bean defaultAudit và @Profile("prod") cho bean prodAudit. (1) Chạy với spring.profiles.active=prod. (2) Chạy không bật profile nào. Phát biểu nào đúng?`,
+  options: [
+    'defaultAudit luôn tạo vì default là profile mặc định luôn active.',
+    'Với prod active, cả defaultAudit và prodAudit tạo vì default luôn đi kèm.',
+    'Với prod active, defaultAudit không tạo; khi không profile nào active, Spring coi profile default là active nên defaultAudit tạo.',
+    'Không profile nào active thì Spring dùng default nhưng @Profile("default") bị bỏ qua.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: với prod active, defaultAudit không tạo; khi không profile nào active, Spring coi profile default là active nên defaultAudit tạo.**
+
+### Tóm tắt
+Spring có "default profile": nếu không có profile active nào, default được coi là active. Vì vậy @Profile("default") chỉ bật khi chưa bật profile khác. Bật prod thì default không còn active, nên defaultAudit tắt và prodAudit bật.
+
+### Vì sao đúng
+@Profile đánh giá theo tập profile active. Khi spring.profiles.active=prod, tập active là {prod}; default không nằm trong đó nên điều kiện sai. Khi không đặt active, Spring dùng danh sách rỗng và coi default active nên @Profile("default") đúng. Đây là cơ chế cho phép có cấu hình mặc định cho local/test và ghi đè khi cần profile cụ thể.
+
+### Vì sao các phương án còn lại sai
+- Cách 0: sai, default không phải luôn active; nó chỉ active khi không profile nào khác active.
+- Cách 1: sai, prod active loại default.
+- Cách 3: sai, Spring không "bỏ qua" @Profile("default"); nó đánh giá và thấy default active.
+
+### Lưu ý
+Nếu nhiều nơi bật profile (môi trường, test, command line), tập active có thể nhiều profile; @Profile("default") sẽ tắt ngay khi có bất kỳ profile nào khác. Nhớ rằng @Profile("!default") là phủ định: chỉ đúng khi default không active (tức đã có profile khác). Dùng default profile cẩn thận trong CI/test.
+
+> Senior tip: đặt cấu hình mặc định trong default profile nhưng luôn bật profile rõ ràng ở CI/container; nếu không, một bean chỉ nên có ở production có thể lọt vào môi trường chạy không khai báo profile.`
+},
+{
+  id: 'qz-spring-130',
+  topic: 'spring', level: 'senior',
+  q: `Trong application.properties có spring.profiles.group.prod=db,metrics. Chạy với spring.profiles.active=prod. Phát biểu nào đúng?`,
+  options: [
+    'prod active làm db và metrics cũng active, nên bean @Profile("db") và @Profile("metrics") được tạo.',
+    'prod active chỉ bật đúng prod; db và metrics chỉ bật nếu liệt kê riêng trong active.',
+    'Group chỉ áp cho tên file application-prod.properties, không ảnh hưởng @Profile.',
+    'Bắt buộc khai báo group trong application-prod.properties thì mới có hiệu lực.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: prod active làm db và metrics cũng active, nên bean @Profile("db") và @Profile("metrics") được tạo.**
+
+### Tóm tắt
+Profile group là một tên group gom nhiều profile: spring.profiles.group.<name>=profile1,profile2. Khi group được active, các thành viên cũng được active. Vì vậy bật prod sẽ bật cả db và metrics.
+
+### Vì sao đúng
+Spring Boot đọc spring.profiles.group.prod và coi prod là group; khi prod nằm trong active profiles, nó thêm db và metrics vào tập active (nếu chưa có). Các @Profile("db")/@Profile("metrics") đúng. Group thường được khai báo trong file cấu hình chung (application.properties/yml), không phải trong file profile-specific.
+
+### Vì sao các phương án còn lại sai
+- Cách 1: sai, group tầm soát thành viên; bật group bật cả members.
+- Cách 2: sai, group ảnh hưởng trực tiếp @Profile, không chỉ tên file.
+- Cách 3: sai, group có thể khai báo trong cấu hình chung; không bắt buộc trong file profile.
+
+### Lưu ý
+Group chỉ là danh sách profile; member không cần file cấu hình riêng để @Profile("member") hoạt động. Dùng group để gom cấu hình liên quan (db, metrics, logging) cho một môi trường; nhớ rằng profile-specific file vẫn được load cho từng profile active, kể cả member của group.
+
+> Senior tip: khi tăng trưởng, gom profile theo môi trường (prod, staging) và dùng group để tránh liệt kê dài; nhưng đừng lẫn group với logic ứng dụng — @Profile vẫn là công cụ chính.`
+},
+{
+  id: 'qz-spring-131',
+  topic: 'spring', level: 'senior',
+  q: `Method publishOrder() không có @Transactional và gọi publisher.publishEvent(new OrderCreated(id)). Listener có @TransactionalEventListener(phase = AFTER_COMMIT) mặc định, không đặt fallbackExecution. Điều gì xảy ra?`,
+  options: [
+    'Listener vẫn chạy sau commit vì Spring tự tạo transaction cho publishEvent.',
+    'Listener chạy ngay khi publishEvent, không chờ commit, vì @TransactionalEventListener không cần transaction.',
+    'Phải đổi listener thành @EventListener thì nó mới chạy sau commit.',
+    'Không có transaction active nên listener không được gọi (event bị bỏ qua); thêm fallbackExecution = true sẽ gọi listener ngay, đồng bộ, trên thread của publisher.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: không có transaction active nên listener không được gọi (event bị bỏ qua); thêm fallbackExecution = true sẽ gọi listener ngay, đồng bộ, trên thread của publisher.**
+
+### Tóm tắt
+@TransactionalEventListener gắn listener vào sự kiện của transaction. Nó chỉ kích hoạt khi có transaction và tới phase khai báo (mặc định AFTER_COMMIT). Nếu publisher không có transaction, mặc định fallbackExecution = false: listener không chạy, event bị bỏ qua. fallbackExecution = true: khi không có transaction, Spring xử lý listener ngay (đồng bộ, thread publisher) như @EventListener.
+
+### Vì sao đúng
+Listener @TransactionalEventListener đăng ký TransactionSynchronization; cần một transaction đang active để có synchronization và commit/rollback để trigger. Không có transaction thì không có gì để trigger; với fallbackExecution false, Spring bỏ qua. Với true, nó fallback về cách xử lý thường: gọi listener ngay tại điểm publish (trong thread publisher, đồng bộ). Lưu ý: khi đó dữ liệu chưa commit (vì không có transaction), nên đừng giả định listener thấy dữ liệu đã durable.
+
+### Vì sao các phương án còn lại sai
+- Cách 0: sai, Spring không tự tạo transaction cho publishEvent; publishEvent không mở transaction.
+- Cách 1: sai, @TransactionalEventListener không phải @EventListener; nó cần transaction (trừ fallback).
+- Cách 2: sai, đổi sang @EventListener thì listener chạy ngay (mặc định đồng bộ), không "sau commit"; muốn sau commit vẫn cần transaction và AFTER_COMMIT.
+
+### Khi nào dùng
+Nếu nghiệp vụ cần giao event ngay cả khi không transaction (ví dụ publish sau khi đã commit ở nơi khác), hãy đảm bảo có transaction tại chỗ publish hoặc dùng fallbackExecution = true một cách có ý thức; nếu event cần đáng tin cậy, cân nhắc outbox/job queue thay vì phụ thuộc transaction.
+
+> Senior tip: lỗi "listener không bao giờ chạy" rất hay gặp khi một method không @Transactional nhưng gọi publishEvent; kiểm tra annotation của publisher và phase, không chỉ nhìn listener.`
+},
+{
+  id: 'qz-spring-132',
+  topic: 'spring', level: 'lead', multi: true,
+  q: `Method @Transactional tạo đơn rồi publish OrderPlaced. Listener có @TransactionalEventListener(phase = BEFORE_COMMIT), đọc số đơn qua cùng repository và gửi email. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'Listener chạy trước commit, trong cùng transaction, thấy dữ liệu chưa commit mà publisher vừa ghi.',
+    'Listener chạy trên thread riêng của listener dù phase BEFORE_COMMIT.',
+    'Nếu listener ném RuntimeException, transaction bị đánh dấu rollback-only/không commit được; dữ liệu đơn không được lưu.',
+    'Listener chạy sau commit nên thấy dữ liệu đã durable; nếu publisher rollback sau đó listener vẫn chạy.',
+    'BEFORE_COMMIT chỉ chạy khi publisher không có transaction.'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng (Chọn 2): listener chạy trước commit trong cùng transaction và thấy dữ liệu chưa commit; nếu listener ném RuntimeException thì transaction bị rollback-only/không commit được.**
+
+### Tóm tắt
+@TransactionalEventListener(phase = BEFORE_COMMIT) chạy ngay trước commit, trong cùng transaction của publisher, trên cùng thread (mặc định). Listener thấy các thay đổi chưa commit của publisher vì cùng connection/transaction. Nếu listener ném lỗi unchecked, transaction bị đánh dấu rollback-only; commit không thành công và dữ liệu không được lưu.
+
+### Vì sao đúng
+Spring đăng ký TransactionSynchronization với callback beforeCommit. Nó gọi trước khi DB commit, vẫn trong transaction, nên thấy dữ liệu của publisher (cùng transaction). Nếu callback ném exception, cơ chế transaction đánh dấu rollback-only; lần commit sau sẽ thất bại (thường UnexpectedRollbackException nếu interceptor xử lý) và rollback. Vì vậy BEFORE_COMMIT hữu ích để validate/dọn dẹp trước khi commit, nhưng rủi ro: lỗi ở listener làm hỏng cả transaction.
+
+### Vì sao các phương án còn lại sai
+- Cách 1: sai, BEFORE_COMMIT không đẩy sang thread riêng; mặc định cùng thread, cùng transaction (trừ khi listener tự @Async/REQUIRES_NEW, nhưng khi đó nó không còn là callback trong transaction cũ theo ý định).
+- Cách 3: sai, đó là mô tả AFTER_COMMIT (sau commit, chỉ chạy khi commit thành công; nếu rollback thì không chạy).
+- Cách 4: sai, BEFORE_COMMIT cần transaction; nó không chạy khi publisher không có transaction (giống các phase khác, trừ fallback).
+
+### Lưu ý production
+Gửi email/HTTP gọi ra bên ngoài trong BEFORE_COMMIT là rủi ro: nếu commit thất bại, side effect đã xảy ra mà dữ liệu không có. Hãy chỉ validate/dọn dẹp trong transaction, còn side effect ngoài hệ thống dùng AFTER_COMMIT hoặc outbox. Nếu listener cần transaction riêng, hãy nói rõ nó không còn thấy dữ liệu chưa commit.
+
+> Senior tip: trước commit là chỗ đúng cho "kiểm tra trước khi cam kết", không phải cho "gọi hệ thống khác". Hãy tách validate trong transaction và side effect ra sau commit.`
+},
+{
+  id: 'qz-spring-133',
+  topic: 'spring', level: 'lead', multi: true,
+  q: `Controller singleton injects bean RequestCtx có @Scope("request") (qua proxy). Một method @Async gọi requestCtx.getUserId() và dùng giá trị đó. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'Bean request scope được inject qua proxy; trên thread async không có request context nên proxy không resolve được bean và ném lỗi runtime (thường IllegalStateException với thông tin không tìm thấy request).',
+    '@Async tự kế thừa request context từ thread gọi nên bean request scope vẫn resolve được.',
+    'Cách sửa an toàn là truyền dữ liệu cần (ví dụ userId) qua tham số của method async, thay vì đọc bean request scope bên trong.',
+    'Scope request khác prototype ở chỗ bean tạo theo từng request, nhưng proxy vẫn resolve được trên mọi thread.',
+    'Nên đổi scope request thành session để dùng được trong @Async.'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng (Chọn 2): proxy bean request scope không resolve được trên thread async vì không có request context; cách sửa an toàn là truyền dữ liệu cần qua tham số method async.**
+
+### Tóm tắt
+Bean request scope là một instance riêng cho mỗi request, nhưng khi inject vào bean singleton, Spring đưa vào một proxy. Proxy cần request context hiện hành để lấy instance thật. Method @Async chạy trên thread của executor, không phải thread xử lý request, nên không có request attributes; lời gọi trên proxy thất bại (thường IllegalStateException với thông tin không tìm thấy request). Truyền dữ liệu qua tham số tránh phụ thuộc request.
+
+### Vì sao đúng
+Scope request liên kết với RequestContextHolder/RequestAttributes trên thread. @Async trả quyền chạy cho executor thread; context không tự cháy sang cho task chạy trên thread khác, trừ khi dùng thiết kế cụ thể. Proxy gọi scope get → không tìm thấy request → lỗi runtime. Cách truyền tham số là rõ ràng, test được, không nằm trong request lifecycle.
+
+### Vì sao các phương án còn lại sai
+- Cách 1: sai, @Async không tự kế thừa request context; đây là hiểu lầm phổ biến.
+- Cách 3: sai, proxy chỉ resolve khi có request context trên thread đang gọi; không phải mọi thread.
+- Cách 4: sai, session scope cũng gắn với thread/session và có thể không tồn tại trong async; đổi scope không sửa nguyên nhân, còn rủi ro hơn.
+
+### Cách sửa
+Chọn một trong: (a) truyền userId/dữ liệu cần vào method async; (b) xử lý trong request thread và chỉ đẩy việc không cần request sang async; (c) dùng bean singleton state-free hoặc @Prototype nếu cần trạng thái theo lệnh (nhưng không thay thế request scope); (d) nếu thật cần request data trong async, hãy chụp dữ liệu lên trước khi trả quyền (ví dụ pass vào CompletableFuture) và không giả định context còn tồn tại.
+
+> Senior tip: khi thấy lỗi "no request/session" chỉ xảy ra dưới tải hoặc sau @Async, nghĩ ngay tới luồng execution: bean scope gắn với thread, không gắn với "logical request". Đừng cố giữ request-scoped bean qua thread khác.`
+},
+
 );
 
 
