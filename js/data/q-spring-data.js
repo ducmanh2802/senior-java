@@ -24997,6 +24997,26 @@ MeterFilter commonTags(Environment env) {    // tag cùng key do code đặt v�
 - **commonTags(Iterable<Tag>)**: tag mặc định cho mọi meter; Boot còn có property {{management.metrics.tags.*}}.
 - **Đăng ký**: @Bean MeterFilter tự động áp dụng cho **tất cả** meter (kể cả auto-config của Boot).
 
+### Cơ chế chi tiết: MeterFilter áp dụng như thế nào
+1. Code gọi {{Timer.builder(...).register(registry)}} (hoặc binder của Boot đăng ký meter).
+2. Registry chạy {{map(id)}} của **mọi** filter theo thứ tự đã thêm (Boot thêm các bean MeterFilter theo {{@Order}}); filter sau nhận id đã đổi của filter trước (đổi tên, thêm/bỏ/đổi tag).
+3. Với id cuối cùng, registry hỏi {{accept(id)}} từng filter theo thứ tự: filter đầu tiên trả DENY hoặc ACCEPT quyết định, NEUTRAL thì hỏi tiếp; DENY nghĩa là trả về meter NOOP. Vì vậy một filter accept đặt trước sẽ vô hiệu các deny/trần đặt sau.
+4. Meter được nhận thì {{configure(id, config)}} của từng filter chỉnh cấu hình histogram/SLO.
+5. {{registry.config().commonTags(...)}} chỉ thêm một filter commonTags vào **cuối danh sách tại lúc gọi**, không phải bước "áp dụng sau cùng"; tag cùng key do code đặt vẫn thắng (đọc mã nguồn MeterRegistry của Micrometer 1.17.2).
+
+### Mẹo: custom MeterFilter cho business metric
+~~~java
+@Bean @Order(10)  // chạy sau các filter sanitize của platform
+MeterFilter jvmHeapOnly() {
+    // getTag trả null khi meter không có tag area: viết "heap".equals(...) để không NPE
+    return MeterFilter.deny(id -> id.getName().startsWith("jvm.") && !"heap".equals(id.getTag("area")));
+}
+@Bean @Order(11)
+MeterFilter normalizeProvider() {
+    return MeterFilter.replaceTagValues("payment_provider", v -> v.toLowerCase(Locale.ROOT));
+}
+~~~
+
 ### Exemplars – liên kết metric ↔ trace
 ~~~yaml
 management:
@@ -25034,24 +25054,45 @@ Timer.builder("order.process.duration")           // base unit: seconds
 
 ### SLO-based alerting với Micrometer
 - **SLO (Service Level Objective)**: mục tiêu độ tin cậy, ví dụ "99.9% request < 500ms trong 30 ngày".
-- **SLI (Service Level Indicator)**: metric đo lường, ví dụ {{http.server.request.duration}}.
-- **Error budget**: 100% - SLO = budget cho phép lỗi.
-- **Recording rule Prometheus** (không alert trực tiếp trên raw metric):
-~~~promql
-# SLI: tỷ lệ request < 500ms
-job:sli:http_request_duration_500ms:ratio =
-  sum(rate(http_server_requests_seconds_bucket{le="0.5"}[5m]))
-  /
-  sum(rate(http_server_requests_seconds_count[5m]))
-
-# Alert: burn rate > 2x error budget (Multiwindow, Multi-Burn-Rate)
-alert: HighErrorBudgetBurnRate
-expr: |
-  (1 - job:sli:http_request_duration_500ms:ratio) > (1 - 0.999) * 2
-for: 5m
-labels: { severity: "critical" }
-annotations: { summary: "Error budget burning fast" }
+- **SLI (Service Level Indicator)**: tỷ lệ request tốt, ở đây là số request xong trong 500ms chia cho tổng request, tính từ series {{http_server_requests_seconds_bucket}} có nhãn {{le="0.5"}} và {{http_server_requests_seconds_count}}.
+- **Error budget**: 100% - 99.9% = 0.1% số request được phép chậm hơn 500ms trong 30 ngày.
+- **Burn rate** = error ratio / (1 - SLO): tốc độ tiêu budget so với nhịp "vừa hết đúng ngày thứ 30". Burn rate 1 tiêu hết budget sau đúng 30 ngày; burn rate 14.4 kéo dài 1 giờ tiêu 14.4 × 1/720 = 2% budget (30 ngày = 720 giờ).
+- **Rule file Prometheus** theo kiểu multiwindow, multi-burn-rate của SRE Workbook (SLO 99.9%, 30 ngày): recording rule tính sẵn burn rate cho từng cửa sổ, alert chỉ so các series đã tính, không alert trực tiếp trên raw metric:
+~~~yaml
+# SLO: 99.9% request xong dưới 500ms trong 30 ngày; burn rate = error ratio / (1 - 0.999)
+groups:
+  - name: order-service-latency-slo
+    rules:
+      - record: job:slo_latency_500ms:burnrate5m
+        expr: (1 - sum by (job) (rate(http_server_requests_seconds_bucket{le="0.5"}[5m])) / sum by (job) (rate(http_server_requests_seconds_count[5m]))) / (1 - 0.999)
+      - record: job:slo_latency_500ms:burnrate30m
+        expr: (1 - sum by (job) (rate(http_server_requests_seconds_bucket{le="0.5"}[30m])) / sum by (job) (rate(http_server_requests_seconds_count[30m]))) / (1 - 0.999)
+      - record: job:slo_latency_500ms:burnrate1h
+        expr: (1 - sum by (job) (rate(http_server_requests_seconds_bucket{le="0.5"}[1h])) / sum by (job) (rate(http_server_requests_seconds_count[1h]))) / (1 - 0.999)
+      - record: job:slo_latency_500ms:burnrate2h
+        expr: (1 - sum by (job) (rate(http_server_requests_seconds_bucket{le="0.5"}[2h])) / sum by (job) (rate(http_server_requests_seconds_count[2h]))) / (1 - 0.999)
+      - record: job:slo_latency_500ms:burnrate6h
+        expr: (1 - sum by (job) (rate(http_server_requests_seconds_bucket{le="0.5"}[6h])) / sum by (job) (rate(http_server_requests_seconds_count[6h]))) / (1 - 0.999)
+      - record: job:slo_latency_500ms:burnrate1d
+        expr: (1 - sum by (job) (rate(http_server_requests_seconds_bucket{le="0.5"}[1d])) / sum by (job) (rate(http_server_requests_seconds_count[1d]))) / (1 - 0.999)
+      - record: job:slo_latency_500ms:burnrate3d
+        expr: (1 - sum by (job) (rate(http_server_requests_seconds_bucket{le="0.5"}[3d])) / sum by (job) (rate(http_server_requests_seconds_count[3d]))) / (1 - 0.999)
+      - alert: LatencyBudgetBurnFast        # 2% budget trong 1h hoặc 5% trong 6h
+        expr: (job:slo_latency_500ms:burnrate1h > 14.4 and job:slo_latency_500ms:burnrate5m > 14.4) or (job:slo_latency_500ms:burnrate6h > 6 and job:slo_latency_500ms:burnrate30m > 6)
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Latency SLO 500ms đang đốt error budget nhanh"
+      - alert: LatencyBudgetBurnSlow        # 10% budget trong 1 ngày hoặc 3 ngày
+        expr: (job:slo_latency_500ms:burnrate1d > 3 and job:slo_latency_500ms:burnrate2h > 3) or (job:slo_latency_500ms:burnrate3d > 1 and job:slo_latency_500ms:burnrate6h > 1)
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Latency SLO 500ms đốt error budget chậm nhưng kéo dài"
 ~~~
+- **Vì sao mỗi alert cần hai cửa sổ**: cửa sổ dài bảo đảm chỉ báo khi đã mất một phần budget đáng kể: 14.4 × 1h, 6 × 6h, 3 × 24h và 1 × 72h, chia cho 720h, lần lượt là 2%, 5%, 10% và 10% budget. Cửa sổ ngắn bằng 1/12 cửa sổ dài (5m, 30m, 2h, 6h) xác nhận budget vẫn đang bị đốt lúc báo: lỗi dừng thì cặp 1h/5m hết khớp muộn nhất sau 5 phút, cặp 6h/30m muộn nhất sau 30 phút; nếu chỉ có cửa sổ dài, alert có thể đỏ thêm tới 1 giờ (hay 6 giờ) vì cửa sổ dài vẫn chứa đoạn lỗi cũ. Thử bằng {{promtool test rules}}: lỗi 2% dừng ở phút 60 thì tới phút 64 burn rate 5m đã về 0, trong khi burn rate 1h ở phút 70 vẫn là 16.6; alert page tắt trước phút 85, khi cặp 6h/30m cũng hết khớp.
+- **Page hay ticket**: với SLO 99.9%, SRE Workbook xếp cặp 14.4 (1h/5m) và cặp 6 (6h/30m) là page; cấu hình mẫu của workbook dùng cặp 3 (1 ngày/2h) và cặp 1 (3 ngày/6h) cho ticket. {{for: 2m}} chỉ lọc nhiễu rất ngắn: workbook không khuyên dùng for làm tiêu chí chính, vì for không co giãn theo mức nghiêm trọng (sự cố 100% lỗi cũng phải chờ đủ for như sự cố nhẹ) và SLI dao động quanh ngưỡng có thể không bao giờ báo.
 - **Lợi ích**: alert dựa trên **tỷ lệ** và **cửa sổ thời gian**, ít noise hơn alert ngưỡng tuyệt đối (p95 > 500ms).
 - Micrometer xuất histogram bucket → Prometheus tính SLI chính xác **khi 0.5s là một mốc bucket**. Bộ bucket mặc định của Micrometer không có mốc này, nên phải khai báo SLO 500ms cho Timer (xem mục Pitfall); nếu không, selector {{le="0.5"}} không khớp series nào, recording rule rỗng và alert burn rate im lặng.
 
@@ -25062,7 +25103,7 @@ annotations: { summary: "Error budget burning fast" }
 - **Không có exemplar**: debug latency cao phải tra log qua traceId thủ công. Thêm micrometer-tracing để Boot nối exemplar, sampling 10-100% tùy traffic, bật exemplar-storage ở Prometheus.
 - **Nhầm bucket mặc định của Micrometer**: dãy [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10] giây là bucket mặc định của Prometheus client_java 1.x, **không phải của Micrometer**. Timer của Micrometer không xuất bucket nào cho tới khi bật {{publishPercentileHistogram()}} hoặc khai báo SLO. Khi bật histogram, bucket lấy từ bộ giá trị dựng sẵn {{PercentileHistogramBuckets}}, lọc trong khoảng {{minimumExpectedValue}} (mặc định 1ms) tới {{maximumExpectedValue}} (mặc định 30s): 68 bucket cộng {{+Inf}} (đo trên Micrometer 1.17). Các mốc dày ở giá trị nhỏ rồi thưa dần; quanh 200ms là 179, 201, 224, 246ms, nên p99 ~ 200ms không hề thô. Hai vấn đề thật: mỗi tổ hợp tag tốn 69 series {{_bucket}}, và không có mốc đúng 0.5s (gần nhất là 0.447s và 0.537s) nên recording rule SLI ở trên không có dữ liệu. Sửa: thêm mốc SLO bằng {{Timer.builder(...).serviceLevelObjectives(Duration.ofMillis(500))}} hoặc property {{management.metrics.distribution.slo.http.server.requests=500ms}} (Boot 3.x và 4.x); nếu cần bớt series thì thu hẹp dải expected value (dải 5ms–2s còn 40 bucket).
 
-### Sự cố production: Prometheus OOM do high cardinality
+### Ví dụ đời thực: Prometheus OOM do high cardinality
 **Triệu chứng:** Prometheus memory tăng từ 4GB → 16GB trong 2 giờ, scrape timeout 30s, dashboard Grafana load 1 phút, alert "Prometheus OOM killed".
 
 **Điều tra:**
@@ -25076,34 +25117,14 @@ annotations: { summary: "Error budget burning fast" }
 2. Sửa gốc ở app: xoá convention tự viết, trả max-uri-tags về 100, thêm các bean MeterFilter ở trên (replaceTagValues cho status, maximumAllowableTags cho route), rolling deploy.
 3. {{prometheus_tsdb_head_series}} không giảm ngay sau reload: series cũ chỉ bị dọn khỏi head block ở lần head compaction kế tiếp (Prometheus cắt khối 2 giờ khi head chứa khoảng 3 giờ dữ liệu), nên 1–3 giờ sau mới về 45k.
 4. Hardening: thêm MeterFilter vào platform starter, bắt buộc mọi service có. CI gate: test cardinality ước lượng < 10k series/service.
-5. Thêm alert {{prometheus_tsdb_head_series > 100000}} (warning) và {{> 500000}} (critical).
+5. Thêm alert {{prometheus_tsdb_head_series > 100000}} (warning) và {{prometheus_tsdb_head_series > 500000}} (critical).
 
 **Kết quả:** Memory Prometheus ổn định 3GB, scrape 2s, dashboard load < 3s. Zero incident cardinality 6 tháng sau.
 
 ### Trả lời mẫu khi phỏng vấn
-"Micrometer là facade metric, Prometheus là backend. High cardinality (tag userId, requestId, full URL) tạo time series vô hạn → Prometheus OOM. Trong platform starter tôi khai báo mỗi MeterFilter là một bean có @Order: ignoreTags bỏ requestId, userId; replaceTagValues đổi status thành class 2xx/4xx/5xx; maximumAllowableTags đặt trần 200 route; commonTags gắn service/env. Tôi cũng nhớ mặc định Spring MVC đã gắn uri là route template và Boot chặn ở 100 giá trị, nên full path chỉ lọt vào khi code tự ghi. Exemplars gắn traceId vào sample của bucket để drill-down mà không cần tag traceId. Naming convention: base unit (seconds, bytes), snake_case, prefix domain. SLO alerting: recording rule tính SLI (tỷ lệ request < 500ms), alert burn rate error budget thay vì ngưỡng p99 tuyệt đối. Sự cố production: service mới tự viết convention đặt uri là path thô rồi nâng max-uri-tags để tắt cảnh báo → 2.1M series, Prometheus OOM 16GB. Tôi cầm máu bằng metric_relabel_configs drop rồi reload Prometheus, sửa gốc ở app, và chờ head compaction 1–3 giờ để head_series về 45k. Hardening: MeterFilter trong starter, CI gate cardinality, alert head_series. Kết quả ổn định 6 tháng."
+"Micrometer là facade metric, Prometheus là backend. High cardinality (tag userId, requestId, full URL) tạo time series vô hạn → Prometheus OOM. Trong platform starter tôi khai báo mỗi MeterFilter là một bean có @Order: ignoreTags bỏ requestId, userId; replaceTagValues đổi status thành class 2xx/4xx/5xx; maximumAllowableTags đặt trần 200 route; commonTags gắn service/env. Tôi cũng nhớ mặc định Spring MVC đã gắn uri là route template và Boot chặn ở 100 giá trị, nên full path chỉ lọt vào khi code tự ghi. Exemplars gắn traceId vào sample của bucket để drill-down mà không cần tag traceId. Naming convention: base unit (seconds, bytes), snake_case, prefix domain. SLO alerting: recording rule tính burn rate của SLI (tỷ lệ request < 500ms) trên nhiều cửa sổ, page khi burn rate vượt 14.4 trên cả 1 giờ và 5 phút, thay vì ngưỡng p99 tuyệt đối. Sự cố production: service mới tự viết convention đặt uri là path thô rồi nâng max-uri-tags để tắt cảnh báo → 2.1M series, Prometheus OOM 16GB. Tôi cầm máu bằng metric_relabel_configs drop rồi reload Prometheus, sửa gốc ở app, và chờ head compaction 1–3 giờ để head_series về 45k. Hardening: MeterFilter trong starter, CI gate cardinality, alert head_series. Kết quả ổn định 6 tháng."
 
 > Senior tip: **MeterFilter là dòng phòng thủ đầu tiên** – bắt buộc trong platform starter, không để team tự config. Kết hợp exemplars + tracing sampling 10% cho drill-down. Cardinality review trước deploy: ước lượng series = (số route) × (số status class) × (số outcome) × (số environment) – nếu > 10k/service thì review tag. Luôn có alert prometheus_tsdb_head_series.
-
-### Cơ chế chi tiết: MeterFilter áp dụng như thế nào
-1. Code gọi {{Timer.builder(...).register(registry)}} (hoặc binder của Boot đăng ký meter).
-2. Registry chạy {{map(id)}} của **mọi** filter theo thứ tự đã thêm (Boot thêm các bean MeterFilter theo {{@Order}}); filter sau nhận id đã đổi của filter trước (đổi tên, thêm/bỏ/đổi tag).
-3. Với id cuối cùng, registry hỏi {{accept(id)}} từng filter theo thứ tự: filter đầu tiên trả DENY hoặc ACCEPT quyết định, NEUTRAL thì hỏi tiếp; DENY nghĩa là trả về meter NOOP. Vì vậy một filter accept đặt trước sẽ vô hiệu các deny/trần đặt sau.
-4. Meter được nhận thì {{configure(id, config)}} của từng filter chỉnh cấu hình histogram/SLO.
-5. {{registry.config().commonTags(...)}} chỉ thêm một filter commonTags vào **cuối danh sách tại lúc gọi**, không phải bước "áp dụng sau cùng"; tag cùng key do code đặt vẫn thắng (đọc mã nguồn MeterRegistry của Micrometer 1.17.2).
-
-### Mẹo: custom MeterFilter cho business metric
-~~~java
-@Bean @Order(10)  // chạy sau các filter sanitize của platform
-MeterFilter jvmHeapOnly() {
-    // getTag trả null khi meter không có tag area: viết "heap".equals(...) để không NPE
-    return MeterFilter.deny(id -> id.getName().startsWith("jvm.") && !"heap".equals(id.getTag("area")));
-}
-@Bean @Order(11)
-MeterFilter normalizeProvider() {
-    return MeterFilter.replaceTagValues("payment_provider", v -> v.toLowerCase(Locale.ROOT));
-}
-~~~
 
 `,
   follow: [
@@ -25513,9 +25534,15 @@ try (Tracer.SpanInScope ignored = tracer.withSpan(span)) {
 Với Boot, dùng Observation API ({{Observation.createNotStarted(...).observe(...)}}) thì span và timer được tạo cùng lúc; Boot ghi timer khi span còn trong scope ({{TracingAwareMeterObservationHandler}}) nên exemplar tự có. Yêu cầu: micrometer-tracing (bridge OTel hoặc Brave) để Boot (3.3+ và 4.x) tạo bean {{SpanContext}} cho PrometheusMeterRegistry; Prometheus bật exemplar-storage và scrape định dạng OpenMetrics. Mỗi dòng bucket mang tối đa **một** exemplar, không phải mọi observation (xem mục cơ chế bên dưới).
 
 ### SLO-based alerting – không alert ngưỡng máy
-Thay vì alert "p99 > 500ms", dùng **SLO**: "p95 latency < 300ms trong 99.9% các request trong 30 ngày".
-- Metric: {{http_server_requests_seconds}} bucket → tính {{histogram_quantile(0.95, sum(rate(...)[30d]))}}.
-- Error budget: {{1 - SLO}} = 0.1% → alert khi error budget burn rate > 2x.
+Thay vì alert "p99 > 500ms", viết SLO dạng **tỉ lệ request**: "trong 30 ngày, ít nhất 99.9% request xong dưới 300ms". Câu "p95 < 300ms trong 99.9% request" trộn hai đại lượng: p95 đã là con số tóm tắt cả phân phối (95% request nhanh hơn nó), gắn thêm "99.9% request" thì không biểu thức nào đo được. Hai cách viết nhất quán: tỉ lệ request như trên (tương đương "p99.9 của 30 ngày < 300ms"), hoặc quantile theo cửa sổ như "p95 của từng cửa sổ 5 phút < 300ms ở 99.9% số cửa sổ". Chọn dạng tỉ lệ vì nó đếm thẳng số request chậm, nên ra ngay error budget và burn rate.
+- **Mốc 0.3s phải là một bucket**: khi bật percentile histogram, bộ bucket mặc định nhảy từ 0.268s lên 0.358s (đo trên Micrometer 1.17.2), không có 0.3s. Khai báo {{management.metrics.distribution.slo.http.server.requests=300ms}} (Boot 3.x và 4.x), hoặc {{serviceLevelObjectives(Duration.ofMillis(300))}} với Timer tự tạo: registry xuất thêm bucket {{le="0.3"}}, kể cả khi chưa bật percentile histogram. Thiếu mốc này thì selector không khớp series nào và SLI rỗng.
+- **SLI 30 ngày**, đạt SLO khi kết quả ≥ 0.999 (30 triệu request mỗi tháng thì error budget là 30.000 request chậm hơn 300ms):
+~~~text
+sum(increase(http_server_requests_seconds_bucket{le="0.3"}[30d]))
+  / sum(increase(http_server_requests_seconds_count[30d]))
+~~~
+- **Alert theo burn rate**, không theo một lần p99 vượt ngưỡng: burn rate = error ratio / (1 - SLO), với error ratio = 1 - SLI tính trên từng cửa sổ alert. Theo SRE Workbook (SLO 99.9%, 30 ngày): page khi burn rate > 14.4 trên cả 1h và 5m (tiêu 2% budget trong 1 giờ) hoặc > 6 trên cả 6h và 30m (5% trong 6 giờ); ticket khi > 3 trên cả 1 ngày và 2h, hoặc > 1 trên cả 3 ngày và 6h (10% budget).
+- **Quantile vẫn hữu ích trên dashboard**: {{histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))}}. Muốn p95 của cả 30 ngày thì đặt cửa sổ vào trong rate: {{histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket[30d])))}}. Viết {{sum(rate(...)[30d])}} là lỗi cú pháp ("ranges only allowed for vector selectors"): range selector chỉ gắn vào vector selector, không gắn lên kết quả của hàm. Muốn xét kết quả của hàm theo thời gian thì dùng subquery, ví dụ {{max_over_time(histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))[30d:5m])}} là p95 5 phút tệ nhất trong 30 ngày. Bỏ {{by (le)}} thì sum xoá nhãn le, histogram_quantile bỏ qua mọi mẫu không có le và trả về rỗng.
 
 ### Pitfall production
 - **Tưởng tag {{uri}} của Spring MVC là path gốc** ({{/api/orders/123}}): mặc định uri đã là route template (/api/orders/{id}); request không khớp handler nào nhận NOT_FOUND, REDIRECTION hoặc UNKNOWN. Path gốc chỉ lọt vào khi code tự ghi (filter tự tạo Timer, convention tự viết, client gọi bằng URL nối chuỗi). Muốn đổi tag thì khai báo bean {{ServerRequestObservationConvention}}, thường kế thừa {{DefaultServerRequestObservationConvention}} của spring-web; {{WebMvcTagsProvider}} đã deprecated từ Boot 3.0 và bị xoá ở Boot 3.2.
@@ -25535,7 +25562,7 @@ Hệ thống 50 service expose {{/actuator/prometheus}}, Prometheus scrape 30s. 
 2. **Lấy mẫu ở client** (client Prometheus 1.x mà Micrometer 1.13+ dùng): mỗi bucket giữ tối đa một exemplar; exemplar chỉ bị thay sau ít nhất 7 giây, hết hạn sau 70 giây, và sampler nghỉ ít nhất 90ms giữa hai lần lấy mẫu (giá trị mặc định đọc trong mã nguồn client 1.7.0). Vì vậy exemplar là mẫu đại diện, không phải mọi observation.
 3. **Scrape**: exemplar có trong định dạng OpenMetrics và protobuf (Prometheus chỉ xin protobuf khi bật native histogram); định dạng text 0.0.4 không chở exemplar (dòng mẫu thật ở cuối mục này).
 4. **Prometheus**: chỉ lưu khi bật {{--enable-feature=exemplar-storage}}; kho exemplar là một vòng đệm cố định dùng chung cho mọi series, kích thước đặt bằng {{max_exemplars}} trong khối {{storage.exemplars}} (mặc định 100000).
-5. **Query**: {{histogram_quantile(0.99, sum(rate(http_server_requests_seconds_bucket[5m])))}} ra p99. Grafana đọc exemplar của các bucket quanh p99 → hiển thị trace_id → nhảy thẳng tới trace trong Tempo/Jaeger. Traffic lớn vẫn đủ trace đại diện, nhưng chỉ trong số request đã được head sampling chọn.
+5. **Query**: {{histogram_quantile(0.99, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))}} ra p99 (sum phải giữ nhãn le: thiếu {{by (le)}} thì histogram_quantile bỏ qua mọi mẫu không có le và trả về rỗng). Grafana đọc exemplar của các bucket quanh p99 → hiển thị trace_id → nhảy thẳng tới trace trong Tempo/Jaeger. Traffic lớn vẫn đủ trace đại diện, nhưng chỉ trong số request đã được head sampling chọn.
 
 Dòng scrape thật từ registry Micrometer 1.17.2 (Timer khai báo mốc SLO 100ms và 500ms nên có bucket le="0.5"; định dạng OpenMetrics, phần sau dấu # là exemplar):
 ~~~text
@@ -25892,14 +25919,27 @@ MeterFilter httpServerHistogram() {
 - {{publishPercentileHistogram()}} (hay {{percentilesHistogram(true)}} trong config): xuất {{_bucket}} để Prometheus tính quantile bằng {{histogram_quantile}}; hàm này nội suy tuyến tính bên trong bucket, nên sai số phụ thuộc độ rộng bucket quanh giá trị cần đo.
 - {{publishPercentiles(0.99)}}: xuất series có nhãn {{quantile="0.99"}} tính sẵn ở từng instance; không cộng gộp được giữa các pod.
 ### Pitfall production
-- **Cardinality explosion**: dev thêm tag {{user_id}} cho metric {{http_server_requests_seconds}} → 500k user → 500k time series → Prometheus OOM, scrape timeout, alert rule fail. **Phòng**: CI gate chạy script check cardinality (demo: {{docker run prometheus...}} + query {{count by (__name__)}}).
+- **Cardinality explosion**: dev thêm tag {{user_id}} cho metric {{http_server_requests_seconds}} → 500k user → 500k time series → Prometheus OOM, scrape timeout, alert rule fail. **Phòng**: CI gate đếm series theo tên metric của từng job và fail khi một tên vượt 50.000 series (query PromQL và script đếm trên {{/actuator/prometheus}} ở Ví dụ đời thực).
 - **Double counting**: tự tạo {{Counter.builder("my.requests.total").tag("uri", uri).register()}} mà Boot cũng auto-create {{http.server.requests}} → duplicate. **Sửa**: dùng {{Observation}} API (có từ Boot 3.0) hoặc {{MeterFilter.deny(...)}} / {{denyNameStartsWith(...)}} để tắt metric tự động nếu tự tạo.
 - **Unit mismatch**: {{timer.record(Duration.ofMillis(200))}} luôn đúng (xuất 0.2 giây) vì Timer tự đổi đơn vị. Lỗi xảy ra với {{DistributionSummary}}: đặt tên {{x.latency.seconds}} rồi {{record(200)}} bằng mili giây thì Prometheus thấy {{x_latency_seconds_sum 200.0}}, tức 200 giây (đo trên Micrometer 1.17.2). **Đo thời gian luôn dùng Timer với {{record(Duration)}}**; DistributionSummary chỉ cho kích thước, số lượng.
 - **Missing Exemplars**: có trace_id trong log nhưng không gắn vào metric → không nhảy từ dashboard đến trace. **Sửa**: thêm micrometer-tracing (bridge OTel hoặc Brave) để Boot (3.3+ và 4.x) tạo bean {{SpanContext}} cho PrometheusMeterRegistry, bật exemplar-storage ở Prometheus, kiểm bằng scrape có header {{Accept: application/openmetrics-text}}.
 ### Ví dụ đời thực
-Hệ thống 20 service Spring Boot 3 gửi metric về Prometheus (thu gom bởi Prometheus Operator). Một dev thêm tag {{user_id}} vào {{http_server_requests_seconds}} để debug "user nào request chậm". Sau deploy, cardinality metric nhảy từ 2.000 series lên 1.2 triệu series (50k user × 24 uri × 1 status). Prometheus pod OOM kill, scraping toàn hệ thống gián đoạn 45 phút, alert {{PrometheusTargetMissing}} nổ hàng loạt.
-Điều tra: query {{topk(10, count by (__name__, job))}} thấy {{http_server_requests_seconds}} chiếm 95% series. Log commit cho thấy một {{ServerRequestObservationConvention}} tự viết thêm tag {{user_id}} lấy từ request (MeterFilter chỉ thấy Meter.Id nên không gắn được tag theo request).
-Xử lý: rollback tag {{user_id}}; thêm {{MeterFilter.ignoreTags("user_id", "request_id", ...)}} global cho toàn hệ thống (chia sẻ qua starter observability); viết CI check cardinality: {{count by (__name__) < 50000}} mỗi job. Kết quả: cardinality ổn định ~3.000 series, Prometheus stable.
+Hệ thống 20 service Spring Boot 3 gửi metric về Prometheus (thu gom bởi Prometheus Operator). Một dev thêm tag {{user_id}} vào {{http.server.requests}} để debug "user nào request chậm". Sau deploy, số series nhảy từ 2.000 lên 1.2 triệu: 50k user hoạt động, mỗi user gọi trung bình 8 uri, mỗi tổ hợp tag sinh 3 series ({{_count}}, {{_sum}} và {{_max}} của Timer chưa bật histogram), 50k × 8 × 3 = 1.2 triệu. Prometheus pod OOM kill, scraping toàn hệ thống gián đoạn 45 phút, alert {{PrometheusTargetMissing}} nổ hàng loạt.
+Điều tra: khi Prometheus lên lại với memory limit cao hơn, chạy query đếm series theo tên metric và job:
+~~~text
+topk(10, count by (__name__, job) ({__name__=~".+"}))
+~~~
+Ba tên {{http_server_requests_seconds_count}}, {{http_server_requests_seconds_sum}}, {{http_server_requests_seconds_max}} của job order-service đứng đầu, cộng lại chiếm hơn 99% series (1.2 triệu trên tổng khoảng 1.202 triệu). Toán tử count cần một instant vector làm đầu vào, ở đây là một vector selector (bỏ phần trong ngoặc cuối thì Prometheus báo lỗi cú pháp); matcher {{__name__=~".+"}} chọn mọi series nên query này nặng, chỉ chạy khi điều tra. API {{/api/v1/status/tsdb}} (trang TSDB Status) trả sẵn top 10 tên metric theo số series của head block mà không phải chạy query trên mọi series. Log commit cho thấy một {{ServerRequestObservationConvention}} tự viết thêm tag {{user_id}} lấy từ request (MeterFilter chỉ thấy Meter.Id nên không gắn được tag theo request).
+Xử lý: rollback tag {{user_id}}; thêm {{MeterFilter.ignoreTags("user_id", "request_id", ...)}} global cho toàn hệ thống (chia sẻ qua starter observability); thêm CI gate cardinality: pipeline deploy lên staging, chạy load test giả lập 60.000 user rồi đếm series theo tên metric trên Prometheus của staging. Query dưới đây trả về dòng nào thì metric đó vượt 50.000 series và pipeline fail:
+~~~text
+count by (__name__) ({job="order-service"}) > 50000
+~~~
+Môi trường chỉ có một instance, không có Prometheus, thì đếm thẳng trên output của {{/actuator/prometheus}}: mỗi dòng không bắt đầu bằng # là một series.
+~~~bash
+curl -s http://localhost:8080/actuator/prometheus | grep -v '^#' | sed 's/[{ ].*//' | sort | uniq -c |
+  awk '$1 > 50000 { print "vượt ngưỡng:", $2, $1; bad = 1 } END { exit bad }'
+~~~
+Kết quả: cardinality ổn định ~3.000 series, Prometheus stable.
 ### Trả lời mẫu khi phỏng vấn
 "Micrometer metric tên theo convention {{<domain>_<subsystem>_<name>_<unit>}} snake_case, unit suffix bắt buộc: {{_seconds}}, {{_bytes}}, {{_total}}. Tag chỉ low cardinality (<20 giá trị/30 ngày): status, method, uri (route template), error_code (gom bucket). High cardinality (user_id, request_id, trace_id) **tuyệt đối không tag** – dùng Exemplars: PrometheusMeterRegistry tự gắn trace_id của span đang được sample vào mẫu quan sát, Prometheus bật exemplar-storage, nên từ dashboard nhảy thẳng tới trace. MeterFilter global, mỗi filter một bean có @Order: deny bỏ meter không cần, ignoreTags bỏ tag high cardinality, replaceTagValues chuẩn hóa uri, enum và gom error_code. Histogram bucket tùy chỉnh cho p99 chính xác. Pitfall: dev thêm tag user_id làm Prometheus OOM – phòng bằng CI gate check cardinality và ignoreTags global trong starter observability. Đo thời gian tôi luôn dùng Timer với record(Duration), không dùng DistributionSummary ghi mili giây. Tôi luôn review cardinality hàng tháng như review bill AWS: trước khi thêm tag, hỏi 'giá trị này có bao nhiêu giá trị khác nhau trong 30 ngày?', nếu > 20 thì đừng tag."
 > Senior tip: **Metric cardinality là chi phí ẩn**. Trước khi thêm tag, hãy hỏi: "giá trị này có bao nhiêu giá trị khác nhau trong 30 ngày?". Nếu > 20 (quy tắc 10-20 ở trên) thì đừng tag – dùng Exemplars hoặc structured log. Hãy review metric cardinality hàng tháng như review bill AWS.
