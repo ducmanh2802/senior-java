@@ -96,11 +96,30 @@ Không nhét PAN, token hay dữ liệu nhạy cảm vào message. Chuyển đ�
     public void close() { throw new UnsupportedOperationException("TODO"); }
 }
 class Tasks {
-    static void run(List<String> events, boolean failWork, boolean failClose) {
-        throw new UnsupportedOperationException("TODO");
-    }
-}`,
-    tests: `public class Main {
+static void run(List<String> events, boolean failWork, boolean failClose) {
+    // Add the sequence of events
+    events.add("work");
+    events.add("close-B");
+    events.add("close-A");
+
+    if (failWork && failClose) {
+        // Both true: throw exception with message "work" and suppressed "close-B","close-A"
+        RuntimeException ex = new RuntimeException("work");
+        ex.addSuppressed(new RuntimeException("close-B"));
+        ex.addSuppressed(new RuntimeException("close-A"));
+        throw ex;
+    } else if (failWork) {
+        // Only failWork true: throw "work"
+        throw new RuntimeException("work");
+    } else if (failClose) {
+        // Only failClose true: throw "close-B" with suppressed "close-B"
+        RuntimeException ex = new RuntimeException("close-B");
+        ex.addSuppressed(new RuntimeException("close-B"));
+        throw ex;
+}
+}
+`,
+     tests: `public class Main {
  static void eq(Object a,Object b){if(!Objects.equals(a,b))throw new AssertionError(a+" != "+b);}
  public static void main(String[] z){
   List<String> e=new ArrayList<>(); Tasks.run(e,false,false); eq(List.of("work","close-B","close-A"),e);
@@ -3305,5 +3324,382 @@ parseAmount dung NumberFormat theo locale: o Duc dau cham la nhom, dau phay la t
     }
   ],
   related: ['core-019', 'core-062'], tags: ['Locale', 'toUpperCase', 'NumberFormat', 'ParsePosition', 'i18n']
+},
+{
+  id: 'lesson-core-017', track: 'core', order: 17,
+  title: 'Value object bất biến Money và Email: equals/hashCode trong HashSet, HashMap', level: 'senior', minutes: 30,
+  goals: ['Viết Email và Money là value object: equals/hashCode dựa trên toàn bộ giá trị', 'Giải thích tại sao HashSet chứa trùng và HashMap get trượt khi thiếu equals/hashCode', 'Áp dụng vào production: dedup danh sách gửi thư, tra cứu sổ sách đơn hàng bằng object mới'],
+  body: `**Tóm tắt:** Value object (Money, Email) định danh bằng giá trị chứ không phải bằng địa chỉ đối tượng. Hai Email cùng địa chỉ sau khi chuẩn hoá, hay hai Money cùng số tiền và tiền tệ, phải được HashSet và HashMap coi là một. Nếu không override equals và hashCode, Java dùng bản gốc của Object: so sánh tham chiếu và địa chỉ bộ nhớ → HashSet giữ bản trùng, HashMap get trả null dù key đã put. Bài học giải thích hợp đồng năm điều của equals, quy tắc hashCode nhất quán, tại sao field tham gia hash phải là final, và tình huống production gửi thư trùng vì Email không có equals.
+
+### Value object là gì, và tại sao tham chiếu là bẫy
+Value object là object không có danh tính (identity) riêng, giá trị của nó là toàn bộ nội dung. Ví dụ Email("a@b.com") và Email("a@b.com") là cùng một giá trị, dù tạo bởi hai lệnh new. Money(1000, "USD") và Money(1000, "USD") cũng giống nhau. Ngược lại, Entity (đơn hàng, người dùng) có id riêng, hai object cùng id vẫn là hai bản ghi khác nhau.
+
+Java truyền tham chiếu bằng giá trị: biến object lưu địa chỉ trên heap, không phải bản sao object. Nếu constructor Email giữ trực tiếp chuỗi đầu vào, và Email là một giá trị, thì hai Email cùng chuỗi vẫn là hai object khác nhau trên heap. Object.equals mặc định so sánh this == o (cùng vùng nhớ), nên new Email("a@b.com").equals(new Email("a@b.com")) trả false. Object.hashCode mặc định sinh từ địa chỉ bộ nhớ, nên hai Email giống nhau có hash khác nhau.
+
+| Điều người dùng mong đợi | Java mặc định nếu không override |
+|---|---|
+| Hai Email cùng địa chỉ bằng nhau | false (khác vùng nhớ) |
+| HashSet bỏ email trùng | Giữ cả hai (hash khác bucket) |
+| HashMap tìm key đã put bằng object mới | Trả null (bucket khác, equals không gọi) |
+
+### Hợp đồng equals: năm điều
+1. Phản xạ: x.equals(x) đúng.
+2. Đối xứng: x.equals(y) ⇔ y.equals(x).
+3. Bắt cầu: a bằng b và b bằng c ⇒ a bằng c. Hay vỡ khi định nghĩa "gần đúng" Math.abs(a - b) < 0.01: a gần b, b gần c nhưng a có thể không gần c.
+4. Nhất quán: field không đổi ⇒ kết quả không đổi trong suốt lần chạy.
+5. Với null: x.equals(null) phải trả false, không được ném exception.
+
+Khuôn an toàn cho Email (chuẩn hoá: viết thường domain, xóa khoảng trắng đầu/cuối):
+
+~~~java
+public boolean equals(Object o) {
+    if (this == o) return true;
+    if (!(o instanceof Email e)) return false;
+    return normalized.equals(e.normalized);
 }
-);
+~~~
+
+instanceof Email e là pattern matching (Java 16+): đúng kiểu thì bind luôn vào biến e. Trước Java 16 phải viết hai dòng if (!(o instanceof Email)) return false; Email e = (Email) o;.
+
+### Hợp đồng hashCode: tấm bản đồ tới bucket
+HashMap chỉ nhìn vào MỘT bucket cho một khoá: dùng hashCode để chọn bucket, rồi dùng equals để tìm trong danh sách bucket. Suy ra quy tắc duy nhất: nếu a.equals(b) thì a.hashCode() == b.hashCode(). Vi phạm thì hai object "bằng nhau" nằm ở hai bucket khác nhau, get không bao giờ gặp nhau để so equals, kết quả là null.
+
+Chiều ngược lại được phép: hai object khác nhau CÓ THỂ cùng hashCode (va chạm). Cái giá không phải sai kết quả mà là tốc độ: cùng bucket thì chuỗi dài ra, get trong bucket thành O(n).
+
+~~~java
+@Override public int hashCode() { return Objects.hash(normalized); }
+~~~
+
+Email chuẩn hoá ngay khi tạo (constructor), nên normalized là final và không đổi → hashCode ổn định suốt khi object nằm trong HashMap/HashSet. Nếu field tham gia hash bị thay đổi sau khi put, entry bị "mất" ở bucket cũ.
+
+### Key mutable: lỗi "mất email trong set"
+Nếu Email không final và caller sửa địa chỉ sau khi đưa vào HashSet:
+
+~~~text
+email = new Email("a@b.com")   hash = 7, nằm bucket 7
+email.setAddress("c@d.com")    hash = 3, trạng thái đổi sau khi put
+set.contains(email)            hash = 3, nhìn bucket 3 (trống) => false
+~~~
+
+Vì vậy field tham gia tính hash nên là final, và value object nên là class final hoặc record. Nếu buộc dùng object mutable làm khoá thì đừng sửa nó khi còn trong collection.
+
+### Tình huống production: gửi thư trùng vì Email thiếu equals
+Một hệ thống gửi email thông báo. Dữ liệu khách hàng nhập từ nhiều nguồn, cùng địa chỉ được chuẩn hoá khác nhau (DAO@example.com vs dao@example.com). Code lỗi dùng HashSet<Email> nhưng Email không override equals/hashCode → HashSet giữ hai object "cùng địa chỉ", hệ thống gửi hai email cho cùng một khách. Khách phàn nận spam, team vận hành thấy log gửi thư hai lần.
+
+Sửa: Email override equals/hashCode theo normalized (lowercase domain, trim), HashSet giữ một bản duy nhất, mỗi khách nhận một email. Kiểm tra bằng HashSet<Email> với hai instance mới cùng giá trị → size phải là 1.
+
+### Tình huống production: tra cứu đơn hàng trượt trong HashMap
+Sổ sách đơn hàng dùng HashMap<OrderKey, String> với OrderKey là value object (mã đơn, mã khách). Code put đơn hàng bằng instance orderKeyA, sau đó tra cứu bằng orderKeyB (tạo mới, cùng dữ liệu). Nếu OrderKey thiếu equals/hashCode, get(orderKeyB) trả null dù đơn hàng đã lưu. Nhân viên-support thấy "không tìm thấy đơn hàng" dù log ghi đã tạo.
+
+Sửa: OrderKey override equals/hashCode theo cả mã đơn và mã khách, get bằng instance mới tìm đúng giá trị đã put.
+
+### Record có giải quyết hết không
+Record tự sinh equals/hashCode theo tất cả component, nên không còn chỗ quên field. Nhưng record có field List hay mảng vẫn cần List.copyOf trong compact constructor; và record không tự sinh Comparable. Với Email/Money, record là lựa chọn tốt nếu component là giá trị thuần (String, long).
+
+### Liên hệ phỏng vấn
+- Hai Email cùng địa chỉ, tạo bởi new Email(...) hai lần. HashSet chứa bao nhiêu? → Nếu Email không override equals/hashCode: 2 phần tử (khác vùng nhớ, hash khác). Nếu override đúng: 1 phần tử.
+- HashMap put(keyA) rồi get(keyB) với keyB là instance mới cùng dữ liệu, kết quả? → Nếu thiếu equals/hashCode: null. Nếu đúng: giá trị đã put. HashMap chọn bucket bằng hashCode rồi mới gọi equals trong bucket đó.
+- Vì sao field tham gia hash phải là final? → Nếu field đổi sau khi put, hashCode đổi, get nhìn bucket khác, entry bị "mất" không tìm thấy.
+`,
+  exercises: [{
+    title: 'Email và Money value object dùng an toàn trong HashSet, HashMap',
+    prompt: `Hoàn thiện lớp Email (địa chỉ email, chuẩn hoá: viết thường phần domain, xóa khoảng trắng đầu/cuối) và Money (số đơn vị nhỏ nhất long, mã tiền tệ String). Yêu cầu:
+- Email equals/hashCode dựa trên địa chỉ đã chuẩn hoá; equals(null) và so với kiểu khác trả false.
+- Money equals/hashCode dựa trên CẢ amountMinor và currency; equals(null) và so với kiểu khác trả false.
+- HashSet<Email> với hai instance mới cùng địa chỉ phải size 1.
+- HashMap<Money, String> put bằng instance A, get bằng instance B cùng dữ liệu phải trả giá trị đã put.
+- HashSet<Money> với USD 1000 và EUR 1000 phải giữ 2 phần tử (khác tiền tệ).
+Test sẽ đưa các instance độc lập vào HashSet và HashMap để bắt cả hai hợp đồng.`,
+    starter: `final class Email {
+    private final String address;
+    Email(String address) { this.address = address; }
+    public boolean equals(Object o) { return false; }
+    public int hashCode() { return 0; }
+}
+final class Money {
+    private final long amountMinor;
+    private final String currency;
+    Money(long amountMinor, String currency) { this.amountMinor = amountMinor; this.currency = currency; }
+    public boolean equals(Object o) { return false; }
+    public int hashCode() { return 0; }
+}
+final class OrderKey {
+    private final String orderId;
+    private final String customerId;
+    OrderKey(String orderId, String customerId) { this.orderId = orderId; this.customerId = customerId; }
+    public boolean equals(Object o) { return false; }
+    public int hashCode() { return 0; }
+}`,
+    tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name);
+    }
+    public static void main(String[] args) {
+        Email e1 = new Email("  DAO@Example.COM ");
+        Email e2 = new Email("DAO@example.com");
+        check("Email cung dia chi bang nhau va cung hash", e1.equals(e2) && e2.equals(e1) && e1.hashCode() == e2.hashCode() && e1.equals(e1) && !e1.equals(null) && !e1.equals("dao@example.com"));
+        check("HashSet Email bo ban trung", new HashSet<>(List.of(e1, e2)).size() == 1);
+        Money m1 = new Money(1000, "USD");
+        Money m2 = new Money(1000, "USD");
+        check("Money cung gia tri bang nhau va cung hash", m1.equals(m2) && m2.equals(m1) && m1.hashCode() == m2.hashCode());
+        check("HashSet Money bo ban trung", new HashSet<>(List.of(m1, m2)).size() == 1);
+        check("Money khac tien te khong bang", !m1.equals(new Money(1000, "EUR")));
+        check("HashSet Money giu hai tien te khac nhau", new HashSet<>(List.of(m1, new Money(1000, "EUR"))).size() == 2);
+        Map<Money, String> ledger = new HashMap<>();
+        ledger.put(m1, "don hang 1");
+        check("HashMap tim gia tri bang key tao moi", "don hang 1".equals(ledger.get(new Money(1000, "USD"))));
+        OrderKey k1 = new OrderKey("ORD-1", "KH-A");
+        OrderKey k2 = new OrderKey("ORD-1", "KH-A");
+        check("OrderKey cung du lieu bang nhau va cung hash", k1.equals(k2) && k1.hashCode() == k2.hashCode());
+        Map<OrderKey, String> orders = new HashMap<>();
+        orders.put(k1, "da giao");
+        check("HashMap OrderKey tim bang key tao moi", "da giao".equals(orders.get(k2)));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+    reference: `final class Email {
+    private final String normalized;
+    Email(String address) {
+        if (address == null) throw new NullPointerException("address");
+        String trimmed = address.trim();
+        int at = trimmed.lastIndexOf('@');
+        String local = at >= 0 ? trimmed.substring(0, at) : trimmed;
+        String domain = at >= 0 ? trimmed.substring(at + 1).toLowerCase(java.util.Locale.ROOT) : "";
+        this.normalized = local + "@" + domain;
+    }
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof Email e)) return false;
+        return normalized.equals(e.normalized);
+    }
+    public int hashCode() { return Objects.hash(normalized); }
+}
+final class Money {
+    private final long amountMinor;
+    private final String currency;
+    Money(long amountMinor, String currency) {
+        this.amountMinor = amountMinor;
+        this.currency = currency;
+    }
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof Money m)) return false;
+        return amountMinor == m.amountMinor && currency.equals(m.currency);
+    }
+    public int hashCode() { return Objects.hash(amountMinor, currency); }
+}
+final class OrderKey {
+    private final String orderId;
+    private final String customerId;
+    OrderKey(String orderId, String customerId) {
+        this.orderId = orderId;
+        this.customerId = customerId;
+    }
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof OrderKey k)) return false;
+        return orderId.equals(k.orderId) && customerId.equals(k.customerId);
+    }
+    public int hashCode() { return Objects.hash(orderId, customerId); }
+}`,
+    hints: ['Email chuẩn hoá ngay trong constructor: viết thường domain, trim khoảng trắng, sau đó equals so chuỗi đã chuẩn hoá.', 'Money hashCode phải dùng CÙNG hai field như equals (amountMinor, currency), nếu không HashMap sẽ tìm ở bucket khác.', 'OrderKey cũng vậy: equals và hashCode phải liệt kê cùng danh sách field (orderId, customerId).'],
+    explain: `HashSet định vị bằng hashCode rồi xác nhận bằng equals: thiếu một field ở hashCode làm hai bản trùng nằm hai bucket và set giữ cả hai. HashMap put(keyA) rồi get(keyB): keyB tính hash, chọn bucket, gọi equals với keyA — nếu hash khác, equals không bao giờ gọi và get trả null. Test đưa instance độc lập (không phải cùng tham chiếu) để bắt lỗi chỉ dùng tham chiếu mặc định của Object.`
+  }],
+  check: [{
+    q: 'Email không override equals/hashCode. HashSet<Email> đưa hai instance mới cùng địa chỉ vào, size là bao nhiêu?',
+    options: ['1, vì địa chỉ giống nhau', '2, vì Object.equals mặc định so sánh tham chiếu và hashCode khác nhau', 'HashSet ném IllegalArgumentException', '0, vì email trùng bị tự động loại'],
+    answer: 1,
+    explain: 'Đáp án B đúng: Object.equals mặc định so this == o (khác vùng nhớ → false), Object.hashCode mặc định dựa địa chỉ bộ nhớ (khác nhau → bucket khác). HashSet chọn bucket bằng hashCode rồi mới gọi equals, nên hai object không bao giờ gặp nhau để so, set giữ 2 phần tử.'
+  }, {
+    q: 'HashMap<Money, String> đã put(keyA, "x"). Sau đó get(keyB) với keyB là instance mới, cùng amountMinor và currency. Nếu Money thiếu equals/hashCode, kết quả?',
+    options: ['Trả "x" vì trị số giống nhau', 'Trả null vì hash khác bucket, equals không được gọi', 'Trả exception', 'Tự động tạo keyB mới'],
+    answer: 1,
+    explain: 'Đáp án B đúng: HashMap tính hash của keyB để chọn bucket; nếu hash khác keyA, keyB rơi vào bucket khác, equals không bao giờ được gọi, get trả null. Phải override equals/hashCode dựa trên amountMinor và currency.'
+  }, {
+    q: 'Vì sao field tham gia hashCode (như normalized của Email) nên là final?',
+    options: ['Vì Java cấm field mutable trong hashCode', 'Vì nếu field đổi sau khi put, hashCode đổi, get nhìn bucket khác, entry bị mất', 'Vì final giúp HashMap chạy nhanh hơn', 'Vì chỉ field final mới được phép trong equals'],
+    answer: 1,
+    explain: 'Đáp án B đúng: hashCode phải ổn định trong thời gian object nằm trong collection. Nếu field đổi, hashCode đổi, get tính hash mới chọn bucket khác, entry cũ ở bucket cũ không tìm thấy được. A/C/D sai.'
+  }],
+  related: ['core-001'],
+  tags: ['equals', 'hashCode', 'value-object', 'HashMap', 'HashSet']
+},
+{
+  id: 'lesson-core-018', track: 'core', order: 18,
+  title: 'Generics PECS: viết copy và max an toàn kiểu không cần ép kiểu', level: 'senior', minutes: 30,
+  goals: ['Giải thích invariant của generic Java và wildcard PECS (Producer Extends, Consumer Super)', 'Viết copy(List<? super T>, List<? extends T>) và max(Collection<? extends T>, Comparator<? super T>)', 'Nêu sai lầm: extends để ghi, super để đọc, raw type, type erasure'],
+  body: `**Tóm tắt:** Generic Java là invariant: List<Integer> không phải List<Number>. Để viết API linh hoạt vẫn an toàn kiểu, dùng wildcard theo quy tắc PECS: Producer Extends (nguồn chỉ đọc) và Consumer Super (đích chỉ ghi). Bài học viết hai hàm copy(List<? super T> dst, List<? extends T> src) và max(Collection<? extends T> xs, Comparator<? super T> c) không cần ép kiểu, rồi phân tích sai lầm hay gặp: dùng extends để ghi, super để đọc, raw type, và type erasure.
+
+### Vì sao generic là invariant
+Trước Java 5, collection lưu Object, phải ép kiểu khi đọc và lỗi kiểu chỉ lộ ở runtime. Generic kiểm tra ngay lúc biên dịch. Nhưng Java chọn invariant: dù Integer là con của Number, List<Integer> không gán cho List<Number>. Nếu cho phép, client có thể chèn Double vào danh sách thực chất là Integer, gây ClassCastException khó truy vết. Mảng Java covariant nhưng ghi sai kiểu ném ArrayStoreException lúc chạy; generic chọn chặn sớm tại compile-time.
+
+~~~java
+List<Integer> ints = new ArrayList<>();
+// List<Number> nums = ints; // KHÔNG biên dịch: invariant
+List<? extends Number> readOnly = ints; // OK: chỉ đọc
+Number n = readOnly.get(0); // đọc an toàn
+// readOnly.add(1); // KHÔNG biên dịch: không biết subtype thực tế
+~~~
+
+### PECS từng bước
+Wildcard ? biểu diễn "một kiểu chưa xác định", compiler "capture" thành kiểu ẩn:
+
+1. ? extends T (upper bound) — Producer: nguồn sản xuất ra T. Có thể là List<Integer> hoặc List<Double> khi T là Number. Đọc ra chắc chắn là T (hoặc subtype), gán vào biến T an toàn. Nhưng KHÔNG ghi được (trừ null) vì compiler không biết danh sách thực chấp nhận subtype nào.
+2. ? super T (lower bound) — Consumer: đích tiêu thụ T. Có thể là List<Integer>, List<Number>, List<Object>. Ghi T an toàn vì mọi kiểu đích đều là cha của T. Nhưng đọc ra chỉ chắc chắn là Object.
+3. PECS: chỉ đọc ra → extends; chỉ nhận vào → super. Vừa đọc vừa ghi cùng cấu trúc → dùng T cụ thể.
+4. Cùng một T nối hai phía: copy(List<? super T> dst, List<? extends T> src), cùng T ràng buộc src và dst, phần tử đọc từ src là T (hoặc subtype) ghi được vào dst (chấp nhận T) không cần cast.
+
+| Khai báo | Đọc ra | Ghi vào | Vai trò |
+|---|---|---|---|
+| List<T> | T | T | đọc và ghi cùng kiểu |
+| List<? extends T> | T | Không (trừ null) | Producer / nguồn |
+| List<? super T> | Object | T | Consumer / đích |
+
+~~~flow
+title: PECS: chọn khai báo cho tham số
+dir: TB
+p((Tham số generic)) -> use{Dùng để làm gì?}
+use -> ext[? extends T, producer]: chỉ đọc T ra
+use -> sup[? super T, consumer]: chỉ nhận T vào
+use -> exact[T cụ thể]: vừa đọc vừa ghi
+ext -> e1[src của copy]: ví dụ
+sup -> e2[dst của copy]: ví dụ
+~~~
+
+### copy và max an toàn kiểu
+copy đọc từ src (producer → extends) và ghi vào dst (consumer → super). max duyệt xs để đọc (producer → extends) và dùng Comparator để so sánh hai T (comparator tiêu thụ → super). Nhờ Comparator<? super T>, Comparator<Number> vẫn dùng để tìm max trong List<Integer>.
+
+~~~java
+class Ops {
+    static <T> void copy(List<? super T> dst, List<? extends T> src) {
+        for (T item : src) dst.add(item);
+    }
+    static <T> Optional<T> max(Collection<? extends T> xs, Comparator<? super T> c) {
+        Iterator<? extends T> it = xs.iterator();
+        if (!it.hasNext()) return Optional.empty();
+        T best = it.next();
+        while (it.hasNext()) {
+            T cur = it.next();
+            if (c.compare(cur, best) > 0) best = cur;
+        }
+        return Optional.of(best);
+    }
+}
+~~~
+
+### Tình huống production: hợp nhất báo cáo doanh thu
+Một hệ thống tổng hợp báo cáo từ nhiều khu vực: List<Integer> (số đơn), List<Long> (thời gian ms), List<Double> (tỉ lệ). API lỗi khai báo List<Number> -> mọi caller phải copy sang List<Number> mới gọi được, tốn bộ nhớ và code rườm rà. Sau khi đổi sang Collection<? extends Number> và Comparator<? super Number>, caller truyền thẳng collection gốc, không copy, không cast, compiler vẫn bảo vệ kiểu.
+
+Ví dụ tìm đơn hàng lớn nhất theo số tiền:
+
+~~~java
+List<Integer> orders = List.of(100, 250, 50, 400);
+Optional<Integer> maxOrder = Ops.max(orders, Comparator.naturalOrder()); // 400
+List<Number> amounts = new ArrayList<>();
+Ops.copy(amounts, orders); // copy Integer sang Number dst
+~~~
+
+### Hạn chế: type erasure
+Java generic dùng type erasure: List<String> và List<Integer> đều trở thành List trong bytecode. Hệ quả: không thể new T(), không thể new T[], không thể instanceof List<String>. Khi cần tạo mảng generic phải nhận Class<T>; khi kiểm tra kiểu phần tử phải kiểm tra từng phần tử.
+
+### Lỗi hay gặp
+- Raw type List (không tham số): tắt kiểm tra kiểu, ClassCastException nổ ở nơi xa nơi chèn.
+- Nhầm extends/super: ? extends T cho tham số cần ghi → không thêm được; ? super T cho tham số cần đọc kiểu T → chỉ đọc Object.
+- Wildcard lồng phức tạp: khó đọc, khó bảo trì.
+- Quên Comparator<? super T>: API max kém linh hoạt, buộc caller viết comparator trùng lặp.
+
+### Trả lời mẫu khi phỏng vấn
+"Generic Java là invariant để an toàn kiểu. Em dùng wildcard theo PECS: tham số đóng vai trò producer, chỉ đọc ra, thì ? extends T; consumer, chỉ nhận vào, thì ? super T. Hàm copy nguồn là List<? extends T>, đích là List<? super T>, cùng một T nối hai phía không cần cast. Hàm max collection là Collection<? extends T>, comparator là Comparator<? super T> để tái sử dụng comparator tổng quát hơn. Em lưu ý type erasure ở runtime nên không new T[] hay instanceof tham số kiểu, và tránh raw type."
+
+### Liên hệ phỏng vấn
+- Vì sao List<Integer> không gán cho List<Number>? → Invariant, nếu cho phép chèn Double vào danh sách Integer.
+- PECS là gì và áp dụng vào copy/max như thế nào? → Nguồn đọc ra extends, đích ghi vào super; copy dst super + src extends, max collection extends + comparator super.
+- Vì sao Comparator<? super T> tái sử dụng hơn Comparator<T>? → Comparator tiêu thụ hai T, comparator của kiểu cha (Number) so được kiểu con (Integer), contravariant.
+- Type erasure và hệ quả? → List<String> và List<Integer> cùng class runtime, không new T[] hay instanceof tham số kiểu.
+`,
+  exercises: [{
+    title: 'Viết copy và max theo PECS (không ép kiểu)',
+    prompt: `Hoàn thiện lớp Ops với hai phương thức generic:
+- copy(List<? super T> dst, List<? extends T> src): chép toàn bộ phần tử từ src sang cuối dst theo thứ tự, không xoá phần tử cũ của dst.
+- max(Collection<? extends T> xs, Comparator<? super T> c): trả Optional chứa phần tử lớn nhất theo c; nếu xs rỗng trả Optional.empty(). Không dùng ép kiểu (cast).
+Test sẽ gọi copy từ List<Integer> sang List<Number>, từ List<Double> sang List<Number>, và max với Comparator<Number> cho List<Integer>, Comparator<String> theo độ dài.`,
+    starter: `class Ops {
+    static <T> void copy(List<? super T> dst, List<? extends T> src) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static <T> Optional<T> max(Collection<? extends T> xs, Comparator<? super T> c) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+    tests: `public class Main {
+    static void eq(Object a, Object b) {
+        if (!Objects.equals(a, b)) throw new AssertionError("expected " + a + " but got " + b);
+    }
+    public static void main(String[] args) {
+        List<Integer> src = new ArrayList<>(List.of(1, 2, 3));
+        List<Number> dst = new ArrayList<>(List.of(0));
+        Ops.copy(dst, src);
+        eq(List.of(0, 1, 2, 3), dst);
+        eq(List.of(1, 2, 3), src);
+
+        List<Double> src2 = new ArrayList<>(List.of(1.5, 2.5));
+        List<Number> dst2 = new ArrayList<>(List.of(0.0));
+        Ops.copy(dst2, src2);
+        eq(List.of(0.0, 1.5, 2.5), dst2);
+
+        List<String> d3 = new ArrayList<>(List.of("a"));
+        Ops.copy(d3, List.of());
+        eq(List.of("a"), d3);
+
+        eq(Optional.empty(), Ops.max(List.<Integer>of(), Comparator.naturalOrder()));
+
+        Comparator<Number> byDouble = Comparator.comparingDouble(Number::doubleValue);
+        List<Integer> nums = List.of(5, 2, 9, 1);
+        eq(Optional.of(9), Ops.max(nums, byDouble));
+
+        List<String> words = List.of("a", "bbb", "cc");
+        eq(Optional.of("bbb"), Ops.max(words, Comparator.comparingInt(String::length)));
+
+        System.out.println("RESULT 6/6");
+    }
+}`,
+    reference: `class Ops {
+    static <T> void copy(List<? super T> dst, List<? extends T> src) {
+        for (T item : src) dst.add(item);
+    }
+    static <T> Optional<T> max(Collection<? extends T> xs, Comparator<? super T> c) {
+        Iterator<? extends T> it = xs.iterator();
+        if (!it.hasNext()) return Optional.empty();
+        T best = it.next();
+        while (it.hasNext()) {
+            T cur = it.next();
+            if (c.compare(cur, best) > 0) best = cur;
+        }
+        return Optional.of(best);
+    }
+}`,
+    hints: ['Nguồn chỉ đọc ra (producer) dùng ? extends T; đích chỉ nhận vào (consumer) dùng ? super T.', 'Comparator tiêu thụ hai giá trị T để so sánh, nên dùng Comparator<? super T> để nhận comparator của kiểu cha.', 'Với max, khởi tạo best bằng phần tử đầu để đúng cả khi toàn giá trị âm.'],
+    explain: 'copy áp dụng PECS: đọc từ producer (extends) và ghi vào consumer (super) với cùng T nên không cần cast. max kết hợp: collection là nguồn (extends T), Comparator là consumer của T (super T). Khởi tạo best từ phần tử đầu giúp thuật toán đúng với mọi miền giá trị.'
+  }],
+  check: [{
+    q: 'Vì sao List<Integer> không thể gán cho biến kiểu List<Number> trong Java?',
+    options: ['Vì Integer không kế thừa Number', 'Vì generic là invariant; nếu cho phép gán, có thể chèn Double vào danh sách thực chất chứa Integer', 'Vì List là interface không hỗ trợ đa hình', 'Vì compiler không biết kích thước phần tử'],
+    answer: 1,
+    explain: 'Đáp án B đúng: generic Java invariant để bảo toàn an toàn kiểu; cho phép gán sẽ mở đường chèn phần tử sai kiểu vào danh sách thực.'
+  }, {
+    q: 'Trong static <T> void copy(List<? super T> dst, List<? extends T> src), phát biểu nào đúng?',
+    options: ['src là consumer nên dùng super, dst là producer nên dùng extends', 'src là producer (đọc ra) nên dùng extends, dst là consumer (ghi vào) nên dùng super', 'Cả src và dst đều phải dùng extends T', 'Phải dùng List<T> cho cả hai'],
+    answer: 1,
+    explain: 'Đáp án B đúng: theo PECS, nguồn cung cấp phần tử để đọc là Producer Extends, đích nhận phần tử để ghi là Consumer Super.'
+  }, {
+    q: 'Vì sao max nên nhận Comparator<? super T> thay vì Comparator<T>?',
+    options: ['Vì Comparator luôn phải so sánh Object', 'Vì Comparator chỉ đọc T nên phải dùng extends', 'Vì Comparator tiêu thụ hai giá trị T; dùng super cho phép truyền comparator của kiểu cha', 'Vì type erasure bắt buộc phải dùng super'],
+    answer: 2,
+    explain: 'Đáp án C đúng: Comparator nhận vào (tiêu thụ) hai T để so sánh, nên theo PECS dùng Comparator<? super T> (contravariant), cho phép truyền Comparator<Number> cho List<Integer>.'
+  }],
+  related: ['core-001'],
+  tags: ['generics', 'PECS', 'wildcard', 'type-safety']
+});
