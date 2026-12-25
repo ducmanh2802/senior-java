@@ -113,20 +113,32 @@ stage_light_index() {
 
 commit_task() {   # $1 = task file, $2 = task id
   beat
-  local r="tasks/${2}R-review.md" files
+  local r="tasks/${2}R-review.md" files head0 tree commit
   files="$(owns "$1") $1 $([ -f "$r" ] && echo "$r")"
+  head0=$(git rev-parse HEAD)
   git reset -q
   git add $files
   # $(echo $files) joins owns() lines into one: a js/data file listed after another owned file was on its own line,
   # did not match, and the stale working-tree index-light.js got staged (T2552 failed verify 4x, 2026-11-24)
   case " $(echo $files) " in *" js/data/"*) stage_light_index ;; esac
   if out=$(scripts/verify-staged.sh 2>&1); then
-    # commit the index as verified (a pathspec commit would take working-tree copies instead)
-    git commit -q -m "Content: $2 (auto-committed after ${REVIEWER} review + verify)
+    # commit the index as verified (a pathspec commit would take working-tree copies instead), and only on top of the
+    # HEAD it was built from (compare-and-swap). An integrator-commit landing during the minutes verify takes moves
+    # HEAD and resets index-light.js in the shared index to its own build; a plain git commit then stacked this content
+    # on top with an index-light.js that lacks this task's data, and CI went red at the next pin commit (a4418584 after
+    # T4573, 3e4bd92c after T4588, 2026-12-25). A failed swap leaves the task DONE and uncommitted: the next round redoes it.
+    tree=$(git write-tree)
+    commit=$(git commit-tree "$tree" -p "$head0" -m "Content: $2 (auto-committed after ${REVIEWER} review + verify)
 
 $(head -1 "$1" | sed 's/^# //')
 
-Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>" && touch logs/push-pending && log "committed $2 ($(git log --oneline -1 | cut -c1-7))"
+Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>")
+    if [ -n "$commit" ] && git update-ref -m "autopilot: commit $2" HEAD "$commit" "$head0" 2>/dev/null; then
+      touch logs/push-pending && log "committed $2 (${commit:0:7})"
+    else
+      git reset -q
+      log "HEAD moved while verifying $2 — not committed, retry next round"
+    fi
   else
     git reset -q
     log "verify FAILED for $2 — left uncommitted: $(echo "$out" | tail -3 | tr '\n' ' ')"
