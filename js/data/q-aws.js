@@ -10101,9 +10101,10 @@ Một ứng dụng thương mại điện tử cần 50.000 khách hàng đăng 
 - **Recovery point**: một bản sao lưu cụ thể tại một thời điểm, dùng để restore.
 - **Backup vault**: kho chứa các recovery point, có thể mã hoá bằng KMS và gán policy truy cập.
 - **Cross-region backup**: sao chép recovery point sang region khác để phòng mất cả region (DR).
-- **Lifecycle**: chuyển bản sao lưu sang lớp lưu trữ rẻ hơn (cold storage) sau N ngày, hoặc xoá tự động.
+- **Lifecycle**: chuyển bản sao lưu sang lớp lưu trữ rẻ hơn (cold storage) sau N ngày, hoặc xoá tự động. Cold storage chỉ áp dụng cho resource type hỗ trợ (ví dụ EBS, EFS, DynamoDB khi bật advanced backup); snapshot RDS/Aurora không chuyển sang cold được.
 - **Restore**: khôi phục từ recovery point, có thể restore ra tài nguyên mới hoặc ghi đè (tuỳ dịch vụ).
-- **AWS Backup Audit Manager**: báo cáo tuân thủ kế hoạch sao lưu (có bản sao đủ, restore được không).
+- **AWS Backup Audit Manager**: báo cáo tuân thủ kế hoạch sao lưu (resource có được bảo vệ đủ tần suất và retention không, vault có khoá không, thời gian restore test có đạt mục tiêu không).
+- **Restore testing**: tính năng của AWS Backup tự restore recovery point theo lịch (bản mới nhất hoặc ngẫu nhiên), cho phép chạy script kiểm tra rồi tự xoá tài nguyên vừa restore, ghi lại thời gian restore.
 
 ### Cơ chế từng bước: thêm RDS vào AWS Backup và restore
 1. Tạo backup vault (mã hoá KMS), rồi tạo backup plan (ví dụ hàng ngày 02:00, giữ 35 ngày). Vì sao: tập trung một chỗ thay vì cấu hình snapshot RDS riêng lẻ.
@@ -10135,22 +10136,22 @@ vault -> restore: chọn recovery point, khôi phục
 | Quản lý | Vào từng console dịch vụ | Một console, một plan |
 | Áp dụng resource mới | Nhớ cấu hình từng lần | Gán qua tag, tự động |
 | Cross-region | Tự cấu hình mỗi dịch vụ | Một quy tắc trong plan |
-| Kiểm toán restore | Thủ công, dễ bỏ | Audit Manager báo cáo |
+| Kiểm chứng restore | Thủ công, dễ bỏ | Restore testing theo lịch + Audit Manager báo cáo |
 | Lifecycle (cold storage) | Thiết lập riêng | Quy tắc chung trong plan |
 
 ### Lỗi hay gặp
-- **Chỉ sao lưu, không kiểm chứng restore.** Triệu chứng: đến lúc cần restore mới biết bản sao bị hỏng, không có quyền KMS ở region đích, hoặc restore mất lâu hơn dự kiến. Cách tránh: định kỳ restore thử vào môi trường staging và đo thời gian.
-- **Retention quá ngắn.** Triệu chứng: cần khôi phục dữ liệu từ 3 tuần trước nhưng bản sao chỉ giữ 7 ngày đã bị xoá. Cách tránh: đặt retention phù hợp với yêu cầu Business (RPO), ví dụ 35 ngày cho hoạt động, 1 năm cho tài chính.
-- **Backup vault không mã hoá hoặc policy truy cập lỏng.** Triệu chứng: attacker xóa toàn bộ bản sao lưu. Cách tránh: mã hoá vault bằng KMS, gán vault policy, dùng AWS Organizations SCP để ngăn xoá vault.
-- **Sao lưu DynamoDB bỏ qua chỉ số toàn bảng.** Triệu chứng: DynamoDB backup là bản toàn bảng, restore chậm nếu bảng lớn; cần lập kế hoạch restore song song. Cách tránh: dùng continuous backup (PITR) cho DynamoDB nếu cần restore về thời điểm gần.
-- **Quên rằng AWS Backup không sao lưu mọi thứ.** Triệu chứng: tưởng S3 hoặc Redshift đã được sao lưu vì nằm trong plan. Cách tránh: kiểm tra danh sách resource type được hỗ trợ (RDS, EBS, DynamoDB, EFS, Storage Gateway, EC2 AMI…).
-- **Cross-region backup tăng chi phí data transfer.** Triệu chứng: sao chép nhiều TB sang region khác làm hóa đơn data transfer tăng. Cách tránh: chỉ sao chép dữ liệu quan trọng, dùng lifecycle chuyển sang cold storage.
+- **Chỉ sao lưu, không kiểm chứng restore.** Triệu chứng: đến lúc cần restore mới biết bản sao bị hỏng, không có quyền KMS ở region đích, hoặc restore mất lâu hơn dự kiến. Cách tránh: bật restore testing của AWS Backup (restore tự động theo lịch, tự xoá tài nguyên sau khi kiểm tra) và định kỳ drill restore vào staging, đo thời gian thật.
+- **Retention quá ngắn.** Triệu chứng: cần khôi phục dữ liệu từ 3 tuần trước nhưng bản sao chỉ giữ 7 ngày đã bị xoá. Cách tránh: đặt retention theo yêu cầu nghiệp vụ và tuân thủ (cần quay lại được bao xa; còn RPO phụ thuộc tần suất sao lưu), ví dụ 35 ngày cho vận hành, nhiều năm cho dữ liệu tài chính theo quy định lưu trữ.
+- **Vault policy lỏng, không bật Vault Lock.** Triệu chứng: attacker (hoặc ransomware) chiếm quyền admin trong account và xoá toàn bộ recovery point; mã hoá KMS không ngăn được việc xoá. Cách tránh: bật AWS Backup Vault Lock ở chế độ compliance (WORM: không ai xoá được recovery point trước hạn retention, kể cả root), vault access policy deny {{backup:DeleteRecoveryPoint}}, SCP chặn xoá, và copy sang vault ở một account backup riêng. Lưu ý: snapshot RDS/Aurora/EBS kế thừa mã hoá của resource nguồn, DB không mã hoá thì bản sao lưu cũng không mã hoá.
+- **Tưởng restore DynamoDB sẽ ghi đè bảng cũ.** Triệu chứng: restore (từ backup hay PITR) luôn tạo bảng mới, thời gian phụ thuộc kích thước bảng; bảng mới không có auto scaling, TTL, stream, tag, CloudWatch alarm, IAM policy như bảng cũ. Cách tránh: viết runbook hoặc IaC để áp lại cấu hình và chuyển app sang bảng mới; bật PITR (khôi phục về một giây bất kỳ trong tối đa 35 ngày gần nhất) để giảm RPO, nhưng PITR không làm restore nhanh hơn.
+- **Quên rằng AWS Backup không sao lưu mọi thứ.** Triệu chứng: tưởng ElastiCache, MSK hay OpenSearch đã được sao lưu vì cùng hệ thống, hoặc gán S3 vào plan nhưng bucket chưa bật versioning nên job lỗi. Cách tránh: kiểm tra danh sách resource type được hỗ trợ (RDS, Aurora, EBS, EC2, DynamoDB, EFS, FSx, S3, Redshift, Storage Gateway…), bật Service opt-in theo từng region (gán theo tag chỉ áp dụng cho resource type đã opt-in), phần còn lại dùng snapshot của chính dịch vụ.
+- **Cross-region backup tăng chi phí data transfer.** Triệu chứng: sao chép nhiều TB sang region khác làm hóa đơn data transfer tăng. Cách tránh: chỉ sao chép dữ liệu quan trọng (giảm phí data transfer); với resource hỗ trợ cold storage thì dùng lifecycle chuyển bản sao sang cold storage để giảm phí lưu trữ ở region đích.
 
 ### Ví dụ đời thực
-Một hệ thống ngân hàng dùng AWS Backup cho RDS PostgreSQL (đơn hàng), EBS (EC2), DynamoDB (session), EFS (tài liệu). Ban đầu mỗi dịch vụ có cách sao lưu riêng (snapshot RDS thủ công, script đọc EBS), và chưa bao giờ restore thử. Khi cần khôi phục bảng đơn hàng bị xóa nhầm, team mới biết snapshot RDS gần nhất là 24 giờ trước và mất hơn 4 giờ để restore, khiến hệ thống ngừng hoạt động. Sau khi dùng AWS Backup: tạo backup plan hàng ngày 02:00 giữ 35 ngày, bật cross-region sang ap-southeast-3, gán mọi resource qua tag backup=required, và chạy drill restore từng tháng. Kết quả: RPO giảm xuống 24 giờ (hoặc ít hơn với PITR), thời gian restore được biết trước, và khi cần khôi phục chỉ chừng 45 phút thay vì 4 giờ+. Chi phí AWS Backup tính theo GB lưu trữ và GB restore, rẻ hơn vận hành script riêng.
+Một hệ thống ngân hàng dùng AWS Backup cho RDS PostgreSQL (đơn hàng), EBS (EC2), DynamoDB (session), EFS (tài liệu). Ban đầu mỗi dịch vụ có cách sao lưu riêng (snapshot RDS thủ công, script tự viết tạo snapshot EBS), và chưa bao giờ restore thử. Khi cần khôi phục bảng đơn hàng bị xóa nhầm, team mới biết snapshot RDS gần nhất là 24 giờ trước và mất hơn 4 giờ để restore, khiến hệ thống ngừng hoạt động. Sau khi dùng AWS Backup: tạo backup plan hàng ngày 02:00 giữ 35 ngày, bật continuous backup (PITR) cho RDS, bật cross-region sang ap-southeast-3, gán mọi resource qua tag backup=required, và chạy drill restore từng tháng. Kết quả: RPO của RDS còn khoảng 5 phút nhờ continuous backup (trước đó tới 24 giờ), thời gian restore được biết trước, và khi cần khôi phục chỉ chừng 45 phút thay vì 4 giờ+. Chi phí AWS Backup tính theo GB lưu trữ và GB restore, rẻ hơn vận hành script riêng.
 
 ### Trả lời mẫu khi phỏng vấn
-"AWS Backup giúp tôi quản lý sao lưu tập trung cho RDS, EBS, DynamoDB và EFS thay vì cấu hình từng dịch vụ riêng rẽ. Tạo một backup plan quy định tần suất (ví dụ hàng ngày 02 giờ sáng), thời gian giữ (retention, ví dụ 35 ngày), và sao lưu chéo region để phòng mất cả region. Tôi gán resource vào plan qua tag, nên khi thêm database mới thì tự động được bao vào sao lưu, không bị bỏ sót. Mỗi bản sao lưu là một recovery point trong backup vault (mã hoá bằng KMS). Khi cần restore, tôi chọn recovery point và khôi phục ra tài nguyên mới, kiểm tra trước khi đưa vào production. Quan trọng nhất: tôi không chỉ sao lưu mà còn định kỳ kiểm chứng restore vào staging và đo thời gian, vì bản sao chưa kiểm chứng restore không được coi là sao lưu. Tôi cũng dùng AWS Backup Audit Manager để báo cáo tuân thủ kế hoạch sao lưu."
+"AWS Backup giúp tôi quản lý sao lưu tập trung cho RDS, EBS, DynamoDB và EFS thay vì cấu hình từng dịch vụ riêng rẽ. Tạo một backup plan quy định tần suất (ví dụ hàng ngày 02 giờ sáng), thời gian giữ (retention, ví dụ 35 ngày), và sao lưu chéo region để phòng mất cả region. Tôi gán resource vào plan qua tag, nên khi thêm database mới thì tự động được bao vào sao lưu, không bị bỏ sót. Mỗi bản sao lưu là một recovery point trong backup vault (mã hoá bằng KMS). Khi cần restore, tôi chọn recovery point và khôi phục ra tài nguyên mới, kiểm tra trước khi đưa vào production. Quan trọng nhất: tôi không chỉ sao lưu mà còn định kỳ kiểm chứng restore, bằng restore testing của AWS Backup chạy theo lịch hoặc drill vào staging, và đo thời gian, vì bản sao chưa kiểm chứng restore không được coi là sao lưu. Tôi cũng dùng AWS Backup Audit Manager để báo cáo tuân thủ kế hoạch sao lưu."
 
 > Senior tip: Sao lưu chưa kiểm chứng restore không được coi là sao lưu. Hãy lập lịch restore drill định kỳ, đo thời gian restore thật, và viết vào runbook — khi sự cố xảy ra, người trực không được mò mẫm cách restore.`,
 
@@ -10166,25 +10167,25 @@ Một hệ thống ngân hàng dùng AWS Backup cho RDS PostgreSQL (đơn hàng)
   topic: 'aws',
   level: 'senior',
   q: 'Thiết kế VPC cho hệ thống ngân hàng: subnet private, NAT Gateway, VPC Endpoint cho S3/Secrets Manager, AWS Network Firewall kiểm soát egress, và endpoint policy hạn chế bucket. Bạn triển khai từng bước thế nào?',
-  a: `**Tóm tắt:** VPC ngân hàng dùng 3 AZ, mỗi AZ có public subnet (ALB, NAT GW, Network Firewall endpoint), private subnet (ECS Fargate app), data subnet (RDS/Aurora). Traffic ra Internet đi qua **AWS Network Firewall** (stateful inspection, domain list, Suricata rule) chứ không thẳng NAT; traffic tới dịch vụ AWS (S3, Secrets Manager, ECR, CloudWatch Logs, KMS) đi qua **VPC Endpoint** (Gateway cho S3/DynamoDB, Interface cho các dịch vụ khác) có **endpoint policy** chỉ cho phép bucket/secret của chính tổ chức. Không có Internet Gateway gắn trực tiếp vào route table private subnet.
+  a: `**Tóm tắt:** VPC ngân hàng dùng 3 AZ, mỗi AZ có public subnet (ALB, NAT GW), firewall subnet riêng (chỉ chứa Network Firewall endpoint), private subnet (ECS Fargate app), data subnet (RDS/Aurora). Traffic ra Internet đi qua **AWS Network Firewall** (stateful inspection, domain list, Suricata rule) chứ không thẳng NAT; traffic tới dịch vụ AWS (S3, Secrets Manager, ECR, CloudWatch Logs, KMS) đi qua **VPC Endpoint** (Gateway cho S3/DynamoDB, Interface cho các dịch vụ khác) có **endpoint policy** chỉ cho phép bucket/secret của chính tổ chức. Không có Internet Gateway gắn trực tiếp vào route table private subnet.
  
 ### Hiểu nhanh
-Hãy tưởng tượng ngân hàng là một tòa nhà cao tầng. **Private subnet** là các phòng làm việc không có cửa ra đường. **NAT Gateway** giống cổng(service) đưa nhân viên ra đường nhưng có nhân viên bảo vệ (Network Firewall) kiểm tra giấy tờ từng người. **VPC Endpoint** là đường hầm riêng dẫn thẳng đến "kho dữ liệu AWS" (S3, Secrets Manager) không cần ra đường. **Endpoint policy** là thẻ từ chỉ mở kho của công ty mình, không mở kho hàng xóm. **Network Firewall** là hệ thống camera + AI chặn truy cập web xấu, malware callback, và ghi log mọi luồng ra ngoài.
+Hãy tưởng tượng ngân hàng là một tòa nhà cao tầng. **Private subnet** là các phòng làm việc không có cửa ra đường. **NAT Gateway** giống cổng đưa nhân viên ra đường nhưng có nhân viên bảo vệ (Network Firewall) kiểm tra giấy tờ từng người. **VPC Endpoint** là đường hầm riêng dẫn thẳng đến "kho dữ liệu AWS" (S3, Secrets Manager) không cần ra đường. **Endpoint policy** là thẻ từ chỉ mở kho của công ty mình, không mở kho hàng xóm. **Network Firewall** là đội bảo vệ làm việc theo luật (rule) rõ ràng: chỉ cho ra các domain trong allow-list, chặn malware callback theo chữ ký, và ghi log mọi luồng ra ngoài.
  
 ### Thuật ngữ
-- **AWS Network Firewall**: tường lửa managed cho VPC, hỗ trợ stateful rule (domain list, IP reputation, Suricata), log đi tới S3/DataDog/Splunk.
-- **Firewall endpoint**: endpoint trong subnet (thường public hoặc firewall subnet) nơi traffic được kiểm tra.
-- **Định tuyến qua firewall endpoint**: route table private subnet trỏ default route (0.0.0.0/0) tới firewall endpoint, firewall endpoint route tới NAT Gateway.
+- **AWS Network Firewall**: tường lửa managed cho VPC, hỗ trợ stateful rule (domain list, IP reputation, Suricata), log (alert, flow, TLS) gửi tới S3, CloudWatch Logs hoặc Amazon Data Firehose (tên cũ Kinesis Data Firehose; từ đó đẩy sang Datadog/Splunk).
+- **Firewall endpoint**: endpoint nằm trong một firewall subnet riêng ở mỗi AZ, nơi traffic được kiểm tra; không đặt chung subnet với workload vì endpoint không kiểm tra traffic của chính subnet chứa nó.
+- **Định tuyến qua firewall endpoint**: route table private subnet trỏ default route (0.0.0.0/0) tới firewall endpoint, firewall subnet route tới NAT Gateway, đồng thời route table public subnet (chứa NAT) trỏ CIDR private app về firewall endpoint cùng AZ để traffic chiều về cũng đi qua firewall (định tuyến đối xứng).
 - **VPC Endpoint policy**: tài liệu JSON gắn vào endpoint, dùng trường Resource và Condition (ví dụ aws:PrincipalAccount, aws:ResourceAccount) để chặn truy cập tài nguyên không thuộc account/org.
 - **PCI DSS 4.0 requirement 1.3.1/1.3.2**: traffic inbound tới CDE bị giới hạn; traffic outbound từ CDE chỉ được tới đích cần thiết, phần còn lại bị chặn. **10.2.1**: audit log được bật và active cho mọi system component và cardholder data.
-- **Suricata rule**: chữ ký phát hiện malware, C2, data exfiltration (ví dụ ET Pro, Proofpoint).
+- **Suricata rule**: chữ ký phát hiện malware, C2, data exfiltration (ví dụ bộ ET Pro của Proofpoint, hoặc managed rule group threat signature của AWS).
 - **Action ALERT vs DROP của rule stateful**: ALERT chỉ ghi alert log mà không chặn (dùng để thử nghiệm rule trước khi áp dụng); DROP chặn traffic trùng rule và ghi log. Network Firewall không có chế độ toàn cục tên là strict mode/alert mode — chữ strict trong tài liệu AWS là strict order khi đánh giá thứ tự rule, khác với việc chặn hay không chặn.
  
 ### Cơ chế từng bước: traffic app -> S3/Secrets Manager và traffic app -> Internet
 1. **App gọi S3**: code dùng SDK, request tới {{s3.ap-southeast-1.amazonaws.com}}. Gateway Endpoint S3 không có tùy chọn Private DNS như Interface Endpoint: route table private subnet có prefix list S3 (pl-xxxx) -> vpce-xxxx (Gateway Endpoint), DNS vẫn trỏ tới endpoint S3 nhưng traffic đi thẳng qua backbone AWS tới S3. Traffic **không chạm NAT/Firewall**, Gateway Endpoint không thu phí giờ/data processing và không ra Internet.
 2. **App gọi Secrets Manager**: tương tự, qua Interface Endpoint (vpce-xxxx) có Private DNS, traffic ở lại backbone AWS.
 3. **App gọi API bên thứ ba (ví dụ ngân hàng trung ương)**: request đi theo default route 0.0.0.0/0 -> **Firewall Endpoint** (trong firewall subnet). Network Firewall kiểm tra: domain có trong allow-list không? Suricata rule có match malware không? Nếu pass -> route tới NAT Gateway -> IGW -> Internet. Nếu fail -> drop và ghi log.
-4. **Response từ Internet**: về NAT -> Firewall (stateful, tự cho qua vì session đã tạo) -> app.
+4. **Response từ Internet**: về NAT -> Firewall (stateful, tự cho qua vì session đã tạo) -> app. Chiều về đi qua firewall là nhờ route table public subnet có route CIDR private app -> Firewall Endpoint; thiếu route này, NAT trả thẳng về app, firewall chỉ thấy một chiều và stateful rule xử lý sai.
  
 ~~~flow
 title: VPC ngân hàng với Network Firewall và Endpoint
@@ -10215,7 +10216,7 @@ group Public: alb, igw, nat
 ### Bố cục subnet & route table
 | Subnet | AZ | Route table chính | Ghi chú |
 |---|---|---|---|
-| Public | a/b/c | 0.0.0.0/0 -> IGW | ALB, NAT GW |
+| Public | a/b/c | 0.0.0.0/0 -> IGW; CIDR private app -> Firewall Endpoint (route chiều về) | ALB, NAT GW |
 | Firewall | a/b/c | 0.0.0.0/0 -> NAT GW | Chỉ chứa Firewall Endpoint |
 | Private App | a/b/c | 0.0.0.0/0 -> Firewall Endpoint; pl-S3 -> S3 Gateway Endpoint | App chạy ở đây; Interface Endpoint (Secrets Manager/KMS...) truy cập qua DNS/Private DNS tới ENI trong subnet, không khai báo trong route table |
 | Data | a/b/c | Chỉ local (10.0.0.0/16) | RDS, không route ra ngoài |
@@ -10223,7 +10224,7 @@ group Public: alb, igw, nat
 ### Endpoint policy mẫu (chỉ cho phép bucket/secret của mình)
 ~~~json
 {
-  "Version": "2008-10-17",
+  "Version": "2012-10-17",
   "Statement": [{
     "Effect": "Allow",
     "Principal": "*",
@@ -10250,26 +10251,18 @@ group Public: alb, igw, nat
  
 ### Lỗi hay gặp
 - **Quên bật Private DNS cho Interface Endpoint**. Triệu chứng: SDK vẫn resolve ra public IP, traffic đi ra Internet, bị Network Firewall chặn hoặc tốn phí NAT. Cách tránh: bật PrivateDnsEnabled=true cho vpce-secretsmanager, vpce-kms, vpce-ecr...
-- **Endpoint policy quá chặt làm hỏng service**. Ví dụ: deny s3:ListBucket làm ECR pull image thất bại vì ECR cần list bucket layer. Cách tránh: test trên staging, dùng CloudTrail/Data Events xem action nào bị chặn.
+- **Endpoint policy quá chặt làm hỏng service**. Ví dụ: policy mẫu ở trên deny mọi bucket không thuộc account mình, làm ECR pull image thất bại vì layer image nằm trong bucket do AWS sở hữu ({{arn:aws:s3:::prod-ap-southeast-1-starport-layer-bucket/*}}, cần {{s3:GetObject}}). Cách tránh: thêm Allow {{s3:GetObject}} cho bucket này và loại trừ nó khỏi statement Deny, test trên staging, dùng CloudTrail data events xem action nào bị chặn.
 - **Đặt rule DROP ngay từ ngày đầu**. Triệu chứng: ứng dụng không gọi được API đối tác vì domain chưa trong allow-list. Cách tránh: đặt rule mới ở action **ALERT** 1-2 tuần (chỉ ghi log, không chặn), xem log, xây allow-list, rồi chuyển traffic không mong muốn sang **DROP**.
-- **Route table private trỏ thẳng NAT bỏ qua Firewall**. Triệu chứng: traffic ra Internet không được kiểm tra, vi phạm PCI DSS. Cách tránh: route table private **bắt buộc** trỏ default route tới Firewall Endpoint, Firewall subnet route tới NAT.
-- **Không log Network Firewall**. Triệu chứng: sự cố không có bằng chứng, audit thất bại. Cách tránh: bật flow log (alert + flow) gửi S3 + DataDog/Splunk, đặt retention 1 năm.
- 
-### Trả lời mẫu khi phỏng vấn
-"Tôi thiết kế VPC ngân hàng 3 AZ: public subnet cho ALB/NAT/Firewall Endpoint, private app subnet, data subnet cho RDS. Điểm khác biệt so với VPC thường là **mọi traffic ra Internet phải đi qua AWS Network Firewall** (stateful inspection + Suricata rule) trước khi tới NAT Gateway, và **mọi traffic tới dịch vụ AWS (S3, Secrets Manager, KMS, ECR, CloudWatch Logs) đi qua VPC Endpoint có endpoint policy chỉ cho phép tài nguyên của account/org mình**. Private DNS bật cho endpoint để SDK không ra Internet. Route table private default route trỏ Firewall Endpoint, prefix list S3 trỏ Gateway Endpoint. Network Firewall đặt rule ở action ALERT 2 tuần để build allow-list rồi chuyển các rule chặn sang DROP. Endpoint policy dùng Condition aws:ResourceAccount/aws:PrincipalAccount để chặn truy cập cross-account. Log Firewall gửi S3/DataDog, retention 1 năm cho audit PCI DSS."
+- **Route table private trỏ thẳng NAT bỏ qua Firewall**. Triệu chứng: traffic ra Internet không được kiểm tra, vi phạm PCI DSS. Cách tránh: route table private **bắt buộc** trỏ default route tới Firewall Endpoint, Firewall subnet route tới NAT, public subnet route CIDR private app về Firewall Endpoint cùng AZ (định tuyến đối xứng).
+- **Không log Network Firewall**. Triệu chứng: sự cố không có bằng chứng, audit thất bại. Cách tránh: bật log alert + flow (thêm TLS log nếu dùng TLS inspection) gửi S3/CloudWatch Logs, hoặc Amazon Data Firehose để đẩy sang Datadog/Splunk; giữ log ít nhất 1 năm (PCI DSS 10.5.1).
  
 ### Ví dụ đời thực
-Một ngân hàng chuyển core banking lên AWS, yêu cầu PCI DSS 4.0. Ban đầu VPC chỉ có NAT Gateway, app gọi S3/Secrets Manager qua NAT (tốn phí, không kiểm soát được bucket), traffic ra API đối tác không có inspection. Triệu chứng: audit PCI DSS phát hiện thiếu requirement 1.3.2 (không hạn chế/kiểm soát egress) và 10.2.1 (audit log chưa bật đầy đủ). Chi phí NAT tháng 4.000 USD do traffic S3/Logs. Xử lý: thêm Gateway Endpoint S3 (miễn phí), Interface Endpoint Secrets Manager/KMS/ECR/CloudWatch Logs bật Private DNS + endpoint policy giới hạn arn:aws:s3:::bank-prod-* và arn:aws:secretsmanager:*:123456789012:secret:prod/*. Thêm AWS Network Firewall 3 AZ, firewall subnet, rule allow-list domain API đối tác + Suricata ET Pro, log gửi S3. Route table private trỏ 0.0.0.0/0 -> Firewall Endpoint. Kết quả: chi phí NAT giảm 85% (chỉ còn traffic API đối tác), traffic S3/SM không ra Internet, audit PCI DSS pass requirement 1.3.2/10.2.1, có log đầy đủ cho SOC.
- 
-> Senior tip: **endpoint policy là lớp bảo vệ thứ hai** — dù IAM policy cho phép, endpoint policy deny thì request bị chặn ở network level. Tôi luôn test endpoint policy bằng {{aws s3 ls s3://other-bucket --endpoint-url https://vpce-xxx.s3.ap-southeast-1.vpce.amazonaws.com}} từ instance trong VPC để xác nhận chặn cross-account.
- 
+Một ngân hàng chuyển hệ thống thanh toán lên AWS, yêu cầu PCI DSS 4.0. Ban đầu VPC chỉ có NAT Gateway: app gọi S3, Secrets Manager, CloudWatch Logs qua NAT (chi phí NAT khoảng 4.000 USD/tháng, không kiểm soát được bucket đích), traffic ra API đối tác (ví dụ cổng kết nối của ngân hàng trung ương) không được inspection. Triệu chứng: Security team phát hiện một task ECS nhiễm malware gọi về IP lạ (C2 callback) qua NAT, nhưng NAT Gateway không ghi log tầng ứng dụng (VPC Flow Logs chỉ có IP/port) nên không biết domain đích; audit PCI DSS ghi nhận thiếu requirement 1.3.2 (không giới hạn egress) và 10.2.1 (audit log chưa đầy đủ). Xử lý: thêm Gateway Endpoint S3 (miễn phí), Interface Endpoint Secrets Manager/KMS/ECR/CloudWatch Logs bật Private DNS, endpoint policy giới hạn arn:aws:s3:::bank-prod-* và arn:aws:secretsmanager:*:123456789012:secret:prod/*. Triển khai AWS Network Firewall 3 AZ trong firewall subnet riêng, rule allow-list domain đối tác + Suricata ET Pro phát hiện C2, để rule ở ALERT 14 ngày quan sát log rồi chuyển sang DROP; route table private trỏ 0.0.0.0/0 -> Firewall Endpoint, route table public trỏ CIDR app về Firewall Endpoint. Kết quả: callback C2 bị chặn tại firewall (alert log ghi SNI/domain đích), phí NAT gần như về 0 (traffic AWS đi qua endpoint; egress tới API đối tác đi qua Network Firewall trước khi tới NAT Gateway nên AWS miễn phí giờ và phí xử lý của NAT theo tỷ lệ 1:1 với phí firewall), tổng chi phí traffic ra ngoài tính cả phí Network Firewall và Interface Endpoint còn chưa tới một nửa so với 4.000 USD/tháng trước đó, traffic S3/Secrets Manager không ra Internet, audit pass requirement 1.3.2 và 10.2.1, SOC có log đầy đủ để điều tra.
+
 ### Trả lời mẫu khi phỏng vấn
-"VPC ngân hàng của tôi có 4 loại subnet: public (ALB, NAT), firewall (chỉ Firewall Endpoint), private app, data (RDS). Traffic ra Internet: app -> Firewall Endpoint (Network Firewall stateful + Suricata) -> NAT -> IGW. Traffic tới S3/Secrets Manager: qua Gateway/Interface Endpoint có Private DNS (chỉ Interface Endpoint) và endpoint policy chỉ cho bucket/secret của tổ chức mình. Network Firewall đặt rule ở action ALERT 2 tuần build allow-list rồi chuyển rule chặn sang DROP. Endpoint policy dùng Condition aws:ResourceAccount chặn cross-account. Log Firewall lưu S3 1 năm cho PCI DSS. Chi phí NAT giảm 85% vì S3/SM không qua NAT."
- 
-### Ví dụ đời thực
-Hệ thống thanh toán ngân hàng cần gọi API ngân hàng trung ương (domain nganhang.gov.vn) và lưu chứng từ lên S3. Ban đầu dùng NAT Gateway đơn giản, chi phí NAT 3.500 USD/tháng, audit thiếu log egress. Triệu chứng: Security team phát hiện một pod bị malware callback tới IP lạ qua NAT, nhưng NAT log không đủ chi tiết để điều tra. Nguyên nhân gốc: thiếu egress inspection, thiếu endpoint cho S3. Xử lý: triển khai Network Firewall với Suricata rule phát hiện C2, allow-list domain nganhang.gov.vn, đặt rule ở action ALERT 14 ngày để quan sát log, sau đó chuyển rule không mong muốn sang DROP. Thêm S3 Gateway Endpoint + endpoint policy, SM/KMS Interface Endpoint + Private DNS. Kết quả: malware callback bị chặn tại Firewall (log có payload SNI/domain), chi phí NAT xuống 500 USD, audit PCI DSS đạt 100% requirement mạng.
- 
-> Senior tip: Action **ALERT** là bước thử nghiệm an toàn trước khi dùng **DROP**: đặt rule ở ALERT 2 tuần, xem log {{aws network-firewall describe-logging-configuration}} và build danh sách domain/IP hợp pháp, rồi mới chuyển sang DROP. Một domain quên (OCSP, CRL, NTP pool) có thể làm toàn hệ thống ngừng hoạt động.
+"Tôi thiết kế VPC ngân hàng trên 3 AZ với 4 loại subnet: public cho ALB và NAT Gateway, firewall subnet riêng chỉ chứa Network Firewall endpoint, private subnet cho app ECS Fargate, và data subnet cho Aurora không có route ra ngoài. Điểm khác VPC thường là mọi traffic ra Internet phải qua AWS Network Firewall trước khi tới NAT: route table private trỏ 0.0.0.0/0 về firewall endpoint, còn route table public trỏ dải IP private về lại firewall endpoint để chiều về cũng đi qua, tránh định tuyến bất đối xứng. Traffic tới dịch vụ AWS thì không qua NAT: S3 dùng Gateway Endpoint qua prefix list, còn Secrets Manager, KMS, ECR, CloudWatch Logs dùng Interface Endpoint bật Private DNS. Mỗi endpoint có endpoint policy chỉ cho phép tài nguyên của account mình bằng điều kiện aws:ResourceAccount và aws:PrincipalAccount, nhưng chừa bucket layer của ECR để pull image vẫn chạy. Rule firewall mới tôi để ở ALERT khoảng hai tuần, đọc log để dựng allow-list domain đối tác, rồi mới chuyển sang DROP. Log alert và flow đẩy về S3 và CloudWatch Logs, giữ ít nhất một năm cho audit PCI DSS. Ở dự án gần nhất, cách làm này cắt hơn một nửa chi phí traffic ra ngoài và giúp pass audit phần egress."
+
+> Senior tip: **Endpoint policy là lớp bảo vệ thứ hai**: dù IAM policy cho phép, endpoint policy deny thì request bị chặn ngay tại endpoint. Tôi test bằng {{aws s3 cp s3://bucket-account-khac/test.txt .}} chạy từ subnet private tới một bucket cùng region thuộc account khác (Gateway Endpoint không cần --endpoint-url), kỳ vọng AccessDenied. Với firewall, rule mới luôn chạy ALERT 1–2 tuần, đọc alert log trong CloudWatch Logs/S3 rồi mới chuyển DROP: quên một domain hệ thống (OCSP/CRL của CA, endpoint cập nhật của agent bảo mật) có thể làm hỏng TLS handshake hoặc job nền hàng loạt.
 `,
   follow: [
     'Network Firewall stateful rule domain list hoạt động thế nào với SNI/TLS?',
@@ -10283,29 +10276,30 @@ Hệ thống thanh toán ngân hàng cần gọi API ngân hàng trung ương (d
   topic: 'aws',
   level: 'senior',
   q: 'RDS PostgreSQL Multi-AZ, Read Replica và Aurora: failover mất bao lâu, DNS TTL, HikariCP connection validation, Spring Retry — ứng dụng Java cần cấu hình gì để sống sót failover?',
-  a: `**Tóm tắt:** Multi-AZ failover 60–120 giây (phát hiện + promote + DNS flip), Aurora failover 10–30 giây (shared storage). Ứng dụng Java **bắt buộc** hạ JVM DNS TTL ({{networkaddress.cache.ttl=5}}), cấu hình HikariCP {{connectionTimeout=5s}}, {{validationTimeout=3s}}, {{maxLifetime=1800000}} (30 phút), bật {{connectionTestQuery=SELECT 1}} để kiểm tra connection còn sống khi pool cho mượn ({{connectionInitSql}} chỉ chạy lúc tạo connection vật lý mới, không thay thế được bước kiểm tra này), dùng Spring Retry với {{ExponentialBackOffPolicy}} (initial 500ms, max 10s, multiplier 2) cho lỗi kết nối tạm thời ({{SQLTransientConnectionException}}, SQLException có SQLState nhóm 08xxx). Không cấu hình này thì DB failover 1 phút nhưng app lỗi 5–10 phút.
+  a: `**Tóm tắt:** Multi-AZ failover 60–120 giây (phát hiện + promote + DNS flip), Aurora failover 10–30 giây (shared storage). Ứng dụng Java **bắt buộc** hạ JVM DNS TTL ({{networkaddress.cache.ttl=5}}), cấu hình HikariCP {{connectionTimeout=5s}}, {{validationTimeout=3s}}, giữ {{maxLifetime=1800000}} (30 phút), để HikariCP tự kiểm tra connection khi cho mượn bằng {{Connection.isValid()}} (driver JDBC4 như pgjdbc không cần {{connectionTestQuery}}), đặt {{socketTimeout}} cho pgjdbc (mặc định 0 = chờ vô hạn) để thread đang chạy query trên primary cũ không treo nhiều phút, và dùng Spring Retry với {{ExponentialBackOffPolicy}} (initial 500ms, max 10s, multiplier 2) cho lỗi kết nối tạm thời ({{SQLTransientConnectionException}}, SQLException có SQLState nhóm 08xxx) ở thao tác idempotent. Không cấu hình này thì DB failover 1 phút nhưng app lỗi 5–10 phút.
  
 ### Hiểu nhanh
-Khi DB failover, **endpoint DNS** trỏ sang instance mới (IP đổi). Nếu JVM cache DNS mãi ({{networkaddress.cache.ttl=-1}} mặc định cũ), app vẫn kết nối IP cũ -> {{Connection refused}}. Connection pool (HikariCP) giữ connection chết trong pool -> request lấy connection bị {{SQLException}}. Nếu không có retry, request fail ngay. Vì vậy cần: **DNS TTL thấp** để resolve IP mới nhanh, **pool validation** để loại connection chết, **retry** để request tự thử lại khi DB đang promote.
+Khi DB failover, **endpoint DNS** trỏ sang instance mới (IP đổi). Nếu JVM cache DNS mãi ({{networkaddress.cache.ttl=-1}} mặc định cũ), app vẫn kết nối IP cũ -> {{Connection refused}}. Connection pool (HikariCP) giữ connection chết trong pool -> request lấy connection bị {{SQLException}}. Nếu không có retry, request fail ngay. Vì vậy cần: **DNS TTL thấp** để resolve IP mới nhanh, **pool validation** để loại connection chết, **socketTimeout** để thread đang chờ primary cũ không treo nhiều phút, **retry** để request tự thử lại khi DB đang promote.
  
 ### Thuật ngữ
 - **Multi-AZ (DB instance)**: standby đồng bộ ở AZ khác, failover tự động, standby không đọc được.
 - **Read Replica**: bản sao bất đồng bộ, dùng scale đọc, lag vài ms–giây, promote thủ công thành standalone.
 - **Aurora**: storage shared 6 bản/3 AZ, failover promote reader (10–30s), reader endpoint load-balance read.
 - **DNS TTL**: thời gian cache bản ghi DNS. RDS endpoint TTL ~5s, nhưng JVM có cache riêng ({{networkaddress.cache.ttl}}).
-- **HikariCP maxLifetime**: connection sống tối đa (ms), nên ngắn hơn failover time để connection cũ được thay mới.
-- **connectionTestQuery**: query nhẹ (SELECT 1) để HikariCP kiểm tra connection còn sống khi cho mượn từ pool. **connectionInitSql**: chỉ chạy một lần khi tạo connection vật lý mới (ví dụ đặt biến session), không dùng để validate connection cũ lấy từ pool.
-- **Spring Retry**: {{@Retryable}} + {{RetryTemplate}}, backoff exponential, retry trên exception cụ thể.
+- **HikariCP maxLifetime**: tuổi thọ tối đa của connection (mặc định 30 phút); đặt ngắn hơn vài giây so với giới hạn thời gian connection do DB hoặc hạ tầng áp đặt (idle timeout của proxy, firewall). Nó không liên quan tới thời gian failover.
+- **connectionTestQuery**: query kiểm tra connection (ví dụ SELECT 1) chỉ dành cho driver cũ không hỗ trợ JDBC4. Với driver JDBC4 như pgjdbc, HikariCP kiểm tra bằng {{Connection.isValid()}} khi cho mượn connection đã rảnh hơn 500ms, và khuyến nghị không đặt property này. **connectionInitSql**: chỉ chạy một lần khi tạo connection vật lý mới (ví dụ đặt biến session), không dùng để validate connection cũ lấy từ pool.
+- **socketTimeout (pgjdbc)**: thời gian tối đa (giây) chờ đọc dữ liệu từ socket; mặc định 0 là chờ vô hạn, nên thread đang chạy query trên host đã chết chỉ thoát khi TCP của hệ điều hành bỏ cuộc: khoảng 15 phút trên Linux nếu còn dữ liệu chưa được ACK (tcp_retries2 mặc định 15), còn nếu query đã được ACK và chỉ đang chờ kết quả mà không bật keepalive thì có thể treo vô hạn.
+- **Spring Retry**: {{@Retryable}} + {{RetryTemplate}}, backoff exponential, retry trên exception cụ thể. Spring Boot 4 không còn quản lý version của {{spring-retry}} (muốn dùng tiếp phải khai báo version rõ ràng); Spring Framework 7 có sẵn {{@Retryable}} trong {{org.springframework.resilience.annotation}}, bật bằng {{@EnableResilientMethods}}, thuộc tính {{maxRetries}} là số lần thử lại sau lần gọi đầu.
 - **RDS Proxy**: connection pooler giữa app và DB, giữ connection client khi failover, giảm connection churn.
  
 ### Cơ chế từng bước: failover diễn ra và app phản ứng thế nào
 1. **Primary DB lỗi** (hardware, AZ outage, patch). RDS/Aurora phát hiện, promote standby/reader.
 2. **DNS endpoint cập nhật** CNAME trỏ IP mới. TTL RDS ~5s, Aurora ~5s.
-3. **JVM resolve DNS**: nếu {{networkaddress.cache.ttl=5}} (hoặc Security property), sau ~5s resolve ra IP mới. Nếu giá trị âm một (cache forever) -> không bao giờ ra IP mới cho tới khi restart JVM.
+3. **JVM resolve DNS**: nếu Security property {{networkaddress.cache.ttl=5}} (hoặc system property {{-Dsun.net.inetaddr.ttl=5}}), sau ~5s resolve ra IP mới. Nếu giá trị âm một (cache forever) -> không bao giờ ra IP mới cho tới khi restart JVM.
 4. **HikariCP pool**: các connection cũ tới IP cũ bị {{SocketException}} / {{Connection refused}}. Khi request {{getConnection()}}:
    - {{maxLifetime}} (mặc định 30 phút) chỉ giới hạn tuổi thọ tối đa của connection; nó không tự hết hạn trong vài chục giây failover. Connection chết bị loại nhờ validation khi cho mượn/bị lỗi, không phải nhờ chờ hết maxLifetime.
-   - Nếu {{validationTimeout}} + {{connectionTestQuery}} -> validate trước khi trả, connection chết bị drop.
-   - Nếu không config -> trả connection chết -> {{SQLException}} -> request fail.
+   - HikariCP mặc định kiểm tra connection trước khi cho mượn (nếu connection đã rảnh hơn 500ms) bằng {{Connection.isValid()}}, giới hạn bởi {{validationTimeout}} (mặc định 5s): connection chết bị loại, pool tạo connection mới tới IP mới.
+   - Nguy hiểm nhất là các thread **đang chạy query** trên connection tới primary cũ: pgjdbc mặc định {{socketTimeout=0}}, nếu host cũ biến mất mà không gửi RST, thread treo tới khi TCP của hệ điều hành bỏ cuộc, pool cạn dần, request khác chờ {{connectionTimeout}} rồi lỗi. Cách chặn: đặt {{socketTimeout}} (lớn hơn query dài nhất) và {{connectTimeout}} cho driver.
 5. **Spring Retry**: chỉ retry lỗi kết nối tạm thời ({{SQLTransientConnectionException}} hoặc SQLException có SQLState nhóm 08xxx), wait 500ms -> 1s -> 2s -> 4s... thử lại, lúc này DB đã promote xong, connection mới thành công. Không retry mọi loại SQLException (ví dụ duplicate key, lỗi cú pháp SQL không tự khỏi khi thử lại).
  
 ~~~seq
@@ -10328,13 +10322,15 @@ RDSStandby --> App: OK
 ~~~yaml
 spring:
   datasource:
+    # socketTimeout (giây) lớn hơn query dài nhất; mặc định 0 = chờ vô hạn
+    url: jdbc:postgresql://orders.xxxx.ap-southeast-1.rds.amazonaws.com:5432/orders?socketTimeout=30&connectTimeout=5
     hikari:
       connection-timeout: 5000          # 5s: chờ connection từ pool
-      validation-timeout: 3000          # 3s: chờ validate connection
-      max-lifetime: 1800000             # 30 phút: connection sống tối đa (ngắn hơn failover window)
+      validation-timeout: 3000          # 3s: giới hạn isValid() khi kiểm tra connection
+      max-lifetime: 1800000             # 30 phút: ngắn hơn vài giây so với giới hạn connection của DB/hạ tầng
       leak-detection-threshold: 30000   # 30s: cảnh báo connection leak
-      connection-test-query: SELECT 1   # validate query nhẹ
-      # Hoặc connection-init-sql: SELECT 1 (chạy khi tạo connection mới)
+      auto-commit: false                # bắt buộc đi kèm provider_disables_autocommit bên dưới
+      # Không đặt connection-test-query: pgjdbc hỗ trợ JDBC4, HikariCP tự dùng Connection.isValid()
   jpa:
     properties:
       hibernate:
@@ -10354,7 +10350,7 @@ import org.springframework.retry.backoff.ExponentialBackOffPolicy;
 import org.springframework.retry.policy.SimpleRetryPolicy;
 import org.springframework.retry.support.RetryTemplate;
 
-// JVM DNS TTL - đặt ở main method hoặc java.security
+// JVM DNS TTL - đặt ở dòng đầu main() (trước mọi lookup DNS) hoặc trong file java.security
 java.security.Security.setProperty("networkaddress.cache.ttl", "5");      // cache 5s
 java.security.Security.setProperty("networkaddress.cache.negative.ttl", "0"); // không cache negative
 
@@ -10390,23 +10386,23 @@ public Order findOrder(Long id) { return orderRepository.findById(id).orElseThro
 ### So sánh failover time & app behavior
 | Database | Failover time | DNS TTL | App cần config gì |
 |---|---|---|---|
-| RDS Multi-AZ | 60–120s | ~5s | DNS TTL 5s, Hikari maxLifetime 30m, validation, Retry |
-| RDS Read Replica (promote) | Thủ công 2–5 phút | ~5s | Giống Multi-AZ, thêm logic phát hiện promotion |
-| Aurora (writer failover) | 10–30s | ~5s | Giống Multi-AZ,(reader endpoint tự LB read) |
+| RDS Multi-AZ | 60–120s | ~5s | DNS TTL 5s, Hikari validation khi mượn, socketTimeout, Retry |
+| RDS Read Replica (promote) | Thủ công 2–5 phút | ~5s | Giống Multi-AZ, và phải chuyển app sang endpoint của replica (khác endpoint primary; nên dùng CNAME Route 53 riêng để đổi một chỗ) |
+| Aurora (writer failover) | 10–30s | ~5s | Giống Multi-AZ (reader endpoint phân tải đọc theo DNS) |
 | Aurora Global Database | Vài phút (managed failover cross-region; rebuild các secondary cluster còn lại có thể tốn vài phút đến vài giờ tùy dung lượng) | ~5s | Cross-region DNS, Route 53 ARC |
  
 ### Lỗi hay gặp
-- **JVM DNS cache vô hạn** ({{networkaddress.cache.ttl=-1}} nghĩa là cache mãi; giá trị này xuất hiện trong cấu hình cũ hoặc khi có Security Manager, còn Java 17 chạy không có Security Manager thường mặc định 30s nhưng vẫn nên set rõ 5s). Triệu chứng: failover xong 1 phút, app vẫn lỗi 10 phút cho tới khi restart. Cách tránh: set property sớm nhất có thể (trước khi tạo DataSource).
-- **HikariCP không validate connection**. Triệu chứng: pool trả connection chết, {{Connection refused}}, {{Broken pipe}}. Cách tránh: {{connectionTestQuery=SELECT 1}}, {{validationTimeout=3s}}.
-- **Hiểu sai vai trò của maxLifetime** (mặc định 30 phút). Triệu chứng: tưởng đặt maxLifetime thật ngắn sẽ tự thay connection chết trong failover kéo dài 60-120 giây, nhưng connection không hết hạn trong cửa sổ đó. Cách tránh: giữ {{maxLifetime=1800000}} (30 phút) hoặc cấu hình theo tuổi thọ mong muốn, đồng thời dựa vào validation khi cho mượn ({{connectionTestQuery=SELECT 1}}, {{validationTimeout=3s}}) để loại connection chết ngay.
-- **Retry trên mọi Exception**. Triệu chứng: retry validation error ({{ConstraintViolationException}}), duplicate key -> dữ liệu sai. Cách tránh: chỉ retry {{SQLException}}, {{SQLTransientConnectionException}}, {{PSQLException}} với state {{08006}} (connection failure).
+- **JVM DNS cache vô hạn** ({{networkaddress.cache.ttl=-1}} nghĩa là cache mãi; giá trị này xuất hiện trong cấu hình cũ hoặc khi có Security Manager, còn Java 17 chạy không có Security Manager thường mặc định 30s nhưng vẫn nên set rõ 5s). Triệu chứng: failover xong 1 phút, app vẫn lỗi 10 phút cho tới khi restart. Cách tránh: đặt trong file java.security hoặc ở dòng đầu main() trước mọi lookup DNS (JVM đọc giá trị này một lần khi khởi tạo cache policy, đặt muộn không có tác dụng).
+- **Tưởng phải thêm connectionTestQuery mà quên socketTimeout**. Triệu chứng: pool đã tự kiểm tra connection khi cho mượn, nhưng các thread đang chạy query trên primary cũ treo nhiều phút vì pgjdbc mặc định {{socketTimeout=0}}, pool cạn, request khác chờ {{connectionTimeout}} rồi lỗi. Cách tránh: không đặt {{connectionTestQuery}} với driver JDBC4 (HikariCP khuyến nghị vậy), đặt {{socketTimeout}} lớn hơn query dài nhất (ví dụ 30s) và {{connectTimeout}} ngắn (ví dụ 5s), giữ {{validationTimeout}} nhỏ hơn {{connectionTimeout}}.
+- **Hiểu sai vai trò của maxLifetime** (mặc định 30 phút). Triệu chứng: tưởng đặt maxLifetime thật ngắn sẽ tự thay connection chết trong failover kéo dài 60-120 giây, nhưng connection không hết hạn trong cửa sổ đó. Cách tránh: giữ {{maxLifetime=1800000}} (30 phút), ngắn hơn vài giây so với giới hạn connection của DB/hạ tầng, và dựa vào validation mặc định khi cho mượn ({{Connection.isValid()}}, {{validationTimeout=3s}}) để loại connection chết.
+- **Retry trên mọi Exception**. Triệu chứng: retry validation error ({{ConstraintViolationException}}), duplicate key -> dữ liệu sai. Cách tránh: chỉ retry lỗi kết nối ({{SQLTransientConnectionException}}, hoặc SQLException/{{PSQLException}} có SQLState nhóm 08 như {{08006}} connection failure) và chỉ cho thao tác idempotent: nếu connection rớt đúng lúc COMMIT thì không biết transaction đã commit hay chưa, retry một lệnh ghi không idempotent có thể ghi trùng.
 - **Không có RDS Proxy với Lambda/High concurrency**. Triệu chứng: failover làm cạn {{max_connections}}, thundering herd. Cách tránh: RDS Proxy giữ connection client, pinning thấp.
  
 ### Trả lời mẫu khi phỏng vấn
-"RDS Multi-AZ failover 60–120 giây, Aurora 10–30 giây do shared storage. Ứng dụng Java phải tự bảo vệ mình: (1) hạ JVM DNS TTL xuống 5 giây ({{networkaddress.cache.ttl=5}}) để resolve IP mới ngay sau DNS flip; (2) cấu hình HikariCP {{connectionTimeout=5s}}, {{validationTimeout=3s}}, {{maxLifetime=30 phút}}, {{connectionTestQuery=SELECT 1}} để pool tự loại connection chết; (3) dùng Spring Retry exponential backoff (500ms -> 10s) trên lỗi kết nối tạm thời ({{SQLTransientConnectionException}} / SQLState 08xxx) để request tự thử lại khi DB đang promote. Nếu không làm 3 việc này, DB failover 1 phút nhưng app lỗi 5–10 phút. Với Lambda, thêm RDS Proxy để pool connection và giữ connection client khi failover."
+"RDS Multi-AZ failover thường mất 60–120 giây, Aurora nhanh hơn, khoảng 10–30 giây nhờ shared storage. Ứng dụng Java phải tự bảo vệ mình bằng bốn việc. Một, hạ JVM DNS TTL xuống 5 giây bằng {{networkaddress.cache.ttl}}, đặt trong java.security hoặc ngay đầu main, để resolve IP mới ngay sau DNS flip. Hai, HikariCP đã tự kiểm tra connection khi cho mượn bằng {{Connection.isValid()}}, nên tôi không thêm {{connectionTestQuery}}; tôi chỉ chỉnh {{connectionTimeout}} 5 giây, {{validationTimeout}} 3 giây và giữ {{maxLifetime}} 30 phút. Ba, chỗ hay bị quên nhất: pgjdbc mặc định {{socketTimeout}} bằng 0, nên thread đang chạy query trên primary cũ có thể treo mười mấy phút chờ TCP timeout, thậm chí vô hạn, và làm cạn pool. Tôi đặt {{socketTimeout}} lớn hơn query dài nhất, ví dụ 30 giây. Bốn, Spring Retry với exponential backoff từ 500 mili giây tới 10 giây, chỉ cho lỗi kết nối như SQLState nhóm 08 và chỉ trên thao tác idempotent, vì nếu rớt đúng lúc commit thì không biết giao dịch đã ghi hay chưa. Làm đủ thì app phục hồi gần bằng thời gian DB failover thay vì lỗi 5–10 phút. Với Lambda hoặc concurrency cao, tôi thêm RDS Proxy để giữ connection phía client khi failover."
  
 ### Ví dụ đời thực
-Hệ thống thanh toán ngân hàng chạy Spring Boot 3, HikariCP, RDS PostgreSQL Multi-AZ. Diễn tập failover (reboot with failover) lúc 02:00: DB promote xong 75 giây, nhưng ứng dụng **lỗi 6 phút 40 giây**. Điều tra: (1) JVM {{networkaddress.cache.ttl}} mặc định 30s (Java 17) nhưng app dùng custom DNS cache 300s; (2) HikariCP {{maxLifetime=1800000}} (30p) nhưng {{validationTimeout}} không set, {{connectionTestQuery}} thiếu -> pool trả connection chết; (3) Không có Spring Retry -> request fail ngay lần 1. Khắc phục: set {{networkaddress.cache.ttl=5}} ở {{main()}}, Hikari {{validationTimeout=3000}}, {{connectionTestQuery=SELECT 1}}, thêm {{@Retryable}} trên repository methods. Diễn tập lại: ứng dụng phục hồi **78 giây** (gần bằng DB failover time), không còn request fail dài.
+Hệ thống thanh toán ngân hàng chạy Spring Boot 3, HikariCP, RDS PostgreSQL Multi-AZ. Diễn tập failover (reboot with failover) lúc 02:00: DB promote xong 75 giây, nhưng ứng dụng **lỗi 6 phút 40 giây**. Điều tra: (1) JVM {{networkaddress.cache.ttl}} mặc định 30s (Java 17) nhưng app dùng custom DNS cache 300s; (2) pgjdbc không đặt {{socketTimeout}} (mặc định 0): thread dump lúc sự cố cho thấy cả 20 connection của pool kẹt ở bước đọc socket chờ primary cũ, request mới chờ hết {{connectionTimeout}} mặc định 30s rồi lỗi; (3) Không có Spring Retry -> request fail ngay lần 1. Khắc phục: bỏ custom DNS cache, đặt {{networkaddress.cache.ttl=5}} trong java.security, thêm {{socketTimeout=30}} và {{connectTimeout=5}} vào JDBC URL, Hikari {{connectionTimeout=5000}}, {{validationTimeout=3000}}, thêm {{@Retryable}} trên các method idempotent của tầng service. Diễn tập lại: ứng dụng phục hồi **78 giây** (gần bằng DB failover time), không còn request fail dài.
  
 > Senior tip: **Luôn diễn tập failover và đo thời gian lỗi phía APP, không phải phía DB**. Con số RTO thật là lúc app phục hồi, không phải lúc DB promote xong. Tôi đặt alarm CloudWatch {{DatabaseConnections}} drop + {{HTTPCode_Target_5XX_Count}} spike, và runbook ghi rõ: "Nếu app không tự phục hồi trong 2 phút sau DB failover -> escalate".
 `,
@@ -10422,7 +10418,7 @@ Hệ thống thanh toán ngân hàng chạy Spring Boot 3, HikariCP, RDS Postgre
   topic: 'aws',
   level: 'lead',
   q: 'Chi phí: bạn được giao cắt 30% hoá đơn AWS cho hệ thống Java chạy EKS + RDS + Lambda trong 8 tuần. Bạn điều tra, ưu tiên và thực hiện đòn bẩy nào trước (right-sizing, Graviton, Savings Plans, Spot, N+1 query, log, data transfer)?',
-  a: `**Tóm tắt:** Cắt 30% hoá đơn không phải "mua Savings Plans" mà là **hệ thống điều tra → đo → cắt theo thứ tự ROI**: (1) Right-sizing EKS/Fargate/Lambda theo metric thực (CPU/memory utilization, GC time) — thường cắt 20–35% ngay. (2) N+1 query & missing index làm phồng RDS CPU/IOPS — fix query giảm 30–50% DB CPU/IOPS, sau đó right-size instance để chuyển thành giảm chi phí. (3) CloudWatch Logs verbose Java (DEBUG, log body) -> sampling + retention + S3 export — cắt 50–80% log cost. (4) Data transfer cross-AZ (Kafka consumer, DB replica) -> rack awareness, endpoint — cắt phần lớn phí cross-AZ do fetch/đọc sai AZ (traffic replication giữa các broker vẫn có thể tốn phí). (5) Graviton (ARM) cho Java 17+ — giảm 20% compute. (6) Savings Plans cho baseline ổn định: Compute Savings Plans chỉ áp cho EC2/Fargate/Lambda; RDS/Aurora dùng Database Savings Plans hoặc RDS Reserved Instances riêng. (7) Spot/Fargate Spot cho worker/batch — giảm 60–90%. Mỗi bước **đo trước, làm sau, so sánh baseline**.
+  a: `**Tóm tắt:** Cắt 30% hoá đơn không phải "mua Savings Plans" mà là **hệ thống điều tra → đo → cắt theo thứ tự ROI**: (1) Right-sizing EKS/Fargate/Lambda theo metric thực (CPU/memory utilization, GC time) — thường cắt 20–35% ngay. (2) N+1 query & missing index làm phồng RDS CPU/IOPS — fix query giảm 30–50% DB CPU/IOPS, sau đó right-size instance để chuyển thành giảm chi phí. (3) CloudWatch Logs verbose Java (DEBUG, log body) -> sampling + retention + S3 export — cắt 50–80% log cost. (4) Data transfer cross-AZ (Kafka consumer, DB replica) -> rack awareness, endpoint — cắt phần lớn phí cross-AZ do fetch/đọc sai AZ (traffic replication giữa các broker vẫn có thể tốn phí). (5) Graviton (ARM) cho Java 17+ — giảm 20% compute. (6) Savings Plans cho baseline ổn định: Compute Savings Plans chỉ áp cho EC2/Fargate/Lambda; RDS/Aurora dùng Database Savings Plans hoặc RDS Reserved Instances riêng. (7) Spot cho worker/batch: EC2 Spot giảm tới 90%, Fargate Spot (chỉ có trên ECS) giảm tới khoảng 70%. Mỗi bước **đo trước, làm sau, so sánh baseline**.
  
 ### Hiểu nhanh
 Hóa đơn AWS giống hóa đơn điện nước: trước khi đàm phán giá điện (Savings Plans), hãy **tắt đèn không cần** (right-sizing), **sửa ống nước rò** (N+1 query, cross-AZ transfer, DEBUG log), **đổi thiết bị tiết kiệm** (Graviton), mới **ký hợp đồng dài hạn** (Savings Plans), cuối cùng **dùng điện giờ thấp điểm** (Spot). Nhiều team ngược: mua SP trước mà instance còn dư 60% -> lãng phí tiền cam kết.
@@ -10432,81 +10428,78 @@ Hóa đơn AWS giống hóa đơn điện nước: trước khi đàm phán giá
 - **N+1 query**: ORM (Hibernate/JPA) chạy 1 query cha + N query con trong vòng lặp -> DB CPU/IOPS tăng gấp N lần.
 - **Graviton**: chip ARM của AWS (Graviton2/3/4), OpenJDK có bản ARM64 (Java 17/21 chạy tốt trên Graviton), thường rẻ hơn khoảng 20% so với instance x86 tương đương.
 - **Savings Plans**: cam kết chi tiêu $/giờ 1 hoặc 3 năm. Compute Savings Plans linh hoạt family/region/size và áp cho EC2 (kể cả node của EKS), Fargate, Lambda — không áp cho RDS. EC2 Instance Savings Plans cố định family trong một region. RDS/Aurora dùng Database Savings Plans (kỳ hạn 1 năm, áp cho instance/serverless đủ điều kiện theo chính sách hiện hành) hoặc RDS Reserved Instances; các cơ chế cam kết khác nhau không áp dụng đồng thời cho cùng một workload.
-- **Fargate Spot / EC2 Spot**: capacity thừa, giá giảm 60–90%, có thể bị thu hồi 2 phút.
+- **EC2 Spot / Fargate Spot**: dùng capacity thừa, bị thu hồi với cảnh báo 2 phút. EC2 Spot giảm tới 90% so với on-demand; Fargate Spot giảm tới khoảng 70% và chỉ có trên ECS (pod EKS chạy Fargate không dùng được Spot).
 - **Cross-AZ data transfer**: traffic giữa AZ trong cùng region, ~$0.01/GB/chiều, thường từ Kafka consumer sai rack, read replica cross-AZ.
 - **CloudWatch Logs ingestion**: $0.50/GB ingest, $0.03/GB-month storage — log DEBUG body request 10TB/tháng = $5.000+/tháng.
 - **Container Insights**: metric pod/container CPU, memory, restart, network — cần bật để right-sizing.
  
 ### Quy trình 8 tuần (có baseline, có đo lường)
 
-#### Tuần 1–2: Điều tra & Baseline (Không thay đổi production)
+### Tuần 1–2: Điều tra & Baseline (Không thay đổi production)
 1. **Cost Explorer** group by Service -> Usage Type -> Resource ID. Top 5 dòng chiếm 80% chi phí.
 2. **CUR (Cost and Usage Report) -> Athena**: query chi phí theo tag {{service}}, {{env}}, {{team}}. Phát hiện resource {{untagged}}.
 3. **Container Insights / CloudWatch**: xem CPU/memory utilization thực tế của pod/container và số lần restart; metric JVM (GC pause, heap) chỉ có khi bạn bật JVM metrics bằng CloudWatch agent/embedded metrics, không tự có chỉ nhờ bật Container Insights.
-4. **RDS Performance Insights**: top SQL by load, tìm N+1, missing index, long running query.
-5. **CloudWatch Logs Insights / metric IngestBytes**: tìm log group có dung lượng ingest lớn nhất và log stream phát sinh nhiều log nhất.
+4. **RDS Performance Insights** (từ giữa 2026 console chuyển sang CloudWatch Database Insights): top SQL by load, tìm N+1, missing index, long running query.
+5. **CloudWatch Logs Insights / metric IncomingBytes**: tìm log group có dung lượng ingest lớn nhất và log stream phát sinh nhiều log nhất.
 6. **VPC Flow Logs / Data Transfer**: {{DataTransfer-Regional-Bytes}} theo AZ, service.
 7. **Baseline document**: ghi nhận chi phí/service, utilization, query pattern, log volume, data transfer pattern.
 
-#### Tuần 3–4: Right-sizing & Query Fix (ROI cao nhất, rủi ro thấp)
+### Tuần 3–4: Right-sizing & Query Fix (ROI cao nhất, rủi ro thấp)
 | Hành động | Cách làm | Kỳ vọng giảm |
 |---|---|---|
-| EKS/Fargate right-sizing | Container Insights: CPU avg 15% -> giảm limit 50%; Memory avg 40% -> giảm 30%; giữ buffer 20% | 25–35% compute |
+| EKS/Fargate right-sizing | Container Insights: CPU avg 15% -> giảm CPU request 50%; Memory avg 40% -> giảm memory request (và limit) 30%; giữ buffer 20%. Tiền giảm nhờ request (scheduler xếp pod lên node theo request, pod Fargate được cấp tài nguyên theo request), không phải nhờ limit | 25–35% compute |
 | Lambda right-sizing | Lambda Power Tuning (step function) tìm memory tối ưu cost/duration | 15–30% Lambda |
 | N+1 query fix | Performance Insights: top wait {{ClientRead}} / {{IO}}; EXPLAIN ANALYZE; thêm {{@EntityGraph}}, {{JOIN FETCH}}, batch size | 30–50% RDS CPU/IOPS |
 | Missing index | {{pg_stat_statements}} để tìm query tốn thời gian, {{pg_stat_user_tables}} (cột seq_scan) để phát hiện bảng thường xuyên bị quét toàn bộ (seq scan); tạo index cho các cột WHERE/ORDER BY/JOIN hay dùng | 20–40% RDS CPU |
-| HikariCP pool size | {{maximumPoolSize = 2 * vCPU + 1}}; giảm pool oversized làm chậm DB | Giảm connection contention |
+| HikariCP pool size | Tổng connection từ mọi pod bám theo năng lực DB (công thức gợi ý của HikariCP: số core của DB × 2 + số ổ đĩa), chia cho số pod để ra {{maximumPoolSize}} mỗi pod; pool quá lớn làm DB chậm vì tranh chấp | Giảm connection contention |
 
-#### Tuần 5: Log & Data Transfer (Chi phí "vô hình" nhưng lớn)
+### Tuần 5: Log & Data Transfer (Chi phí "vô hình" nhưng lớn)
 | Hành động | Cách làm | Kỳ vọng giảm |
 |---|---|---|
 | CloudWatch Logs sampling | Spring Boot: {{logging.level.root=INFO}}, {{logging.level.org.hibernate.SQL=DEBUG}} chỉ khi cần; {{Logback}} {{TurboFilter}} sample 10% request thành công | 50–80% ingest |
 | Log retention + S3 export | Retention 14 ngày (prod), 7 ngày (non-prod); export log cũ sang S3 bằng subscription filter/export task rồi đặt lifecycle sang S3 Glacier Instant Retrieval. Lưu ý Data Protection policy của CloudWatch Logs chỉ dùng để mask dữ liệu nhạy cảm, không dùng để export log | 60–90% storage |
-| Cross-AZ transfer | Kafka: {{client.rack}} = AZ, consumer ưu tiên đọc replica cùng AZ; RDS read replica: app đọc replica cùng AZ; Endpoint cho S3/SM/KMS | Cắt phần lớn phí fetch cross-AZ (replication broker-to-broker vẫn cross-AZ nếu replica phân bố khác AZ) |
+| Cross-AZ transfer | Kafka: bật follower fetching (KIP-392): broker đặt {{replica.selector.class=org.apache.kafka.common.replica.RackAwareReplicaSelector}} cùng {{broker.rack}}, consumer đặt {{client.rack}} = AZ ID (trên MSK dùng AZ ID như apse1-az1) để đọc replica cùng AZ; RDS read replica: app đọc replica cùng AZ; Endpoint cho S3/SM/KMS | Cắt phần lớn phí fetch cross-AZ (replication broker-to-broker vẫn cross-AZ nếu replica phân bố khác AZ) |
 | NAT Gateway | VPC Endpoint S3/SM/ECR/CW Logs/KMS (xem aws-142) | 70–90% NAT data processing |
  
-#### Tuần 6: Graviton Migration (Java 17+)
+### Tuần 6: Graviton Migration (Java 17+)
 - Build multi-arch image: {{docker buildx build --platform linux/amd64,linux/arm64 -t repo/app:tag --push .}}
 - Test staging: Graviton (m7g/m6g) vs x86 (m7i/m6i) — đo throughput, p99, GC pause.
 - Java 17+ chạy tốt trên ARM; native library (JNI) cần rebuild.
 - Deploy canary 10% -> 50% -> 100%. Kỳ vọng: **giảm 20% compute cost, cùng hoặc tốt hơn performance**.
  
-#### Tuần 7: Savings Plans (Cam kết baseline)
+### Tuần 7: Savings Plans (Cam kết baseline)
 - Sau right-sizing, baseline ổn định 2–3 tuần. Mua **Compute Savings Plans 1 năm** cho 70–80% baseline EC2/Fargate/Lambda. Phần RDS/Aurora mua **Database Savings Plans** (nếu instance đủ điều kiện) hoặc **RDS Reserved Instances** riêng — Compute Savings Plans không giảm tiền RDS.
-- Không commit phần biến động (autoscaling, Spot). Kỳ vọng: **giảm 30–40% on-demand**.
+- Không commit phần biến động (autoscaling, Spot). Kỳ vọng: **giảm khoảng 20–30% trên phần usage được cover** (tùy family, region, kiểu trả trước; Lambda tối đa khoảng 17%).
 - Theo dõi {{SavingsPlansUtilization}} và {{SavingsPlansCoverage}} hàng tuần.
 
-#### Tuần 8: Spot cho Worker/Batch & Phòng ngừa
+### Tuần 8: Spot cho Worker/Batch & Phòng ngừa
 - EKS: Karpenter {{Spot}} node pool cho worker, batch, CI runner. {{PodDisruptionBudget}}, {{topologySpreadConstraints}}, graceful shutdown < 2 phút.
 - Lambda: không dùng Spot (không kiểm soát).
-- Fargate Spot: cho task batch, không cho API serving.
-- **Phòng ngừa lặp lại**: Tag policy (bắt buộc {{service}}, {{env}}, {{owner}} cho resource hỗ trợ tag), AWS Config rule phát hiện resource thiếu tag bắt buộc; AWS Budgets + Cost Anomaly Detection (alert Slack realtime); Design review có mục "Chi phí ước tính GB transfer, log ingest, RDS IOPS".
+- Fargate Spot (chỉ có trên ECS; pod EKS chạy Fargate không dùng được Spot): cho task batch, không cho API serving.
+- **Phòng ngừa lặp lại**: Tag policy (bắt buộc {{service}}, {{env}}, {{owner}} cho resource hỗ trợ tag), AWS Config rule phát hiện resource thiếu tag bắt buộc; AWS Budgets + Cost Anomaly Detection (alert Slack qua SNS; Cost Anomaly Detection chạy khoảng 3 lần/ngày, có thể trễ tới 24 giờ, không phải realtime); Design review có mục "Chi phí ước tính GB transfer, log ingest, RDS IOPS".
  
-### Ví dụ đời thực (số liệu thực)
-Hệ thống ngân hàng: EKS 50 node {{m6i.xlarge}} (4 vCPU, 16 GB), RDS PostgreSQL {{db.r6g.2xlarge}}, Lambda 200 functions, CloudWatch Logs 12 TB/tháng. Hoá đơn tháng: **$42.000** (EKS $18.000, RDS $12.000, Lambda $3.000, Logs $4.500, NAT $2.000, Data Transfer $1.500, Other $1.000).
+### Ví dụ đời thực
+Hệ thống ngân hàng: EKS 100 node {{m6i.xlarge}} (4 vCPU, 16 GB), RDS PostgreSQL {{db.r6g.4xlarge}} Multi-AZ + 2 read replica (io1 12.000 IOPS), Lambda 200 functions, CloudWatch Logs 9 TB/tháng. Hoá đơn tháng: **$42.000** (EKS $18.000, RDS $12.000, Lambda $3.000, Logs $4.500, NAT $2.000, Data Transfer $1.500, Other $1.000).
 
-**Tuần 1–2 baseline**: Container Insights -> 60% node CPU avg 18%, Memory 35%. RDS Performance Insights -> top query {{SELECT * FROM orders WHERE customer_id = ?}} + N+1 {{SELECT * FROM items WHERE order_id = ?}} (batch size 1). Logs: {{payment-service}} DEBUG log full payload 8 TB/tháng. Data Transfer: Kafka consumer cross-AZ 4 TB/tháng.
+**Bài học từ đợt trước**: trước đó team từng thử cắt chi phí bằng cách **mua Savings Plans** cho toàn bộ node {{m6i.xlarge}} ngay tuần đầu vì "đang chạy ổn định". Tuần 3 mới phát hiện 60% node chỉ dùng 18% CPU, tức là đã cam kết tiền cho tài nguyên thừa; tuần 4 IOPS RDS tăng do một N+1 query mới deploy, Savings Plans không giúp được phần này. Hoá đơn tháng đó còn **tăng 5%**. Cam kết Savings Plans 1 năm đó đã hết hạn trước khi bắt đầu đợt này; đợt này team làm đúng quy trình trên.
 
-**Tuần 3–4**: Right-sizing EKS node {{m6i.xlarge -> m6i.large}} (giảm 50% node cost), replica 50 -> 35 (autoscaling min/max điều chỉnh). N+1 fix: {{@BatchSize(50)}} + {{JOIN FETCH}} -> RDS CPU 65% -> 28%, IOPS 12.000 -> 4.500. HikariCP pool 50 -> 15 (2*vCPU+1). Lambda Power Tuning: {{128MB -> 256MB}} cho hàm nặng, {{1024MB -> 512MB}} cho hàm nhẹ.
+**Tuần 1–2 baseline**: Container Insights -> 60% node CPU avg 18%, Memory 35%. RDS Performance Insights -> top query {{SELECT * FROM orders WHERE customer_id = ?}} + N+1 {{SELECT * FROM items WHERE order_id = ?}} (batch size 1). Logs: {{payment-service}} DEBUG log full payload 8 TB/tháng. Data Transfer: Kafka consumer đọc leader ở AZ khác khoảng 60 TB/tháng (~$1.200 với $0.01/GB mỗi chiều).
 
-**Tuần 5**: Log sampling: {{payment-service}} {{INFO}} + sample 10% success, {{ERROR}} full -> ingest 8 TB -> 1.2 TB. Retention 14 ngày + S3 export. Cross-AZ: Kafka {{client.rack}} -> 4 TB -> 0. NAT: Endpoint {{S3/SM/ECR/CW Logs}} -> NAT data processing 90% giảm.
+**Tuần 3–4**: Right-sizing EKS node {{m6i.xlarge -> m6i.large}} (giảm 50% node cost), replica 50 -> 35 (autoscaling min/max điều chỉnh). N+1 fix: {{@BatchSize(50)}} + {{JOIN FETCH}} -> RDS CPU 65% -> 28%, IOPS 12.000 -> 4.500. HikariCP pool mỗi pod 50 -> 15 (tổng connection tới DB từ 50 × 50 = 2.500 xuống 35 × 15 = 525, DB bớt tranh chấp). Lambda Power Tuning: {{128MB -> 256MB}} cho hàm nặng, {{1024MB -> 512MB}} cho hàm nhẹ.
+
+**Tuần 5**: Log sampling: {{payment-service}} {{INFO}} + sample 10% success, {{ERROR}} full -> ingest 8 TB -> 1.2 TB. Retention 14 ngày + S3 export. Cross-AZ: bật follower fetching (broker {{RackAwareReplicaSelector}}, consumer {{client.rack}} = AZ ID) -> 60 TB -> gần 0 (replication giữa các broker vẫn tính phí cross-AZ). NAT: Endpoint {{S3/SM/ECR/CW Logs}} -> NAT data processing 90% giảm.
 
 **Tuần 6**: Graviton migration 10 service canary -> m7g.large. Throughput +12%, p99 -15%, cost -20%. Rollout 100%.
 
 **Tuần 7**: Compute Savings Plans 1 năm cho baseline EKS (EC2/Fargate) + Lambda 70%, RDS Reserved Instances cho phần RDS -> giảm trên phần on-demand đủ điều kiện.
 
-**Tuần 8**: Worker/batch sang Karpenter Spot (m7g.xlarge Spot ~$0.04 vs On-demand $0.154). Fargate Spot cho batch job. Phòng ngừa: Tag policy, Budget alert, Cost Anomaly Detection.
+**Tuần 8**: Worker/batch sang Karpenter Spot (m7g.xlarge On-demand khoảng $0.163/giờ ở us-east-1, Spot thường rẻ hơn 50–70% và biến động theo thời điểm). Batch job cũng chạy trên Spot node (EKS Fargate không có Spot; Fargate Spot chỉ dùng được với ECS). Phòng ngừa: Tag policy, Budget alert, Cost Anomaly Detection.
 
-**Kết quả tháng sau**: Hoá đơn **$24.500** (giảm **41%**, vượt mục tiêu 30%). Phân bổ: EKS $8.500, RDS $5.500, Lambda $1.800, Logs $0.800, NAT $0.300, Data Transfer $0.200, Other $0.900. Không sự cố SLA, p99 cải thiện nhờ query fix và Graviton.
- 
+**Kết quả tháng sau**: Hoá đơn **$18.300** (giảm khoảng **56%**, vượt mục tiêu 30%). Phân bổ: EKS $8.500, RDS $5.500, Lambda $1.800, Logs $1.100, NAT $300, Data Transfer $200, Other $900. Không sự cố SLA, p99 API từ 420ms xuống 280ms nhờ query fix và Graviton.
+
 ### Trả lời mẫu khi phỏng vấn
-"Tôi không mua Savings Plans ngay. Tôi làm theo trình tự ROI: (1) Right-sizing EKS/Fargate/Lambda theo Container Insights + Lambda Power Tuning (cắt 25–35% compute). (2) Fix N+1 query và missing index qua RDS Performance Insights (giảm 30–50% DB CPU/IOPS). (3) CloudWatch Logs: chuyển DEBUG->INFO, sampling 10%, retention 14 ngày + S3 export (cắt 70% log cost). (4) Cross-AZ data transfer: Kafka rack awareness, read replica local AZ, VPC Endpoint (cắt phần lớn phí cross-AZ do fetch sai AZ và giảm phí NAT nhờ endpoint). (5) Graviton (ARM) cho Java 17+ (giảm 20% compute). (6) Compute Savings Plans 1 năm cho baseline EC2/Fargate/Lambda, Database Savings Plans hoặc RDS Reserved Instances riêng cho RDS nếu đủ điều kiện (giảm trên phần on-demand đủ điều kiện). (7) Spot/Fargate Spot cho worker/batch (giảm 60–90%). Mỗi bước đo baseline trước, so sánh sau. Cuối cùng gắn tag bắt buộc, Budget + Cost Anomaly Detection realtime, design review có ước tính chi phí."
- 
-### Ví dụ đời thực
-Team 8 người quản lý hệ thống Java ngân hàng. Trưởng team nhận chỉ tiêu cắt 30% trong 8 tuần. Tuần đầu anh ấy **mua Savings Plans** cho toàn bộ EKS node {{m6i.xlarge}} vì "đang chạy ổn định". Tuần 3 phát hiện 60% node CPU avg 18% -> đã commit tiền cho tài nguyên thừa. Tuần 4 RDS IOPS tăng do N+1 query mới deploy, Savings Plans không giúp được IOPS. Kết quả tháng đó hoá đơn **tăng 5%**.
+"Tôi không mua Savings Plans ngay. Tôi làm theo trình tự ROI: (1) Right-sizing EKS/Fargate/Lambda theo Container Insights + Lambda Power Tuning (cắt 25–35% compute). (2) Fix N+1 query và missing index qua Performance Insights/Database Insights (giảm 30–50% DB CPU/IOPS). (3) CloudWatch Logs: chuyển DEBUG->INFO, sampling 10%, retention 14 ngày + S3 export (cắt 70% log cost). (4) Cross-AZ data transfer: Kafka rack awareness, read replica local AZ, VPC Endpoint (cắt phần lớn phí cross-AZ do fetch sai AZ và giảm phí NAT nhờ endpoint). (5) Graviton (ARM) cho Java 17+ (giảm 20% compute). (6) Compute Savings Plans 1 năm cho baseline EC2/Fargate/Lambda, Database Savings Plans hoặc RDS Reserved Instances riêng cho RDS nếu đủ điều kiện (giảm trên phần on-demand đủ điều kiện). (7) Spot cho worker/batch (EC2 Spot giảm tới 90%; Fargate Spot chỉ có trên ECS, giảm tới khoảng 70%). Mỗi bước đo baseline trước, so sánh sau. Cuối cùng gắn tag bắt buộc, AWS Budgets + Cost Anomaly Detection (cảnh báo trong ngày, không phải realtime), design review có ước tính chi phí."
 
-Lần 2 anh ấy làm theo quy trình trên: tuần 1–2 baseline, tuần 3 right-sizing node {{m6i.xlarge -> m6i.large}} (giảm 50% node), fix N+1 query (RDS CPU 65% -> 28%), tuần 4 log sampling + cross-AZ fix, tuần 5 Graviton, tuần 6 Savings Plans cho baseline *đã right-sized*, tuần 7 Spot cho worker. Kết quả: **giảm 41% hoá đơn**, p99 API từ 420ms xuống 280ms, zero incident.
- 
 > Senior tip: **Đừng bao giờ mua Savings Plans trước khi right-size xong**. Commit cho instance dư thừa là lãng phí tiền cam kết. Tôi đặt "Right-sizing Gate" trong pipeline: deploy mới chỉ được merge khi PR kèm báo cáo Container Insights 7 ngày (CPU avg, Memory avg, GC %) và quyết định sizing. Nếu không có báo cáo -> CI fail.
 `,
   follow: [
@@ -10521,20 +10514,21 @@ Lần 2 anh ấy làm theo quy trình trên: tuần 1–2 baseline, tuần 3 rig
   topic: 'aws',
   level: 'senior',
   q: 'Team 6 người vận hành ứng dụng Spring Boot hiện đang chạy trên EC2 Auto Scaling Group, muốn chuyển sang serverless container. So sánh chi phí migration, vận hành và cold start khi chọn ECS Fargate, EKS Fargate profile và Lambda cho một API thanh toán có HikariCP pool 20 kết nối, traffic ổn định 200 RPS, cần p99 < 200ms. Khi nào chọn cái nào và chiến lược rollback ra sao?',
-  a: `**Tóm tắt:** Với team 6 người không có SRE Kubernetes chuyên trách, API thanh toán 200 RPS ổn định, p99 < 200ms: **ECS Fargate là lựa chọn tối ưu** — chi phí migration thấp nhất (chỉ đóng gói Docker image, không đổi code), không cold start (task luôn ấm), HikariCP pool ổn định, vận hành đơn giản (AWS lo OS, không cluster). **EKS Fargate profile** chỉ chọn khi công ty đã có platform Kubernetes dùng chung, cần operator/service mesh, hoặc team sẵn sàng đầu tư 2-3 người vận hành cluster. **Lambda** không phù hợp cho API 200 RPS liên tục do cold start Spring Boot (3-8s init), connection pool phình to khi scale (mỗi môi trường Lambda có pool riêng, 200 RPS có thể tạo hàng trăm môi trường -> cạn max_connections RDS), và chi phí cao hơn Fargate ở tải ổn định. Chiến lược rollback: giữ EC2 ASG chạy song song 2 tuần, dùng ALB weighted target group chuyển dần 10% → 50% → 100% traffic sang Fargate, có runbook rollback < 5 phút bằng cách chuyển weight về 0.
+  a: `**Tóm tắt:** Với team 6 người không có SRE Kubernetes chuyên trách, API thanh toán 200 RPS ổn định, p99 < 200ms: **ECS Fargate là lựa chọn tối ưu** — chi phí migration thấp nhất (chỉ đóng gói Docker image, không đổi code), không cold start (task luôn ấm), HikariCP pool ổn định, vận hành đơn giản (AWS lo OS, không cluster). **EKS Fargate profile** chỉ chọn khi công ty đã có platform Kubernetes dùng chung, cần operator/service mesh, hoặc team sẵn sàng đầu tư 2-3 người vận hành cluster. **Lambda** không phù hợp cho API 200 RPS liên tục do cold start Spring Boot (3-8s init), connection pool phình to khi scale (mỗi môi trường Lambda có pool riêng, 200 RPS cần khoảng 50-100 môi trường chạy đồng thời, lúc DB chậm còn nhiều hơn -> cạn max_connections RDS), và chi phí cao hơn Fargate ở tải ổn định. Chiến lược rollback: giữ EC2 ASG chạy song song 2 tuần, dùng ALB weighted target group chuyển dần 10% → 50% → 100% traffic sang Fargate, có runbook rollback < 5 phút bằng cách chuyển weight về 0.
   
 ### Hiểu nhanh
 Hãy tưởng tượng team 6 người đang lái một xe tải (EC2 ASG) tự sửa chữa. Muốn chuyển sang "thuê xe chạy" (serverless container):
 - **ECS Fargate**: thuê xe có sẵn lái, bạn chỉ để hàng lên. Không cần lo động cơ, không cold start, pool kết nối ổn định. Chi phí migration: vài ngày đóng gói image.
 - **EKS Fargate**: thuê một đội xe theo tiêu chuẩn quốc tế (Kubernetes). Mạnh nhưng cần người biết lái tiêu chuẩn đó, phải lo quy tắc giao thông (RBAC, network policy), nâng cấp đường ray (cluster upgrade). Chi phí migration: vài tuần học Kubernetes + viết Helm chart.
-- **Lambda**: gọi xe ôm (môi trường chạy) mỗi khi có đơn. Đơn liên tục 200/giây -> gọi liên tục, nhưng xe ôm mỗi chuyến chỉ chở 1 khách, Spring Boot phải khởi động lại (cold start 3-8s), mỗi xe ôm mở kết nối DB riêng -> nghẽn database. Chi phí ở 200 RPS liên tục cao gấp 3-5 lần Fargate.
+- **Lambda**: gọi xe ôm (môi trường chạy) mỗi khi có đơn. Đơn liên tục 200/giây -> gọi liên tục, nhưng mỗi xe ôm chỉ chở 1 khách một lúc; mỗi lần phải gọi thêm xe mới (môi trường mới) thì Spring Boot phải khởi động từ đầu (cold start 3-8s), lúc traffic tăng thì rất nhiều xe mới cùng khởi động, và mỗi xe ôm mở kết nối DB riêng -> nghẽn database. Chi phí ở 200 RPS liên tục cao gấp 4-5 lần Fargate.
 
 ### Thuật ngữ
 - **EC2 Auto Scaling Group**: nhóm EC2 tự scale theo metric, bạn quản OS, patch, AMI.
 - **ECS Fargate**: chạy container không quản EC2, AWS lo OS, task luôn chạy (service), không cold start.
 - **EKS Fargate profile**: pod chạy trên Fargate nhưng dưới sự điều phối của Kubernetes control plane (AWS quản control plane, phí ~$73/tháng/cluster).
 - **Lambda cold start**: lần gọi đầu tiên phải tạo môi trường, nạp JVM, khởi động Spring context (component scan, bean creation, HikariCP pool init) — thường 3-8 giây với Spring Boot fat JAR.
-- **Provisioned Concurrency**: trả tiền trước để giữ sẵn N môi trường Lambda ấm, giảm cold start nhưng không giải quyết connection pool phình to.
+- **SnapStart** (Java 11+): Lambda chụp snapshot môi trường sau bước init và restore snapshot khi cần môi trường mới, cold start thường xuống dưới 1 giây. Connection DB mở trong lúc init phải được tạo lại sau restore, không dùng chung với Provisioned Concurrency, và không giải quyết chuyện pool phình to.
+- **Provisioned Concurrency**: trả phí theo thời gian bật (kể cả khi không có request) để giữ sẵn N môi trường Lambda ấm, giảm cold start nhưng không giải quyết connection pool phình to.
 - **Connection pool per execution environment**: mỗi môi trường Lambda (microVM) có HikariCP instance riêng, scale traffic lên -> nhân bản môi trường -> tổng connection = pool_size × số môi trường.
 - **ALB weighted target group**: chuyển traffic theo tỷ lệ giữa 2 target group (EC2 và Fargate) để canary deployment.
 
@@ -10544,10 +10538,10 @@ Hãy tưởng tượng team 6 người đang lái một xe tải (EC2 ASG) tự 
 |---|---|---|---|
 | **Chi phí migration** | Thấp: Dockerfile + task definition, không đổi code Spring Boot | Trung bình: Helm chart, K8s manifest, RBAC, service mesh config, team học K8s | Thấp: đóng gói JAR/container image, nhưng phải refactor code (handler, cold start mitigation) |
 | **Cold start** | Không (task service luôn chạy) | Không (pod luôn chạy) | Có (3-8s Spring Boot init), Provisioned Concurrency giảm nhưng tốn tiền giữ ấm |
-| **HikariCP pool** | Ổn định, 1 pool/task, tái dùng connection | Ổn định, 1 pool/pod | Phình: mỗi môi trường Lambda có pool riêng, 200 RPS -> ~50-100 môi trường -> 1000-2000 connection |
-| **Vận hành hàng ngày** | AWS lo OS, patch, scaling. Team chỉ lo app, task definition | Team lo cluster upgrade, add-on (CNI, CSI, ingress), RBAC, CRD, pod health | AWS lo hết infra. Team lo code, cold start, concurrency limit, log format |
-| **Chi phí tháng (ước lượng 200 RPS, 0.5 vCPU/1GB, ap-southeast-1)** | ~$400-500 (compute + ALB) | ~$600-800 (control plane $73 + node/Fargate + add-on) + nhân sự | ~$2,000-3,500 (compute + API Gateway + RDS Proxy bắt buộc) |
-| **Observability** | CloudWatch Logs/Metrics, X-Ray, Container Insights | Prometheus/Grafana (tự dựng hoặc Amazon Managed Prometheus $), CloudWatch | CloudWatch Logs/Metrics, X-Ray, nhưng log format khác (mỗi invocation 1 log stream) |
+| **HikariCP pool** | Ổn định, 1 pool/task, tái dùng connection | Ổn định, 1 pool/pod | Phình: mỗi môi trường Lambda có pool riêng; số môi trường ≈ RPS × thời gian xử lý, 200 RPS × 0,25–0,5 s -> ~50-100 môi trường -> 1000-2000 connection |
+| **Vận hành hàng ngày** | AWS lo OS, patch, scaling. Team chỉ lo app, task definition | Team lo cluster upgrade, add-on (CoreDNS, AWS Load Balancer Controller cho ingress), RBAC, CRD, pod health | AWS lo hết infra. Team lo code, cold start, concurrency limit, log format |
+| **Chi phí tháng (ước lượng 200 RPS, 0.5 vCPU/1GB, ap-southeast-1)** | ~$400-500 (compute + ALB + VPC endpoint) | ~$600-800 (control plane $73 + node/Fargate + add-on) + nhân sự | ~$2,000-3,500 (compute + API Gateway + RDS Proxy bắt buộc) |
+| **Observability** | CloudWatch Logs/Metrics, X-Ray, Container Insights | Prometheus/Grafana (tự dựng hoặc Amazon Managed Service for Prometheus, tính phí), CloudWatch | CloudWatch Logs/Metrics, X-Ray, nhưng log tổ chức khác (mỗi môi trường thực thi ghi một log stream riêng, phải lọc theo request ID) |
 | **Rollback** | ALB weight 10%→50%→100%, rollback < 5 phút chuyển weight về 0 | Tương tự qua ALB/Ingress, nhưng phức tạp hơn do K8s service | Deploy version trước, nhưng cold start lần đầu sau rollback |
 
 ### Khi nào chọn cái nào
@@ -10555,12 +10549,12 @@ Hãy tưởng tượng team 6 người đang lái một xe tải (EC2 ASG) tự 
 2. **EKS Fargate profile**: Công ty có platform K8s dùng chung (multi-team), cần operator (Strimzi Kafka, Cert-manager), service mesh (Istio), GitOps (ArgoCD), team sẵn sàng 2-3 người vận hành cluster.
 3. **Lambda**: Workload event-driven, thưa, Stateless, execution time < 15 phút, không giữ connection pool lâu (dùng RDS Proxy bắt buộc). KHÔNG chọn cho API thanh toán 200 RPS ổn định.
 
-### Mã Java: cấu hình HikariCP cho Fargate task 0.5 vCPU/1GB (≤ 30 dòng)
-~~~java
-// application.yml cho Spring Boot trên ECS Fargate
-// Task 0.5 vCPU / 1 GB -> JVM heap ~700MB (-XX:MaxRAMPercentage=70)
-      // HikariCP pool: task 0.5 vCPU -> pool 5-10 hợp lý
-// Công thức tham khảo: 2 * vCPU + 1, nhưng vCPU 0.5 -> đặt tối thiểu 5
+### Cấu hình: HikariCP cho Fargate task 0.5 vCPU/1GB (application.yml)
+~~~yaml
+# application.yml cho Spring Boot trên ECS Fargate
+# Task 0.5 vCPU / 1 GB -> JVM heap ~700MB (-XX:MaxRAMPercentage=70)
+# Pool mỗi task = ngân sách connection DB dành cho app / số task tối đa của autoscaling,
+# ví dụ DB cho app 200 connection, tối đa 20 task -> 10 connection mỗi task
 spring:
   datasource:
     hikari:
@@ -10568,9 +10562,9 @@ spring:
       minimum-idle: 5                # giữ warm connection
       connection-timeout: 3000       # 3s fail fast
       validation-timeout: 2000
-      max-lifetime: 1800000          # 30 phút, recycle connection trước khi DB đóng
-      keepalive-time: 30000
-      connection-test-query: SELECT 1
+      max-lifetime: 1800000          # 30 phút, recycle connection trước khi DB/hạ tầng đóng
+      keepalive-time: 30000          # tối thiểu 30s theo HikariCP
+      # Không đặt connection-test-query: driver JDBC4 (pgjdbc) được kiểm tra bằng Connection.isValid()
   jpa:
     properties:
       hibernate:
@@ -10582,19 +10576,19 @@ spring:
 1. **Tuần 1**: Deploy Fargate service song song EC2 ASG, cùng ALB, 2 target group (tg-ec2, tg-fargate). Weight: tg-ec2=100, tg-fargate=0.
 2. **Tuần 2**: Chuyển 10% weight sang tg-fargate, monitor p99, error rate, CPU, memory, DB connection count 30 phút. Ổn định -> 25% -> 50% -> 100% trong 3-5 ngày.
 3. **Rollback trigger**: p99 > 300ms, error rate > 0.5%, DB connection > 80% max_connections -> chuyển weight tg-fargate về 0 ngay lập tức (< 1 phút).
-4. **Sau 2 tuần ổn định**: Xoá EC2 ASG, xoá tg-ec2, cập nhật DNS/cloudfront trỏ thẳng ALB.
+4. **Sau 2 tuần ổn định**: giữ listener chuyển 100% sang tg-fargate, rồi mới xoá tg-ec2 và EC2 ASG. Vì dùng chung ALB nên không phải đổi DNS/CloudFront.
 
 ### Lỗi hay gặp
-- **Chọn Lambda cho API 200 RPS liên tục**: cold start làm p99 vọt lên 5-10s, connection pool phình cạn RDS, chi phí gấp 4-5 lần. Cách tránh: tính điểm hòa vốn (break-even) — Lambda chỉ rẻ khi tải < 50 RPS trung bình và thất thường.
-- **Chọn EKS Fargate mà team không có SRE**: 40% thời gian team lo cluster upgrade, CNI bug, ingress controller, RBAC. Cách tránh: EKS chỉ khi có platform team hoặc ≥ 3 team dùng chung cluster.
-- **HikariCP pool size quá lớn trên Fargate task nhỏ**: task 0.5 vCPU đặt pool 20 -> contention, OOM. Cách tránh: pool size = 2 * vCPU + 1 (task 0.5 vCPU -> pool 5-10).
-- **Quên VPC Endpoint cho ECR/CloudWatch Logs**: pull image và ship log qua NAT -> phí NAT tăng vọt. Cách tránh: Interface Endpoint ECR, CloudWatch Logs, Secrets Manager, KMS + Private DNS.
+- **Chọn Lambda cho API 200 RPS liên tục**: cold start làm p99 vọt lên 5-10s, connection pool phình cạn RDS, chi phí gấp 4-5 lần. Cách tránh: tính điểm hòa vốn (break-even) bằng số thật của hệ thống: chi phí Lambda (request, GB-giây, API Gateway) tăng tuyến tính theo RPS, còn Fargate gần như cố định theo số task tối thiểu; theo bảng ước lượng ở trên, Lambda chỉ rẻ hơn khi tải trung bình thấp cỡ dưới 10 RPS và thất thường.
+- **Chọn EKS Fargate mà team không có SRE**: 40% thời gian team lo cluster upgrade, CoreDNS, ingress controller (AWS Load Balancer Controller), RBAC. Cách tránh: EKS chỉ khi có platform team hoặc ≥ 3 team dùng chung cluster.
+- **HikariCP pool size quá lớn trên Fargate task nhỏ**: task 0.5 vCPU đặt pool 20, scale ra 20 task là 400 connection -> DB tranh chấp, cạn max_connections. Cách tránh: tổng connection của mọi task (số task tối đa × pool) phải nằm trong ngân sách connection của DB; công thức của HikariCP (số core DB × 2 + số ổ đĩa) là cho tổng connection tới DB, không phải theo vCPU của task. Task 0.5 vCPU thường chỉ cần 5-10.
+- **Quên VPC Endpoint cho ECR/CloudWatch Logs**: pull image và ship log qua NAT -> phí NAT tăng vọt. Cách tránh: Interface Endpoint ECR (api + dkr), CloudWatch Logs, Secrets Manager, KMS + Private DNS, và S3 Gateway Endpoint (layer image ECR nằm trên S3).
 
 ### Ví dụ đời thực
-Một công ty fintech 6 người vận hành API thanh toán Spring Boot trên EC2 ASG (3 instance t3.medium, ALB). Hoá đơn EC2 + ALB ~$550/tháng. Team muốn giảm vận hành OS. Thử Lambda: cold start 5s, p99 8s, RDS connection cạn ở 150 RPS, hoá đơn Lambda + API Gateway + RDS Proxy ~$2,200/tháng. Thử EKS Fargate: setup cluster 2 tuần, Helm chart 1 tuần, tháng đầu team mất 50% thời gian sửa CNI và ingress. Cuối cùng chọn ECS Fargate: Dockerfile 1 ngày, task definition 4 task 0.5 vCPU/1GB, ALB weight canary 2 tuần. Kết quả: hoá đơn ~$420/tháng (giảm 24%), p99 120ms (cải thiện nhờ task luôn ấm, không scale-down giữa đêm), team 0% thời gian lo OS, rollback test thành công < 2 phút. Migration hoàn tất 3 tuần, zero downtime.
+Một công ty fintech 6 người vận hành API thanh toán Spring Boot trên EC2 ASG (3 instance m6i.xlarge, ALB). Hoá đơn EC2 + ALB ~$550/tháng. Team muốn giảm vận hành OS. Thử Lambda: cold start 5s, p99 8s, RDS connection cạn ở 150 RPS, hoá đơn Lambda + API Gateway + RDS Proxy ~$2,200/tháng. Thử EKS Fargate: setup cluster 2 tuần, Helm chart 1 tuần, tháng đầu team mất 50% thời gian loay hoay với ingress (AWS Load Balancer Controller), CoreDNS và IAM cho service account. Cuối cùng chọn ECS Fargate: Dockerfile 1 ngày, task definition 12 task 0.5 vCPU/1GB, ALB weight canary 2 tuần. Kết quả: hoá đơn ~$420/tháng (Fargate ~$270, ALB ~$40, VPC endpoint ~$110; giảm 24%), p99 120ms (cải thiện nhờ task luôn ấm, không scale-down giữa đêm), team 0% thời gian lo OS, rollback test thành công < 2 phút. Migration hoàn tất 3 tuần, zero downtime.
 
 ### Trả lời mẫu khi phỏng vấn
-Với team 6 người, API thanh toán 200 RPS ổn định, p99 < 200ms, HikariCP pool 20: tôi chọn ECS Fargate vì migration nhanh (chỉ Dockerfile + task definition), không cold start, pool connection ổn định, AWS lo OS patch, chi phí ~$400-500/tháng. EKS Fargate chỉ chọn khi công ty có platform K8s dùng chung, cần operator/service mesh, và team chấp nhận chi phí nhân sự vận hành cluster. Lambda không phù hợp: Spring Boot cold start 3-8s làm p99 vọt, mỗi môi trường Lambda có HikariCP riêng -> 200 RPS tạo hàng trăm pool -> cạn max_connections RDS, chi phí gấp 4-5 lần. Chiến lược rollback: ALB weighted target group canary 10%→50%→100% trong 2 tuần, rollback < 5 phút bằng cách chuyển weight về 0. Kinh nghiệm: tính điểm hòa vốn Lambda vs Fargate trước khi quyết định, và luôn đặt HikariCP pool size = 2 * vCPU + 1 trên Fargate.
+Với team 6 người, API thanh toán 200 RPS ổn định, p99 < 200ms, HikariCP pool 20: tôi chọn ECS Fargate vì migration nhanh (chỉ Dockerfile + task definition), không cold start, pool connection ổn định, AWS lo OS patch, chi phí ~$400-500/tháng. EKS Fargate chỉ chọn khi công ty có platform K8s dùng chung, cần operator/service mesh, và team chấp nhận chi phí nhân sự vận hành cluster. Lambda không phù hợp: Spring Boot cold start 3-8s làm p99 vọt, mỗi môi trường Lambda có HikariCP riêng -> 200 RPS cần khoảng 50-100 môi trường, tức 50-100 pool -> cạn max_connections RDS, chi phí gấp 4-5 lần. SnapStart có thể kéo cold start xuống dưới một giây, nhưng không giải quyết được chuyện pool phình to. Chiến lược rollback: ALB weighted target group canary 10%→50%→100% trong 2 tuần, rollback < 5 phút bằng cách chuyển weight về 0. Kinh nghiệm: tính điểm hòa vốn Lambda vs Fargate trước khi quyết định, và tính HikariCP pool mỗi task từ ngân sách connection của DB chia cho số task tối đa, thay vì công thức theo vCPU.
 
 > Senior tip: Đừng để "xu hướng Kubernetes" quyết định kiến trúc cho team 6 người. Chi phí ẩn lớn nhất của EKS không phải $73/tháng control plane, mà là 40% thời gian dev bị kéo ra sửa cluster. Với Spring Boot stateful (HikariCP, session), Fargate service (luôn ấm) là sweet spot. Lambda chỉ cho webhook, cron, async processing — không cho API đồng bộ nhạy cảm latency.
 
@@ -10611,15 +10605,15 @@ Với team 6 người, API thanh toán 200 RPS ổn định, p99 < 200ms, Hikari
   topic: 'aws',
   level: 'senior',
   q: 'Thiết kế partition key và sort key cho bảng giao dịch thanh toán DynamoDB phục vụ 4 truy vấn: (1) lịch sử giao dịch của user (accountId + thời gian), (2) đối soát merchant theo ngày (merchantId + ngày), (3) tra cứu giao dịch đơn lẻ (transactionId), (4) phát hiện gian lận theo deviceId + IP trong 5 phút. Tránh hot partition khi merchant lớn flash sale 50k TPS, dùng write sharding và sparse GSI như thế nào?',
-  a: `**Tóm tắt:** Với 4 truy vấn chính, tôi thiết kế: **Partition key = accountId**, **Sort key = createdAt#transactionId** (phục vụ truy vấn 1). **GSI1**: pk=merchantId#shard (0-99), sk=createdAt#transactionId (phục vụ truy vấn 2, merchant lớn dùng write sharding). **GSI2 (sparse)**: pk=transactionId chỉ set cho giao dịch cần tra cứu nhanh (truy vấn 3). **GSI3 (sparse)**: pk=deviceId#ip, sk=createdAt chỉ set cho giao dịch nghi ngờ gian lận (truy vấn 4). Merchant flash sale 50k TPS: write sharding merchantId thành merchantId#0-99 (100 shard), đọc scatter-gather 100 Query trên GSI1 hoặc tách bảng riêng merchant lớn. Sparse GSI projection KEYS_ONLY tiết kiệm 90% chi phí GSI. TTL = createdAt + 2 năm cho dữ liệu cũ.
+  a: `**Tóm tắt:** Với 4 truy vấn chính, tôi thiết kế: **Partition key = accountId**, **Sort key = createdAt#transactionId** (phục vụ truy vấn 1). **GSI1**: pk=merchantId#shard (0-99), sk=createdAt#transactionId (phục vụ truy vấn 2, merchant lớn dùng write sharding). **GSI2**: pk=transactionId, projection KEYS_ONLY, có cho mọi item vì truy vấn 3 phải tìm được bất kỳ giao dịch nào. **GSI3 (sparse)**: pk=deviceId#ip, sk=createdAt, chỉ có ở giao dịch mang đủ deviceId và IP (app/web) (truy vấn 4: đếm số tài khoản trên cùng thiết bị trong 5 phút). Merchant flash sale 50k TPS: write sharding merchantId thành merchantId#0-99 (100 shard), đối soát đọc scatter-gather 100 Query trên GSI1; dashboard đọc thường xuyên dùng bảng tổng hợp cập nhật qua DynamoDB Streams. Projection KEYS_ONLY và sparse GSI giảm mạnh dung lượng, chi phí GSI. TTL = createdAt + 2 năm cho dữ liệu cũ.
   
 ### Hiểu nhanh
-DynamoDB giống một thư viện có hàng nghìn kệ. Partition key giống mã khu vực: máy băm mã đó để quyết định sách nằm kệ nào. Nếu một merchant lớn (flash sale) để toàn bộ sách của hôm nay lên cùng một kệ (một partition key) -> kệ đó bị nghẽn (hot partition, trần 1000 WCU). Cách giải quyết: **chia nhỏ mã khu vực** (write sharding: merchantId#0, merchantId#1... merchantId#99) để sách phân tán ra 100 kệ. Đọc thì phải ghé 100 kệ (scatter-gather) hoặc dùng **cuốn chỉ mục thưa (sparse GSI)** chỉ ghi mục quan trọng.
+DynamoDB giống một thư viện có hàng nghìn kệ. Partition key giống mã khu vực: máy băm mã đó để quyết định sách nằm kệ nào. Nếu một merchant lớn (flash sale) để toàn bộ sách của hôm nay lên cùng một kệ (một partition key) -> kệ đó bị nghẽn (hot partition, trần 1000 WCU). Cách giải quyết: **chia nhỏ mã khu vực** (write sharding: merchantId#0, merchantId#1... merchantId#99) để sách phân tán ra 100 kệ. Đọc thì phải ghé 100 kệ (scatter-gather), hoặc đọc **sổ tổng hợp** đã cộng dồn sẵn; còn **cuốn chỉ mục thưa (sparse GSI)** chỉ ghi những sách có thuộc tính cần tra (ví dụ giao dịch có thông tin thiết bị).
 
 ### Thuật ngữ
 - **Partition key (PK)**: thuộc tính được băm (hash) để chọn phân vùng vật lý. Cùng PK -> cùng phân vùng. Trần ghi ~1000 WCU/phân vùng cho một PK đơn lẻ.
 - **Sort key (SK)**: sắp xếp item trong cùng PK, cho phép Query theo khoảng (range query).
-- **Write sharding**: thêm hậu tố ngẫu nhiên (0-99) vào PK khi ghi để trải tải ra nhiều phân vùng. Đọc phải scatter-gather (gọi Query nhiều PK shard rồi gộp).
+- **Write sharding**: thêm hậu tố (0-99, ngẫu nhiên hoặc tính từ hash của một thuộc tính như transactionId) vào PK khi ghi để trải tải ra nhiều phân vùng. Đọc phải scatter-gather (gọi Query nhiều PK shard rồi gộp).
 - **Sparse GSI**: GSI chỉ chứa item có thuộc tính khóa GSI. Item thiếu thuộc tính đó không xuất hiện trong GSI -> tiết kiệm storage, WCU, RCU.
 - **Projection KEYS_ONLY**: GSI chỉ lưu PK+SK của bảng chính, không copy toàn bộ attribute. Đọc chi tiết phải GetItem bảng chính.
 - **Scatter-gather**: ứng dụng gọi Query song song trên nhiều shard, gộp kết quả tại client.
@@ -10631,34 +10625,35 @@ DynamoDB giống một thư viện có hàng nghìn kệ. Partition key giống 
 |---|---|---|---|---|
 | (1) Lịch sử user | accountId | createdAt#txnId | Bảng chính | accountId cardinality cao (triệu user) -> phân tán tốt |
 | (2) Đối soát merchant | merchantId#shard | createdAt#txnId | GSI1 (pk=merchantId#shard, sk=createdAt#txnId) | Merchant lớn: write sharding 100 shard |
-| (3) Tra cứu đơn lẻ | transactionId | — | GSI2 sparse (pk=transactionId) | Chỉ set gsi2_pk cho giao dịch high-value/dispute |
-| (4) Phát hiện gian lận | deviceId#ip | createdAt | GSI3 sparse (pk=deviceId#ip, sk=createdAt) | Chỉ set gsi3_pk cho giao dịch rủi ro cao |
+| (3) Tra cứu đơn lẻ | transactionId | — | GSI2 (pk=transactionId, KEYS_ONLY) | Mọi item đều có transactionId nên GSI2 không sparse; UUID tự phân tán |
+| (4) Phát hiện gian lận | deviceId#ip | createdAt | GSI3 sparse (pk=deviceId#ip, sk=createdAt) | Chỉ giao dịch có đủ deviceId và IP (app/web) mới có gsi3_pk |
 
 ### Xử lý hot partition merchant flash sale 50k TPS
 
 **Write sharding 100 shard trên GSI1:**
-- Khi ghi: GSI1 PK = {{"MERCHANT#" + merchantId + "#" + shardId (0-99)}}. ShardId = {{hash(transactionId) % 100}} (deterministic).
+- Khi ghi: GSI1 PK = {{"MERCHANT#" + merchantId + "#" + shardId (0-99)}}. ShardId = {{floorMod(hash(transactionId), 100)}} (deterministic, không âm).
 - Ghi phân tán đều ~500 TPS/shard (dưới trần 1000 WCU).
 - Đọc đối soát: scatter-gather 100 Query (parallel) trên GSI1 với PK = {{MERCHANT#<id>#0}} đến {{MERCHANT#<id>#99}}, gộp kết quả tại ứng dụng.
-- **Trade-off**: Đọc tốn 100x RCU, latency cao hơn. Nếu đọc dashboard merchant lớn thường xuyên -> tách bảng riêng {{transactions_merchant_<id>}} (pk=createdAt, sk=txnId) hoặc dùng ElastiCache/DAX cache dashboard.
+- **Trade-off**: Đọc tốn 100 request thay vì 1 (tổng RCU gần như không đổi vì tính theo dung lượng đọc, chỉ cộng thêm phần làm tròn 4KB của mỗi Query), latency bằng shard chậm nhất. Nếu dashboard merchant lớn được mở thường xuyên -> đọc bảng tổng hợp cập nhật qua DynamoDB Streams (bên dưới) hoặc cache dashboard bằng ElastiCache/DAX.
 
-**Tách bảng riêng (khi đọc thường xuyên):**
-- Tạo bảng {{transactions_merchant_<merchantId>}} với pk=createdAt, sk=transactionId.
-- Ghi song song vào bảng chính và bảng merchant (dual-write có queue retry).
-- Đọc dashboard merchant lớn: Query 1 lần trên bảng riêng, không scatter-gather.
-- Chi phí: quản lý nhiều bảng, nhưng phù hợp merchant top 0.1% chiếm 50% traffic.
+**Bảng tổng hợp qua DynamoDB Streams (khi dashboard đọc thường xuyên):**
+- Bật DynamoDB Streams trên bảng chính; Lambda đọc stream, gộp trong từng batch theo merchantId + giờ rồi mới {{UpdateItem}} với {{ADD}} vào bảng {{merchant_stats}} (pk=merchantId, sk=ngày#giờ). Nhờ gộp theo batch, số lần ghi vào item tổng hợp nhỏ hơn rất nhiều so với 50k TPS.
+- Dashboard merchant lớn: 1 Query trên bảng tổng hợp, không scatter-gather.
+- Streams + Lambda là at-least-once: Lambda phải idempotent (ví dụ lưu sequence number đã xử lý) hoặc chấp nhận số dashboard gần đúng; đối soát chính thức cuối ngày vẫn đọc dữ liệu gốc (scatter-gather 100 shard trong job batch, hoặc Export to S3 + Athena để không tốn RCU của bảng).
+- Không tách bảng riêng với pk=createdAt hay pk=ngày: pk=createdAt không query theo khoảng được, còn pk=ngày lại dồn 50k TPS vào một partition key, đúng lỗi hot partition cần tránh.
 
 ### Sparse GSI cho tra cứu đơn lẻ và gian lận
-- **GSI2 (transactionId)**: Chỉ set attribute {{gsi2_pk = transactionId}} cho ~1% giao dịch (high-value > 100tr, dispute, refund). Projection KEYS_ONLY. Tra cứu: Query GSI2 lấy PK/SK -> GetItem bảng chính.
-- **GSI3 (deviceId#ip)**: Chỉ set {{gsi3_pk = deviceId#ip}} cho giao dịch rủi ro cao (rule engine đánh dấu). Query GSI3 lấy 5 phút gần nhất -> phát hiện multi-account same device.
-- **Tiết kiệm**: GSI2 chỉ 1% item, GSI3 chỉ 0.5% item -> chi phí GSI giảm 99% so với ALL projection.
+- **GSI2 (transactionId)**: không làm sparse, vì truy vấn 3 phải tra được mọi giao dịch (khiếu nại, đối soát lệch, CSKH). Dùng luôn attribute {{transactionId}} có sẵn ở mọi item làm PK của GSI2, projection KEYS_ONLY nên mỗi item index chỉ gồm các khóa (khi tính dung lượng, DynamoDB cộng thêm 100 byte overhead cho mỗi item index); transactionId là UUID nên tự phân tán đều. Tra cứu: Query GSI2 lấy pk/sk -> GetItem bảng chính.
+- **GSI3 (deviceId#ip)**: sparse tự nhiên: chỉ set {{gsi3_pk = deviceId#ip}} khi giao dịch có đủ deviceId và IP (app/web); giao dịch POS, batch không có nên không vào index. Không lọc theo "nghi ngờ gian lận" lúc ghi, vì phát hiện gian lận cần thấy toàn bộ giao dịch của thiết bị: Query GSI3 với {{createdAt >= now - 5 phút}}, đếm số accountId khác nhau (lấy từ pk bảng chính, KEYS_ONLY đã có) -> phát hiện nhiều tài khoản dùng chung thiết bị.
+- **Tiết kiệm**: KEYS_ONLY làm dung lượng GSI2 nhỏ hơn nhiều so với ALL projection; GSI3 chỉ chứa giao dịch có thông tin thiết bị.
 
-### Mã Java: ghi giao dịch có write sharding, sparse GSI, TTL (≤ 30 dòng)
+### Mã Java: ghi giao dịch có write sharding, sparse GSI, TTL
 ~~~java
 public void ghiGiaoDich(GiaoDich gd) {
     String pk = "ACCOUNT#" + gd.getAccountId();
-    String sk = "TXN#" + gd.getTransactionId();  // idempotency key: duy nhất mỗi giao dịch
-    int shard = Math.abs(gd.getTransactionId().hashCode()) % 100;  // 0-99
+    // createdAt gán 1 lần lúc tạo giao dịch và giữ nguyên khi retry, để SK không đổi
+    String sk = gd.getCreatedAt() + "#" + gd.getTransactionId();
+    int shard = Math.floorMod(gd.getTransactionId().hashCode(), 100);  // 0-99, không âm kể cả khi hashCode = Integer.MIN_VALUE
     String merchantShardKey = "MERCHANT#" + gd.getMerchantId() + "#" + shard;
     
     Map<String, AttributeValue> item = new HashMap<>();
@@ -10666,28 +10661,25 @@ public void ghiGiaoDich(GiaoDich gd) {
     item.put("sk", AttributeValue.fromS(sk));
     item.put("accountId", AttributeValue.fromS(gd.getAccountId()));
     item.put("merchantId", AttributeValue.fromS(gd.getMerchantId()));
-    item.put("transactionId", AttributeValue.fromS(gd.getTransactionId()));
+    item.put("transactionId", AttributeValue.fromS(gd.getTransactionId()));  // PK của GSI2 (KEYS_ONLY), mọi item đều có
     item.put("amount", AttributeValue.fromN(String.valueOf(gd.getAmount())));
     item.put("status", AttributeValue.fromS(gd.getStatus()));
-    item.put("createdAt", AttributeValue.fromS(gd.getCreatedAt()));
-    item.put("deviceId", AttributeValue.fromS(gd.getDeviceId()));
-    item.put("ip", AttributeValue.fromS(gd.getIp()));
+    item.put("createdAt", AttributeValue.fromS(gd.getCreatedAt()));  // cũng là SK của GSI3
     item.put("merchantShard", AttributeValue.fromS(String.valueOf(shard)));
     item.put("gsi1_pk", AttributeValue.fromS(merchantShardKey));
     item.put("gsi1_sk", AttributeValue.fromS(gd.getCreatedAt() + "#" + gd.getTransactionId()));
+    // Instant không cộng được YEARS (UnsupportedTemporalTypeException) nên đổi sang OffsetDateTime
     item.put("ttl", AttributeValue.fromN(String.valueOf(
-        Instant.parse(gd.getCreatedAt()).plus(2, ChronoUnit.YEARS).getEpochSecond())));
+        Instant.parse(gd.getCreatedAt()).atOffset(ZoneOffset.UTC).plusYears(2).toEpochSecond())));
     
-    // Sparse GSI2: chỉ set cho giao dịch high-value
-    if (gd.isHighValue()) {
-        item.put("gsi2_pk", AttributeValue.fromS(gd.getTransactionId()));
-    }
-    // Sparse GSI3: chỉ set cho giao dịch rủi ro
-    if (gd.isFraudSuspect()) {
+    // Sparse GSI3: chỉ giao dịch app/web có đủ deviceId + IP mới vào index (POS, batch không có)
+    if (gd.getDeviceId() != null && gd.getIp() != null) {
+        item.put("deviceId", AttributeValue.fromS(gd.getDeviceId()));
+        item.put("ip", AttributeValue.fromS(gd.getIp()));
         item.put("gsi3_pk", AttributeValue.fromS(gd.getDeviceId() + "#" + gd.getIp()));
     }
     
-    // Idempotency: chỉ ghi 1 lần cho mỗi transactionId
+    // Idempotency: chỉ ghi 1 lần cho mỗi (pk, sk); retry phải giữ nguyên createdAt
     ddb.putItem(PutItemRequest.builder()
         .tableName("transactions")
         .item(item)
@@ -10700,30 +10692,31 @@ public void ghiGiaoDich(GiaoDich gd) {
 
 | Chiến lược | Ưu | Nhược | Khi dùng |
 |---|---|---|---|
-| Write sharding 100 shard | Ghi phân tán, không hot partition | Đọc scatter-gather 100 Query (tốn RCU, latency) | Ghi chiếm ưu thế, đọc hiếm |
-| Tách bảng merchant lớn | Đọc dashboard 1 Query, nhanh | Quản lý nhiều bảng, dual-write phức tạp | Merchant top 0.1% đọc dashboard thường xuyên |
-| Sparse GSI KEYS_ONLY | Tiết kiệm 90-99% chi phí GSI | Phải GetItem bảng chính để lấy chi tiết | Tra cứu thưa (1% item) |
+| Write sharding 100 shard | Ghi phân tán, không hot partition | Đọc scatter-gather 100 Query (100 request, latency bằng shard chậm nhất) | Ghi chiếm ưu thế, đọc hiếm |
+| Bảng tổng hợp qua Streams | Dashboard 1 Query, nhanh, không đụng GSI1 | Số liệu trễ vài giây, Lambda phải idempotent (Streams at-least-once) | Dashboard merchant lớn đọc thường xuyên |
+| GSI KEYS_ONLY / sparse GSI | Giảm mạnh dung lượng và chi phí GSI | Phải GetItem bảng chính để lấy chi tiết | KEYS_ONLY cho tra cứu theo khóa; sparse khi truy vấn chỉ cần một phần item |
 
 ### Lỗi hay gặp
 - **PK = transactionId (UUID)**: phân tán tốt ghi nhưng **không phục vụ được truy vấn 1, 2, 4** -> phải Scan toàn bảng (rất chậm, tốn RCU). Cách tránh: PK luôn theo truy vấn đọc nóng nhất (accountId).
-- **Quên sparse GSI**: GSI ALL projection cho transactionId -> chi phí GSI = chi phí bảng chính. Cách tránh: sparse + KEYS_ONLY.
+- **GSI ALL projection cho transactionId**: dung lượng và chi phí GSI gần bằng bảng chính. Cách tránh: KEYS_ONLY rồi GetItem bảng chính.
+- **Làm sparse sai chỗ**: chỉ index giao dịch "high-value" cho GSI tra cứu hay giao dịch "nghi ngờ" cho GSI gian lận -> truy vấn trả thiếu, rule gian lận không thấy đủ giao dịch của thiết bị. Cách tránh: chỉ làm sparse khi truy vấn thật sự chỉ cần một phần item.
 - **Write sharding nhưng đọc không scatter-gather**: chỉ đọc 1 shard -> mất 99% dữ liệu. Cách tránh: đọc parallel 100 shard, merge tại app.
-- **ShardId random không deterministic**: ghi và đọc shardId khác nhau -> không tìm được item. Cách tránh: shardId = {{hash(transactionId) % N}} hoặc lưu shardId trong item.
+- **ShardId random rồi đọc một shard**: muốn tìm lại một giao dịch cụ thể trên GSI1 nhưng shardId lúc ghi là ngẫu nhiên, lúc đọc không tính lại được -> đọc sai shard, không thấy item (trừ khi quét đủ 100 shard). Cách tránh: shardId = {{floorMod(hash(transactionId), N)}} hoặc lưu shardId trong item; còn truy vấn đối soát theo ngày thì dù chia cách nào cũng phải scatter-gather đủ N shard.
 - **Không bật TTL**: dữ liệu 5 năm tích lũy -> chi phí storage cao, scan chậm. Cách tránh: TTL = createdAt + 2 năm (hoặc theo quy định lưu trữ).
 
 ### Ví dụ đời thực
-Ví điện tử 10 triệu user, 50k TPS flash sale merchant lớn. Ban đầu PK = merchantId#date -> hot partition, throttle 40% request. Điều tra: Contributor Insights thấy 1 partition ăn 95% WCU. Sửa: PK chính = accountId, SK = createdAt#txnId. GSI1 pk=merchantId#shard (0-99). GSI2 sparse transactionId (1% high-value). GSI3 sparse deviceId#ip (0.5% fraud). Merchant lớn tách bảng riêng {{transactions_merchant_123}}. Kết quả: throttle 0%, p99 ghi 15ms, chi phí GSI giảm 92% so với ALL projection. Đối soát merchant lớn: đọc bảng riêng 1 Query (500ms) thay vì scatter-gather 100 Query (3s). Phát hiện gian lận: Query GSI3 5 phút -> 200ms, bắt được 500 tài khoản giả/tháng.
+Ví điện tử 10 triệu user, 50k TPS flash sale merchant lớn. Ban đầu PK = merchantId#date -> hot partition, throttle 40% request. Điều tra: Contributor Insights thấy 1 partition key (merchantId#date của merchant lớn) ăn 95% WCU. Sửa: PK chính = accountId, SK = createdAt#txnId. GSI1 pk=merchantId#shard (0-99). GSI2 transactionId (KEYS_ONLY, mọi giao dịch). GSI3 sparse deviceId#ip (chỉ giao dịch app/web). Dashboard merchant lớn đọc bảng tổng hợp cập nhật qua DynamoDB Streams + Lambda. Kết quả: throttle 0%, p99 ghi 15ms, dung lượng GSI giảm khoảng 90% so với ALL projection. Dashboard merchant lớn: 1 Query trên bảng tổng hợp (vài chục ms) thay vì scatter-gather 100 Query; đối soát chính thức cuối ngày vẫn chạy scatter-gather 100 shard trong job batch. Phát hiện gian lận: Query GSI3 5 phút -> 200ms, bắt được 500 tài khoản giả/tháng.
 
 ### Trả lời mẫu khi phỏng vấn
-Với 4 truy vấn, tôi chọn PK = accountId (cardinality cao, phục vụ lịch sử user), SK = createdAt#txnId. GSI1 pk=merchantId#shard(0-99) cho đối soát, merchant flash sale 50k TPS write sharding 100 shard -> mỗi shard ~500 TPS dưới trần 1000 WCU. Đọc scatter-gather 100 Query parallel, hoặc tách bảng riêng merchant top 0.1% đọc thường xuyên. GSI2 sparse transactionId (KEYS_ONLY) cho 1% tra cứu đơn lẻ. GSI3 sparse deviceId#ip cho 0.5% phát hiện gian lận 5 phút. TTL 2 năm. Idempotency key = transactionId + condition_expression attribute_not_exists. Kinh nghiệm: thiết kế DynamoDB bắt đầu bằng danh sách truy vấn kèm tần suất, không bắt đầu bằng ERD. PK phải phục vụ truy vấn đọc nóng nhất, không phải để phân tán ghi.
+Với 4 truy vấn, tôi chọn PK = accountId vì cardinality cao và phục vụ truy vấn nóng nhất là lịch sử user, SK = createdAt#txnId để query theo khoảng thời gian. GSI1 có pk = merchantId#shard từ 0 đến 99 cho đối soát: merchant flash sale 50k TPS được chia 100 shard, mỗi shard khoảng 500 TPS, dưới trần 1000 WCU mỗi partition. ShardId tính bằng floorMod của hash transactionId để luôn xác định được. Đối soát cuối ngày đọc scatter-gather 100 Query song song trong job batch; còn dashboard xem thường xuyên thì đọc bảng tổng hợp do DynamoDB Streams và Lambda cộng dồn, chỉ một Query. GSI2 lấy pk = transactionId, projection KEYS_ONLY, có cho mọi giao dịch, vì tra cứu đơn lẻ phải tìm được bất kỳ giao dịch nào. GSI3 là sparse GSI pk = deviceId#ip, sk = createdAt, chỉ có ở giao dịch app/web mang thông tin thiết bị; tôi query 5 phút gần nhất rồi đếm số tài khoản khác nhau để bắt gian lận. TTL 2 năm, ghi có ConditionExpression attribute_not_exists để retry không tạo bản trùng. Kinh nghiệm: thiết kế DynamoDB bắt đầu từ danh sách truy vấn kèm tần suất, không bắt đầu từ ERD.
 
-> Senior tip: Write sharding 100 shard nghe to nhưng scatter-gather 100 Query parallel trong Java (CompletableFuture.allOf) chỉ tốn ~200ms. Quan trọng là shardId phải deterministic (hash transactionId) để đọc đúng shard. Với merchant cực lớn, đừng ngại tách bảng — quản lý 10 bảng merchant lớn rẻ hơn scatter-gather mỗi ngày.
+> Senior tip: Write sharding 100 shard nghe to nhưng scatter-gather 100 Query parallel trong Java (SDK async client + CompletableFuture.allOf) lấy một trang nhỏ mỗi shard chỉ tốn khoảng vài trăm ms; còn đọc trọn một ngày của merchant lớn là job batch có phân trang, không phải request đồng bộ. Nên để shardId deterministic (floorMod hash transactionId) để khi cần tìm một giao dịch trên GSI1 chỉ đọc đúng một shard; còn đối soát cả ngày thì vẫn đọc đủ 100 shard. Với dashboard merchant cực lớn, đừng scatter-gather mỗi lần mở màn hình: cộng dồn sẵn qua DynamoDB Streams vào bảng tổng hợp.
 
 `,
   follow: [
     'Scatter-gather 100 Query parallel latency như thế nào, và khi nào chấp nhận được?',
-    'Tách bảng merchant lớn vs write sharding: trade-off chi phí vận hành và độ phức tạp code ra sao?',
-    'Sparse GSI KEYS_ONLY cần GetItem bảng chính, làm sao tối ưu latency tra cứu đơn lẻ?'
+    'Bảng tổng hợp qua DynamoDB Streams vs scatter-gather trên GSI1 cho dashboard merchant lớn: trade-off độ trễ số liệu, chi phí và độ phức tạp code ra sao?',
+    'GSI2 KEYS_ONLY cần GetItem bảng chính, làm sao tối ưu latency tra cứu đơn lẻ?'
   ],
   tags: ['DynamoDB', 'partition key', 'sort key', 'write sharding', 'sparse GSI', 'hot partition', 'flash sale', 'fraud detection']
 },
@@ -10732,32 +10725,32 @@ Với 4 truy vấn, tôi chọn PK = accountId (cardinality cao, phục vụ l�
   topic: 'aws',
   level: 'lead',
   q: 'Hệ thống thanh toán active-passive 2 region (ap-southeast-1 chính, ap-southeast-3 phụ) dùng Aurora Global Database + RDS Proxy + Global Accelerator. Tính RPO/RTO thực tế với replication lag đo được, chi phí vùng phụ warm standby, automation failover bằng Route 53 ARC, và xử lý in-flight transaction khi failover. Demo scenario: region chính mất điện, Region phụ promotion mất bao lâu, customer thấy lỗi bao nhiêu %?',
-  a: `**Tóm tắt:** Active-passive payment system: Aurora Global Database (ap-southeast-1 primary, ap-southeast-3 secondary), RDS Proxy gọn connection, Global Accelerator failover < 30s. **RPO thực tế**: replication lag trung bình 0.8s, p99 2.5s -> tối đa ~3.750 giao dịch (1.500 TPS × 2.5s) ở trạng thái "chưa chắc chắn" khi region chính mất điện đột ngột. **RTO thực tế**: promotion 90s (song song ECS scale 110s, RDS Proxy reconnect 15s) + Global Accelerator health check 30s = ~3-4 phút tới giao dịch thành công đầu tiên ở vùng phụ. **Chi phí vùng phụ warm standby**: +48% so với 1 region (Aurora storage replica + cross-region data transfer + 2 task Fargate standby + Global Accelerator + RDS Proxy). **Automation**: Route 53 ARC routing control + Lambda runbook promote secondary, health check endpoint /actuator/health kiểm tra DB connectivity. **In-flight transaction**: idempotency key (client sinh) + condition check attribute_not_exists trên DynamoDB payment record + RDS Proxy giữ connection client -> retry tự động sau failover, không trừ tiền 2 lần.
+  a: `**Tóm tắt:** Active-passive payment system: Aurora Global Database (ap-southeast-1 primary, ap-southeast-3 secondary), RDS Proxy gom connection, Global Accelerator failover < 30s. **RPO thực tế**: replication lag trung bình 0.8s, p99 2.5s -> tối đa ~3.750 giao dịch (1.500 TPS × 2.5s) ở trạng thái "chưa chắc chắn" khi region chính mất điện đột ngột. **RTO thực tế**: phát hiện + quyết định ~90s, rồi promotion 90s (song song ECS scale 110s, RDS Proxy reconnect 15s), rồi Global Accelerator chuyển traffic ~30s = ~3-4 phút tới giao dịch thành công đầu tiên ở vùng phụ. **Chi phí vùng phụ warm standby**: khoảng +66% so với 1 region (instance Aurora secondary cùng cỡ writer, storage + replicated write I/O, cross-region data transfer, 2 task Fargate standby, Global Accelerator, RDS Proxy vùng phụ), chưa tính cluster Route 53 ARC (~$1.825/tháng, thường dùng chung cho nhiều hệ thống). **Automation**: CloudWatch alarm/canary phát hiện sự cố, Lambda runbook ở vùng phụ gọi {{failover-global-cluster --allow-data-loss}} rồi đổi Route 53 ARC routing control, health check endpoint /actuator/health kiểm tra DB connectivity. **In-flight transaction**: idempotency key (client sinh) ghi làm unique key trong Aurora cùng transaction với bút toán, nên replicate cùng dữ liệu thanh toán: client retry sang vùng phụ không bị trừ tiền 2 lần với mọi giao dịch đã replicate; giao dịch nằm trong cửa sổ RPO phải đối soát sau sự cố. RDS Proxy chỉ giữ connection khi failover trong cùng region.
   
 ### Hiểu nhanh
 Hệ thống thanh toán có 2 chi nhánh: chi nhánh chính (Singapore) mở cửa, chi nhánh phụ (Jakarta) nhân viên đã ở sẵn, két tiền sao chép liên tục. Khi Singapore mất điện:
-- **RPO (mất tiền tối đa)**: giao dịch vừa ký vào sổ Singapore nhưng chưa kịp fax sang Jakarta. Lag fax 0.8s trung bình -> chấp nhận mất tối đa ~3.750 giao dịch gần nhất.
-- **RTO (mở cửa lại mất bao lâu)**: Jakarta promote làm chính (90s), RDS Proxy chuyển connection (15s), Global Accelerator chuyển traffic (30s), customer retry thành công. Tổng ~3-4 phút.
-- **Chi phí**: Jakarta warm standby tốn +45% (kho tàng sao chép, đường truyền fax, nhân viên chờ, điện thoại dự phòng).
-- **In-flight**: khách vừa bấm "thanh toán" khi mất điện -> request đang trên đường. Idempotency key đảm bảo Jakarta xử lý lại không trừ 2 lần.
+- **RPO (mất tiền tối đa)**: giao dịch vừa ký vào sổ Singapore nhưng chưa kịp fax sang Jakarta. Lag fax trung bình 0.8s, p99 2.5s -> tối đa ~3.750 giao dịch gần nhất (1.500 TPS × 2.5s) ở trạng thái chưa chắc chắn.
+- **RTO (mở cửa lại mất bao lâu)**: phát hiện sự cố và quyết định chuyển (~90s), Jakarta promote làm chính (90s), app ở Jakarta nối lại qua RDS Proxy của Jakarta (15s), Global Accelerator chuyển traffic (30s), customer retry thành công. Tổng ~3-4 phút.
+- **Chi phí**: Jakarta warm standby tốn khoảng +66% (két sao chép đủ cỡ, đường truyền fax, nhân viên chờ, điện thoại dự phòng), chưa tính tổng đài điều phối ARC thường dùng chung.
+- **In-flight**: khách vừa bấm "thanh toán" khi mất điện -> request đang trên đường. Idempotency key ghi cùng transaction với bút toán đảm bảo Jakarta không xử lý lại giao dịch đã sao chép sang; giao dịch chưa kịp sao chép phải đối soát.
 
 ### Thuật ngữ
-- **Aurora Global Database**: primary region ghi, secondary region read-only, storage-level replication (lag thường < 1s), promotion secondary thành primary 1 lệnh.
-- **RDS Proxy**: connection pooler giữa app và Aurora, pin connection client, failover không mất connection client, giảm max_connections pressure.
+- **Aurora Global Database**: primary region ghi, secondary region read-only, storage-level replication (lag thường < 1s), promotion secondary thành primary 1 lệnh ({{failover-global-cluster}} khi sự cố, {{switchover-global-cluster}} khi chuyển có kế hoạch).
+- **RDS Proxy**: connection pooler giữa app và Aurora, giữ connection phía client khi writer failover trong cùng region, giảm max_connections pressure. Khi chuyển sang region khác, app vùng phụ dùng proxy gắn với cluster vùng phụ (proxy này chỉ nhận ghi sau khi cluster được promote).
 - **AWS Global Accelerator**: Anycast IP, health check endpoint, failover < 30s qua backbone AWS, không phụ thuộc DNS TTL.
-- **Route 53 ARC (Application Recovery Controller)**: routing control an toàn, readiness check, zonal shift, automation failover.
+- **Route 53 ARC (Application Recovery Controller)**: routing control (bật/tắt traffic từng region qua data plane gồm 5 endpoint ở 5 region) kèm safety rule, zonal shift, Region switch. Readiness check không còn nhận khách hàng mới và AWS khuyến cáo không dùng nó làm tín hiệu failover.
 - **Warm standby**: vùng phụ chạy thu nhỏ (2 task Fargate), auto scale khi failover, RTO thấp hơn pilot light.
 - **In-flight transaction**: request đã gửi từ client, đang xử lý ở server khi sự cố xảy ra, chưa có response về client.
-- **Idempotency key**: khóa duy nhất client sinh (UUID), server chỉ xử lý 1 lần (condition check attribute_not_exists).
+- **Idempotency key**: khóa duy nhất client sinh (UUID), server chỉ xử lý 1 lần (unique key trong DB, ghi cùng transaction với bút toán).
 
 ### Cơ chế failover tự động từng bước
 
-1. **Phát hiện (0-60s)**: CloudWatch Alarm + Route 53 ARC Readiness Check thấy primary region unhealthy (DB connection fail, ALB 5xx > 5% trong 30s). Không dùng simple health check để tránh failover giả do network blip.
-2. **Quyết định tự động (60-90s)**: Lambda runbook (trigger bởi ARC) kiểm tra secondary region healthy (replication lag < 5s, RDS Proxy ready) -> gọi {{aws rds promote-read-replica --db-cluster-identifier <cluster phụ>}} cho secondary cluster.
-3. **Promotion (90-180s)**: Aurora promote secondary thành primary (thường 60-120s tùy lag). RDS Proxy endpoint tự cập nhật trỏ writer mới.
-4. **Scale compute (song song 120-240s)**: ECS Fargate vùng phụ scale từ 2 task standby lên 20 task (target tracking CPU 60%). Spring Boot khởi động ~30s, HikariCP pool warm.
-5. **Chuyển traffic (180-210s)**: Global Accelerator health check pass -> chuyển traffic sang endpoint vùng phụ (< 30s). Nếu không dùng GA: Route 53 weighted record TTL 60s -> chậm hơn.
-6. **In-flight recovery (song song)**: Client retry (exponential backoff 500ms-10s) -> request đến vùng phụ. Idempotency key kiểm tra đã xử lý chưa -> nếu chưa, xử lý bình thường; nếu đã, trả kết quả cũ. Không trừ tiền 2 lần.
+1. **Phát hiện (0-60s)**: CloudWatch Alarm (canary CloudWatch Synthetics gọi từ ngoài region, ALB 5xx > 5% trong 30s, lỗi kết nối DB) thấy primary region unhealthy. Readiness check của ARC không dùng để phát hiện sự cố. Không dùng simple health check để tránh failover giả do network blip.
+2. **Quyết định tự động (60-90s)**: Lambda runbook chạy ở region phụ (trigger bởi alarm) kiểm tra secondary region healthy (replication lag < 5s, RDS Proxy ready) -> gọi {{aws rds failover-global-cluster --global-cluster-identifier <global> --target-db-cluster-identifier <ARN cluster phụ> --allow-data-loss}} (failover không kế hoạch, chấp nhận mất phần chưa replicate).
+3. **Promotion (90-180s)**: Aurora promote secondary thành primary (thường 60-120s tùy lag). Proxy gắn với cluster vùng phụ bắt đầu nhận ghi khi có writer mới; app vùng phụ phải ghi qua R/W endpoint của proxy này.
+4. **Scale compute (song song 120-240s)**: Lambda runbook đặt desiredCount của ECS service vùng phụ từ 2 task standby lên 20 task ngay khi quyết định failover. Không chờ target tracking (CPU 60%): lúc này vùng phụ chưa có traffic nên CPU thấp, target tracking không tự scale, tới khi traffic dồn về thì 2 task quá tải; target tracking chỉ tinh chỉnh sau khi traffic đã về. Spring Boot khởi động ~30s, HikariCP pool warm.
+5. **Chuyển traffic (180-210s)**: Global Accelerator health check pass -> chuyển traffic sang endpoint vùng phụ (< 30s). Bình thường vùng phụ để traffic dial 0% nên không nhận request; khi endpoint vùng chính unhealthy, GA bỏ qua traffic dial và failover sang vùng phụ. Khi vùng chính khỏe lại, GA tự đưa traffic về vùng có traffic dial 100% sau khoảng 30 giây, nên runbook failover phải đặt traffic dial vùng chính về 0% và vùng phụ lên 100% ({{aws globalaccelerator update-endpoint-group --endpoint-group-arn <arn> --traffic-dial-percentage 0 --region us-west-2}}; API của GA chỉ gọi qua us-west-2). Nếu không dùng GA: Route 53 weighted record TTL 60s -> chậm hơn.
+6. **In-flight recovery (song song)**: Client retry (exponential backoff 500ms-10s) -> request đến vùng phụ. Idempotency key kiểm tra đã xử lý chưa -> nếu chưa, xử lý bình thường; nếu đã, trả kết quả cũ. Không trừ tiền 2 lần với giao dịch đã replicate; giao dịch nằm trong cửa sổ RPO phải đối soát.
 
 ### RPO/RTO đo được (không phải trên giấy)
 
@@ -10771,7 +10764,7 @@ Hệ thống thanh toán có 2 chi nhánh: chi nhánh chính (Singapore) mở c�
 | Global Accelerator failover | 25 giây | < 30s |
 | ECS scale 2→20 task | 110 giây (song song promotion) | < 150s |
 | **RTO tổng (đến giao dịch thành công đầu tiên)** | **3 phút 45 giây** | **< 5 phút** |
-| Customer error rate lúc failover | 0.8% (chỉ in-flight không retry kịp) | < 1% |
+| Request in-flight lỗi lúc failover | 0.8% số request in-flight (client không retry kịp); request mới trong ~3 phút 45 giây RTO đều lỗi hoặc phải chờ retry (~337.500 request ở 1.500 TPS, khoảng 0,26% lưu lượng một ngày) | < 1% in-flight |
 
 *Lưu ý: Promotion (90s), ECS scale (110s), và RDS Proxy reconnect (15s) chạy song song. RTO đo đến khi giao dịch đầu tiên thành công ở vùng phụ.*
 
@@ -10779,66 +10772,68 @@ Hệ thống thanh toán có 2 chi nhánh: chi nhánh chính (Singapore) mở c�
 
 | Hạng mục | 1 Region | Active-Passive | Chênh lệch |
 |---|---|---|---|
-| Aurora Primary (db.r6g.2xlarge × 2 AZ) | $1,200 | $1,200 | $0 |
-| Aurora Global DB secondary storage + replication | $0 | $550 | +$550 |
+| Aurora Primary (db.r6g.2xlarge × 2 AZ, chỉ tính instance, ~$915/tháng mỗi instance) | $1,830 | $1,830 | $0 |
+| Aurora Global DB secondary (1 instance db.r6g.2xlarge cùng cỡ writer ~$910 + storage + replicated write I/O) | $0 | $1,460 | +$1,460 |
 | Cross-region data transfer (replication) | $0 | $180 | +$180 |
-| RDS Proxy (2 endpoint) | $120 | $240 | +$120 |
+| RDS Proxy ($0.018 mỗi vCPU-giờ: 16 vCPU vùng chính, 8 vCPU vùng phụ) | $210 | $315 | +$105 |
 | ECS Fargate (prod 20 task + standby 2 task) | $850 | $950 | +$100 |
 | Global Accelerator (2 endpoint) | $0 | $60 | +$60 |
-| Route 53 ARC | $0 | $40 | +$40 |
-| **Tổng** | **$2,170** | **$3,220** | **+$1,050 (+48%)** |
+| Route 53 ARC routing control (cluster $2.50/giờ, thường dùng chung nhiều hệ thống) | $0 | $1,825 | +$1,825 |
+| **Tổng** | **$2,890** | **$6,620** | **+$3,730 (+129%)** |
+| **Tổng nếu dùng chung cluster ARC của tổ chức** | **$2,890** | **$4,795** | **+$1,905 (+66%)** |
 
-*Con số region ap-southeast-1, On-Demand. Reserved/Savings Plans giảm 30-40% phần baseline.*
+*Giá On-Demand ap-southeast-1 (vùng phụ ap-southeast-3), chưa tính storage và I/O của cluster chính (như nhau ở hai phương án) nên phần trăm chỉ là ước lượng. Reserved/Savings Plans giảm 30-40% phần baseline.*
+Cluster ARC tính phí cố định theo giờ dù chứa bao nhiêu routing control, nên tổ chức thường dùng một cluster cho nhiều ứng dụng. Secondary phải có ít nhất một instance cùng cỡ writer; cluster secondary không có instance thì rẻ hơn nhưng lúc failover phải thêm instance, RTO tăng thêm nhiều phút.
 
 ### Xử lý in-flight transaction (quan trọng nhất với tiền)
 
 **Client side:** Sinh idempotency key (UUID v4) mỗi request thanh toán, gửi kèm header {{Idempotency-Key}}. Retry policy: exponential backoff 500ms, max 10s, jitter.
 
-**Server side (DynamoDB payment record):**
+**Server side (khóa idempotency nằm trong Aurora, cùng transaction với bút toán):**
 ~~~java
-// Trước khi xử lý thanh toán, kiểm tra idempotency key
-var key = "IDEMP#" + request.getIdempotencyKey();
-var get = GetItemRequest.builder().tableName("payments")
-    .key(Map.of("pk", AttributeValue.fromS(key))).build();
-if (ddb.getItem(get).item() != null) {
-    return layKetQuaCu(key);  // Đã xử lý, trả kết quả cũ
+// Aurora PostgreSQL + Spring JdbcTemplate. Khóa idempotency và bút toán commit cùng một transaction,
+// nên replicate sang region phụ cùng nhau qua Aurora Global Database.
+@Transactional
+public KetQua thanhToan(PaymentRequest req) {
+    int inserted = jdbc.update(
+        "INSERT INTO idempotency_keys(idem_key, status, created_at) VALUES (?, 'PROCESSING', now()) "
+        + "ON CONFLICT (idem_key) DO NOTHING", req.getIdempotencyKey());
+    if (inserted == 0) {
+        // Khóa đã có: request trùng hoặc client retry. Request trùng chạy song song sẽ chờ
+        // transaction kia commit (unique index) rồi mới nhận 0 dòng ở đây
+        return layKetQuaCu(req.getIdempotencyKey());
+    }
+    ghiButToan(req);   // trừ nguồn, cộng đích, ghi ledger trong CÙNG transaction
+    jdbc.update("UPDATE idempotency_keys SET status = 'SUCCESS', txn_id = ? WHERE idem_key = ?",
+        req.getTransactionId(), req.getIdempotencyKey());
+    return KetQua.thanhCong(req.getTransactionId());
 }
-
-// Xử lý thanh toán (trừ nguồn, cộng đích, ghi lịch sử)
-// Sau khi thành công, ghi idempotency key
-var put = PutItemRequest.builder().tableName("payments")
-    .item(Map.of("pk", AttributeValue.fromS(key),
-        "sk", AttributeValue.fromS(request.getTransactionId()),
-        "result", AttributeValue.fromS("SUCCESS"),
-        "amount", AttributeValue.fromN(String.valueOf(request.getAmount()))))
-    .conditionExpression("attribute_not_exists(pk)")  // Chỉ ghi 1 lần
-    .build();
-ddb.putItem(put);
 ~~~
+Vì khóa và bút toán nằm cùng một transaction trên Aurora, không có trạng thái "đã trừ tiền nhưng chưa có khóa" hay ngược lại, kể cả ở bản replicate tại Jakarta. Nếu để khóa ở DynamoDB (Global Tables replicate độc lập với Aurora) thì sau failover hai kho có thể lệch nhau, còn kiểu đọc-rồi-ghi (GetItem rồi PutItem) có race giữa hai request trùng. Giới hạn phải nói thẳng: giao dịch đã commit ở Singapore nhưng chưa kịp replicate (cửa sổ RPO) mất cả bút toán lẫn khóa, client retry sẽ được xử lý như giao dịch mới. Vì vậy sau sự cố phải đối soát với snapshot cluster cũ (Aurora tạo snapshot tên dạng {{rds:unplanned-global-failover-...}} khi region cũ hoạt động lại) và với sổ của đối tác thanh toán.
 
-**RDS Proxy role:** Giữ connection client khi Aurora failover. Client không thấy connection drop, chỉ thấy query chậm vài giây -> retry thành công sau promotion.
+**RDS Proxy role:** Với failover trong cùng region (writer hỏng, reader lên thay), proxy giữ connection phía client, client chỉ thấy query chậm vài giây. Khi chuyển region thì không có connection nào được giữ: app ở Jakarta phải ghi qua R/W endpoint của proxy gắn với cluster Jakarta. Trước khi promote, lệnh ghi qua endpoint này lỗi ("The target group doesn't have any associated read/write instances"); khi cluster Jakarta thành primary, proxy xếp hàng request và chuyển tới writer mới ngay khi writer sẵn sàng.
 
 ### Automation failover bằng Route 53 ARC + Lambda
 
-1. **ARC Readiness Check**: Mỗi phút kiểm tra secondary region: replication lag < 5s, RDS Proxy healthy, ECS standby task running, secrets/KMS available.
-2. **ARC Routing Control**: Lambda runbook (trigger bởi CloudWatch Alarm primary unhealthy > 60s) gọi {{aws route53-recovery-control-config update-routing-control}} chuyển traffic sang secondary.
+1. **Kiểm tra sẵn sàng của vùng phụ**: readiness check của ARC không còn nhận khách hàng mới và không nên dùng làm tín hiệu failover, nên dùng canary/alarm tự viết chạy mỗi phút ở vùng phụ: replication lag < 5s, RDS Proxy healthy, ECS standby task running, secrets/KMS available.
+2. **ARC Routing Control**: Lambda runbook (trigger bởi CloudWatch Alarm primary unhealthy > 60s) gọi data plane của cluster ARC: {{aws route53-recovery-cluster update-routing-control-state --routing-control-arn <arn> --routing-control-state On --endpoint-url <endpoint của cluster>}} để bật vùng phụ, tắt vùng chính (safety rule chặn việc tắt cả hai). Routing control chỉ đổi kết quả Route 53 health check gắn với bản ghi DNS (ví dụ domain riêng của từng vùng, client không đi qua GA); traffic vào qua Global Accelerator vẫn do health check và traffic dial của GA quyết định (bước 5 phần cơ chế). Lưu ý {{route53-recovery-control-config update-routing-control}} chỉ đổi tên routing control, không chuyển traffic.
 3. **Health check endpoint**: {{/actuator/health}} kiểm tra {{db}} (SELECT 1), {{dbProxy}} (RDS Proxy endpoint), {{kms}} (decrypt test). Fail nếu 1 trong 3 fail.
-4. **Rollback (failback)**: Không tự động. Khi primary healthy > 15 phút, runbook switchover ngược (không mất dữ liệu), scale secondary xuống, ARC chuyển traffic ngược.
+4. **Rollback (failback)**: Không tự động. Khi cluster cũ đã đồng bộ lại thành secondary và healthy > 15 phút, runbook gọi {{switchover-global-cluster}} chuyển ngược (không mất dữ liệu), scale secondary xuống, ARC chuyển traffic ngược.
 
 ### Lỗi hay gặp
 - **Không dùng RDS Proxy**: Lambda/ECS connection storm khi failover -> cạn max_connections -> promotion thành công nhưng app không kết nối được. Cách tránh: RDS Proxy bắt buộc cho active-passive.
-- **Global Accelerator health check quá nhạy**: Failover giả do network blip 10s. Cách tránh: threshold 3, interval 10s, health check {{/actuator/health}} có kiểm tra DB connectivity.
-- **Idempotency key không kiểm tra trước khi ghi**: Client retry -> xử lý 2 lần -> trừ tiền 2 lần. Cách tránh: condition_expression attribute_not_exists trên payment record.
+- **Global Accelerator health check quá nhạy**: Failover giả do network blip 10s. Cách tránh: endpoint là ALB thì GA dùng health check của target group (cấu hình health check của endpoint group chỉ áp dụng cho endpoint EC2/Elastic IP), nên chỉnh unhealthy threshold 3, interval 10s ở target group của ALB; health check {{/actuator/health}} có kiểm tra DB connectivity.
+- **Idempotency key không kiểm tra trước khi ghi**: Client retry -> xử lý 2 lần -> trừ tiền 2 lần. Cách tránh: khóa idempotency là unique key trong cùng DB và cùng transaction với bút toán ({{INSERT ... ON CONFLICT DO NOTHING}}); kiểu đọc-rồi-ghi (GetItem rồi PutItem) vẫn có race giữa hai request trùng.
 - **Replication lag vọt lúc batch job**: Đối soát đêm lag 30s -> RPO 45.000 giao dịch. Cách tránh: Alarm lag > 5s, tạm dừng ghi non-critical, hoặc chấp nhận RPO cao lúc batch.
-- **Failback tự động**: Primary lên lại tự nhận traffic -> ghi conflict với secondary. Cách tránh: Failback manual, switchover có kiểm soát, xác nhận dữ liệu đồng bộ.
+- **Failback tự động**: vùng chính lên lại tự nhận traffic (GA tự chuyển về vùng có traffic dial 100% khi vùng đó khỏe lại) -> app ở vùng cũ ghi vào cluster không còn là writer, request lỗi hàng loạt. Cách tránh: runbook failover đặt traffic dial vùng chính về 0%, failback manual bằng switchover có kiểm soát, xác nhận dữ liệu đồng bộ.
 
 ### Ví dụ đời thực
-Cổng thanh toán 1.500 TPS, Aurora Global Database Singapore-Jakarta, RDS Proxy, Global Accelerator, ECS Fargate warm standby 2 task. Diễn tập failover quý 1: kill primary Singapore, promotion Jakarta 85s, ECS scale 110s, GA failover 22s. RTO 3p50s, RPO 2.8s (4.200 giao dịch đe dọa). In-flight: 1.200 request retry, 99.2% thành công nhờ idempotency key + RDS Proxy, 0.8% lỗi (client timeout không retry). Chi phí vùng phụ +$1,050/tháng (+48%). Failback tuần sau: switchover ngược 60s, zero data loss. Production incident tháng 6: Singapore AZ outage 20 phút, auto failover 3p40s, customer impact < 1% (chỉ in-flight), không mất giao dịch, không trừ tiền trùng.
+Cổng thanh toán 1.500 TPS, Aurora Global Database Singapore-Jakarta, RDS Proxy, Global Accelerator, ECS Fargate warm standby 2 task. Diễn tập failover quý 1: kill primary Singapore, promotion Jakarta 85s, ECS scale 110s, GA failover 22s. RTO 3p50s, RPO 2.8s (4.200 giao dịch đe dọa). In-flight: 1.200 request retry, 99.2% thành công nhờ client retry + idempotency key, 0.8% lỗi (client timeout không retry). Chi phí vùng phụ +$1,905/tháng (+66%), chưa tính cluster ARC dùng chung. Failback tuần sau: switchover ngược 60s, zero data loss. Production incident tháng 6: một AZ ở Singapore sự cố 20 phút, không cần chuyển region: Aurora failover writer sang AZ khác trong khoảng 30 giây (RDS Proxy giữ connection client), ECS task ở 2 AZ còn lại gánh tải, lỗi < 1% trong khoảng một phút, không mất giao dịch, không trừ tiền trùng. Failover region chỉ dành cho sự cố cả region.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi thiết kế active-passive payment system: Aurora Global Database (Singapore primary, Jakarta secondary), RDS Proxy gọn connection, Global Accelerator failover < 30s, ECS Fargate warm standby 2 task. RPO thực tế: replication lag p99 2.5s -> 1.500 TPS × 2.5s = ~3.750 giao dịch đe dọa. RTO thực tế: promotion 90s (song song ECS scale 110s, RDS Proxy reconnect 15s) + GA 30s = ~4 phút tới giao dịch thành công đầu tiên. Chi phí vùng phụ +48% (~$1,050/tháng). Automation: Route 53 ARC readiness check + Lambda runbook promote secondary (aws rds promote-global-cluster), health check /actuator/health kiểm tra DB+Proxy+KMS. In-flight transaction: client sinh idempotency key, server condition_check attribute_not_exists trên DynamoDB payment record, RDS Proxy giữ connection client -> retry tự động không trừ tiền 2 lần. Diễn tập quý đo RTO 3p45s, customer error 0.8%. Failback manual switchover. Kinh nghiệm: RTO đo đến giao dịch thành công đầu tiên, không phải promotion xong. RPO đổi sang số giao dịch để nghiệp vụ hiểu rủi ro bằng tiền.
+Tôi thiết kế active-passive payment system: Aurora Global Database (Singapore primary, Jakarta secondary), RDS Proxy gom connection, Global Accelerator failover < 30s, ECS Fargate warm standby 2 task. RPO thực tế: replication lag p99 2.5s -> 1.500 TPS × 2.5s = ~3.750 giao dịch đe dọa. RTO thực tế: phát hiện và quyết định khoảng 90s, promotion 90s (song song ECS scale 110s, RDS Proxy reconnect 15s), GA 30s, tổng khoảng 4 phút tới giao dịch thành công đầu tiên. Chi phí vùng phụ khoảng +66% (~$1,905/tháng), chưa tính cluster ARC dùng chung. Automation: alarm và canary phát hiện sự cố, Lambda runbook ở vùng phụ gọi failover-global-cluster với allow-data-loss rồi đổi routing control của ARC, health check /actuator/health kiểm tra DB+Proxy+KMS. In-flight transaction: client sinh idempotency key, server ghi khóa làm unique key trong Aurora cùng transaction với bút toán, nên client retry sang Jakarta không bị trừ tiền 2 lần; giao dịch rơi vào cửa sổ RPO thì đối soát sau sự cố. Diễn tập quý đo RTO 3p45s, 0.8% request in-flight lỗi. Failback manual switchover. Kinh nghiệm: RTO đo đến giao dịch thành công đầu tiên, không phải promotion xong. RPO đổi sang số giao dịch để nghiệp vụ hiểu rủi ro bằng tiền.
 
-> Senior tip: **RDS Proxy là yêu cầu bắt buộc** cho active-passive Aurora — nó giữ connection client khi writer failover, biến thảm hoạ connection storm thành "query chậm vài giây". Và **idempotency key phải ở tầng ứng dụng** (DynamoDB payment record), không phải ở API Gateway hay ALB. Luôn đo replication lag p99, không phải trung bình, vì RPO bị quyết định bởi p99. Failback không bao giờ tự động — switchover có kế hoạch, xác nhận dữ liệu, mới chuyển ngược.
+> Senior tip: **RDS Proxy rất nên có** cho Aurora: nó giữ connection client khi writer failover trong cùng region, biến connection storm thành "query chậm vài giây", và chặn bão connection khi app vùng phụ scale lên; nhưng nó không giữ được connection qua region. Và **idempotency key phải ở tầng ứng dụng, cùng DB và cùng transaction với bút toán** (ở đây là Aurora), không phải ở API Gateway hay ALB. Luôn đo replication lag p99, không phải trung bình, vì RPO bị quyết định bởi p99. Failback không bao giờ tự động — switchover có kế hoạch, xác nhận dữ liệu, mới chuyển ngược.
 
 `,
   follow: [
@@ -10853,47 +10848,51 @@ Tôi thiết kế active-passive payment system: Aurora Global Database (Singapo
   topic: 'aws',
   level: 'senior',
   q: 'Hệ thống thanh toán cần xử lý đơn hàng bất đồng bộ: sau khi API ghi giao dịch, các tác vụ khác (gửi email xác nhận, cập nhật số dư, đối soát, gửi thông báo đẩy) cần chạy sau. Bạn thiết kế bằng SQS, SNS và EventBridge thế nào, chọn loại queue nào, và xử lý message bị xử lý lại hoặc bị lạc ra sao?',
-  a: `**Tóm tắt:** Dùng **SQS FIFO** cho queue xử lý tiền (đảm bảo thứ tự và xử lý duy nhất một lần mỗi đơn hàng), **SNS** làm fan-out pub/sub để nhiều dịch vụ nhận cùng sự kiện (email, push, audit log), và **EventBridge** cho định tuyến sự kiện theo luật (ví dụ chỉ gửi cảnh báo khi giao dịch > 100 triệu VND). Mỗi consumer chỉ nhận message từ SQS của mình, dùng **Dead Letter Queue (DLQ)** cho message xử lý thất bại nhiều lần, và thiết kế consumer idempotent (dùng idempotency key / kiểm tra đã xử lý chưa) để message bị SQS gửi lại không làm sai dữ liệu.
+  a: `**Tóm tắt:** Dùng **SQS FIFO** cho queue xử lý tiền (giữ thứ tự theo đơn hàng và loại message gửi trùng trong 5 phút; consumer vẫn có thể nhận lại message nên vẫn phải idempotent), **SNS** làm fan-out pub/sub để nhiều dịch vụ nhận cùng sự kiện (email, push, audit log), và **EventBridge** cho định tuyến sự kiện theo luật (ví dụ chỉ gửi cảnh báo khi giao dịch > 100 triệu VND). Mỗi consumer chỉ nhận message từ SQS của mình, dùng **Dead Letter Queue (DLQ)** cho message xử lý thất bại nhiều lần, và thiết kế consumer idempotent (dùng idempotency key / kiểm tra đã xử lý chưa) để message bị SQS gửi lại không làm sai dữ liệu. Để message không bị lạc khi app ghi DB xong nhưng gửi SQS lỗi, dùng **transactional outbox**: ghi sự kiện vào bảng outbox cùng transaction với giao dịch, relay gửi lên SQS cho tới khi thành công.
 
 ### Cơ chế từng bước: xử lý đơn hàng thanh toán
-1. API thanh toán ghi giao dịch vào database (trạng thái PENDING), rồi gửi message OrderCreated vào **SQS FIFO queue** với MessageGroupId = orderId (đảm bảo các message cùng đơn hàng được xử lý theo thứ tự) và MessageDeduplicationId = orderId (SQS loại bỏ trùng lặp trong 5 phút).
+1. API thanh toán ghi giao dịch vào database (trạng thái PENDING), rồi gửi message OrderCreated vào **SQS FIFO queue** với MessageGroupId = orderId (đảm bảo các message cùng đơn hàng được xử lý theo thứ tự) và MessageDeduplicationId = orderId kèm loại sự kiện, ví dụ {{orderId#CREATED}} (SQS loại bỏ trùng lặp trong 5 phút; nếu chỉ dùng orderId thì sự kiện khác của cùng đơn trong 5 phút bị coi là trùng và bị bỏ). Ghi DB và gửi SQS là hai hệ thống khác nhau, nên sự kiện được ghi vào bảng outbox trong cùng transaction với giao dịch; một relay đọc outbox, gửi lên SQS rồi đánh dấu đã gửi, để app chết giữa chừng cũng không lạc message.
 2. Consumer **OrderProcessor** lấy message, xử lý thanh toán, cập nhật DB, rồi xóa message khỏi SQS (DeleteMessage). Nếu xử lý xong nhưng chưa gọi DeleteMessage trước khi timeout visibility, SQS sẽ trả message lại hàng đợi -> consumer lại xử lý -> phải idempotent.
 3. Sau khi xử lý xong, OrderProcessor publish sự kiện OrderCompleted lên **SNS topic**. SNS fan-out tới nhiều subscriber (ví dụ email service, push notification service, audit service) mà OrderProcessor không cần biết ai đang nghe.
-4. **EventBridge** nhận sự kiện từ SNS hoặc trực tiếp từ ứng dụng, định tuyến qua rule (ví dụ amount > 100000000 -> gửi cảnh báo đội gian lận) hoặc lên SQS queue khác.
-5. Nếu consumer thất bại quá số lần cho phép (ví dụ 5 lần), SQS chuyển message vào **Dead Letter Queue (DLQ)** để điều tra thủ công, không làm block toàn bộ queue.
+4. **EventBridge** nhận sự kiện trực tiếp từ ứng dụng ({{PutEvents}} lên custom event bus; SNS không có kiểu subscription gửi sang EventBridge), định tuyến qua rule (ví dụ amount > 100000000 -> gửi cảnh báo đội gian lận) hoặc lên SQS queue khác.
+5. Nếu consumer thất bại quá số lần cho phép (ví dụ 5 lần), SQS chuyển message vào **Dead Letter Queue (DLQ)** để điều tra, không làm block toàn bộ queue; sửa lỗi xong thì redrive message từ DLQ về queue gốc.
 
 ### Loại queue chọn thế nào
 | Loại | Thứ tự | Xử lý trùng | Phù hợp khi |
 |---|---|---|---|
 | SQS Standard | Không đảm bảo | Có thể xử lý ít nhất 1 lần (at-least-once) | Throughput cực cao, thứ tự không quan trọng |
-| SQS FIFO | Theo MessageGroupId | Duy nhất 1 lần trong khoảng deduplication | Thứ tự quan trọng, không được xử lý 2 lần (thanh toán) |
+| SQS FIFO | Theo MessageGroupId | Loại message gửi trùng trong 5 phút; consumer vẫn có thể nhận lại khi hết visibility timeout | Thứ tự quan trọng (thanh toán); mặc định 300 API call/giây mỗi action (3.000 message/giây nếu batch 10), cao hơn nhiều khi bật high throughput |
 | SNS | Pub/sub | Tùy subscriber | Nhiều dịch vụ nhận cùng sự kiện |
 | EventBridge | Theo luật sự kiện | Tùy target | Định tuyến phức tạp, sự kiện cross-service |
 
 ### Mã Java: gửi message SQS FIFO có idempotency (<= 30 dòng)
 ~~~java
-// Gửi message xử lý đơn hàng, MessageDeduplicationId = orderId tránh gửi trùng
+// Gửi message xử lý đơn hàng, MessageDeduplicationId = orderId#loại sự kiện tránh gửi trùng
 SendMessageRequest req = SendMessageRequest.builder()
     .queueUrl(queueUrl)
     .messageBody(json(order))
     .messageGroupId(order.getOrderId())       // cùng đơn hàng xử lý theo thứ tự
-    .messageDeduplicationId(order.getOrderId()) // SQS loại bỏ trùng trong 5 phút
+    .messageDeduplicationId(order.getOrderId() + "#CREATED") // loại trùng trong 5 phút, kèm loại sự kiện
     .build();
 sqs.sendMessage(req);
 ~~~
 
 ### Lỗi hay gặp
-- **Consumer không idempotent.** Triệu chứng: SQS gửi lại message sau visibility timeout, consumer trừ tiền hoặc gửi email hai lần. Cách tránh: kiểm tra idempotency key (orderId) trước khi ghi DB, hoặc dùng condition_update.
+- **Consumer không idempotent.** Triệu chứng: SQS gửi lại message sau visibility timeout, consumer trừ tiền hoặc gửi email hai lần. Cách tránh: ghi khóa đã xử lý (unique constraint trên orderId#loại sự kiện) trong cùng transaction với thay đổi nghiệp vụ, hoặc conditional write (ConditionExpression của DynamoDB); kiểm tra kiểu đọc-rồi-ghi không có khóa vẫn lọt trùng khi hai lần giao chạy chồng nhau.
+- **Ghi DB xong rồi mới gửi SQS (dual write).** Triệu chứng: app crash hoặc SQS lỗi ngay sau khi commit DB -> giao dịch PENDING mãi không ai xử lý (message bị lạc). Cách tránh: transactional outbox (ghi sự kiện cùng transaction, relay gửi lại tới khi thành công) hoặc job quét giao dịch PENDING quá vài phút để gửi lại; consumer idempotent nên gửi lại không sao.
+- **MessageDeduplicationId chỉ là orderId.** Triệu chứng: OrderCreated rồi OrderCancelled của cùng đơn trong 5 phút -> sự kiện sau bị coi là trùng, SQS nhận nhưng không giao. Cách tránh: dùng orderId#loại sự kiện hoặc id sự kiện duy nhất.
 - **Quên DLQ.** Triệu chứng: message lỗi mãi ở đầu queue, block các message sau (đặc biệt FIFO group bị kẹt). Cách tránh: luôn gán RedrivePolicy với DLQ và số lần thử lại hợp lý (ví dụ 5).
 - **Dùng SQS Standard cho thanh toán cần thứ tự.** Triệu chứng: message xác nhận đến trước message tạo đơn, hiển thị sai trạng thái. Cách tránh: dùng SQS FIFO với MessageGroupId.
 - **Visibility timeout quá ngắn.** Triệu chứng: consumer đang xử lý lâu mà SQS cho rằng message chưa xử lý -> trả lại queue -> xử lý trùng. Cách tránh: đặt visibility timeout lớn hơn thời gian xử lý xấu nhất (ví dụ 30 giây).
-- **SNS subscriber không xử lý lỗi.** Triệu chứng: SNS bỏ message nếu subscriber lỗi, mất sự kiện. Cách tránh: để SNS gửi vào SQS, consumer SQS xử lý có retry và DLQ.
+- **SNS subscriber không xử lý lỗi.** Triệu chứng: SNS retry theo delivery policy, hết lượt retry thì bỏ message nếu subscription không có DLQ (redrive policy), mất sự kiện. Cách tránh: để SNS gửi vào SQS (mỗi consumer một queue), gắn DLQ cho subscription SNS, consumer SQS xử lý có retry và DLQ.
 
 ### Ví dụ đời thực
-Hệ thống thanh toán xử lý 5.000 đơn hàng/giây cao điểm. Ban đầu dùng SQS Standard, consumer email không idempotent -> khách nhận 2-3 email xác nhận cho cùng một đơn hàng khi consumer chậm và SQS trả lại message. Sau đó đổi sang SQS FIFO với MessageGroupId = orderId và MessageDeduplicationId = orderId, thêm DLQ, consumer kiểm tra bảng orders_processed trước khi gửi email. Kết quả: mỗi đơn hàng xử lý đúng 1 lần, email không trùng, DLQ chỉ có khoảng 0.1% message (lỗi mạng tạm thời) được xử lý thủ công hàng ngày. EventBridge dùng để định tuyến giao dịch > 100 triệu VND sang queue kiểm duyệt thủ công.
+Hệ thống thanh toán xử lý 5.000 đơn hàng/giây cao điểm. Ban đầu dùng SQS Standard, consumer email không idempotent -> khách nhận 2-3 email xác nhận cho cùng một đơn hàng khi consumer chậm và SQS trả lại message. Sau đó đổi sang SQS FIFO bật high throughput mode (FIFO thường chỉ 300 API call/giây mỗi action, 3.000 message/giây nếu batch 10, không đủ cho 5.000 message/giây) với MessageGroupId = orderId (nhiều group nên tải chia đều) và MessageDeduplicationId = orderId#loại sự kiện, thêm outbox, DLQ, consumer ghi khóa orderId#loại sự kiện vào bảng orders_processed (unique constraint) trước khi gửi email. Kết quả: nhờ consumer idempotent, mỗi đơn hàng chỉ được xử lý 1 lần, email không trùng, DLQ chỉ có khoảng 0.1% message (lỗi mạng tạm thời), được kiểm tra rồi redrive về queue gốc hàng ngày. EventBridge dùng để định tuyến giao dịch > 100 triệu VND sang queue kiểm duyệt thủ công.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi thiết kế xử lý thanh toán bất đồng bộ bằng SQS FIFO cho queue tiền (đảm bảo thứ tự và xử lý duy nhất một lần mỗi đơn hàng qua MessageGroupId và MessageDeduplicationId), SNS làm fan-out pub/sub để email, push và audit log nhận cùng sự kiện mà không liên kết chặt, và EventBridge để định tuyến sự kiện theo luật (ví dụ giao dịch lớn gửi cảnh báo gian lận). Mỗi consumer chỉ lấy message từ SQS của mình, dùng Dead Letter Queue cho message thất bại nhiều lần, và thiết kế idempotent (kiểm tra orderId đã xử lý chưa) vì SQS có thể gửi lại message khi visibility timeout hết. Kinh nghiệm: không bao giờ dùng SQS Standard cho thanh toán cần thứ tự, và luôn có DLQ để không để message lỗi block hàng đợi.`,
+Tôi thiết kế xử lý thanh toán bất đồng bộ bằng SQS FIFO cho queue tiền: MessageGroupId là orderId để giữ thứ tự theo đơn, MessageDeduplicationId là orderId kèm loại sự kiện để SQS loại message gửi trùng trong 5 phút. SNS làm fan-out để email, push và audit log nhận cùng sự kiện qua queue SQS riêng của từng consumer, còn EventBridge nhận sự kiện trực tiếp từ ứng dụng để định tuyến theo luật, ví dụ giao dịch lớn gửi cảnh báo gian lận. Để message không bị lạc, API ghi sự kiện vào bảng outbox cùng transaction với giao dịch, relay gửi lên SQS cho tới khi thành công. Mỗi queue có Dead Letter Queue cho message thất bại nhiều lần, và consumer luôn idempotent, vì FIFO chỉ chống gửi trùng phía producer: hết visibility timeout thì consumer vẫn nhận lại message. Kinh nghiệm: không dùng SQS Standard cho luồng tiền cần thứ tự, alarm khi DLQ có message, và theo dõi tuổi message cũ nhất để phát hiện consumer chậm.
+
+> Senior tip: FIFO không thay được idempotency: deduplication chỉ có hiệu lực 5 phút và chỉ chặn trùng phía gửi. Tôi luôn để consumer ghi khóa đã xử lý (unique constraint) trong cùng transaction với thay đổi nghiệp vụ, đặt alarm {{ApproximateAgeOfOldestMessage}} cho queue chính và {{ApproximateNumberOfMessagesVisible}} > 0 cho DLQ. Với tải vài nghìn message/giây, bật high throughput cho FIFO và chọn MessageGroupId đủ phân tán (orderId thay vì merchantId) để không dồn vào một group nóng.`,
   follow: [
     'SQS FIFO và Standard khác nhau ở điểm nào về throughput và thứ tự?',
     'Visibility timeout nên đặt bao nhiêu, và gì xảy ra nếu quá ngắn?',
@@ -10906,16 +10905,18 @@ Tôi thiết kế xử lý thanh toán bất đồng bộ bằng SQS FIFO cho qu
   topic: 'aws',
   level: 'senior',
   q: 'Ứng dụng Spring Boot chạy trên EC2/Auto Scaling Group cần triển khai phiên bản mới mà không downtime và có thể rollback nhanh khi lỗi. Bạn dùng AWS CodeDeploy blue/green với ALB thế nào, cấu hình canary (10% -> 50% -> 100%) ra sao, và khi nào chọn deployment in-place thay vì blue/green?',
-  a: `**Tóm tắt:** Dùng **AWS CodeDeploy blue/green** với **ALB weighted target group**: phiên bản mới (green) chạy song song phiên bản cũ (blue), ALB chuyển traffic dần theo trọng số (10% -> 50% -> 100%), theo dõi CloudWatch alarm (error rate, latency) ở mỗi bước. Nếu lỗi, CodeDeploy rollback tức thì bằng cách chuyển trọng số về 100% blue trong giây phút. Chỉ chọn **in-place deployment** khi dịch vụ không nhạy cảm downtime ít phút hoặc có chi phí chạy đôi hạ tầng quá cao.
+  a: `**Tóm tắt:** Với EC2/Auto Scaling Group, **AWS CodeDeploy blue/green** tạo nhóm instance mới (green) chạy bản mới song song bản cũ (blue), rồi chuyển traffic bằng cách đăng ký instance green vào target group của ALB và gỡ instance blue theo deployment configuration ({{CodeDeployDefault.AllAtOnce}}, {{HalfAtATime}}, {{OneAtATime}} hoặc cấu hình riêng theo số host khỏe tối thiểu), có CloudWatch alarm để dừng và rollback tự động. Canary theo phần trăm và thời gian (10% -> 50% -> 100%) **chỉ có sẵn trong CodeDeploy cho ECS và Lambda**; trên EC2 phải để pipeline tự đổi trọng số giữa hai target group của ALB (weighted forward action) và kiểm tra alarm ở mỗi bước. Rollback blue/green nhanh vì traffic được chuyển lại về instance blue khi chúng chưa bị terminate. Chọn **in-place** (rolling, gỡ instance khỏi ALB trong lúc cài) khi chấp nhận rollback chậm hơn (phải deploy lại revision cũ) và có lúc hai phiên bản chạy song song, đổi lại không tốn hạ tầng chạy đôi.
 
 ### Cơ chế từng bước: blue/green với ALB
-1. CodeDeploy tạo môi trường green mới (Auto Scaling Group mới, instance mới chạy phiên bản Spring Boot mới) bên cạnh môi trường blue đang chạy.
-2. Gắn cả hai ASG vào **một ALB**, nhưng tạo **hai target group** (tg-blue, tg-green). Listener ALB ban đầu chỉ chuyển 100% traffic sang tg-blue.
-3. CodeDeploy chuyển trọng số listener: 10% traffic sang tg-green, 90% còn tg-blue. Theo dõi CloudWatch alarm (5XX error rate, p99 latency, DB connection) trong 5-10 phút.
-4. Nếu ổn định: tăng tg-green lên 50%, sau đó 100%. Nếu lỗi tại bất kỳ bước nào: CodeDeploy rollback tự động (hoặc thủ công) bằng cách chuyển trọng số tg-blue về 100%, tg-green về 0%.
-5. Sau khi green chạy 100% ổn định một thời gian (ví dụ 1 giờ), CodeDeploy xóa môi trường blue (cũ) để tiết kiệm chi phí.
+1. CodeDeploy tạo môi trường green (copy Auto Scaling Group của blue, hoặc dùng các instance được tag sẵn), cài revision mới qua CodeDeploy agent và chạy các lifecycle hook (BeforeInstall, AfterInstall, ApplicationStart, ValidateService); hook ValidateService gọi health check của app.
+2. Traffic rerouting: CodeDeploy đăng ký instance green vào target group của ALB và gỡ instance blue theo deployment configuration: {{CodeDeployDefault.AllAtOnce}} (một lượt), {{CodeDeployDefault.HalfAtATime}} (một nửa mỗi lượt), {{CodeDeployDefault.OneAtATime}} (từng instance), hoặc cấu hình riêng theo số host khỏe tối thiểu. Có thể reroute ngay hoặc chờ người duyệt (tối đa 2 ngày) để kiểm tra green trước.
+3. Trong lúc reroute, CloudWatch alarm gắn vào deployment group (5XX error rate, p99 latency, DB connection) có thể dừng deployment và kích hoạt rollback tự động.
+4. Rollback: nếu instance blue chưa bị terminate, CodeDeploy chuyển traffic lại về blue (đăng ký lại instance blue, gỡ green), nhanh vì không phải cài lại gì.
+5. Sau khi reroute xong, instance blue được terminate sau thời gian chờ cấu hình (tối đa 2 ngày, 2880 phút) hoặc được giữ lại. Thời gian chờ này chính là cửa sổ rollback nhanh.
 
-### Canary trajectory và rollback
+**Canary 10% -> 50% -> 100%:** CodeDeploy cho EC2 **không** có canary/linear theo phần trăm và thời gian; các cấu hình như {{CodeDeployDefault.ECSCanary10Percent5Minutes}} hay {{CodeDeployDefault.LambdaCanary10Percent5Minutes}} chỉ dành cho ECS và Lambda. Trên EC2 muốn canary đúng nghĩa thì đặt hai target group (tg-blue, tg-green) sau cùng listener ALB và để pipeline (Step Functions, hoặc CodePipeline + Lambda) đổi trọng số weighted forward action 10/90 -> 50/50 -> 100/0, mỗi bước chờ 5-10 phút và kiểm tra alarm, lỗi thì đặt lại 0/100. Muốn CodeDeploy tự làm việc này thì chuyển workload sang ECS.
+
+### Canary trajectory và rollback (pipeline tự đổi trọng số ALB)
 | Bước | Trọng số green | Trọng số blue | Thời gian theo dõi | Hành động nếu lỗi |
 |---|---|---|---|---|
 | 1 | 10% | 90% | 5-10 phút | Rollback về 100% blue |
@@ -10923,30 +10924,55 @@ Tôi thiết kế xử lý thanh toán bất đồng bộ bằng SQS FIFO cho qu
 | 3 | 100% | 0% | 1 giờ trước khi xóa blue | Rollback về 100% blue |
 | 4 | 100% (xóa blue) | 0% | - | Không rollback nữa (đã xóa blue) |
 
-### Mã Java: health check endpoint để CodeDeploy theo dõi (<= 30 dòng)
+### Health check cho ALB và CodeDeploy: dùng Actuator readiness (<= 30 dòng)
+~~~yaml
+# application.yml: dùng endpoint sẵn có của Spring Boot Actuator,
+# không tự viết @GetMapping("/actuator/health") (trùng path với endpoint của Actuator)
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true                  # bật /actuator/health/liveness và /actuator/health/readiness
+      group:
+        readiness:
+          include: readinessState,db,ledgerSchema   # UP khi context sẵn sàng, DB kết nối được, schema đúng bản
+~~~
 ~~~java
-// CodeDeploy và ALB health check gọi endpoint này để biết instance sẵn sàng nhận traffic
-@GetMapping("/actuator/health")
-public Health health() {
-    boolean dbOk = jdbcTemplate.queryForObject("SELECT 1", Integer.class) == 1;
-    return dbOk ? Health.up().withDetail("db", "ok").build()
-                : Health.down().withDetail("db", "fail").build();
+// Spring Boot đã có DataSourceHealthIndicator ("db"); chỉ tự viết HealthIndicator cho điều kiện chưa có sẵn
+@Component
+class LedgerSchemaHealthIndicator implements HealthIndicator {   // tên trong group: ledgerSchema
+    private final JdbcTemplate jdbcTemplate;
+    LedgerSchemaHealthIndicator(JdbcTemplate jdbcTemplate) { this.jdbcTemplate = jdbcTemplate; }
+
+    @Override
+    public Health health() {
+        try {   // ví dụ: cột mà bản mới cần đã được migration tạo chưa
+            Integer n = jdbcTemplate.queryForObject("SELECT count(*) FROM information_schema.columns "
+                + "WHERE table_name = 'ledger_entry' AND column_name = 'reversal_of'", Integer.class);
+            return n != null && n > 0 ? Health.up().build()
+                : Health.down().withDetail("migration", "thiếu cột reversal_of").build();
+        } catch (DataAccessException e) {
+            return Health.down(e).build();
+        }
+    }
 }
 ~~~
-ALB chỉ gửi traffic tới instance khi health check pass; CodeDeploy kết hợp CloudWatch alarm trên HTTPCode_Target_5XX_Count và ResponseTime để quyết định tiếp tục hay rollback.
+ALB chỉ gửi traffic tới instance khi health check {{/actuator/health/readiness}} pass; CodeDeploy dùng CloudWatch alarm trên {{HTTPCode_Target_5XX_Count}} và {{TargetResponseTime}} để dừng deployment và rollback tự động.
 
 ### Lỗi hay gặp
-- **Không có health check chuẩn xác.** Triệu chứng: CodeDeploy chuyển traffic sang green trước khi Spring Boot khởi động xong (JVM nạp context, HikariCP tạo pool) -> request fail. Cách tránh: health check kiểm tra DB connection và Spring context đã sẵn sàng.
-- **Rollback chậm vì phải xóa blue.** Triệu chứng: phát hiện lỗi sau 30 phút, xóa blue đã diễn ra, rollback phải tạo lại môi trường cũ. Cách tránh: giữ blue trong ít nhất 1-2 giờ sau khi green 100% trước khi xóa.
-- **Database migration không tương thích ngược.** Triệu congru: green chạy code mới nhưng DB schema cũ, hoặc ngược lại, gây lỗi khi cả hai đọc/ghi cùng DB. Cách tránh: migration DB phải backward compatible (chỉ thêm cột/bảng, không xóa/sửa kiểu), chạy migration trước khi triển khai green.
+- **Không có health check chuẩn xác.** Triệu chứng: CodeDeploy chuyển traffic sang green trước khi Spring Boot khởi động xong (JVM nạp context, HikariCP tạo pool) -> request fail. Cách tránh: health check kiểm tra DB connection và Spring context đã sẵn sàng (Actuator readiness group), hook ValidateService của CodeDeploy gọi endpoint này trước khi reroute traffic.
+- **Rollback chậm vì phải xóa blue.** Triệu chứng: phát hiện lỗi sau 30 phút, xóa blue đã diễn ra, rollback phải tạo lại môi trường cũ. Cách tránh: cấu hình thời gian chờ terminate instance blue ít nhất 1-2 giờ sau khi green nhận 100% traffic.
+- **Database migration không tương thích ngược.** Triệu chứng: green chạy code mới nhưng DB schema cũ, hoặc ngược lại, gây lỗi khi cả hai đọc/ghi cùng DB. Cách tránh: migration DB phải backward compatible (chỉ thêm cột/bảng, không xóa/sửa kiểu), chạy migration trước khi triển khai green.
 - **Quên cập nhật connection pool / secret cho green.** Triệu chứng: green instance không kết nối được DB vì secret chưa sao chép hoặc IAM role thiếu quyền. Cách tránh: green dùng cùng Secrets Manager / IAM role, hoặc tạo sẵn secret mới trước khi deploy.
-- **In-place deployment trên dịch vụ không thể chịu downtime.** Triệu congru: tất cả instance down trong lúc cài bản mới, dịch vụ ngừng vài phút. Cách tránh: dùng blue/green cho production quan trọng, in-place chỉ cho dev/staging.
+- **In-place với AllAtOnce trên dịch vụ không thể chịu downtime.** Triệu chứng: tất cả instance cùng dừng để cài bản mới, dịch vụ ngừng vài phút. Cách tránh: in-place phải dùng OneAtATime/HalfAtATime và bật load balancer cho deployment group (CodeDeploy gỡ instance khỏi target group trong lúc cài), khi đó không downtime nhưng có lúc hai phiên bản chạy song song và rollback phải deploy lại revision cũ; production quan trọng cần rollback nhanh thì dùng blue/green.
 
 ### Ví dụ đời thực
-Hệ thống thanh toán Spring Boot trên EC2 ASG (10 instance), triển khai bản sửa lỗi giao dịch. CodeDeploy blue/green: tạo 10 instance green, ALB chuyển 10% traffic, p99 latency 120ms (giống blue), error rate 0%. Tăng lên 50%, vẫn ổn. Tăng lên 100%, sau 15 phút phát hiện error rate nhảy lên 2% do một query mới chậm trên DB produzione. CodeDeploy rollback tự động về 100% blue trong 30 giây, error rate quay về 0%. Equipo dev sửa query, triển khai lại xanh. Tổng thời gian từ phát hiện lỗi đến khôi phục: dưới 1 phút, khách không cảm nhận được gián đoạn.
+Hệ thống thanh toán Spring Boot trên EC2 ASG (10 instance), triển khai bản sửa lỗi giao dịch. Vì CodeDeploy trên EC2 không có canary theo phần trăm, team tách hai việc: CodeDeploy cài revision mới lên ASG green (10 instance, chưa nhận traffic, hook ValidateService gọi {{/actuator/health/readiness}}), còn Step Functions đổi trọng số hai target group. 10% traffic sang green: p99 latency 120ms (giống blue), error rate 0%. Tăng lên 50%, vẫn ổn. Tăng lên 100%, sau 15 phút phát hiện error rate nhảy lên 2% do một query mới chậm trên DB production. Alarm kích hoạt bước rollback, trọng số quay về 100% blue trong khoảng 30 giây (ASG blue vẫn được giữ 2 giờ), error rate quay về 0%. Team dev sửa query, triển khai lại green. Tổng thời gian từ phát hiện lỗi đến khôi phục: dưới 1 phút, khách gần như không cảm nhận được gián đoạn.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi dùng AWS CodeDeploy blue/green với ALB và hai target group (blue và green) để triển khai phiên bản Spring Boot mới không downtime. CodeDeploy tạo môi trường green song song, ALB chuyển traffic theo canary 10% -> 50% -> 100%, tại mỗi bước tôi theo dõi CloudWatch alarm (error rate, p99 latency, DB connection). Nếu lỗi, CodeDeploy rollback tức thì bằng cách chuyển trọng số về 100% blue trong giây phút. Tôi chỉ dùng in-place deployment cho dev/staging hoặc dịch vụ không nhạy cảm downtime, vì blue/green cho phép rollback nhanh và giữ môi trường cũ làm đường lui. Kinh nghiệm: migration DB phải backward compatible, giữ blue tối thiểu 1 giờ trước khi xóa, và luôn có health check kiểm tra DB + Spring context trước khi ALB gửi traffic.`,
+Trên EC2, tôi dùng CodeDeploy blue/green: CodeDeploy copy Auto Scaling Group thành nhóm green, cài revision qua agent, hook ValidateService gọi health check readiness của Spring Boot Actuator, rồi đăng ký instance green vào target group của ALB và gỡ instance blue theo deployment config như OneAtATime hay HalfAtATime. Một điểm hay bị nhầm: canary theo phần trăm như 10% rồi 50% rồi 100% chỉ có sẵn trong CodeDeploy cho ECS và Lambda. Trên EC2 muốn canary đúng nghĩa, tôi để hai target group sau một listener và cho pipeline, ví dụ Step Functions, đổi trọng số từng bước, mỗi bước chờ vài phút và kiểm tra alarm 5XX, TargetResponseTime, kết nối DB. Rollback nhanh vì traffic chỉ cần quay về instance blue, nên tôi giữ blue một đến hai giờ trước khi terminate. In-place, tức là rolling từng nhóm instance và gỡ khỏi ALB trong lúc cài, rẻ hơn vì không chạy đôi hạ tầng, nhưng có lúc hai phiên bản chạy song song và rollback phải deploy lại bản cũ; tôi dùng cho dev, staging hoặc dịch vụ nội bộ. Điều kiện chung của cả hai cách: migration DB phải backward compatible.
+
+> Senior tip: "Cấu hình canary 10% cho CodeDeploy trên EC2" là câu hỏi bẫy: EC2 chỉ có AllAtOnce, HalfAtATime, OneAtATime (hoặc cấu hình riêng theo số host khỏe tối thiểu), còn canary/linear theo thời gian chỉ có cho ECS và Lambda. Trên production tôi đặt thời gian chờ terminate blue khoảng 1–2 giờ (đủ để lỗi lộ ra dưới tải thật), gắn alarm vào deployment group để rollback tự động, và diễn tập rollback trên staging trước mỗi đợt release lớn.`,
   follow: [
     'Blue/green và in-place deployment khác nhau ra sao, khi nào chọn cái nào?',
     'Canary deployment theo trọng số ALB khác canary theo Istio/Service Mesh ra sao?',
@@ -10959,7 +10985,7 @@ Tôi dùng AWS CodeDeploy blue/green với ALB và hai target group (blue và gr
   topic: 'aws',
   level: 'lead',
   q: 'Hệ thống thanh toán cần xử lý 50.000 sự kiện thanh toán/giây và stream sự kiện cho nhiều consumer (đối soát, cảnh báo gian lận, kho dữ liệu). Bạn thiết kế bằng AWS MSK (Managed Kafka) thế nào, chọn số partition và replication factor ra sao, và xử lý consumer group reprocessing khi một consumer lỗi ra sao?',
-  a: `**Tóm tắt:** Dùng **AWS MSK (Managed Kafka)** làm nền tảng streaming sự kiện thanh toán: producer ghi sự kiện vào topic thanh-toan-sukien, nhiều consumer group đọc độc lập (đối soát, cảnh báo gian lận, kho dữ liệu). Chọn số partition bằng throughput mục tiêu (ví dụ 100 partition cho 50.000 msg/giây, mỗi partition ~500 msg/giây) và replication factor 3 (3 AZ) để không mất dữ liệu khi một AZ hỏng. Consumer group dùng offset commit để xử lý lại từ điểm dừng khi consumer lỗi, và thiết kế idempotent vì Kafka chỉ đảm bảo at-least-once.
+  a: `**Tóm tắt:** Dùng **AWS MSK (Managed Kafka)** làm nền tảng streaming sự kiện thanh toán: producer ghi sự kiện vào topic thanh-toan-sukien, nhiều consumer group đọc độc lập (đối soát, cảnh báo gian lận, kho dữ liệu). Chọn số partition theo throughput của consumer (ví dụ 100 partition cho 50.000 msg/giây khi mỗi consumer chỉ xử lý được ~500 msg/giây vì phải ghi DB, và trong một group mỗi partition chỉ có một consumer; bản thân một partition trên broker chịu được nhiều hơn thế rất nhiều) và replication factor 3 (3 AZ) kèm {{min.insync.replicas=2}}, producer {{acks=all}} để không mất dữ liệu khi một AZ hỏng. Consumer group dùng offset commit để xử lý lại từ điểm dừng khi consumer lỗi, và thiết kế idempotent vì consumer ghi ra DB bên ngoài chỉ đạt at-least-once: exactly-once của Kafka (idempotent producer + transaction) chỉ bao trọn luồng đọc từ Kafka rồi ghi lại vào Kafka.
 
 ### Cơ chế MSK xử lý sự kiện thanh toán
 1. **Producer** (Spring Boot service) gửi sự kiện ThanhToan (mã giao dịch, số tiền, tài khoản nguồn/đích, thời điểm) vào topic Kafka thanh-toan-sukien với key = transactionId (cùng một giao dịch luôn đến cùng partition).
@@ -10972,14 +10998,15 @@ Tôi dùng AWS CodeDeploy blue/green với ALB và hai target group (blue và gr
 ### Chọn partition và replication factor
 | Yếu tố | Lựa chọn | Lý do |
 |---|---|---|
-| Số partition | ~100 (dựa trên throughput mục tiêu) | Mỗi partition ~500 msg/giây; 50.000/500 = 100 partition. Khó thay đổi sau này, nên dự phòng. |
+| Số partition | ~100 (dựa trên throughput mục tiêu) | Giả định mỗi consumer xử lý ~500 msg/giây (ghi DB) và mỗi partition chỉ có 1 consumer trong một group: 50.000/500 = 100 partition. Tăng partition được nhưng làm đổi ánh xạ key -> partition, không giảm được, nên dự phòng từ đầu. |
 | Replication factor | 3 | Dữ liệu lưu trên 3 AZ, mất 1 AZ vẫn không mất dữ liệu và không gián đoạn. |
-| Min. in-sync replicas | 2 | Ghi chỉ thành công khi ≥ 2 broker xác nhận, tránh mất dữ liệu. |
+| Min. in-sync replicas | 2 | Chỉ có tác dụng khi producer dùng {{acks=all}} (mặc định từ Kafka 3.0): ghi thành công khi ≥ 2 replica in-sync đã nhận; RF 3 + min ISR 2 mất 1 broker vẫn ghi được. |
 | Cleanup policy | delete (7-30 ngày) | Giữ sự kiện đủ lâu cho replay khi cần, sau đó xóa tự động. |
 
 ### Mã Java: producer Kafka gửi sự kiện thanh toán (<= 30 dòng)
 ~~~java
 // Gửi sự kiện thanh toán vào MSK topic, key = transactionId để cùng giao dịch ở cùng partition
+// Producer config: acks=all, enable.idempotence=true (mặc định từ Kafka 3.0), delivery.timeout.ms=120000
 ProducerRecord<String, String> record = new ProducerRecord<>(
     "thanh-toan-sukien",
     giaoDich.getTransactionId(),   // key
@@ -10987,28 +11014,33 @@ ProducerRecord<String, String> record = new ProducerRecord<>(
 );
 kafkaProducer.send(record, (metadata, exception) -> {
     if (exception != null) {
+        // Producer đã tự retry tới hết delivery.timeout.ms: lỗi tới đây nghĩa là KHÔNG có xác nhận. Thường là sự kiện
+        // chưa vào Kafka, nhưng batch hết hạn lúc request đang bay thì broker vẫn có thể đã ghi. Chỉ log là mất sự kiện;
+        // phải giữ lại để gửi lại (ví dụ để nguyên bản ghi trong bảng outbox cho relay), consumer idempotent lo phần trùng.
         log.error("Gửi sự kiện thanh toán thất bại: {}", exception.getMessage());
     }
 });
 ~~~
 
 ### Consumer group và reprocessing
-- Mỗi consumer group giữ offset riêng (Lưu trong bảng __consumer_offsets).
+- Mỗi consumer group giữ offset riêng (lưu trong internal topic {{__consumer_offsets}}).
 - Nếu consumer crash sau khi xử lý xong nhưng trước khi commit offset, khởi động lại sẽ đọc lại message gần nhất -> xử lý lại -> phải idempotent (dùng idempotency key, kiểm tra đã xử lý chưa).
-- Nếu cần xử lý lại toàn bộ topic từ đầu (ví dụ lỗi code làm sai dữ liệu), dùng kafka-consumer-groups.sh để reset offset về earliest hoặc một timestamp cụ thể, rồi chạy lại consumer.
+- Nếu cần xử lý lại toàn bộ topic từ đầu (ví dụ lỗi code làm sai dữ liệu), dùng {{kafka-consumer-groups.sh --bootstrap-server <bootstrap-brokers> --group <group> --topic <topic> --reset-offsets --to-datetime <thời điểm> --execute}} (hoặc {{--to-earliest}}); lệnh chỉ chạy khi group không còn consumer nào đang hoạt động, nên phải dừng hết consumer của group trước, rồi chạy lại consumer. Replay để sửa dữ liệu sai thì consumer phải upsert/ghi đè theo transactionId; nếu idempotency kiểu "đã xử lý thì bỏ qua" thì replay không sửa được bản ghi sai.
 
 ### Lỗi hay gặp
 - **Số partition quá ít.** Triệu chứng: consumer throughput thấp, không thể xử lý 50.000 msg/giây. Cách tránh: tính partition từ throughput mục tiêu và dự phòng, không dễ thay đổi sau này.
 - **Replication factor 1.** Triệu chứng: một broker hỏng là mất phân vùng và dữ liệu. Cách tránh: luôn dùng replication factor 3 cho dữ liệu quan trọng.
-- **Consumer không commit offset.** Triệu congru: consumer khởi động lại đọc lại từ đầu, xử lý trùng lặp lượng lớn. Cách tránh: commit offset sau khi xử lý thành công, hoặc dùng enable.auto.commit=false và commit thủ công.
-- **Không thiết kế idempotent.** Triệu congru: Kafka at-least-once có thể gửi lại message, xử lý lại làm sai số dư. Cách tránh: idempotency key (transactionId), kiểm tra đã xử lý trước khi ghi DB.
-- **Quên giám sát lag.** Triệu congru: consumer bị kẹt, lag tăng lên hàng nghìn message, cảnh báo gian lận bị chậm. Cách tránh: theo dõi metric kafka.consumergroup.lag, alarm khi lag > ngưỡng.
+- **Consumer không commit offset.** Triệu chứng: khi khởi động lại, group chưa có offset sẽ theo {{auto.offset.reset}}: mặc định latest bỏ qua toàn bộ message cũ (mất xử lý), earliest đọc lại từ đầu (trùng lặp lượng lớn); group có offset cũ thì đọc lại từ lần commit gần nhất. Cách tránh: tắt {{enable.auto.commit}}, commit thủ công sau khi xử lý thành công, và đặt {{auto.offset.reset}} có chủ đích (earliest cho luồng tiền).
+- **Không thiết kế idempotent.** Triệu chứng: consumer nhận lại message (rebalance, crash trước khi commit), xử lý lại làm sai số dư. Cách tránh: idempotency key (transactionId) làm unique key, ghi cùng transaction với thay đổi số dư, hoặc upsert theo transactionId.
+- **Quên giám sát lag.** Triệu chứng: consumer bị kẹt, lag tăng lên hàng nghìn message, cảnh báo gian lận bị chậm. Cách tránh: theo dõi metric lag của MSK trên CloudWatch ({{MaxOffsetLag}}, {{SumOffsetLag}}, {{EstimatedMaxTimeLag}} theo consumer group và topic), alarm khi lag vượt ngưỡng.
 
 ### Ví dụ đời thực
-Hệ thống thanh toán xử lý 50.000 sự kiện/giây cao điểm, 3 consumer group (đối soát, cảnh báo gian lận, kho dữ liệu). Ban đầu dùng 10 partition, replication factor 1 -> consumer không theo kịp, lag 50.000 message, và khi một broker hỏng mất dữ liệu sự kiện. Sau đó nâng lên 100 partition, replication factor 3, min. in-sync replicas 2. Consumer commit offset sau mỗi batch 1.000 message, thiết kế idempotent bằng transactionId. Kết quả: xử lý ổn định 50.000 msg/giây, lag dưới 1.000 message, mất broker 1 AZ không gián đoạn dịch vụ. Lần triển khai sai làm sai dữ liệu đối soát, đội reset offset về 6 giờ trước và chạy lại consumer group đối soát, dữ liệu khôi phục chính xác nhờ idempotency.
+Hệ thống thanh toán xử lý 50.000 sự kiện/giây cao điểm, 3 consumer group (đối soát, cảnh báo gian lận, kho dữ liệu). Ban đầu dùng 10 partition, replication factor 1 -> consumer không theo kịp (10 partition chỉ cho tối đa 10 consumer, khoảng 5.000 msg/giây), lag tăng thêm khoảng 45.000 message mỗi giây lúc cao điểm, và khi một broker hỏng mất dữ liệu sự kiện. Sau đó nâng lên 100 partition, replication factor 3, min. in-sync replicas 2, producer acks=all. Consumer commit offset sau mỗi batch 1.000 message, thiết kế idempotent bằng transactionId. Kết quả: xử lý ổn định 50.000 msg/giây, lag dưới 1.000 message, mất broker 1 AZ không gián đoạn dịch vụ. Lần triển khai sai làm sai dữ liệu đối soát, đội dừng consumer group đối soát, reset offset về 6 giờ trước rồi chạy lại; consumer ghi kiểu upsert theo transactionId (ghi đè bản ghi sai thay vì bỏ qua vì "đã xử lý"), nên dữ liệu khôi phục chính xác.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi dùng AWS MSK (Managed Kafka) làm nền tảng streaming sự kiện thanh toán: producer ghi sự kiện vào topic với key = transactionId, nhiều consumer group đọc độc lập (đối soát, cảnh báo gian lận, kho dữ liệu). Chọn số partition dựa trên throughput mục tiêu (khoảng 100 partition cho 50.000 msg/giây), replication factor 3 (3 AZ) và min. in-sync replicas 2 để không mất dữ liệu khi một AZ hỏng. Consumer group dùng offset commit để xử lý lại từ điểm dừng khi lỗi, và thiết kế idempotent (idempotency key = transactionId) vì Kafka chỉ đảm bảo at-least-once. Kinh nghiệm: số partition khó thay đổi sau này nên dự phòng ngay, luôn theo dõi consumer lag, và không bao giờ dùng replication factor 1 cho dữ liệu quan trọng.`,
+Tôi dùng Amazon MSK làm nền tảng streaming sự kiện thanh toán: producer ghi vào topic với key = transactionId, bật acks=all và idempotent producer; đối soát, cảnh báo gian lận, kho dữ liệu là ba consumer group đọc độc lập. Số partition tính từ throughput của consumer chứ không phải của broker: nếu mỗi consumer ghi DB được khoảng 500 sự kiện mỗi giây thì 50.000 sự kiện cần khoảng 100 partition, vì trong một group mỗi partition chỉ có một consumer. Partition chỉ tăng được, không giảm, và tăng thì đổi ánh xạ key, nên tôi dự phòng từ đầu. Replication factor 3 trải 3 AZ, min.insync.replicas 2, nên mất một broker vẫn ghi được và không mất dữ liệu đã xác nhận. Consumer tắt auto commit, commit offset sau khi xử lý xong, và idempotent theo transactionId, vì ghi ra DB bên ngoài chỉ là at-least-once; exactly-once của Kafka chỉ bao trọn luồng từ Kafka sang Kafka. Khi cần replay để sửa dữ liệu sai, tôi dừng group, reset offset theo thời điểm, và consumer ghi kiểu upsert để ghi đè bản ghi sai. Tôi luôn đặt alarm trên MaxOffsetLag và EstimatedMaxTimeLag.
+
+> Senior tip: Đừng tính partition theo con số "một partition chịu được bao nhiêu" của broker mà theo tốc độ consumer chậm nhất, cộng 30–50% dự phòng cho replay sau sự cố: replay 6 giờ dữ liệu ở 50.000 sự kiện/giây là hơn một tỷ message, consumer phải chạy nhanh hơn tốc độ vào nhiều lần mới đuổi kịp. Tôi đặt retention đủ cho cửa sổ replay (ví dụ 7 ngày), alarm EstimatedMaxTimeLag theo SLA từng group (gian lận vài giây, kho dữ liệu vài phút), và luôn chạy thử reset offset trên staging trước khi làm trên production.`,
   follow: [
     'Số partition và replication factor ảnh hưởng thế nào đến throughput và độ sẵn sàng?',
     'Kafka at-least-once có ý nghĩa gì, và consumer phải làm gì để xử lý message trùng?',
