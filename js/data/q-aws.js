@@ -12646,7 +12646,7 @@ Hệ thống IoT 100.000 thiết bị, mỗi thiết bị ghi 1 bản ghi/giây 
   topic: 'aws',
   level: 'lead',
   q: 'Hệ thống thanh toán đang active-passive (vùng chính xử lý, vùng phụ standby). Business muốn chuyển sang active-active để giảm RTO về gần 0 và tăng availability. Bạn đánh giá khi nào nên chuyển, thiết kế conflict resolution và idempotency thế nào, và chi phí tăng ra sao?',
-  a: `**Tóm tắt:** Active-active giảm RTO về gần 0 và tăng availability, nhưng tăng độ phức tạp đáng kể: conflict resolution, idempotency, data consistency, chi phí gấp 2-3 lần. Chỉ chuyển khi RTO < 1 phút là bắt buộc (SLA nghiêm ngặt) và team đủ năng lực vận hành. Thiết kế: DynamoDB Global Tables (chế độ mặc định MREC chỉ có last-writer-wins, không cắm được logic merge riêng, nên phải tránh để hai vùng cùng ghi một item, ví dụ mỗi tài khoản có một vùng chủ), idempotency key toàn cầu, outbox pattern cho event, và degraded mode khi conflict. Chi phí: compute + storage + data transfer replication tăng gấp đôi; monitoring và testing phức tạp hơn.
+  a: `**Tóm tắt:** Active-active giảm RTO về gần 0 và tăng availability, nhưng tăng độ phức tạp đáng kể: conflict resolution, idempotency, data consistency, chi phí gấp 2-3 lần. Chỉ chuyển khi RTO < 1 phút là bắt buộc (SLA nghiêm ngặt) và team đủ năng lực vận hành. Thiết kế: DynamoDB Global Tables (chế độ mặc định MREC chỉ có last-writer-wins, không cắm được logic merge riêng, nên phải tránh để hai vùng cùng ghi một item, ví dụ mỗi tài khoản có một vùng chủ), idempotency key toàn cầu, outbox pattern cho event, và degraded mode khi một vùng hỏng. Chi phí: compute + storage + data transfer replication tăng gấp đôi; monitoring và testing phức tạp hơn.
 
 ### Cơ chế từng bước: chuyển active-passive sang active-active
 1. **Đánh giá nhu cầu.** RTO < 1 phút và availability 99.99%+ mới đáng để chuyển sang active-active. Nếu RTO 5 phút chấp nhận được, active-passive + warm standby đủ và rẻ hơn.
@@ -12759,20 +12759,23 @@ Trước hết tôi lưu ý một thay đổi: từ 30/4/2026 App Runner không 
   topic: 'aws',
   level: 'senior',
   q: 'Hệ thống thanh toán DynamoDB lưu đơn hàng, thanh toán, khách hàng và hoàn tiền. Bạn chọn thiết kế single-table (một bảng chứa nhiều thực thể) hay nhiều bảng, thiết kế GSI thế nào, và trade-off về chi phí và truy vấn ra sao?',
-  a: `**Tóm tắt:** Single-table design gom đơn hàng, thanh toán, khách hàng và hoàn tiền vào một bảng bằng composite partition key và sort key (ví dụ ORDER#123, PAYMENT#456, CUSTOMER#789), giảm số lần gọi và cho transaction ACID trong cùng bảng; nhưng phải biết rõ mẫu truy cập từ đầu, khó thay đổi khóa sau này, và GSI overload phức tạp. Nhiều bảng đơn giản hơn và linh hoạt hơn nhưng mất transaction xuyên bảng và tăng số lần gọi. Với thanh toán, cần cân nhắc giữa tính nhất quán (transaction trong bảng) và sự linh hoạt.
+  a: `**Tóm tắt:** Single-table design gom đơn hàng, thanh toán, khách hàng và hoàn tiền vào một bảng bằng composite partition key và sort key (ví dụ ORDER#123, PAYMENT#456, CUSTOMER#789), giảm số lần gọi vì một Query trên bảng hoặc GSI lấy được nhiều thực thể liên quan; nhưng phải biết rõ mẫu truy cập từ đầu, khó thay đổi khóa sau này, và GSI overload phức tạp. Nhiều bảng đơn giản hơn và linh hoạt hơn nhưng tăng số lần gọi. Transaction không phải lý do để chọn: TransactWriteItems ghi nguyên tử tối đa 100 item trên một hoặc nhiều bảng (cùng account, cùng Region) ở cả hai cách. Với thanh toán, cần cân nhắc giữa số lần gọi, chi phí GSI và sự linh hoạt khi mẫu truy cập thay đổi.
 
 ### Thiết kế single-table cho thanh toán
-| Thực thể | Partition key | Sort key | Ví dụ |
+| Thực thể | Partition key (pk) | Sort key (sk) | Ý nghĩa |
 |---|---|---|---|
-| Khách hàng | CUSTOMER | customerId | CUSTOMER#KH001 |
-| Đơn hàng | ORDER | orderId | ORDER#DH001#CUSTOMER#KH001 |
-| Thanh toán | PAYMENT | paymentId#orderId | PAYMENT#PY001#ORDER#DH001 |
-| Hoàn tiền | REFUND | refundId#paymentId | REFUND#RF001#PAYMENT#PY001 |
+| Khách hàng | CUSTOMER#KH001 | CUSTOMER#KH001 | hồ sơ khách hàng |
+| Đơn hàng | ORDER#DH001 | CUSTOMER#KH001 | sk trỏ tới khách hàng sở hữu đơn |
+| Thanh toán | PAYMENT#PY001 | ORDER#DH001 | sk trỏ tới đơn được thanh toán |
+| Hoàn tiền | REFUND#RF001 | PAYMENT#PY001 | sk trỏ tới thanh toán bị hoàn |
+
+Đây là mẫu adjacency list: partition key luôn chứa id của từng thực thể. Đừng dùng hằng số như ORDER làm partition key cho mọi đơn: mọi đơn dồn vào một partition (mỗi partition tối đa 1.000 WCU và 3.000 RCU) và thành hot partition.
 
 ### GSI cho truy vấn khác
 - GSI1: pk = orderId, sk = paymentId → lấy tất cả thanh toán của một đơn hàng.
 - GSI2: pk = customerId, sk = orderId → lấy lịch sử đơn hàng của một khách hàng.
-- GSI3: pk = status, sk = createdAt → lấy đơn hàng theo trạng thái (PENDING, COMPLETED, FAILED).
+- GSI3: pk = status, sk = createdAt → lấy đơn hàng theo trạng thái (PENDING, COMPLETED, FAILED). Cẩn thận: status chỉ có vài giá trị nên mọi đơn PENDING dồn vào cùng một partition của GSI, và GSI bị throttle thì ghi vào bảng gốc cũng bị throttle theo. Tải cao thì thêm hậu tố shard (PENDING#0 đến PENDING#9) hoặc dùng sparse GSI chỉ chứa đơn chưa hoàn tất.
+- Với adjacency list ở trên, GSI1 và GSI2 có thể gộp thành một inverted index (pk của GSI = sk của bảng, sk của GSI = pk của bảng): Query với ORDER#DH001 ra các thanh toán của đơn, với CUSTOMER#KH001 ra hồ sơ và các đơn của khách.
 
 ### Java: ghi đơn hàng và thanh toán nguyên tử (<= 30 dòng)
 ~~~java
@@ -12793,7 +12796,7 @@ dynamoDb.transactWriteItems(tx);
 | Tiêu chí | Single-table | Nhiều bảng |
 |---|---|---|
 | Số lần gọi | Ít (một bảng) | Nhiều (mỗi thực thể một bảng) |
-| Transaction ACID | Trong cùng bảng | Không xuyên bảng |
+| Transaction ACID | Có (TransactWriteItems, tối đa 100 item) | Có, xuyên bảng được trong cùng account và Region |
 | Dễ thay đổi mẫu truy cập | Khó (phải thiết kế PK/SK từ đầu) | Dễ |
 | GSI | Overload phức tạp | Mỗi bảng GSI riêng |
 | Chi phí GSI | GSI dùng chung, tích lũy | Mỗi bảng tính riêng |
@@ -12801,15 +12804,15 @@ dynamoDb.transactWriteItems(tx);
 ### Lỗi hay gặp
 - **Thiết kế PK/SK mà không liệt kê truy vấn trước.** Triệu chứng: sau này cần truy vấn theo trường mới thì phải scan toàn bảng, cost lớn. Cách tránh: liệt kê 5-10 truy vấn chính kèm tần suất trước khi chọn khóa.
 - **Dùng scan để tìm đơn hàng của khách hàng.** Triệu chứng: p99 cao, cost RCU vọt. Cách tránh: luôn query bằng partition key hoặc GSI.
-- **GSI overload quá nhiều thuộc tính.** Triệu chứng: ghi chậm, cost GSI cao. Cách tránh: projection ít thuộc tính (KEYS_ONLY hay INCLUDE).
-- **Quên rằng single-table không cho transaction xuyên bảng.** Triệu chứng: cần cập nhật đơn hàng và khách hàng cùng lúc thì phức tạp. Cách tránh: dùng nhiều bảng hoặc thiết kế lại.
+- **GSI projection ALL thừa thuộc tính.** Triệu chứng: WCU và dung lượng GSI cao vì mỗi lần ghi item phải chép cả item sang GSI. Cách tránh: projection ít thuộc tính (KEYS_ONLY hay INCLUDE).
+- **Tưởng transaction chỉ chạy trong một bảng.** Triệu chứng: dồn mọi thực thể vào một bảng chỉ để có transaction, khóa thiết kế vào mẫu truy cập cứng. Cách tránh: nhớ TransactWriteItems làm việc trên nhiều bảng cùng account và Region; điều cần tính là mỗi item trong transaction tốn gấp đôi WCU (prepare và commit), giới hạn 100 item và 4 MB mỗi request, và với global table chỉ ACID trong vùng ghi.
 
 ### Ví dụ đời thực
-Hệ thống thanh toán 50.000 giao dịch/giờ, ban đầu dùng nhiều bảng (đơn hàng, thanh toán, khách hàng riêng biệt) → mỗi nghiệp vụ gọi 2-3 bảng, latency p99 200 ms, cost gọi DynamoDB cao. Chuyển sang single-table: ghi đơn hàng + thanh toán cùng transaction, latency p99 giảm xuống 60 ms, số lần gọi DynamoDB giảm 40%. Nhưng sau 3 tháng cần truy vấn "tất cả hoàn tiền của một khách hàng" — trường này không có GSI, phải thêm GSI4 và backfill dữ liệu cũ, tốn 2 ngày làm việc. Kinh nghiệm: thiết kế single-table từ đầu dựa trên mẫu truy cập, và chuẩn bị GSI cho truy vấn có thể phát sinh sau.
+Hệ thống thanh toán 50.000 giao dịch/giờ, ban đầu dùng nhiều bảng (đơn hàng, thanh toán, khách hàng riêng biệt) → mỗi nghiệp vụ gọi 2-3 bảng, latency p99 200 ms, cost gọi DynamoDB cao. Chuyển sang single-table: màn hình khách hàng lấy hồ sơ và danh sách đơn bằng một Query trên GSI thay vì gọi tuần tự 2-3 bảng, latency p99 giảm xuống 60 ms, số lần gọi DynamoDB giảm 40% (ghi đơn hàng + thanh toán cùng transaction thì bản nhiều bảng cũng làm được bằng TransactWriteItems). Nhưng sau 3 tháng cần truy vấn "tất cả hoàn tiền của một khách hàng" — trường này không có GSI, phải thêm GSI4 và backfill dữ liệu cũ, tốn 2 ngày làm việc. Kinh nghiệm: thiết kế single-table từ đầu dựa trên mẫu truy cập, và chuẩn bị GSI cho truy vấn có thể phát sinh sau.
 
 ### Trả lời mẫu khi phỏng vấn
-Với hệ thống thanh toán lưu đơn hàng, thanh toán, khách hàng và hoàn tiền, tôi cân nhắc giữa single-table và nhiều bảng. Single-table gom tất cả vào một bảng bằng composite key (loại thực thể#id) và sort key, cho phép ghi đơn hàng và thanh toán cùng transaction ACID, giảm số lần gọi DynamoDB và latency; nhưng bắt buộc phải liệt kê mẫu truy cập từ đầu và khó thay đổi khóa sau này. Nhiều bảng đơn giản và linh hoạt hơn nhưng mất transaction xuyên bảng và tăng số lần gọi. Tôi thiết kế GSI1 theo orderId, GSI2 theo customerId, GSI3 theo status để phục vụ truy vấn phổ biến, projection gọn để giảm cost GSI. Trong ví dụ thực, chuyển từ nhiều bảng sang single-table giúp latency p99 giảm từ 200 ms xuống 60 ms và số lần gọi giảm 40%, nhưng việc thêm truy vấn hoàn tiền theo khách hàng sau này tốn 2 ngày để thêm GSI và backfill. Kinh nghiệm: liệt kê truy vấn chính kèm tần suất trước khi chọn thiết kế, và luôn có GSI cho truy vấn có thể phát sinh.
-> Senior tip: Single-table thiết kế khóa tốt mang lại lợi ích lớn và thiết kế khóa xấu gây khó khăn sau này; trước khi code, hãy viết ra 5-10 truy vấn chính kèm tần suất, mới chọn PK/SK. Transaction ACID chỉ hoạt động trong cùng bảng, nên nếu cần cập nhật nhiều thực thể cùng lúc phải cân nhắc kỹ.`,
+Với hệ thống thanh toán lưu đơn hàng, thanh toán, khách hàng và hoàn tiền, tôi cân nhắc giữa single-table và nhiều bảng. Single-table gom tất cả vào một bảng bằng composite key (loại thực thể#id) và sort key, một Query trên bảng hoặc GSI lấy được nhiều thực thể liên quan nên giảm số lần gọi DynamoDB và latency; nhưng bắt buộc phải liệt kê mẫu truy cập từ đầu và khó thay đổi khóa sau này. Nhiều bảng đơn giản và linh hoạt hơn nhưng tăng số lần gọi. Transaction không phải lý do để chọn: TransactWriteItems ghi nguyên tử tới 100 item, xuyên bảng được trong cùng account và Region. Tôi thiết kế GSI1 theo orderId, GSI2 theo customerId, GSI3 theo status có shard để phục vụ truy vấn phổ biến, projection gọn để giảm cost GSI. Trong ví dụ thực, chuyển từ nhiều bảng sang single-table giúp latency p99 giảm từ 200 ms xuống 60 ms và số lần gọi giảm 40%, nhưng thêm truy vấn hoàn tiền theo khách hàng sau này tốn 2 ngày để thêm GSI và backfill. Kinh nghiệm: liệt kê truy vấn chính kèm tần suất trước khi chọn thiết kế.
+> Senior tip: Single-table thiết kế khóa tốt mang lại lợi ích lớn và thiết kế khóa xấu gây khó khăn sau này; trước khi code, hãy viết ra 5-10 truy vấn chính kèm tần suất, mới chọn PK/SK. Transaction ACID chạy được trên nhiều bảng (cùng account, cùng Region) nhưng mỗi item tốn gấp đôi WCU và với global table chỉ ACID trong vùng ghi, nên chỉ dùng khi thật sự cần cập nhật nhiều thực thể cùng lúc.`,
   follow: [
     'Single-table và nhiều bảng khác nhau thế nào về transaction ACID?',
     'GSI overload phức tạp như thế nào, và projection ít thuộc tính giúp gì?',
@@ -12822,18 +12825,19 @@ Với hệ thống thanh toán lưu đơn hàng, thanh toán, khách hàng và h
   topic: 'aws',
   level: 'lead',
   q: 'Hệ thống Spring Boot active-active hai vùng (ap-southeast-1 và ap-southeast-3), bạn muốn failover gần như không gián đoạn khi một vùng hỏng. Route 53 routing policies (failover, latency, geoproximity), AWS Global Accelerator và CloudFront khác nhau thế nào, và chọn cái nào cho trường hợp này?',
-  a: `**Tóm tắt:** Route 53 failover routing chuyển DNS sang vùng phụ khi vùng chính lỗi nhưng phụ thuộc TTL DNS (thường 60-300 giây, khách vẫn gọi vùng chính trong khoảng đó); AWS Global Accelerator dùng Anycast IP và health check, failover dưới 30 giây không phụ thuộc DNS TTL, phù hợp failover nhanh; CloudFront là CDN cạnh client, cache nội dung tĩnh và giảm tải ALB nhưng không dùng cho failover API ghi dữ liệu. Với Spring Boot active-active cần failover gần không gián đoạn, Global Accelerator là lựa chọn phù hợp nhất; CloudFront dùng cho nội dung tĩnh, Route 53 failover dùng khi chấp nhận vài phút chờ DNS.
+  a: `**Tóm tắt:** Route 53 failover routing chuyển DNS sang vùng phụ khi vùng chính lỗi nhưng phụ thuộc TTL DNS (thường 60-300 giây, khách vẫn gọi vùng chính trong khoảng đó); latency và geoproximity routing trả mỗi client về vùng nhanh hoặc gần nhất nên hợp active-active ở tầng DNS (vùng hỏng bị loại nhờ health check) nhưng cũng chịu TTL; AWS Global Accelerator dùng Anycast IP và health check, chuyển vùng trong khoảng 30 giây (tùy cấu hình health check) mà không phụ thuộc DNS TTL, phù hợp failover nhanh; CloudFront là CDN cạnh client, cache nội dung tĩnh và giảm tải ALB nhưng không dùng cho failover API ghi dữ liệu (origin failover chỉ áp dụng cho GET, HEAD, OPTIONS). Với Spring Boot active-active cần failover gần không gián đoạn, Global Accelerator là lựa chọn phù hợp nhất; CloudFront dùng cho nội dung tĩnh, Route 53 dùng khi chấp nhận vài phút chờ DNS.
 
-### Cơ chế từng ba phương án
-1. **Route 53 failover routing**: bản ghi primary và secondary, health check theo endpoint; khi primary lỗi liên tiếp, Route 53 chuyển bản ghi sang secondary. Khách phải resolve DNS lại sau hết TTL (mặc định 300 giây, có thể hạ xuống 60-30 giây nhưng vẫn có độ trễ). Vì sao: DNS là phân tán, không thể ép tất cả khách refresh ngay.
-2. **AWS Global Accelerator**: hai Anycast IP tĩnh, health check endpoint (interval 10 giây, threshold 3); khi vùng chính lỗi, traffic tự chuyển sang vùng phụ qua backbone AWS, thường dưới 30 giây, không cần khách thay đổi DNS. Vì sao: Anycast IP không đổi, chỉ thay đổi đường đi trong mạng AWS.
-3. **CloudFront**: phân phối nội dung từ các edge location gần client, cache ảnh/CSS/JS, giảm tải ALB và latency cho nội dung tĩnh; không dùng để failover API ghi vì cache chỉ hữu ích với nội dung đọc và không thay đổi được endpoint API của client nhanh. Vì sao: CloudFront tối ưu hóa đọc, không phải failover ghi.
+### Cơ chế từng phương án
+1. **Route 53 failover routing**: bản ghi primary và secondary, health check theo endpoint (mặc định 30 giây một lần, có thể chọn 10 giây; ngưỡng mặc định 3 lần lỗi); khi primary lỗi liên tiếp, Route 53 chuyển bản ghi sang secondary. Khách phải resolve DNS lại sau hết TTL (record thường hay đặt 300 giây, có thể hạ xuống 60 hoặc 30 giây; alias trỏ tới ALB dùng TTL 60 giây của ELB và không chỉnh được), vẫn có độ trễ vì resolver và client có thể cache. Vì sao: DNS là phân tán, không thể ép tất cả khách refresh ngay.
+2. **Route 53 latency và geoproximity routing**: latency routing trả về vùng có độ trễ thấp nhất từ vị trí người dùng, theo số đo latency AWS thu thập theo thời gian; geoproximity chọn vùng gần nhất về địa lý, có bias từ -99 đến 99 để nới rộng hoặc thu hẹp vùng phục vụ của từng region. Gắn health check (hoặc Evaluate target health với alias ALB) thì vùng hỏng bị loại khỏi câu trả lời DNS, nên đây là cách làm active-active ở tầng DNS; nhưng vẫn chịu TTL như failover routing. Vì sao: DNS chỉ quyết định client đi đâu ở lần resolve kế tiếp.
+3. **AWS Global Accelerator**: hai Anycast IP tĩnh, mỗi vùng là một endpoint group. Với endpoint là ALB, Global Accelerator không dùng cấu hình health check của chính nó mà dựa vào health check của target group: ALB được coi là khỏe khi mọi target group còn ít nhất một target khỏe. Khi một vùng lỗi, traffic tự chuyển sang vùng còn lại qua backbone AWS ngay khi health check phát hiện (ví dụ 10 giây × 3 lần ≈ 30 giây), không cần khách thay đổi DNS. Vì sao: Anycast IP không đổi, chỉ thay đổi đường đi trong mạng AWS.
+4. **CloudFront**: phân phối nội dung từ các edge location gần client, cache ảnh/CSS/JS, giảm tải ALB và latency cho nội dung tĩnh; không dùng để failover API ghi vì origin failover (origin group) chỉ chuyển sang origin phụ với request GET, HEAD, OPTIONS, còn POST/PUT thanh toán không được failover. Vì sao: CloudFront tối ưu hóa đọc, không phải failover ghi.
 
 ### Bảng so sánh
-| Tiêu chí | Route 53 failover | Global Accelerator | CloudFront |
+| Tiêu chí | Route 53 (failover, latency, geoproximity) | Global Accelerator | CloudFront |
 |---|---|---|---|
-| Thời gian failover | Phụ thuộc TTL (1-5 phút) | Dưới 30 giây | Không dùng cho failover API |
-| Khách phải thay đổi DNS | Có (resolve lại) | Không (IP bất đổi) | Không |
+| Thời gian failover | Phụ thuộc health check + TTL (1-5 phút) | Khoảng 30 giây (tùy health check) | Không dùng cho failover API |
+| Khách phải thay đổi DNS | Có (resolve lại) | Không (IP cố định) | Không |
 | Phù hợp failover API ghi | Có (chấp nhận vài phút) | Có (nhanh nhất) | Không |
 | Nội dung tĩnh/cache | Không | Không | Có, rất tốt |
 | Chi phí | Thấp | Trung bình | Theo request và data transfer |
@@ -12841,22 +12845,22 @@ Với hệ thống thanh toán lưu đơn hàng, thanh toán, khách hàng và h
 
 ### Khi nào chọn cái nào
 - **Global Accelerator**: Spring Boot API cần failover gần không gián đoạn, client gọi API qua IP/tên miền cố định, chấp nhận chi phí trung bình.
-- **Route 53 failover**: chấp nhận failover vài phút (do TTL), chi phí thấp, không cần IP bất đổi.
+- **Route 53**: failover routing cho active-passive, latency hoặc geoproximity routing kèm health check cho active-active ở tầng DNS; chấp nhận failover vài phút (do TTL), chi phí thấp, không cần IP cố định.
 - **CloudFront**: nội dung tĩnh (hình ảnh, file CSS/JS), giảm tải ALB và latency cho client; không dùng cho failover API thanh toán.
 
 ### Ví dụ code: health check cho Global Accelerator (Spring Boot actuator)
 ~~~java
-// Endpoint /actuator/health dùng để Global Accelerator kiểm tra sức khỏe vùng
+// Endpoint /actuator/health: target group của ALB gọi định kỳ, Global Accelerator dựa vào kết quả đó
 // Trả về UP khi vùng sẵn sàng, DOWN khi cần chuyển traffic sang vùng khác
 ~~~
-Global Accelerator cấu hình health check trên đường dẫn {{/actuator/health}}, port 8080, interval 10 giây, threshold 3 thất bại thì chuyển vùng. Ứ dụng Spring Boot cần bật {{management.endpoints.web.exposure.include=health}} và endpoint health kiểm tra kết nối database.
+Với endpoint là ALB, health check nằm ở target group của ALB (Global Accelerator bỏ qua cấu hình health check của nó cho loại endpoint này): đường dẫn {{/actuator/health}}, port 8080, interval 10 giây, unhealthy threshold 3. Khi một target group không còn target khỏe, Global Accelerator coi ALB của vùng đó là không khỏe và chuyển traffic. Ứng dụng Spring Boot đã expose health qua HTTP theo mặc định ({{management.endpoints.web.exposure.include}} mặc định là health), và DataSourceHealthIndicator tự kiểm tra kết nối database khi có DataSource.
 
 ### Ví dụ đời thực
-Hệ thống thanh toán Spring Boot active-active hai vùng, ban đầu dùng Route 53 failover TTL 300 giây. Khi vùng chính lỗi, khách vẫn gọi vùng chính trong khoảng 5 phút (do DNS cache), gây lỗi giao dịch. Chuyển sang AWS Global Accelerator: hai Anycast IP, health check {{/actuator/health}} 10 giây threshold 3, failover dưới 30 giây. Kết quả: RTO giảm từ 5 phút xuống dưới 30 giây, khách gần như không thấy gián đoạn, chi phí tăng khoảng 50 USD/tháng cho Global Accelerator nhưng được chấp nhận vì SLA nghiêm ngặt. CloudFront được dùng riêng cho trang thanh toán tĩnh (hình ảnh, CSS), giảm tải ALB khoảng 30%.
+Hệ thống thanh toán Spring Boot active-active hai vùng, ban đầu dùng Route 53 failover TTL 300 giây. Khi vùng chính lỗi, khách vẫn gọi vùng chính trong khoảng 5 phút (do DNS cache), gây lỗi giao dịch. Chuyển sang AWS Global Accelerator: hai Anycast IP, health check của target group ALB trên {{/actuator/health}} 10 giây, threshold 3, failover khoảng 30 giây. Kết quả: RTO giảm từ 5 phút xuống khoảng 30 giây, khách gần như không thấy gián đoạn, chi phí tăng khoảng 50 USD/tháng cho Global Accelerator nhưng được chấp nhận vì SLA nghiêm ngặt. CloudFront được dùng riêng cho trang thanh toán tĩnh (hình ảnh, CSS), giảm tải ALB khoảng 30%.
 
 ### Trả lời mẫu khi phỏng vấn
-Với hệ thống Spring Boot active-active hai vùng cần failover gần không gián đoạn, tôi chọn AWS Global Accelerator vì nó dùng Anycast IP và health check, failover thường dưới 30 giây mà không phụ thuộc DNS TTL, và khách không cần thay đổi DNS. Route 53 failover routing cũng chuyển traffic khi vùng chính lỗi nhưng phụ thuộc TTL DNS (thường 60-300 giây), nên khách vẫn gọi vùng chính trong vài phút — không phù hợp khi SLA yêu cầu RTO gần không. CloudFront chỉ dùng cho nội dung tĩnh (hình ảnh, CSS, JS), giảm tải ALB và latency cho client, không dùng để failover API ghi dữ liệu. Trong ví dụ thực, chuyển từ Route 53 TTL 300 giây sang Global Accelerator giúp RTO giảm từ 5 phút xuống dưới 30 giây, chi phí tăng khoảng 50 USD/tháng nhưng được chấp nhận. Kinh nghiệm: dùng Global Accelerator cho failover API, CloudFront cho nội dung tĩnh, Route 53 failover khi chấp nhận vài phút chờ DNS.
-> Senior tip: Global Accelerator IP bất đổi nên khách không cần thay đổi DNS, nhưng health check phải kiểm tra thực sự kết nối database chứ không chỉ trả về 200 OK; nếu chỉ kiểm tra ứng dụng sống mà database chết, traffic vẫn chuyển sang vùng không ghi được. Luôn kết hợp health check với replica lag và circuit breaker.`,
+Với hệ thống Spring Boot active-active hai vùng cần failover gần không gián đoạn, tôi chọn AWS Global Accelerator vì nó dùng Anycast IP cố định và health check, chuyển vùng trong khoảng 30 giây mà không phụ thuộc DNS TTL. Với endpoint là ALB, Global Accelerator dựa vào health check của target group, nên tôi cấu hình health check đó kiểm tra cả database. Route 53 có ba lựa chọn: failover routing hợp active-passive, còn latency hoặc geoproximity routing kèm health check là cách làm active-active ở tầng DNS; nhưng cả ba đều phụ thuộc TTL (thường 60-300 giây), nên khách vẫn có thể gọi vùng hỏng vài phút — không phù hợp khi SLA yêu cầu RTO gần không. CloudFront chỉ dùng cho nội dung tĩnh, giảm tải ALB và latency; origin failover của nó chỉ áp dụng cho GET, HEAD, OPTIONS nên không dùng để failover API ghi. Trong ví dụ thực, chuyển từ Route 53 TTL 300 giây sang Global Accelerator giúp RTO giảm từ 5 phút xuống khoảng 30 giây, chi phí tăng khoảng 50 USD/tháng. Kinh nghiệm: Global Accelerator cho failover API, CloudFront cho nội dung tĩnh, Route 53 khi chấp nhận vài phút chờ DNS.
+> Senior tip: Global Accelerator có IP cố định nên khách không cần thay đổi DNS, nhưng health check phải kiểm tra thực sự kết nối database chứ không chỉ trả về 200 OK; nếu chỉ kiểm tra ứng dụng sống mà database chết, traffic vẫn chuyển sang vùng không ghi được. Luôn kết hợp health check với replica lag và circuit breaker.`,
   follow: [
     'Global Accelerator health check nên kiểm tra gì để không chuyển traffic sang vùng không ghi được?',
     'CloudFront có thể dùng để failover API thanh toán không, và tại sao?',
