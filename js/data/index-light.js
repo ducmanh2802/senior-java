@@ -4855,6 +4855,8 @@ window.DATA_INDEX = {
     {"id":"lesson-architecture-018","track":"architecture","order":18,"title":"Event sourcing nhiều tài khoản: chuỗi sự kiện toàn cục, phục hồi theo thời điểm, kiểm soát phiên bản","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-architecture-019","track":"architecture","order":19,"title":"Hexagonal architecture: domain ném exception nghiệp vụ, REST adapter giả ánh xạ mã HTTP, đổi repository không sửa domain","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-architecture-020","track":"architecture","order":20,"title":"Event sourcing: sự kiện cũ vẫn được replay khi cấu trúc thay đổi (upcasting), snapshot mỗi N sự kiện","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-architecture-021","track":"architecture","order":21,"title":"Hexagonal architecture: tách domain khỏi adapter bằng port và adapter giả","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-architecture-022","track":"architecture","order":22,"title":"Event sourcing cơ bản: dựng lại số dư từ chuỗi sự kiện và snapshot mỗi N sự kiện","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-ai-001","track":"ai","order":1,"title":"AI Engineering Foundations: gọi LLM API, xử lý lỗi và đo chất lượng","level":"senior","minutes":45,"ex":2},
     {"id":"lesson-ai-002","track":"ai","order":2,"title":"Che dữ liệu cá nhân (PII) trước khi gửi LLM","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-ai-003","track":"ai","order":3,"title":"RAG mini từ gốc","level":"senior","minutes":40,"ex":1},

@@ -6180,6 +6180,352 @@ class EventSourcedWallet {
   ],
   related: ['architecture-027'],
   tags: ['event-sourcing', 'upcasting', 'schema-evolution', 'snapshot', 'replay'],
+},
+{
+  id: 'lesson-architecture-021',
+  track: 'architecture',
+  order: 21,
+  title: 'Hexagonal architecture: tách domain khỏi adapter bằng port và adapter giả',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Hiểu port (cổng) và adapter (bộ chuyển đổi) trong kiến trúc lục giác',
+    'Viết domain không phụ thuộc DB hay HTTP, kiểm thử bằng adapter trong bộ nhớ',
+    'Đổi repository thật mà không sửa domain',
+  ],
+  body: `**Tóm tắt:** Hexagonal architecture (kiến trúc lục giác, còn gọi ports and adapters) đặt domain ở trung tâm, giao tiếp với bên ngoài qua port (interface) và adapter (cài đặt cụ thể). Domain không biết DB, HTTP hay message broker; adapter thật và adapter giả cùng implement port, nên domain có thể kiểm thử mà không cần cơ sở hạ tầng.
+
+### Vì sao cần tách domain khỏi adapter
+Khi domain gọi trực tiếp {{JpaRepository}} hoặc {{RestTemplate}}, code nghiệp vụ dính chặt với framework. Unit test phải khởi động Spring context và DB, chậm và khó viết. Khi đổi từ JPA sang MongoDB, phải sửa domain. Hexagonal giải quyết bằng cách domain chỉ phụ thuộc vào interface (port) do chính domain định nghĩa.
+
+### Port và adapter
+- **Port** (cổng): interface do domain khai báo, ví dụ {{OrderRepository}} với {{save(Order)}} và {{findById(id)}}. Port là "hợp đồng" mà domain yêu cầu.
+- **Adapter** (bộ chuyển đổi): cài đặt port cho một công nghệ cụ thể. {{JpaOrderAdapter}} dùng JPA; {{InMemoryOrderAdapter}} dùng {{HashMap}} trong test.
+- **Inbound adapter** (adapter vào): controller REST nhận request và gọi domain.
+- **Outbound adapter** (adapter ra): repository, email, payment gateway do domain gọi qua port.
+
+### Cấu trúc thư mục gợi ý
+~~~text
+com.example.order
+  domain/          // Order, OrderService, OrderRepository (port)
+  application/     // use case orchestration
+  adapter/
+    in/web/        // OrderController (inbound)
+    out/persistence/ // JpaOrderAdapter (outbound)
+~~~
+
+### Ví dụ Java thuần
+~~~java
+interface OrderRepository {
+    void save(Order order);
+    Order findById(String id);
+}
+
+class InMemoryOrderRepository implements OrderRepository {
+    private final java.util.Map<String, Order> store = new java.util.HashMap<>();
+    public void save(Order order) { store.put(order.id(), order); }
+    public Order findById(String id) { return store.get(id); }
+}
+
+class OrderService {
+    private final OrderRepository repo;
+    OrderService(OrderRepository repo) { this.repo = repo; }
+    Order create(String id, int qty) {
+        Order o = new Order(id, qty);
+        repo.save(o);
+        return o;
+    }
+}
+~~~
+
+### Kiểm thử không cần DB
+Vì {{OrderService}} nhận {{OrderRepository}} qua constructor, test truyền {{InMemoryOrderRepository}}. Không cần Spring, không cần DB. Test chạy trong vài mili giây và deterministic.
+
+### Đổi repository không sửa domain
+Khi chuyển sang MongoDB, viết {{MongoOrderAdapter implements OrderRepository}}. {{OrderService}} không đổi một dòng. Đây là Dependency Inversion (DIP): domain phụ thuộc vào abstraction, không phụ thuộc implementation.
+
+### Trade-off
+| Phương án | Ưu | Nhược |
+|---|---|---|
+| Gọi JPA trực tiếp | Nhanh ban đầu | Khó test, khó đổi DB |
+| Hexagonal | Test nhanh, dễ đổi adapter | Nhiều interface, boilerplate |
+
+### Lỗi hay gặp
+- Port đặt trong adapter thay vì domain: domain vẫn phụ thuộc technology.
+- Adapter leak entity framework (JPA entity) ra domain: domain bị nhiễm ORM.
+- Quên inject port qua constructor, dùng new trong domain: mất khả năng thay thế.
+
+### Liên hệ phỏng vấn
+Interviewer hỏi: "Làm sao test service mà không chạy DB?". Trả lời: định nghĩa port interface, inject implementation; test dùng in-memory adapter. Hỏi thêm: "Khi đổi DB thì sửa chỗ nào?". Trả lời: chỉ viết adapter mới, domain không đổi.
+
+> Senior tip: port nên do domain sở hữu (đặt trong package domain), không đặt trong adapter. Nếu port nằm ở adapter, domain lại phụ thuộc technology, mất ý nghĩa kiến trúc.
+`,
+  exercises: [
+    {
+      title: 'OrderService đặt hàng qua port repository',
+      prompt: `Hoàn thiện {{OrderService}} nhận {{OrderRepository}} (port) và tạo đơn hàng. Adapter trong bộ nhớ đã cho sẵn. Yêu cầu: {{create}} lưu đơn và trả về; {{find}} trả về null nếu không có.`,
+      starter: `interface OrderRepository {
+    void save(Order order);
+    Order findById(String id);
+}
+
+class Order {
+    private final String id;
+    private final int qty;
+    Order(String id, int qty) { this.id = id; this.qty = qty; }
+    String id() { return id; }
+    int qty() { return qty; }
+}
+
+class InMemoryOrderRepository implements OrderRepository {
+    private final java.util.Map<String, Order> store = new java.util.HashMap<>();
+    public void save(Order order) { store.put(order.id(), order); }
+    public Order findById(String id) { return store.get(id); }
+}
+
+class OrderService {
+    private final OrderRepository repo;
+    OrderService(OrderRepository repo) { this.repo = repo; }
+    Order create(String id, int qty) { throw new UnsupportedOperationException("TODO"); }
+    Order find(String id) { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name);
+    }
+    public static void main(String[] args) {
+        OrderRepository repo = new InMemoryOrderRepository();
+        OrderService s = new OrderService(repo);
+        Order o = s.create("O1", 3);
+        check("create returns order", o != null && o.id().equals("O1") && o.qty() == 3);
+        check("find exists", s.find("O1") != null && s.find("O1").qty() == 3);
+        check("find missing null", s.find("NOPE") == null);
+        Order o2 = s.create("O2", 5);
+        check("second order", s.find("O2").qty() == 5);
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `interface OrderRepository {
+    void save(Order order);
+    Order findById(String id);
+}
+
+class Order {
+    private final String id;
+    private final int qty;
+    Order(String id, int qty) { this.id = id; this.qty = qty; }
+    String id() { return id; }
+    int qty() { return qty; }
+}
+
+class InMemoryOrderRepository implements OrderRepository {
+    private final java.util.Map<String, Order> store = new java.util.HashMap<>();
+    public void save(Order order) { store.put(order.id(), order); }
+    public Order findById(String id) { return store.get(id); }
+}
+
+class OrderService {
+    private final OrderRepository repo;
+    OrderService(OrderRepository repo) { this.repo = repo; }
+    Order create(String id, int qty) {
+        Order o = new Order(id, qty);
+        repo.save(o);
+        return o;
+    }
+    Order find(String id) { return repo.findById(id); }
+}`,
+      hints: [
+        'Trong {{create}}, tạo {{Order}}, gọi {{repo.save}}, rồi trả về.',
+        'Trong {{find}}, ủy quyền cho {{repo.findById}}.',
+      ],
+      explain: `Bài tập minh họa port + adapter: {{OrderService}} chỉ phụ thuộc interface {{OrderRepository}}, nên có thể inject adapter thật hoặc giả. Test dùng in-memory adapter, không cần DB. Lỗi hay gặp là new repository trong service, làm mất khả năng thay thế và khó test.`
+    },
+  ],
+  check: [
+    {
+      q: 'Trong hexagonal, domain nên phụ thuộc vào cái gì?',
+      options: ['JpaRepository cụ thể', 'Port interface do domain định nghĩa', 'Controller REST', 'EntityManager'],
+      answer: 1,
+      explain: `Domain phụ thuộc vào port interface do chính domain khai báo, không phụ thuộc implementation công nghệ cụ thể.`
+    },
+    {
+      q: 'Lợi ích chính của adapter giả trong test là gì?',
+      options: ['Chạy nhanh, không cần DB/framework', 'Tăng coverage tự động', 'Kiểm tra SQL syntax', 'Kiểm tra performance'],
+      answer: 0,
+      explain: `Adapter giả dùng HashMap trong bộ nhớ, test chạy nhanh và deterministic, không cần cơ sở hạ tầng.`
+    },
+  ],
+  related: ['architecture-010'],
+  tags: ['hexagonal', 'ports-and-adapters', 'DIP', 'testing'],
+},
+{
+  id: 'lesson-architecture-022',
+  track: 'architecture',
+  order: 22,
+  title: 'Event sourcing cơ bản: dựng lại số dư từ chuỗi sự kiện và snapshot mỗi N sự kiện',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Dựng lại trạng thái từ chuỗi sự kiện bất biến',
+    'Dùng snapshot để rebuild nhanh hơn',
+    'Hiểu upcasting khi cấu trúc sự kiện thay đổi',
+  ],
+  body: `**Tóm tắt:** Event sourcing lưu toàn bộ sự kiện bất biến thay vì chỉ số dư hiện tại. Trạng thái hiện tại được dựng lại bằng replay chuỗi sự kiện, hoặc bắt đầu từ snapshot gần nhất rồi chỉ replay sự kiện sau đó. Khi cấu trúc sự kiện thay đổi, upcasting bổ sung giá trị mặc định cho sự kiện cũ.
+
+### Vì sao không chỉ lưu số dư
+Bảng tài khoản chỉ có cột balance không cho biết số dư lúc 14h hôm qua hay ai thay đổi. Event sourcing lưu sự kiện làm nguồn sự thật (source of truth), số dư là dữ liệu phái sinh. Sự kiện bất biến: ghi xong không sửa/xóa; nếu sai, ghi sự kiện mới đảo ngược. Việc lưu sự kiện đồng nghĩa với việc lưu toàn bộ lịch sử thay đổi, nên bạn có thể reconstruct lại trạng thái bất kỳ lúc nào, xem lại ai thực hiện hành động nào vào thời điểm nào, và phục hồi được sau khi gặp sự cố dữ liệu.
+
+### Sự kiện và replay
+Mỗi sự kiện có seq (số thứ tự), type (DEPOSIT/WITHDRAW), amount. Replay chạy lần lượt apply từng sự kiện vào số dư ban đầu 0. Ví dụ với sự kiện 1 DEPOSIT 100, sự kiện 2 WITHDRAW 30, sự kiện 3 DEPOSIT 50, số dư cuối cùng là 100 - 30 + 50 = 120. Nếu sự kiện WITHDRAW có fee 5, thì số dư trừ cả amount lẫn fee. Thứ tự replay rất quan trọng: sự kiện phải được sắp xếp theo seq tăng dần, nếu đảo thứ tự thì số dư ra sai vì tiền rút và tiền nạp không giao hoán với nhau.
+
+### Snapshot mỗi N sự kiện
+Replay từ đầu chậm khi có hàng triệu sự kiện. Snapshot lưu số dư tại seq = k cùng thời điểm chụp. Rebuild: lấy snapshot gần nhất, rồi replay chỉ sự kiện có seq > k. Ví dụ có 10.000 sự kiện, chụp snapshot mỗi 1.000 sự kiện. Khi cần rebuild trạng thái ở seq 9.500, bạn chỉ tải snapshot tại seq 9.000 rồi replay 500 sự kiện sau đó thay vì quét 9.500 sự kiện. Giá trị N phải cân bằng: N quá nhỏ thì ghi snapshot thường xuyên làm chậm ghi, N quá lớn thì replay nhiều sự kiện làm chậm đọc. Thông thường chọn N từ vài trăm đến vài nghìn tùy tần suất đọc và ghi.
+
+### Upcasting
+Khi thêm trường fee vào sự kiện rút tiền, sự kiện cũ không có fee. Upcaster bổ sung fee=0 khi đọc, store giữ bản gốc. Ví dụ sự kiện cũ có dạng seq 5, type WITHDRAW, amount 30, upcaster đọc rồi thêm fee = 0 thành seq 5, type WITHDRAW, amount 30, fee 0 trước khi đưa vào logic apply. Store vẫn giữ bản gốc không đổi để không làm mất audit trail. Upcasting phải được ghi lại rõ để sau này biết trường nào được bổ sung và giá trị mặc định là gì.
+
+### Ví dụ Java thuần
+~~~java
+class Event { final int seq; final String type; final int amount; final int fee;
+  Event(int seq, String type, int amount, int fee){this.seq=seq;this.type=type;this.amount=amount;this.fee=fee;} }
+class Wallet {
+  private final java.util.List<Event> events;
+  Wallet(java.util.List<Event> events) { this.events = events; }
+  int balance() { return applyAll(0, 0); }
+  int balanceFromSnapshot(int snapSeq, int snapBalance) {
+    int b = snapBalance;
+    for (Event e : events) {
+      if (e.seq <= snapSeq) continue;
+      if (e.type.equals("DEPOSIT")) b += e.amount;
+      else if (e.type.equals("WITHDRAW")) b -= (e.amount + e.fee);
+    }
+    return b;
+  }
+  private int applyAll(int snapSeq, int snapBalance) {
+    int b = snapBalance;
+    for (Event e : events) {
+      if (e.seq <= snapSeq) continue;
+      if (e.type.equals("DEPOSIT")) b += e.amount;
+      else if (e.type.equals("WITHDRAW")) b -= (e.amount + e.fee);
+    }
+    return b;
+  }
+}
+~~~
+
+### Lỗi hay gặp
+- Sửa sự kiện cũ thay vì ghi sự kiện mới: mất audit trail.
+- Snapshot không lưu version: rebuild sai khi schema thay đổi.
+- Replay không sắp xếp theo seq: số dư sai.
+- Không áp dụng fee khi tính WITHDRAW: số dư sai số so với thực tế.
+- Chụp snapshot không kịp đồng bộ: rebuild từ snapshot cũ bỏ qua sự kiện vừa ghi.
+
+### Liên hệ phỏng vấn
+Hỏi: "Làm sao rebuild nhanh?". Trả lời: snapshot mỗi N sự kiện, rebuild từ snapshot gần nhất. Hỏi: "Schema thay đổi thì sao?". Trả lời: upcasting bổ sung giá trị mặc định, store giữ bản gốc. Hỏi: "Làm sao biết snapshot cũ còn dùng được không?". Trả lời: lưu version schema cùng snapshot, khi version thay đổi thì rebuild lại từ đầu hoặc upcast toàn bộ snapshot.
+
+> Senior tip: snapshot là tối ưu hiệu năng, không phải bắt buộc; luôn giữ event store là nguồn sự thật. Snapshot có thể rebuild lại từ event nếu sai.
+`,
+  exercises: [
+    {
+      title: 'Rebuild số dư từ chuỗi sự kiện và snapshot',
+      prompt: `Hoàn thiện {{Wallet}} nhận danh sách sự kiện đã sắp xếp theo seq. {{balance}} trả số dư hiện tại. {{balanceFromSnapshot(snapSeq, snapBalance)}} trả số dư sau khi áp dụng các sự kiện có seq > snapSeq bắt đầu từ snapBalance. Sự kiện: DEPOSIT cộng amount, WITHDRAW trừ amount + fee.`,
+      starter: `class Event {
+    final int seq;
+    final String type;
+    final int amount;
+    final int fee;
+    Event(int seq, String type, int amount, int fee) {
+        this.seq = seq; this.type = type; this.amount = amount; this.fee = fee;
+    }
+}
+
+class Wallet {
+    private final java.util.List<Event> events;
+    Wallet(java.util.List<Event> events) { this.events = events; }
+    int balance() { throw new UnsupportedOperationException("TODO"); }
+    int balanceFromSnapshot(int snapSeq, int snapBalance) { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name);
+    }
+    public static void main(String[] args) {
+        java.util.List<Event> ev = new java.util.ArrayList<>();
+        ev.add(new Event(1, "DEPOSIT", 100, 0));
+        ev.add(new Event(2, "WITHDRAW", 30, 5));
+        ev.add(new Event(3, "DEPOSIT", 50, 0));
+        Wallet w = new Wallet(ev);
+        check("full replay", w.balance() == 115);
+        check("snapshot at seq 2", w.balanceFromSnapshot(2, 65) == 115);
+        check("snapshot at seq 3", w.balanceFromSnapshot(3, 115) == 115);
+        java.util.List<Event> ev2 = new java.util.ArrayList<>();
+        ev2.add(new Event(1, "DEPOSIT", 200, 0));
+        check("single deposit", new Wallet(ev2).balance() == 200);
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class Event {
+    final int seq;
+    final String type;
+    final int amount;
+    final int fee;
+    Event(int seq, String type, int amount, int fee) {
+        this.seq = seq; this.type = type; this.amount = amount; this.fee = fee;
+    }
+}
+
+class Wallet {
+    private final java.util.List<Event> events;
+    Wallet(java.util.List<Event> events) { this.events = events; }
+    int balance() { return applyAll(0, 0); }
+    int balanceFromSnapshot(int snapSeq, int snapBalance) {
+        int b = snapBalance;
+        for (Event e : events) {
+            if (e.seq <= snapSeq) continue;
+            if (e.type.equals("DEPOSIT")) b += e.amount;
+            else if (e.type.equals("WITHDRAW")) b -= (e.amount + e.fee);
+        }
+        return b;
+    }
+    private int applyAll(int snapSeq, int snapBalance) {
+        int b = snapBalance;
+        for (Event e : events) {
+            if (e.seq <= snapSeq) continue;
+            if (e.type.equals("DEPOSIT")) b += e.amount;
+            else if (e.type.equals("WITHDRAW")) b -= (e.amount + e.fee);
+        }
+        return b;
+    }
+}`,
+      hints: [
+        'Duyệt events, nếu seq > snapSeq thì apply.',
+        'DEPOSIT cộng amount, WITHDRAW trừ amount + fee.',
+      ],
+      explain: `Bài tập minh họa replay và snapshot: rebuild bắt đầu từ snapshot gần nhất, chỉ xử lý sự kiện sau đó. Lỗi hay gặp là không lọc theo seq hoặc áp dụng sai thứ tự.`
+    },
+  ],
+  check: [
+    {
+      q: 'Snapshot trong event sourcing dùng để làm gì?',
+      options: ['Xóa sự kiện cũ', 'Rebuild nhanh hơn từ trạng thái đã lưu', 'Sửa sự kiện sai', 'Giảm số sự kiện trong kho'],
+      answer: 1,
+      explain: `Snapshot lưu số dư tại một thời điểm; rebuild bắt đầu từ snapshot, chỉ replay sự kiện sau đó.`
+    },
+    {
+      q: 'Upcasting áp dụng khi nào?',
+      options: ['Khi sự kiện cũ có cấu trúc khác sự kiện mới', 'Khi DB đầy', 'Khi cần xóa sự kiện', 'Khi snapshot lỗi'],
+      answer: 0,
+      explain: `Khi cấu trúc sự kiện thay đổi, upcaster bổ sung giá trị mặc định cho sự kiện cũ khi đọc.`
+    },
+  ],
+  related: ['architecture-027'],
+  tags: ['event-sourcing', 'snapshot', 'replay', 'upcasting'],
 }
 );
 
