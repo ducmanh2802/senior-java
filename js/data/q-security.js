@@ -14372,7 +14372,7 @@ ABAC (Attribute-Based Access Control) đánh giá policy dựa trên thuộc tí
 - Kết quả: tự duyệt giảm về 0; audit trail đầy đủ.
 
 ### Trả lời mẫu khi phỏng vấn
-"RBAC phù hợp cho quyền tĩnh như admin, maker, checker, nhưng maker-checker là ràng buộc theo giao dịch nên tôi dùng ABAC cho phần fine-grained. Tôi giữ RBAC cho coarse-grained (ai vào màn hình nào) và thêm policy engine kiểm tra creator != approver, số tiền, chi nhánh. Policy tách khỏi code để thay đổi không cần deploy. Audit log ghi mỗi quyết định. Pitfall: policy engine phải có fallback deny và cache để không thành bottleneck; audit phải ghi lý do để điều tra. Tôi cũng tách vai trò ở cấp tài khoản để không ai có cả maker và checker cùng lúc."
+"RBAC phù hợp cho quyền tĩnh như admin, maker, checker, nhưng maker-checker là ràng buộc theo giao dịch nên tôi dùng ABAC cho phần fine-grained. Lý do: nếu một tài khoản vô tình có cả hai vai trò, RBAC thuần vẫn cho người đó tự duyệt giao dịch của chính mình, vì nó chỉ kiểm tra vai trò chứ không kiểm tra ai đã tạo giao dịch. Tôi giữ RBAC cho coarse-grained (ai vào màn hình nào) và thêm policy engine kiểm tra creator != approver, số tiền trong hạn mức, cùng chi nhánh. Khi quy tắc còn ít, tôi viết một AuthorizationManager trong Spring; khi quy tắc nhiều và đổi thường xuyên, tôi đưa sang OPA để policy tách khỏi code, thay đổi không cần deploy. Audit log ghi mỗi quyết định kèm lý do allow hay deny. Pitfall: policy engine phải có fallback deny và cache để không thành bottleneck; audit thiếu lý do thì rất khó điều tra. Tôi cũng tách vai trò ở cấp tài khoản để không ai có cả maker và checker cùng lúc."
 
 > Senior tip: **Tách coarse-grained (RBAC) và fine-grained (ABAC)** là mô hình thực tế nhất cho ngân hàng: RBAC dễ audit, ABAC xử lý ngữ cảnh. Đừng cố nhét mọi quy tắc vào vai trò, sẽ phình to và khó maintain.
 `,
@@ -14394,8 +14394,8 @@ ABAC (Attribute-Based Access Control) đánh giá policy dựa trên thuộc tí
 TDE (Transparent Data Encryption) mã hoá file dữ liệu trên disk. Khi DB chạy, dữ liệu plaintext trong memory và DBA query bình thường thấy rõ. Attacker có credential DB cũng đọc được. Cần mã hoá ở application layer, DB chỉ lưu ciphertext.
 
 ### Thiết kế 3 lớp
-1. Mã hoá cột (application-level): app mã hoá PII trước khi lưu, key do KMS quản lý. DB chỉ lưu ciphertext. Tra cứu theo số điện thoại/CCCD dùng blind index (hash) hoặc deterministic encryption.
-2. Masking trong log: log chỉ ghi hash/token, không ghi PII rõ. Dùng regex/masker trong logging framework.
+1. Mã hoá cột (application-level): app mã hoá PII trước khi lưu, key do KMS quản lý. DB chỉ lưu ciphertext. Tra cứu theo số điện thoại/CCCD dùng blind index (HMAC với key bí mật, không phải hash trần) hoặc deterministic encryption.
+2. Masking trong log: log chỉ ghi giá trị đã che (ví dụ 090xxxx567) hoặc token, không ghi PII rõ, cũng không ghi hash trần (số điện thoại/CCCD ít giá trị nên hash dễ bị brute force ngược). Dùng regex/masker trong logging framework.
 3. Kiểm soát truy cập theo vai trò: chỉ vai trò được phép mới giải mã; audit mọi lần giải mã.
 
 ### Trade-off
@@ -14405,7 +14405,7 @@ TDE (Transparent Data Encryption) mã hoá file dữ liệu trên disk. Khi DB c
 
 ### Pitfall production
 - Key rotation: phải re-encrypt dữ liệu cũ; dùng envelope encryption (KEK/DEK) để chỉ rotate KEK.
-- Blind index leak pattern: hash deterministic có thể bị brute force với dữ liệu ít giá trị (số điện thoại). Thêm pepper/salt.
+- Blind index leak pattern: hash deterministic có thể bị brute force với dữ liệu ít giá trị (số điện thoại). Dùng HMAC với key bí mật (pepper) giữ trong KMS hoặc secret manager, tách khỏi DB; không dùng salt ngẫu nhiên từng dòng vì khi đó không còn tra cứu bằng so khớp được.
 - Log masking không cover hết: stack trace, error message có thể lộ PII.
 
 ### Ví dụ đời thực
@@ -14415,7 +14415,7 @@ TDE (Transparent Data Encryption) mã hoá file dữ liệu trên disk. Khi DB c
 - Kết quả: DBA chỉ thấy ciphertext; mọi lần giải mã được audit.
 
 ### Trả lời mẫu khi phỏng vấn
-"Chỉ mã hoá at rest (TDE) không đủ vì DBA và attacker có credential DB vẫn đọc plaintext. Tôi mã hoá PII ở application layer trước khi lưu DB, key do KMS quản lý, DB chỉ lưu ciphertext. Để tra cứu theo số điện thoại dùng blind index (hash có pepper). Log masking đảm bảo không ghi PII rõ vào log, kể cả stack trace. Kiểm soát truy cập theo vai trò: chỉ vai trò được phép giải mã, và audit mọi lần giải mã. Key rotation dùng envelope encryption: chỉ rotate KEK, DEK giữ nguyên. Pitfall: blind index với dữ liệu ít giá trị dễ brute force nên thêm pepper; log masking phải cover cả exception message. Kết quả: DBA chỉ thấy ciphertext, mọi truy cập PII có audit trail."
+"Chỉ mã hoá at rest (TDE) không đủ: nó chống mất ổ đĩa hay lộ file backup, nhưng khi DB đang chạy thì DBA và attacker có credential DB vẫn đọc plaintext. Tôi mã hoá PII ở application layer trước khi lưu DB, key do KMS quản lý, DB chỉ lưu ciphertext. Tôi chỉ áp dụng cho cột thật sự nhạy cảm như CCCD, số điện thoại, vì cột đã mã hoá không còn tìm kiếm LIKE hay sắp xếp được. Để tra cứu theo số điện thoại dùng blind index (HMAC với key bí mật, không phải hash trần). Log masking đảm bảo không ghi PII rõ vào log, kể cả stack trace. Kiểm soát truy cập theo vai trò: chỉ vai trò được phép giải mã, và audit mọi lần giải mã. Key rotation dùng envelope encryption: chỉ rotate KEK, DEK giữ nguyên. Pitfall: blind index với dữ liệu ít giá trị dễ brute force nên key HMAC phải giữ bí mật, tách khỏi DB; log masking phải cover cả exception message. Kết quả: DBA chỉ thấy ciphertext, mọi truy cập PII có audit trail."
 
 > Senior tip: **Defence in depth cho PII**: TDE (chống disk theft) + application encryption (chống DBA/credential leak) + masking (chống log leak) + RBAC + audit. Thiếu một lớp, attacker tìm lớp yếu nhất.
 `,
@@ -14444,7 +14444,7 @@ TDE (Transparent Data Encryption) mã hoá file dữ liệu trên disk. Khi DB c
 
 ### Bước 3: Rotate và khôi phục (30-60 phút)
 - Tạo key mới, cập nhật secret manager (Vault/AWS Secrets Manager), redeploy app.
-- Nếu DB password bị lộ: rotate password, cập nhật connection pool (HikariCP refresh).
+- Nếu DB password bị lộ: rotate password rồi rolling restart app để pool mở connection mới bằng password mới (HikariCP không tự đọc lại secret).
 - Thông báo đối tác nếu key của họ bị lộ.
 
 ### Bước 4: Ngăn tái phát
@@ -14466,7 +14466,7 @@ TDE (Transparent Data Encryption) mã hoá file dữ liệu trên disk. Khi DB c
 - Kết quả: thiệt hại $200; ngăn tái phát bằng scanning + training.
 
 ### Trả lời mẫu khi phỏng vấn
-"Trong 60 phút đầu tôi revoke key ngay tại provider, không chờ điều tra, vì attacker có thể đang dùng. Sau đó tôi kiểm tra audit log provider để đánh giá thiệt hại: IP, thời gian, hành động. Nếu có lạm dụng, kích hoạt incident response. Tôi rotate key mới qua secret manager và redeploy app; nếu DB password bị lộ thì rotate password và refresh HikariCP. Sau đó quét toàn bộ lịch sử git bằng gitleaks/trufflehog, bật GitHub secret scanning + push protection, thêm pre-commit hook và CI scanning. Đào tạo dev không hardcode secret. Pitfall: revoke không đủ nếu attacker đã tạo backdoor, phải audit toàn bộ tài nguyên; key trong history không xoá được nên revoke là bắt buộc. Tôi cũng theo dõi chi phí cloud để phát hiện lạm dụng sớm."
+"Trong 60 phút đầu tôi revoke key ngay tại provider, không chờ điều tra, vì bot quét GitHub public liên tục nên tôi coi như key đã bị lấy từ lúc push. Revoke có thể làm gián đoạn service đang dùng key, nhưng với repo public tôi chấp nhận vài phút gián đoạn hơn là để attacker dùng tiếp. Sau đó tôi kiểm tra audit log provider để đánh giá thiệt hại: IP, thời gian, hành động; với AWS là lọc CloudTrail theo access key ID đó. Nếu có lạm dụng, kích hoạt incident response. Tôi rotate key mới qua secret manager và redeploy app; nếu DB password bị lộ thì rotate password rồi rolling restart để pool kết nối lại bằng password mới. Sau đó quét toàn bộ lịch sử git bằng gitleaks/trufflehog, bật GitHub secret scanning + push protection, thêm pre-commit hook và CI scanning. Đào tạo dev không hardcode secret. Pitfall: revoke không đủ nếu attacker đã tạo backdoor, phải audit toàn bộ tài nguyên; key trong history không xoá được nên revoke là bắt buộc. Tôi cũng theo dõi chi phí cloud để phát hiện lạm dụng sớm."
 
 > Senior tip: **Revoke trước, điều tra sau.** Trong incident secret leak, thời gian là kẻ thù. Revoke ngay trong phút đầu, sau đó mới đánh giá thiệt hại. Push protection và pre-commit hook là lớp phòng thủ rẻ nhất và hiệu quả nhất.
 `,
@@ -14482,7 +14482,7 @@ TDE (Transparent Data Encryption) mã hoá file dữ liệu trên disk. Khi DB c
   topic: 'security',
   level: 'senior',
   q: 'BOLA/IDOR: kiểm tra quyền sở hữu sau khi load object bằng @PostAuthorize khác @PreAuthorize như thế nào, và khi nào dùng cái nào?',
-  a: `**Tóm tắt:** BOLA (Broken Object Level Authorization, còn gọi IDOR) xảy ra khi API xác thực người dùng rồi vẫn cho truy cập object của người khác. {{@PreAuthorize}} kiểm tra quyền TRƯỚC khi method chạy (dựa trên tham số truyền vào); {{@PostAuthorize}} kiểm tra SAU khi method chạy dựa trên đối tượng method trả về (returnObject). Dùng {{@PreAuthorize}} khi biết trước object nào cần truy cập; dùng {{@PostAuthorize}} khi phải load object mới mới biết chủ sở hữu, hoặc khi muốn kiểm tra/lọc danh sách trả về.
+  a: `**Tóm tắt:** BOLA (Broken Object Level Authorization, còn gọi IDOR) xảy ra khi API xác thực người dùng rồi vẫn cho truy cập object của người khác. {{@PreAuthorize}} kiểm tra quyền TRƯỚC khi method chạy (dựa trên tham số truyền vào); {{@PostAuthorize}} kiểm tra SAU khi method chạy dựa trên đối tượng method trả về (returnObject). Dùng {{@PreAuthorize}} khi biết trước object nào cần truy cập; dùng {{@PostAuthorize}} khi phải load object rồi mới biết chủ sở hữu; muốn lọc danh sách trả về thì dùng {{@PostFilter}}, vì {{@PostAuthorize}} không lọc từng phần tử.
 
 ### BOLA/IDOR là gì và ví dụ thực tế
 BOLA là lỗi phân quyền theo từng object: hệ thống biết bạn là ai (đã xác thực), nhưng không kiểm tra xem object bạn yêu cầu có thuộc về bạn không.
@@ -14544,8 +14544,8 @@ public class OrderPermission implements PermissionEvaluator {
     private final OrderRepository orderRepo;
 
     @Override
-    public boolean hasPermission(Authentication auth, Object targetId, Object permission) {
-        if (!(targetId instanceof Order order)) return false;
+    public boolean hasPermission(Authentication auth, Object targetDomainObject, Object permission) {
+        if (!(targetDomainObject instanceof Order order)) return false; // nhận object đã load (returnObject), không phải id
         Long userId = SecurityUtil.getCurrentUserId();
         // Kiểm tra đơn hàng này có thuộc về user đang đăng nhập không
         return order.getCustomerId() != null && order.getCustomerId().equals(userId);
@@ -14559,8 +14559,19 @@ public class OrderPermission implements PermissionEvaluator {
 ~~~
 Nếu đơn hàng không thuộc về user đang đăng nhập, {{hasPermission}} trả false → Spring ném {{AccessDeniedException}}. Để không lộ sự tồn tại đơn hàng, xử lý {{AccessDeniedException}} trả 404 thay vì 403 (xem mục pitfall).
 
+**Lưu ý phiên bản khi đăng ký PermissionEvaluator:** với Spring Security 6.x (Spring Boot 3.x) đến 7.1, {{@EnableMethodSecurity}} KHÔNG tự nhận bean {{PermissionEvaluator}}. Chỉ gắn {{@Component}} thì {{hasPermission}} vẫn dùng {{DenyAllPermissionEvaluator}} mặc định: luôn trả false, mọi request bị từ chối và log ghi cảnh báo "Denying user ...". Phải publish một {{MethodSecurityExpressionHandler}} như dưới; từ Spring Security 7.2, bean {{PermissionEvaluator}} được tự gắn vào nên bước này không còn bắt buộc.
+~~~java
+@Bean // static: để bean có sẵn trước khi cấu hình method security khởi tạo
+static MethodSecurityExpressionHandler methodSecurityExpressionHandler(PermissionEvaluator orderPermission) {
+    DefaultMethodSecurityExpressionHandler handler = new DefaultMethodSecurityExpressionHandler();
+    handler.setPermissionEvaluator(orderPermission); // nối OrderPermission vào hasPermission(...)
+    return handler;
+}
+~~~
+
 ### Lỗi hay gặp trong production
 - **Self-invocation bỏ qua kiểm tra**: method A gọi method B cùng bean, Spring không qua proxy nên {{@PostAuthorize}} không chạy. Luôn gọi qua bean khác hoặc tự kiểm tra trong service.
+- **{{@PostAuthorize}} trên method có ghi DB**: method chạy xong rồi mới bị kiểm tra, nên thay đổi đã xảy ra trước khi bị từ chối; nếu đặt {{@Transactional}} cùng method thì theo thứ tự interceptor mặc định, transaction đã commit trước khi {{@PostAuthorize}} chạy. Tài liệu Spring Security khuyên chỉ dùng {{@PostAuthorize}} cho thao tác đọc: đọc và kiểm tra quyền xong mới ghi.
 - **{{@PostAuthorize}} không tự lọc danh sách**: nếu method trả về danh sách, Spring kiểm tra đối tượng danh sách (không phải từng đơn hàng). Để chỉ trả về đơn hàng user có quyền, dùng {{@PostFilter("hasPermission(filterObject, 'ORDER_READ')")}} hoặc lọc thủ công trong service.
 - **Trả 403 khi không có quyền**: 403 báo attacker biết object tồn tại. Dùng 404 (Not Found) để ẩn sự tồn tại.
 - **Hiệu năng**: kiểm tra sau khi load có thể tốn kém nếu object lớn; kết hợp với kiểm tra trước khi query (tìm kèm customerId trong câu SQL) khi có thể.
@@ -14574,7 +14585,7 @@ Nếu đơn hàng không thuộc về user đang đăng nhập, {{hasPermission}
 ### Trả lời mẫu khi phỏng vấn
 "BOLA là khi API biết người dùng là ai nhưng không kiểm tra xem object được yêu cầu có thuộc về người đó không. Em phân biệt hai chú thích Spring Security: {{@PreAuthorize}} chạy trước method, dùng khi biết trước ID cần truy cập; {{@PostAuthorize}} chạy sau method, kiểm tra đối tượng trả về (returnObject), hữu ích khi phải load object mới biết chủ sở hữu. Em thường kết hợp cả hai: kiểm tra trước khi query nếu có thể, thêm {{@PostAuthorize}} làm lớp bảo vệ cuối. Nếu không có quyền, em trả 404 chứ không phải 403 để tránh lộ sự tồn tại của object. Với danh sách, em dùng {{@PostFilter}} hoặc lọc trong service vì {{@PostAuthorize}} không tự lọc từng phần tử. Em cũng luôn thêm test cross-user vào CI: user A gọi object của user B phải bị từ chối. Thực tế em từng xử lý ca API đơn hàng dò ID tăng dần; sau khi thêm kiểm tra theo đối tượng trả về và test cross-user, lỗi không tái hiện."
 
-> Senior tip: **{{@PreAuthorize}} là lớp đầu (rẻ, kiểm tra tham số), {{@PostAuthorize}} là lớp cuối (kiểm tra đối tượng đã load).** Không tin ID từ client; luôn kiểm tra ownership với cặp (objectId, currentUserId). Trả 404 khi không có quyền để ẩn sự tồn tại. Viết test cross-user trong CI — SAST thường bỏ sót BOLA vì đây là lỗi logic phân quyền, không phải lỗi mẫu mã.
+> Senior tip: **{{@PreAuthorize}} là lớp đầu (rẻ, kiểm tra tham số), {{@PostAuthorize}} là lớp cuối (kiểm tra đối tượng đã load).** Không tin ID từ client; luôn kiểm tra ownership với cặp (objectId, currentUserId). Trả 404 khi không có quyền để ẩn sự tồn tại. Viết test cross-user trong CI — SAST thường bỏ sót BOLA vì đây là lỗi logic phân quyền, không phải lỗi có mẫu code cố định để công cụ quét ra.
 
 `,
   follow: [
@@ -14589,20 +14600,21 @@ Nếu đơn hàng không thuộc về user đang đăng nhập, {{hasPermission}
   topic: 'security',
   level: 'senior',
   q: 'Mass assignment ở endpoint PATCH cập nhật một phần: attacker gửi thêm field nhạy cảm trong JSON, server đã chặn thế nào bằng DTO/record?',
-  a: `**Tóm tắt:** Mass assignment (gán hàng loạt) xảy ra khi ứng dụng bind toàn bộ field từ JSON client vào entity hoặc đối tượng có quá nhiều field, để attacker tự đặt field không được phép như {{role}}, {{isAdmin}}, {{balance}}. Ở endpoint PATCH (cập nhật một phần), rủi ro lớn hơn vì client chỉ gửi field muốn thay đổi; nếu dùng bản đồ (map) hoặc reflection copy, field nhạy cảm kèm theo cũng bị ghi đè. Cách chặn chuẩn: DTO/record chỉ chứa field được phép chỉnh sửa, map tường minh vào entity, lấy chủ sở hữu từ phiên đăng nhập chứ không từ body.
+  a: `**Tóm tắt:** Mass assignment (gán hàng loạt) xảy ra khi ứng dụng bind toàn bộ field từ JSON client vào entity hoặc đối tượng có quá nhiều field, để attacker tự đặt field không được phép như {{role}}, {{isAdmin}}, {{balance}}. Ở endpoint PATCH (cập nhật một phần), rủi ro lớn hơn vì client chỉ gửi field muốn thay đổi; nếu dùng {{Map}} hoặc reflection copy, field nhạy cảm kèm theo cũng bị ghi đè. Cách chặn chuẩn: DTO/record chỉ chứa field được phép chỉnh sửa, map tường minh vào entity, lấy chủ sở hữu từ phiên đăng nhập chứ không từ body.
 
-### Mass assignment là gì (cái gì → tại sao cần → hoạt động)
+### Mass assignment là gì
 Spring MVC bind JSON vào object qua Jackson (gọi setter theo tên field). Nếu object đích là entity JPA, mọi field có setter đều nhận giá trị từ client — kể cả field giao diện không hiển thị.
 
-Ví dụ hiểu dễ: form khai báo y tế hỏi "họ tên, số điện thoại" nhưng người nhập tận tình điền thêm cột "phí bệnh viện miễn giảm" vào giấy — nếu hồ sơ y tế ghi nhận mọi cột được điền, bệnh nhân tự giảm phí cho mình. Mass assignment trong code là tình huống tương tự: client gửi thêm field, server ghi nhận toàn bộ.
+Ví dụ hiểu dễ: form khai báo y tế hỏi "họ tên, số điện thoại" nhưng người nhập cố tình điền thêm cột "phí bệnh viện miễn giảm" vào giấy — nếu hồ sơ y tế ghi nhận mọi cột được điền, bệnh nhân tự giảm phí cho mình. Mass assignment trong code là tình huống tương tự: client gửi thêm field, server ghi nhận toàn bộ.
 
 ### Tại sao PATCH dễ mắc hơn
 PATCH chỉ cập nhật một phần, client gửi những field muốn đổi. Nếu code dùng {{Map<String, Object>}} rồi reflection set từng field vào entity đã được quản lý (managed), JPA dirty checking sẽ ghi mọi thay đổi xuống DB khi flush, kể cả field attacker thêm vào.
 
 ### Code lỗi: bind thẳng và copy không phân biệt
 ~~~java
-// ❌ LỖI: PATCH nhận bản đồ, copy mọi field vào entity đã quản lý
+// ❌ LỖI: PATCH nhận Map, copy mọi field vào entity đã quản lý
 @PatchMapping("/users/{userId}/profile")
+@Transactional // có transaction thì commit mới flush thay đổi xuống DB
 public void patchProfile(@PathVariable Long userId, @RequestBody Map<String, Object> updates) {
     User user = userRepo.findById(userId).orElseThrow(); // managed entity
     BeanWrapper wrapper = new BeanWrapperImpl(user);
@@ -14610,8 +14622,8 @@ public void patchProfile(@PathVariable Long userId, @RequestBody Map<String, Obj
         if (wrapper.isWritableProperty(key)) {
             wrapper.setPropertyValue(key, value);
         }
-    }); // bind mọi field từ bản đồ vào entity -> mass assignment
-    // userRepo.save không bắt buộc: entity managed, flush ghi tự động
+    }); // bind mọi field từ Map vào entity -> mass assignment
+    // không cần gọi save: entity managed, commit transaction tự flush (dirty checking)
 }
 ~~~
 Attacker gửi:
@@ -14635,7 +14647,7 @@ public ProfileResponse patchProfile(@Valid @RequestBody PatchProfileRequest req,
     User user = userRepo.findById(userId).orElseThrow(() -> new NotFoundException("USER_NOT_FOUND"));
 
     req.fullName().ifPresent(user::setFullName);   // chỉ ghi khi client gửi
-    req.phone().ifPresent(user::setPhone());
+    req.phone().ifPresent(user::setPhone);
     // role, isEmailVerified, balance KHÔNG có trong DTO → không thể bị ghi đè
 
     return mapper.toResponse(userRepo.save(user));
@@ -14643,31 +14655,31 @@ public ProfileResponse patchProfile(@Valid @RequestBody PatchProfileRequest req,
 ~~~
 
 ### @JsonIgnoreProperties(ignoreUnknown = true) không đủ
-Spring Boot tắt {{FAIL_ON_UNKNOWN_PROPERTIES}}: field không có trong class bị bỏ qua yên lặng, không báo lỗi 400. Điều này không chặn được field **đã có trong class** và có setter — attacker chỉ cần gửi tên field đúng. DTO hẹp (chỉ field cho phép) mới là biện pháp chặn thực sự.
+Spring Boot 3.x (Jackson 2) tắt sẵn {{FAIL_ON_UNKNOWN_PROPERTIES}}, còn Jackson 3 (Spring Boot 4.x) mặc định đã là false: field không có trong class bị bỏ qua yên lặng, không báo lỗi 400. Điều này không chặn được field **đã có trong class** và có setter — attacker chỉ cần gửi tên field đúng. DTO hẹp (chỉ field cho phép) mới là biện pháp chặn thực sự.
 
 ### Bảng trade-off
 | Biện pháp | Bảo vệ | Nhược điểm |
 |---|---|---|
 | DTO/record hẹp (allowlist) | Mạnh nhất, rõ ràng | Viết thêm DTO và mapper |
 | {{@JsonProperty(access = READ_ONLY)}} | Chặn field nhạy cảm nhận từ JSON | Dễ quên field mới thêm vào entity |
-| {{BeanUtils.copyProperties}} từ bản đồ | Không bảo vệ (tái tạo lỗi) | Dùng thì phải whitelist key trước |
+| Copy phản chiếu ({{BeanWrapper}} từ Map, {{BeanUtils.copyProperties}} từ object rộng) | Không bảo vệ (tái tạo lỗi) | Dùng thì phải whitelist key/field trước |
 
 ### Lỗi hay gặp
-- **Entity managed**: tìm entity rồi sửa field, flush tự động ghi hết — attacker không cần gọi save lại.
-- **Field lồng nhau**: attacker gửi object con có field nhạy cảm, mapper thuan tiện copy sâu.
+- **Entity managed**: trong transaction, tìm entity rồi sửa field thì lúc commit flush tự động ghi hết, code không cần gọi save (ngoài transaction thì thay đổi không được ghi).
+- **Field lồng nhau**: attacker gửi object con có field nhạy cảm, mapper thuận tiện copy sâu.
 - **Lấy ownerId từ body**: nếu client gửi {{ownerId}} và server dùng trực tiếp, attacker sửa sở hữu đối tượng. Luôn lấy từ principal/token.
 - **PATCH-null**: {{Optional}} chỉ biểu thị "có/không có giá trị", không biểu thị "client có gửi field hay không" — field thiếu và field gửi null thường cùng thành {{Optional.empty()}}, nên không dùng nó để phân biệt presence. Muốn phân biệt cần wrapper giữ dấu vết gửi (ví dụ {{JsonNullable}} từ jackson-databind-nullable) hoặc đọc {{JsonNode}}/kiểm tra presence trước khi map.
 
 ### Ví dụ đời thực
 - **Triệu chứng**: Nền tảng thương mại điện tử phát hiện tài khoản thường có {{role = OWNER}} sau khi gọi API cập nhật hồ sơ. Log cho thấy request PATCH chứa thêm field {{role}} không có trong form gốc.
 - **Điều tra**: Controller nhận @RequestBody User rồi save; entity User có setter {{setRole}}. Jackson gán trực tiếp.
-- **Cách xử lý**: Thay bằng DTO chỉ gồm {{fullName}}, {{phone}}; set {{role = USER}} cứng trong service; thêm test gửi {{"role": "ADMIN"}} vào PATCH và assert giá trị DB không đổi.
+- **Cách xử lý**: Thay bằng DTO chỉ gồm {{fullName}}, {{phone}}; luồng cập nhật hồ sơ không bao giờ đụng tới {{role}} (đổi role chỉ qua API quản trị riêng có kiểm tra quyền) và khôi phục role các tài khoản đã bị nâng; thêm test gửi {{"role": "ADMIN"}} vào PATCH và assert giá trị DB không đổi.
 - **Kết quả**: Request có field nhạy cảm bị bỏ qua (hoặc 400 nếu bật strict validation); 0 tài khoản bị sai role trong 60 ngày.
 
 ### Trả lời mẫu khi phỏng vấn
-"Mass assignment là khi server bind dữ liệu client vào entity và attacker tự đặt field như role hay balance. Em không bao giờ nhận entity hay bản đồ thẳng từ request ở endpoint PATCH: em dùng record chỉ chứa field được phép chỉnh sửa (ví dụ họ tên, số điện thoại), map tường minh chỉ khi field có giá trị, và lấy chủ sở hữu từ phiên đăng nhập chứ không từ body. Với field nhạy cảm như role, balance, isEmailVerified, em không cho vào DTO nên attacker gửi thêm cũng không ghi đè được. {{@JsonIgnoreProperties(ignoreUnknown = true)}} chỉ bỏ qua field không có trong class, không bảo vệ field đã có setter — nên DTO hẹp mới là biện pháp chặn thực sự. Em viết test gửi thêm field nhạy cảm vào PATCH và assert giá trị trong cơ sở dữ liệu không thay đổi; test này rẻ và phát hiện phần lớn lỗi leo thang quyền ở cấp trường."
+"Mass assignment là khi server bind dữ liệu client vào entity và attacker tự đặt field như role hay balance. Em không bao giờ nhận entity hay Map thẳng từ request ở endpoint PATCH: em dùng record chỉ chứa field được phép chỉnh sửa (ví dụ họ tên, số điện thoại), map tường minh chỉ khi field có giá trị, và lấy chủ sở hữu từ phiên đăng nhập chứ không từ body. Với field nhạy cảm như role, balance, isEmailVerified, em không cho vào DTO nên attacker gửi thêm cũng không ghi đè được. {{@JsonIgnoreProperties(ignoreUnknown = true)}} chỉ bỏ qua field không có trong class, không bảo vệ field đã có setter — nên DTO hẹp mới là biện pháp chặn thực sự. Em viết test gửi thêm field nhạy cảm vào PATCH và assert giá trị trong cơ sở dữ liệu không thay đổi; test này rẻ và phát hiện phần lớn lỗi leo thang quyền ở cấp trường."
 
-> Senior tip: **Đặt quy tắc code review "controller không nhận entity hay bản đồ thẳng từ request"; mỗi trường nhạy cảm mới thêm vào entity phải được review xem có bị rò ra request không.** Bật validation nghiêm ngặt ở environment staging để phát hiện client gửi field thừa, nhưng đừng log toàn bộ body vì có PII.
+> Senior tip: **Đặt quy tắc code review "controller không nhận entity hay Map thẳng từ request"; mỗi trường nhạy cảm mới thêm vào entity phải được review xem có bị rò ra request không.** Bật validation nghiêm ngặt ở environment staging để phát hiện client gửi field thừa, nhưng đừng log toàn bộ body vì có PII.
 
 `,
   follow: [
@@ -14682,14 +14694,14 @@ Spring Boot tắt {{FAIL_ON_UNKNOWN_PROPERTIES}}: field không có trong class b
   topic: 'security',
   level: 'lead',
   q: 'API trả thẳng JPA entity có quan hệ lazy loading: client nhận được dữ liệu quan hệ nhạy cảm không cần thiết, và rủi ro vòng lặp serialize? Bạn chặn bằng DTO/@JsonIgnore như thế nào?',
-  a: `**Tóm tắt:** Excessive data exposure là API trả về nhiều dữ liệu hơn client thực sự cần. Khi trả thẳng JPA entity có quan hệ, Jackson có thể tự động load và serialize dữ liệu quan hệ nhạy cảm (ví dụ đơn hàng kèm khách hàng có mã hoá password), hoặc quan hệ hai chiều gây vòng lặp serialize (JsonMappingException "Infinite recursion", thường được gọi là StackOverflowError). Cách chặn: DTO/projection chỉ chứa field cần thiết, {{@JsonIgnore}} cho quan hệ nhạy cảm, tránh serialize thẳng entity.
+  a: `**Tóm tắt:** Excessive data exposure là API trả về nhiều dữ liệu hơn client thực sự cần. Khi trả thẳng JPA entity có quan hệ, Jackson có thể tự động load và serialize dữ liệu quan hệ nhạy cảm (ví dụ đơn hàng kèm khách hàng có password hash), hoặc quan hệ hai chiều gây vòng lặp serialize (Jackson 2.15 trở về trước báo "Infinite recursion (StackOverflowError)"; Jackson 2.16+ và Jackson 3 chặn sớm hơn bằng lỗi "Document nesting depth ... exceeds the maximum allowed"). Cách chặn: DTO/projection chỉ chứa field cần thiết, {{@JsonIgnore}} cho quan hệ nhạy cảm, tránh serialize thẳng entity.
 
-### Excessive data exposure qua quan hệ lazy loading (cái gì → tại sao cần → hoạt động)
+### Excessive data exposure qua quan hệ lazy loading
 Hibernate lazy loading: quan hệ không được load ngay khi truy vấn; chỉ load khi code truy cập getter (ví dụ {{order.getCustomer()}}). Tiết kiệm DB, nhưng nguy hiểm khi Jackson serialize entity: Jackson gọi getter để đưa vào JSON → Hibernate tự load quan hệ → dữ liệu quan hệ (có thể nhạy cảm) vào response.
 
-Ví dụ: đơn hàng có liên kết khách hàng. Khách hàng entity có {{passwordHash}}, {{internalNote}}. API lấy đơn hàng trả thẳng entity Order → Jackson gọi {{order.getCustomer()}} → lazy load Customer → serialize toàn bộ Customer bao gồm {{passwordHash}} vào JSON. Client nhận được mã hoá password của người khác.
+Ví dụ: đơn hàng có liên kết khách hàng. Khách hàng entity có {{passwordHash}}, {{internalNote}}. API lấy đơn hàng trả thẳng entity Order → Jackson gọi {{order.getCustomer()}} → lazy load Customer → serialize toàn bộ Customer bao gồm {{passwordHash}} vào JSON. Client nhận được password hash của người khác.
 
-Quan hệ hai chiều (@OneToMany ở Order, @ManyToOne ở Item) có thể gây vòng lặp: Order → Items → Item.order → Order → Items ... → JsonMappingException "Infinite recursion" (thường gọi là StackOverflowError) hoặc response cực lớn.
+Quan hệ hai chiều (@OneToMany ở Order, @ManyToOne ở Item) có thể gây vòng lặp: Order → Items → Item.order → Order → Items ... → Jackson 2.15 trở về trước (Spring Boot 3.0–3.2) bắt lỗi tràn stack rồi ném JsonMappingException "Infinite recursion (StackOverflowError)"; từ Jackson 2.16 (Spring Boot 3.3+), {{StreamWriteConstraints}} dừng sớm ở độ sâu 1000 với lỗi "Document nesting depth (1001) exceeds the maximum allowed (1000, ...)", Jackson 3 (Spring Boot 4.x) dừng ở độ sâu 500. Response có thể đã bị ghi dở một khối JSON rất lớn.
 
 ### Code lỗi: trả thẳng entity có quan hệ
 ~~~java
@@ -14752,13 +14764,14 @@ public class Order {
 @GetMapping("/orders/{orderId}")
 public OrderView getOrder(@PathVariable Long orderId) {
     Order order = orderRepo.findById(orderId).orElseThrow();
+    // getItems() ngoài transaction chỉ chạy được nhờ OSIV; tắt OSIV thì map trong service @Transactional(readOnly = true)
     return new OrderView(order.getId(), order.getOrderCode(), order.getTotal(),
         order.getItems().stream().map(i -> new ItemView(i.getProductName(), i.getQuantity())).toList());
 }
 ~~~
 
 ### {{FetchType.LAZY}} không tự bảo vệ
-Lazy loading chỉ là chủ thích DB; khi Jackson truy cập getter để serialize, Hibernate vẫn load. Không thay thế được DTO.
+Lazy loading chỉ quyết định KHI NÀO query DB, không quyết định dữ liệu nào được ra JSON; khi Jackson truy cập getter để serialize, Hibernate vẫn load. Load được là nhờ Spring Boot bật Open Session In View mặc định ({{spring.jpa.open-in-view=true}}, có log WARN lúc khởi động): EntityManager còn mở tới khi response ghi xong, nên Jackson duyệt collection LAZY hay gọi getter của proxy đều kéo thêm query. Riêng proxy to-one LAZY (khi không dùng module jackson-datatype-hibernate): với Jackson 2 (Spring Boot 3.x), Jackson thường báo lỗi "No serializer found for class ...ByteBuddyInterceptor" do thuộc tính hibernateLazyInitializer của proxy (FAIL_ON_EMPTY_BEANS bật mặc định); cách chữa hay được copy là {{@JsonIgnoreProperties}} bỏ qua hibernateLazyInitializer, handler — hết lỗi nhưng toàn bộ Customer lộ ra. Jackson 3 (Spring Boot 4.x) tắt FAIL_ON_EMPTY_BEANS mặc định nên không có lỗi chặn đó: proxy được serialize luôn. Tắt OSIV thì serialize ngoài transaction ném LazyInitializationException: vẫn là bug, không phải lớp bảo vệ. Không thay thế được DTO.
 
 ### Bảng trade-off
 | Biện pháp | Bảo vệ | Nhược điểm |
@@ -14769,18 +14782,18 @@ Lazy loading chỉ là chủ thích DB; khi Jackson truy cập getter để seri
 
 ### Lỗi hay gặp
 - **LazyInitializationException**: truy cập getter quan hệ ngoài session (ví dụ serialize sau khi transaction đóng) → lỗi 500. Dùng DTO tránh hoàn toàn.
-- **Vòng lặp hai chiều**: @OneToMany + @ManyToOne không có {{@JsonIgnore}}/{{@JsonManagedReference}}/{{@JsonBackReference}} → Jackson serialize vòng, ném JsonMappingException "Infinite recursion" (hoặc StackOverflowError nếu không bị chặn), hoặc response cực lớn.
+- **Vòng lặp hai chiều**: @OneToMany + @ManyToOne không có {{@JsonIgnore}}/{{@JsonManagedReference}}/{{@JsonBackReference}} → Jackson serialize vòng tới khi chạm giới hạn: lỗi "Infinite recursion (StackOverflowError)" (Jackson 2.15 trở về trước) hoặc "Document nesting depth ... exceeds the maximum allowed" (Jackson 2.16+, Jackson 3), hoặc response cực lớn.
 - **N+1 query**: truy cập quan hệ lazy trong vòng lặp → nhiều query DB. Dùng DTO + fetch join khi cần dữ liệu quan hệ.
 - **Trả entity cho admin cũng rủi ro**: endpoint internal trả entity có toàn bộ field, attacker thu được nếu có bất kỳ SSRF hay lỗi truy cập internal API nào.
 
 ### Ví dụ đời thực
-- **Triệu chứng**: API lấy chi tiết đơn hàng của hệ thống bán lẻ trả JSON chứa cả đối tượng khách hàng kèm {{passwordHash}} và {{internalRiskScore}}. Pentest gọi API đơn hàng bất kỳ và thu được mã hoá mật khẩu của hàng ngàn khách hàng, sau đó brute-force offline.
+- **Triệu chứng**: API lấy chi tiết đơn hàng của hệ thống bán lẻ trả JSON chứa cả đối tượng khách hàng kèm {{passwordHash}} và {{internalRiskScore}}. Pentest gọi API đơn hàng bất kỳ và thu được password hash của hàng ngàn khách hàng, sau đó brute-force offline.
 - **Điều tra**: Controller trả thẳng entity {{Order}}; Hibernate lazy load {{Order.customer}}; Jackson serialize getter của Customer.
 - **Cách xử lý**: (1) Thay bằng DTO chỉ chứa mã đơn hàng, tổng tiền, danh sách sản phẩm. (2) Gắn {{@JsonIgnore}} cho quan hệ {{customer}} và các trường nhạy cảm ở entity làm chốt cuối. (3) Quét toàn bộ controller trả entity trực tiếp.
 - **Kết quả đo được**: 0 trường nhạy cảm rò rỉ qua API; số trường trả về giảm từ 22 xuống 5; pentest không còn lấy được dữ liệu khách hàng qua API đơn hàng.
 
 ### Trả lời mẫu khi phỏng vấn
-"Excessive data exposure là API trả nhiều dữ liệu hơn cần. Với JPA, rủi ro lớn hơn khi trả thẳng entity có quan hệ: Jackson gọi getter để serialize, Hibernate tự động load quan hệ lazy-loading, nên client có thể nhận được dữ liệu của bảng liên quan — ví dụ đơn hàng kèm khách hàng với mã hoá password. Quan hệ hai chiều còn gây vòng lặp serialize nếu không chặn. Em không bao giờ trả thẳng JPA entity qua JSON: dùng DTO chỉ chứa trường client cần, gắn {{@JsonIgnore}} cho quan hệ và trường nhạy cảm ở entity làm chốt cuối. Lazy loading không phải biện pháp bảo mật — Jackson vẫn load khi truy cập getter. Nếu endpoint internal cần dữ liệu đầy đủ, em dùng DTO riêng hoặc projection kèm kiểm tra quyền chặt chẽ, không trả thẳng entity."
+"Excessive data exposure là API trả nhiều dữ liệu hơn cần. Với JPA, rủi ro lớn hơn khi trả thẳng entity có quan hệ: Jackson gọi getter để serialize, Hibernate tự động load quan hệ lazy-loading, nên client có thể nhận được dữ liệu của bảng liên quan — ví dụ đơn hàng kèm khách hàng với password hash. Quan hệ hai chiều còn gây vòng lặp serialize nếu không chặn. Em không bao giờ trả thẳng JPA entity qua JSON: dùng DTO chỉ chứa trường client cần, gắn {{@JsonIgnore}} cho quan hệ và trường nhạy cảm ở entity làm chốt cuối. Lazy loading không phải biện pháp bảo mật — Jackson vẫn load khi truy cập getter, vì Spring Boot bật Open Session In View mặc định. Em tắt nó bằng {{spring.jpa.open-in-view=false}} và map DTO trong service có transaction, để lỗi lazy loading lộ ra ngay khi test thay vì âm thầm query thêm. Nếu endpoint internal cần dữ liệu đầy đủ, em dùng DTO riêng hoặc projection kèm kiểm tra quyền chặt chẽ, không trả thẳng entity."
 
 > Senior tip: **Mặc định trả ít nhất có thể; thêm trường sau khi có nhu cầu thực tế.** Dùng DTO cho mọi response public; {{@JsonIgnore}} ở entity làm chốt cuối cho trường không bao giờ xuất JSON. Lazy loading chỉ tối ưu DB, không bảo vệ dữ liệu. Khi cần quan hệ (ví dụ danh sách item của đơn hàng), dùng DTO lồng nhau và chỉ lấy trường cần thiết, tránh trả cả cây đối tượng.
 
