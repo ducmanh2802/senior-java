@@ -19906,13 +19906,13 @@ Hệ thống 15 service dùng starter {{security-config}} version 3.0. Cấu hì
   topic: 'spring',
   level: 'lead',
   q: 'Bạn đặt chuẩn metric cho 20 service Spring Boot 3 thế nào (tên, đơn vị, histogram bucket cho SLO p99 < 500ms, exemplar, MeterFilter chặn tag high-cardinality như userId), và enforce chuẩn đó qua starter dùng chung, CI gate ra sao?',
-  a: `**Tóm tắt:** Chuẩn metric là hợp đồng giữa code và hệ thống quan sát. Tên metric: namespace chấm (http.server.requests, acme.order.processing), timer đơn vị giây (Micrometer tự đổi), counter tự thêm _total. Tag chỉ low-cardinality (tập hữu hạn). Histogram bucket tùy SLO: p99 < 500ms cần bucket mịn quanh 500ms; p99.9 < 2s cần bucket log-scale đến 2s. Exemplar bật histogram + Micrometer Tracing bridge. Enforce tập trung: starter cung cấp MeterFilter bean (ignoreTags, maximumAllowableTags, denyNameStartsWith), CI chạy test khẳng định metric quan trọng không có tag cấm, PR check tự động so sánh prometheus_tsdb_head_series trước/sau merge.
+  a: `**Tóm tắt:** Chuẩn metric là hợp đồng giữa code và hệ thống quan sát. Tên metric: namespace chấm (http.server.requests, acme.order.processing), timer đơn vị giây (Micrometer tự đổi), counter tự thêm _total. Tag chỉ low-cardinality (tập hữu hạn). Histogram bucket tùy SLO: p99 < 500ms cần bucket mịn quanh 500ms; p99.9 < 2s cần bucket log-scale đến 2s. Exemplar bật histogram + Micrometer Tracing bridge. Enforce tập trung: starter cung cấp MeterFilter bean (ignoreTags, maximumAllowableTags, denyNameStartsWith), CI chạy test khẳng định metric quan trọng không có tag cấm, PR check tự động so sánh số series scrape được với baseline trước khi merge.
 ### Quy ước đặt tên (Micrometer + Prometheus)
 | Yếu tố | Quy tắc | Ví dụ |
 |---|---|---|
 | Namespace | chấm, lowercase, domain.entity.action | acme.order.processing, http.server.requests |
 | Timer | đơn vị cơ sở giây, KHÔNG nhúng đơn vị vào tên | acme.order.processing (không phải processing_ms) |
-| Counter | Micrometer tự thêm _total khi export Prometheus | acme.order.created_total |
+| Counter | Micrometer tự thêm _total khi export; tránh tên kết thúc bằng created, total, bucket, info | acme.order.placed → acme_order_placed_total |
 | Tag/label | snake_case, tập giá trị hữu hạn (< 50 giá trị) | region=us-east, channel=web, outcome=success |
 | Tag cấm | high-cardinality: userId, requestId, orderId, sessionId, traceId | — |
 ### Histogram bucket cho SLO
@@ -19930,61 +19930,78 @@ Nếu bật thêm {{percentiles-histogram}} cho cùng meter thì các mốc SLO 
 ### Exemplar: nối metric → trace
 1. Thêm dependency {{micrometer-registry-prometheus}} + {{micrometer-tracing-bridge-otel}} (hoặc Brave).
 2. Bật histogram: {{management.metrics.distribution.percentiles-histogram.all=true}} (property là map theo tên meter, có thể bật riêng từng meter), hoặc per-meter qua SLO config.
-3. Sampling: {{management.tracing.sampling.probability=0.1}} (10%), {{always-sample}} cho error/slow request.
-4. Khi stop observation, Micrometer gắn {{traceId}} của request đó vào bucket histogram tương ứng (exemplar). Prometheus chỉ lưu exemplar khi chạy với cờ {{--enable-feature=exemplar-storage}}. Grafana: bấm điểm p99 → mở trace Tempo/Jaeger.
+3. Sampling: {{management.tracing.sampling.probability=0.1}} (10%, cũng là mặc định ở Boot 3.5 và 4.1). Đây là head sampling: quyết định giữ trace được đưa ra lúc request bắt đầu, khi chưa biết request sẽ lỗi hay chậm, và Boot không có property kiểu always-sample cho lỗi. Muốn giữ đủ trace lỗi/chậm thì cho app gửi mọi span (probability 1.0) rồi lọc bằng tail sampling ở OpenTelemetry Collector (processor {{tail_sampling}} với policy {{status_code}} và {{latency}}). Exemplar vẫn được chọn trong app, nên exemplar của request nhanh có thể trỏ tới trace mà collector đã bỏ; exemplar ở bucket chậm thì khớp với trace mà policy latency giữ lại.
+4. Khi stop observation, registry Prometheus có thể gắn {{traceId}} của request đó vào bucket histogram tương ứng (exemplar; mỗi bucket giữ tối đa một exemplar, chỉ xuất hiện khi scrape bằng định dạng OpenMetrics hoặc protobuf, định dạng text 0.0.4 không chở exemplar). Prometheus chỉ lưu exemplar khi chạy với cờ {{--enable-feature=exemplar-storage}}. Grafana: bấm điểm p99 → mở trace Tempo/Jaeger.
 ### MeterFilter tập trung (trong starter core)
 ~~~java
 @AutoConfiguration
-@AutoConfigureBefore(MetricsAutoConfiguration.class)
 class ObservabilityMeterFilterConfig {
-    @Bean
-    MeterFilter platformMeterFilter(@Value("\${spring.application.name:unknown}") String serviceName,
-                                    @Value("\${DEPLOY_ENV:local}") String env) {
-        return MeterFilter
-            .ignoreTags("userId", "requestId", "orderId", "sessionId", "traceId", "spanId")
-            .and(MeterFilter.maximumAllowableTags("", "region", 10, MeterFilter.deny()))
-            .and(MeterFilter.maximumAllowableTags("", "channel", 20, MeterFilter.deny()))
-            .and(MeterFilter.maximumAllowableTags("", "outcome", 5, MeterFilter.deny()))
-            .and(MeterFilter.denyNameStartsWith("jvm.", "system.", "process.", "tomcat.", "reactor."))
-            .and(MeterFilter.commonTags("service", serviceName, "env", env));
+    // MeterFilter không có and(...) hay builder(): mỗi filter là một bean, Boot gắn vào registry theo @Order
+    @Bean @Order(1)
+    MeterFilter forbiddenTags() {              // map: xoá tag cấm trước khi meter được tạo
+        return MeterFilter.ignoreTags("userId", "requestId", "orderId", "sessionId", "traceId", "spanId");
+    }
+    @Bean @Order(2)
+    MeterFilter regionCap() {                  // giá trị region thứ 11 trở đi -> meter NOOP
+        return MeterFilter.maximumAllowableTags("", "region", 10, MeterFilter.deny());
+    }
+    @Bean @Order(3)
+    MeterFilter channelCap() {
+        return MeterFilter.maximumAllowableTags("", "channel", 20, MeterFilter.deny());
+    }
+    @Bean @Order(4)
+    MeterFilter noisyMeters() {                // denyNameStartsWith chỉ nhận MỘT tiền tố
+        return MeterFilter.deny(id -> id.getName().startsWith("tomcat.") || id.getName().startsWith("reactor."));
+    }
+    @Bean @Order(5)
+    MeterFilter platformTags(@Value("\${spring.application.name:unknown}") String serviceName,
+                             @Value("\${DEPLOY_ENV:local}") String env) {
+        // commonTags nhận Iterable<Tag>; tag cùng key do code tự đặt vẫn thắng
+        return MeterFilter.commonTags(Tags.of("service", serviceName, "env", env));
     }
 }
 ~~~
 - {{ignoreTags}}: vứt tag nguy hiểm ở phía app → giảm heap registry, khác {{labeldrop}} chỉ chặn lúc ingest.
 - {{maximumAllowableTags(meterPrefix, tagKey, max, onMaxReached)}}: gọi riêng cho từng tag (ví dụ tag {{region}} tối đa 10 giá trị trên các meter có tiền tố cho trước); vượt trần thì áp dụng bộ lọc {{onMaxReached}} (thường là {{deny()}}) khiến meter mới thành NOOP, không tạo thêm series.
-- {{denyNameStartsWith}}: chặn metric rác của thư viện (jvm, tomcat, reactor) trừ khi cần.
-- {{commonTags}}: gắn service, env cho mọi metric.
+- {{denyNameStartsWith(prefix)}} chỉ nhận **một** tiền tố; chặn nhiều họ metric thì khai báo nhiều filter hoặc dùng {{MeterFilter.deny(predicate)}} như trên. Chỉ chặn họ metric team không dùng; đừng chặn jvm.* vì heap/GC là dữ liệu điều tra sự cố.
+- {{commonTags}} nhận {{Iterable<Tag>}} (ví dụ {{Tags.of(...)}}), gắn service, env cho mọi metric; tag cùng key do code tự đặt vẫn thắng.
+- Không có {{MeterFilter.and(...)}} hay {{MeterFilter.builder()}} (kiểm bằng javap trên Micrometer 1.17.2): Boot 3.x/4.x tự gắn **mọi** bean {{MeterFilter}} vào từng MeterRegistry theo {{@Order}}, trước khi binder đăng ký meter.
+- Đặt trần đủ rộng: tag outcome của {{http.server.requests}} có 6 giá trị (SUCCESS, INFORMATIONAL, REDIRECTION, CLIENT_ERROR, SERVER_ERROR, UNKNOWN), trần 5 trên prefix rỗng sẽ âm thầm biến meter mang giá trị thứ 6 thành NOOP.
 ### CI gate: test khẳng định chuẩn
 ~~~java
 @Test
 void criticalMetricsHaveNoForbiddenTags() {
+    var cfg = new ObservabilityMeterFilterConfig();
     var registry = new SimpleMeterRegistry();
-    registry.config().meterFilter(platformMeterFilter("acme-service", "test"));
-    // giả lập instrument code
-    Timer.builder("acme.order.processing").tag("userId", "123").register(registry); // bị ignore
+    // gắn filter đúng thứ tự @Order như Boot làm
+    registry.config()
+        .meterFilter(cfg.forbiddenTags())
+        .meterFilter(cfg.regionCap())
+        .meterFilter(cfg.platformTags("acme-service", "test"));
+    Timer.builder("acme.order.processing").tag("userId", "123").register(registry); // userId bị xoá
     Timer.builder("acme.order.processing").tag("region", "us-east").register(registry); // giữ
-    // assert: không có tag userId trong registry
-    assertThat(registry.find("acme.order.processing").tag("userId", "123").timer()).isNull();
-    assertThat(registry.find("acme.order.processing").tag("region", "us-east").timer()).isNotNull();
+    assertThat(registry.find("acme.order.processing").tagKeys("userId").timer()).isNull();
+    assertThat(registry.find("acme.order.processing")
+        .tags("region", "us-east", "service", "acme-service").timer()).isNotNull();
 }
 ~~~
-CI chạy test này cho mọi module. Thêm job {{prometheus-cardinality-check}}: scrape {{/actuator/prometheus}} từ test container, parse metric, fail nếu {{prometheus_tsdb_head_series}} tăng > 10% so với baseline hoặc có tag cấm.
+CI chạy test này cho mọi module. Thêm job {{prometheus-cardinality-check}}: scrape {{/actuator/prometheus}} từ test container, đếm số series (mỗi dòng sample không phải comment là một series), fail nếu tăng > 15% so với baseline hoặc có tag cấm. {{prometheus_tsdb_head_series}} là metric của chính Prometheus server, dùng để theo dõi trên môi trường thật, không có trong scrape của app.
 ### PR check tự động (GitHub Actions / GitLab CI)
 1. Build service, chạy test container, expose {{/actuator/prometheus}}.
 2. Scrape metric, so sánh với baseline (artifact từ main branch).
 3. Comment PR: {{Metric cardinality: +2.3% (OK)}} hoặc {{⚠️ +47% — tag mới: userId, requestId. Review instrument code.}}
 4. Fail PR nếu cardinality tăng > 15% hoặc có forbidden tag.
 ### Pitfall production
-- **Tự thêm _total vào tên counter** → Prometheus thấy {{acme.order.created_total_total}}.
-- **Timer ghi mili giây vào tên** ({{processing_ms}}) → Prometheus hiểu giá trị đã là giây, dashboard sai 1000 lần.
-- **Histogram không bật** → không có exemplar, không tính được p99 chính xác, không liên kết trace.
-- **MeterFilter không đăng ký sớm** (trước khi meter tạo) → metric đầu tiên lọt tag cấm. Đặt filter trong {{@AutoConfiguration}} với {{@AutoConfigureBefore(MetricsAutoConfiguration.class)}}.
-- **commonTags ghi đè tag do code đặt** → code đặt {{tag("region", "us-west")}}, commonTags {{region=us-east}} → vùng nhầm. Ưu tiên tag code, commonTags chỉ điền khi thiếu.
+- **Tên counter đụng hậu tố dành riêng của OpenMetrics** ({{_total}}, {{_created}}, {{_bucket}}, {{_info}}): registry Prometheus của Micrometer cắt các hậu tố này rồi tự thêm {{_total}} cho counter, nên không bao giờ ra {{_total_total}}. Bẫy thật: counter {{acme.order.created}} bị xuất thành {{acme_order_total}} (mất chữ created); thêm counter {{acme.order.created.total}} thì cả hai cùng thành {{acme_order}}, meter sau không lên scrape và chỉ có một dòng WARN (đo trên Micrometer 1.17.2). Đặt tên khác: {{acme.order.placed}} → {{acme_order_placed_total}}.
+- **Nhúng đơn vị vào tên Timer** ({{acme.order.processing_ms}}): Timer luôn xuất giây và tự thêm hậu tố, thành {{acme_order_processing_ms_seconds}} với giá trị tính bằng giây; ai tin chữ ms trong tên rồi đổi đơn vị sẽ vẽ dashboard lệch 1000 lần. Lệch đơn vị thật xảy ra với {{DistributionSummary}}: meter ghi đúng con số bạn đưa vào, nên ghi mili giây vào meter tên seconds là sai 1000 lần.
+- **Histogram không bật** → không tính được p99 chính xác giữa các pod; exemplar chỉ còn một cái trên dòng {{_count}} (đo trên Micrometer 1.17.2), không chọn được trace theo bucket chậm.
+- **Thêm MeterFilter muộn** bằng {{registry.config().meterFilter(...)}} trong {{@PostConstruct}} hay {{ApplicationRunner}}, sau khi meter đã tạo → meter cũ vẫn nằm trong registry với tag cấm, Micrometer 1.17 chỉ in WARN "A MeterFilter is being configured after a Meter has been registered to this registry". Khai báo filter là bean {{MeterFilter}} như trên: Boot gắn bean vào registry ngay lúc tạo MeterRegistry.
+- **Tưởng commonTags ghi đè tag do code đặt**: thực tế ngược lại. Code đặt {{tag("region", "us-west")}} và commonTags có {{region=us-east}} thì meter vẫn mang {{region=us-west}} (Javadoc của {{MeterFilter.commonTags}} ghi rõ, đo lại trên 1.17.2). Muốn một key luôn mang giá trị chung (env) thì cấm code tự đặt key đó, kiểm bằng review và test như mục CI gate.
 ### Ví dụ đời thực
 Platform 20 service, mỗi service ~50 custom metric. Trước không có chuẩn: team A đặt {{orderProcessingTimeMs}}, team B đặt {{order_processing_seconds}}, team C đặt {{acme.order.processing}} có tag {{userId}}. Prometheus TSDB series từ 12k lên 2.4M (do userId), ingest cost tăng 200x, query p99 timeout. Architect ban hành chuẩn: starter {{observability-core}} cung cấp MeterFilter, CI gate cardinality, PR check comment. Migration 3 sprint: sprint 1 thêm filter + commonTags, sprint 2 sửa tên metric + bucket SLO, sprint 3 bật exemplar + PR check. Kết quả: series từ 2.4M xuống 18k, ingest cost giảm 99%, p99 query < 1s. Incident "thanh toán chậm" từ 45 phút điều tra (grep log 5 service) xuống 5 phút (trace từ exemplar p99).
 ### Trả lời mẫu khi phỏng vấn
-"Tôi coi tên metric và tag là hợp đồng quan sát. Tên dùng namespace chấm (acme.order.processing), timer đơn vị giây để Micrometer tự xử lý, counter để Micrometer tự thêm _total. Tag chỉ low-cardinality (region, channel, outcome), high-cardinality (userId, orderId) chuyển sang span attribute hoặc exemplar. Histogram bucket tùy SLO: mịn quanh ngưỡng (500ms, 1s, 2s) và log-scale cho tail. Exemplar bật histogram + Micrometer Tracing bridge, từ p99 Grafana bấm sang trace. Enforce bằng MeterFilter trong starter core: ignoreTags vứt tag cấm, maximumAllowableTags giới hạn giá trị, denyNameStartsWith chặn metric rác, commonTags gắn service/env. CI có test khẳng định metric không có tag cấm, và PR check so sánh cardinality với baseline — tăng > 15% hoặc có forbidden tag thì fail. Tôi từng giảm series từ 2.4M xuống 18k nhờ chuẩn này, ingest cost giảm 99%, MTTR từ 45 phút xuống 5 phút. Tôi phân biệt chặn ở app bằng MeterFilter với labeldrop lúc ingest: chặn ở app giảm cả heap của registry, labeldrop chỉ là phòng tuyến cuối. Exemplar chỉ xuất hiện khi request được lấy mẫu trace, nên tôi tăng sampling cho lỗi và request chậm."
-> Senior tip: metric cardinality là chi phí ẩn — mỗi tag giá trị mới là một time series Prometheus phải giữ vĩnh viễn. Hãy enforce ở compile-time (MeterFilter) và CI gate, không chờ ingest mới phát hiện. Histogram bucket không phải mặc định — hãy thiết kế bucket quanh ngưỡng SLO của bạn.
+"Tôi coi tên metric và tag là hợp đồng quan sát. Tên dùng namespace chấm (acme.order.processing), timer đơn vị giây để Micrometer tự xử lý, counter để Micrometer tự thêm _total. Tag chỉ low-cardinality (region, channel, outcome), high-cardinality (userId, orderId) chuyển sang span attribute hoặc exemplar. Histogram bucket tùy SLO: mịn quanh ngưỡng (500ms, 1s, 2s) và log-scale cho tail. Exemplar bật histogram + Micrometer Tracing bridge, từ p99 Grafana bấm sang trace. Enforce bằng MeterFilter trong starter core: ignoreTags vứt tag cấm, maximumAllowableTags giới hạn giá trị, denyNameStartsWith chặn metric rác, commonTags gắn service/env. CI có test khẳng định metric không có tag cấm, và PR check so sánh cardinality với baseline — tăng > 15% hoặc có forbidden tag thì fail. Tôi từng giảm series từ 2.4M xuống 18k nhờ chuẩn này, ingest cost giảm 99%, MTTR từ 45 phút xuống 5 phút. Tôi phân biệt chặn ở app bằng MeterFilter với labeldrop lúc ingest: chặn ở app giảm cả heap của registry, labeldrop chỉ là phòng tuyến cuối. Exemplar chỉ xuất hiện khi request được lấy mẫu trace; head sampling không biết trước request nào lỗi hay chậm, nên muốn giữ đủ các trace đó tôi dùng tail sampling ở OpenTelemetry Collector."
+> Senior tip: metric cardinality là chi phí ẩn — mỗi giá trị tag mới là một time series Prometheus phải lưu suốt thời gian retention. Hãy enforce ngay trong app (MeterFilter) và CI gate, không chờ ingest mới phát hiện. Histogram bucket không phải mặc định — hãy thiết kế bucket quanh ngưỡng SLO của bạn.
 `,
   follow: [
     'Histogram bucket tuyến tính (linear) và log-scale (logarithmic) khác nhau thế nào khi ước lượng p99.9?',
@@ -20135,18 +20152,19 @@ Một service gọi API đối tác thanh toán qua {{HttpClient}}. Cấu hình 
 ### RED metric tự động
 {{http.server.requests}} là timer, Micrometer ghi tự động cho mỗi request:
 - {{status}}: mã HTTP (200, 404, 500…)
-- {{outcome}}: SUCCESS / CLIENT_ERROR / SERVER_ERROR (4 giá trị, low-cardinality)
+- {{outcome}}: SUCCESS, INFORMATIONAL, REDIRECTION, CLIENT_ERROR, SERVER_ERROR, UNKNOWN (6 giá trị, low-cardinality)
 - {{method}}: GET, POST…
-- {{uri}}: route template (không phải đường dẫn đầy đủ)
+- {{uri}}: route template (không phải đường dẫn đầy đủ); request không khớp handler nào nhận giá trị cố định NOT_FOUND, REDIRECTION hoặc UNKNOWN (Spring Framework 6.2 và 7.0)
 
-Vì là timer, đơn vị là giây; Prometheus tự thêm {{_total}} vào counter nếu có.
+Vì là timer, registry Prometheus của Micrometer xuất theo giây: {{http_server_requests_seconds_count}}, {{http_server_requests_seconds_sum}} và gauge {{http_server_requests_seconds_max}}; hậu tố {{_total}} chỉ được thêm cho counter.
 
 ### Tại sao không gán URI đầy đủ làm tag
-Mỗi giá trị duy nhất của một tag tạo ra **một time series** trong Prometheus, phải giữ vĩnh viễn. Đường dẫn có id có vô số giá trị → series tăng tuyến tính theo số đơn hàng. Trên 20 service, mỗi service 50 custom metric, thêm thô URI vào mỗi metric có thể đẩy series từ chục nghìn lên hàng trăm nghìn, ingest cost tăng gấp nhiều lần, query p99 timeout.
+Mỗi giá trị duy nhất của một tag tạo ra **một time series** trong Prometheus, phải lưu suốt thời gian retention (mặc định 15 ngày). Đường dẫn có id có vô số giá trị → series tăng tuyến tính theo số đơn hàng. Trên 20 service, mỗi service 50 custom metric, thêm thô URI vào mỗi metric có thể đẩy series từ chục nghìn lên hàng trăm nghìn, ingest cost tăng gấp nhiều lần, query p99 timeout.
 
 Cách làm đúng:
 - Không tự thêm tag {{path}}/{{endpoint}} với giá trị đầy đủ.
-- Dùng {{uri}} của Micrometer (đã là template). Nếu cần group theo nghiệp vụ, thêm tag {{outcome}} (4 giá trị) hoặc {{region}} (ít giá trị).
+- Dùng {{uri}} có sẵn (đã là template). Nếu cần group theo nghiệp vụ, dùng tag {{outcome}} (6 giá trị cố định) hoặc thêm {{region}} (ít giá trị).
+- Full path chỉ lọt vào tag khi code tự ghi: filter tự tạo Timer với {{request.getRequestURI()}}, {{ServerRequestObservationConvention}} tự viết, hoặc RestTemplate/RestClient gọi bằng URL đã nối chuỗi (khi đó {{http.client.requests}} lấy chuỗi đã thay biến làm uri).
 - Nên dịch mã đơn hàng, trace id sang span attribute/exemplar thay vì tag metric.
 
 ~~~text
@@ -20155,24 +20173,32 @@ SAI: tag uri = /api/orders/123   (mỗi đơn là một series riêng)
 ~~~
 
 ### MeterFilter chặn tag cấm
-Đặt trong một {{@AutoConfiguration}} với {{@AutoConfigureBefore(MetricsAutoConfiguration.class)}} để filter đăng ký **trước** khi meter đầu tiên tạo (metric đầu tiên lọt tag cấm thì không sửa được sau đó).
+Khai báo mỗi filter là một bean {{MeterFilter}}: Boot 3.x/4.x gắn mọi bean này vào registry theo {{@Order}} ngay khi tạo MeterRegistry, **trước** khi meter đầu tiên được đăng ký. Đừng thêm filter muộn bằng {{registry.config().meterFilter(...)}}: meter đã tạo vẫn giữ tag cấm. {{MeterFilter}} không có method nối chuỗi {{and(...)}}, còn {{denyNameStartsWith}} chỉ nhận một tiền tố (kiểm bằng javap trên Micrometer 1.17.2).
 ~~~java
 @AutoConfiguration
-@AutoConfigureBefore(MetricsAutoConfiguration.class)
 class ObservabilityFilterConfig {
-    @Bean
-    MeterFilter platformMeterFilter() {
-        return MeterFilter
-            .ignoreTags("userId", "orderId", "requestId", "sessionId", "fullPath", "rawUri")
-            .and(MeterFilter.maximumAllowableTags("", "region", 10, MeterFilter.deny()))
-            .and(MeterFilter.maximumAllowableTags("", "channel", 20, MeterFilter.deny()))
-            .and(MeterFilter.maximumAllowableTags("", "outcome", 5, MeterFilter.deny()))
-            .and(MeterFilter.denyNameStartsWith("jvm.", "system.", "tomcat.", "reactor."));
+    // MeterFilter không có and(...): mỗi filter là một bean, Boot gắn tất cả vào registry theo @Order
+    @Bean @Order(1)
+    MeterFilter forbiddenTags() {      // map: xoá tag cấm trước khi meter được tạo
+        return MeterFilter.ignoreTags("userId", "orderId", "requestId", "sessionId", "fullPath", "rawUri");
+    }
+    @Bean @Order(2)
+    MeterFilter regionCap() {          // giá trị region thứ 11 trở đi -> meter NOOP
+        return MeterFilter.maximumAllowableTags("", "region", 10, MeterFilter.deny());
+    }
+    @Bean @Order(3)
+    MeterFilter channelCap() {
+        return MeterFilter.maximumAllowableTags("", "channel", 20, MeterFilter.deny());
+    }
+    @Bean @Order(4)
+    MeterFilter noisyMeters() {        // denyNameStartsWith(prefix) chỉ nhận MỘT tiền tố
+        return MeterFilter.deny(id -> id.getName().startsWith("tomcat.")
+                || id.getName().startsWith("reactor."));
     }
 }
 ~~~
 - {{ignoreTags}}: vứt tag nguy hiểm ở phía app, giảm heap registry; khác {{labeldrop}} ở Prometheus chỉ chặn lúc ingest.
-- {{maximumAllowableTags}}: chặn giá trị mới vượt quá trần.
+- {{maximumAllowableTags(prefix, key, max, onMaxReached)}}: từ giá trị thứ max+1, meter mới thành NOOP (request vẫn chạy nhưng không được đếm). Boot đã gắn sẵn một filter như vậy cho tag uri: {{management.metrics.web.server.max-uri-tags}} và {{management.metrics.web.client.max-uri-tags}}, mặc định 100 (Boot 3.5 và 4.1), chạm trần thì in một dòng WARN "Reached the maximum number of 'uri' tags for 'http.server.requests'".
 - {{commonTags}}: gắn {{service}}, {{env}} cho mọi metric; **tag do code đặt ưu tiên hơn {{commonTags}}**, {{commonTags}} chỉ điền khi code chưa đặt.
 
 ### Histogram bucket theo SLO
@@ -20188,18 +20214,18 @@ management:
 Bật thêm {{percentiles-histogram.http.server.requests: true}} thì 7 mốc này được cộng vào 68 bucket mặc định chứ không thay thế. Lưu ý {{percentiles-histogram}} là map theo tên meter: viết {{percentiles-histogram: true}} làm ứng dụng lỗi bind ngay khi khởi động.
 - p99 < 500ms: bucket mịn quanh ngưỡng 500ms (50,100,200ms,500ms,1s…).
 - p99.9 < 2s: bucket log-scale (gấp đôi) đến 2s, ít bucket nhưng ước lượng tail chính xác.
-- Không bật histogram → không có exemplar, không tính p99 chính xác, không liên kết trace.
+- Không bật histogram → không tính p99 chính xác giữa các pod; exemplar chỉ còn một cái trên dòng {{_count}} (đo trên Micrometer 1.17.2), không chọn được trace theo bucket chậm.
 
 ### Exemplar (nói ngắn)
-Bật histogram + Micrometer Tracing bridge. Khi dừng observation, Micrometer gắn {{traceId}} của request chậm vào bucket histogram tương ứng (exemplar). Grafana: bấm vào cột p99 → mở trace trong Tempo/Jaeger để xem chi tiết câu SQL nào chậm. Chỉ cần bật sampling 10% bình thường, 100% khi có alert.
+Bật histogram + Micrometer Tracing bridge. Khi dừng observation, Micrometer gắn {{traceId}} của request đang được trace (span đã sample) vào bucket histogram tương ứng (exemplar); mỗi bucket giữ tối đa một exemplar. Grafana: bấm vào cột p99 → mở trace trong Tempo/Jaeger để xem chi tiết câu SQL nào chậm. Sampling 10% (mặc định của Boot) đủ cho exemplar ở traffic lớn. Đây là head sampling nên không chọn riêng được request lỗi/chậm; muốn giữ đủ các trace đó thì dùng tail sampling ở OpenTelemetry Collector.
 
 ### Ví dụ đời thực
-Nội bộ 20 service, mỗi service xử lý hàng triệu đơn hàng/ngày. Một developer gán thêm tag uri = đường dẫn đầy đủ (mỗi đơn là một giá trị) cho timer {{http.server.requests}} theo ý "xem từng đơn chậm bao lâu". Kết quả: Prometheus series từ 12.000 lên 900.000, ingest cost tăng 75x, scrape timeout từ 2s lên 40s, dashboard "đỏ" cả nhóm. Điều tra: log Prometheus thấy {{http_server_requests_seconds_bucket}} có hàng trăm nghìn giá trị uri khác nhau. Sửa: xóa tag uri thô, giữ uri template có sẵn của Micrometer, thêm {{MeterFilter}} ignoreTags("fullPath","rawUri") và maximumAllowableTags cho {{region}}, {{outcome}}; thiết kế bucket theo SLO p99 500ms; bật exemplar để từ p99 vào trace. Kết quả: series xuống 35.000, scrape về 1.5s, p99 query ổn định < 1s, và từ Grafana p99 bấm vào trace tìm được câu SQL chậm do thiếu index.
+Nội bộ 20 service, mỗi service xử lý hàng triệu đơn hàng/ngày. Một developer gán thêm tag uri = đường dẫn đầy đủ (mỗi đơn là một giá trị) cho timer {{http.server.requests}} theo ý "xem từng đơn chậm bao lâu" (viết {{ServerRequestObservationConvention}} riêng), rồi nâng {{management.metrics.web.server.max-uri-tags}} từ 100 lên 1000000 để tắt WARN của Boot. Kết quả: Prometheus series từ 12.000 lên 900.000, ingest cost tăng 75x, scrape timeout từ 2s lên 40s, dashboard "đỏ" cả nhóm. Điều tra: trang TSDB Status của Prometheus xếp {{http_server_requests_seconds_bucket}} đầu bảng số series theo metric, và label uri có hàng trăm nghìn giá trị khác nhau. Sửa: xóa convention tự viết để uri quay về route template, trả max-uri-tags về 100, thêm {{MeterFilter}} ignoreTags("fullPath","rawUri") và maximumAllowableTags cho {{region}}, {{outcome}}; thiết kế bucket theo SLO p99 500ms; bật exemplar để từ p99 vào trace. Kết quả: series xuống 35.000, scrape về 1.5s, p99 query ổn định < 1s, và từ Grafana p99 bấm vào trace tìm được câu SQL chậm do thiếu index.
 
 ### Trả lời mẫu khi phỏng vấn
-"Với Micrometer, tôi tập trung ba điều. Thứ nhất, HTTP server tự động có timer {{http.server.requests}} với tag status, outcome, method và uri (route template) — tôi **không tự thêm tag chứa đường dẫn đầy đủ có id** vì mỗi giá trị mới là một time series Prometheus vĩnh viễn, dễ làm series nhảy vọt. Thứ hai, dùng {{MeterFilter}} để ignoreTags các tag cấm (userId, orderId, rawUri), maximumAllowableTags cho tag ít giá trị, và đăng ký filter sớm bằng {{@AutoConfigureBefore(MetricsAutoConfiguration.class)}} trước khi meter tạo. Thứ ba, histogram bucket thiết kế theo SLO: p99 < 500ms thì bucket mịn quanh 500ms, p99.9 < 2s thì log-scale đến 2s. Thứ tư, exemplar bật histogram + tracing bridge để từ p99 trong Grafana bấm vào trace chi tiết. Tôi từng xử lý sự cố series từ 12.000 lên 900.000 do tag URI thô; sửa bằng cách bỏ tag thô, thêm filter và bucket SLO, series về 35.000 và dashboard ổn định lại. Tôi luôn đối chiếu số series trước và sau mỗi lần thêm meter mới, vì cardinality tăng lặng là dấu hiệu sớm nhất của tag nguy hiểm."
+"Với Micrometer, tôi tập trung bốn điều. Thứ nhất, HTTP server tự động có timer {{http.server.requests}} với tag status, outcome, method và uri (route template) — tôi **không tự thêm tag chứa đường dẫn đầy đủ có id** vì mỗi giá trị mới là một time series Prometheus phải lưu suốt thời gian retention, dễ làm series nhảy vọt. Thứ hai, dùng {{MeterFilter}} để ignoreTags các tag cấm (userId, orderId, rawUri), maximumAllowableTags cho tag ít giá trị, và khai báo mỗi filter là một bean để Boot gắn vào registry trước khi meter đầu tiên được tạo. Thứ ba, histogram bucket thiết kế theo SLO: p99 < 500ms thì bucket mịn quanh 500ms, p99.9 < 2s thì log-scale đến 2s. Thứ tư, exemplar bật histogram + tracing bridge để từ p99 trong Grafana bấm vào trace chi tiết. Tôi từng xử lý sự cố series từ 12.000 lên 900.000 do tag URI thô; sửa bằng cách bỏ tag thô, thêm filter và bucket SLO, series về 35.000 và dashboard ổn định lại. Tôi luôn đối chiếu số series trước và sau mỗi lần thêm meter mới, vì cardinality tăng lặng là dấu hiệu sớm nhất của tag nguy hiểm."
 
-> Senior tip: mỗi tag giá trị mới là chi phí vĩnh viễn của Prometheus. Hãy enforce ở compile-time bằng {{MeterFilter}} và có CI gate so sánh cardinality trước/sau merge — không đợi đến khi ingest mới phát hiện. Histogram bucket không phải mặc định: hãy thiết kế bucket quanh ngưỡng SLO của bạn.
+> Senior tip: mỗi giá trị tag mới là chi phí lưu trữ của Prometheus suốt thời gian retention. Hãy enforce ngay trong app bằng {{MeterFilter}} và có CI gate so sánh cardinality trước/sau merge — không đợi đến khi ingest mới phát hiện. Histogram bucket không phải mặc định: hãy thiết kế bucket quanh ngưỡng SLO của bạn.
   `,
 
   follow: [
@@ -24931,7 +24957,7 @@ Hệ thống 20 service dùng starter {{payment-starter}} có {{PaymentPropertie
   topic: 'spring',
   level: 'lead',
   q: 'Observability với Micrometer: MeterFilter để sanitize tag, Exemplars liên kết metric với trace, naming convention (base unit, snake_case), SLO-based alerting, và xử lý sự cố high cardinality khiến Prometheus OOM?',
-  a: `**Tóm tắt:** Micrometer là facade metric, Prometheus là backend. High cardinality (tag vô hạn như userId, requestId, full URL) làm Prometheus OOM. Giải pháp: **MeterFilter** sanitize tag (drop/rename/limit cardinality), **Exemplars** gắn traceId vào metric để drill-down không cần tag cardinality cao, **naming convention** tuân thủ base unit (seconds, bytes) và snake_case, **SLO-based alerting** dùng recording rule thay vì alert trên raw metric. Sự cố production: metric http.server.requests tag uri (full path có ID) → 2M series → Prometheus OOM 16GB, fix bằng MeterFilter replace uri template + drop tag không cần.
+  a: `**Tóm tắt:** Micrometer là facade metric, Prometheus là backend. High cardinality (tag vô hạn như userId, requestId, full URL) làm Prometheus OOM. Giải pháp: **MeterFilter** sanitize tag (drop/rename/limit cardinality), **Exemplars** gắn traceId vào metric để drill-down không cần tag cardinality cao, **naming convention** tuân thủ base unit (seconds, bytes) và snake_case, **SLO-based alerting** dùng recording rule thay vì alert trên raw metric. Sự cố production: một service tự đổi tag uri của http.server.requests thành full path có ID → 2M series → Prometheus OOM 16GB; cầm máu bằng metric_relabel_configs ở Prometheus, sửa gốc bằng cách trả uri về route template và thêm MeterFilter.
 
 ### High cardinality là gì và tại sao nguy hiểm
 - Mỗi **tag combination** tạo một **time series** riêng trong Prometheus.
@@ -24941,48 +24967,48 @@ Hệ thống 20 service dùng starter {{payment-starter}} có {{PaymentPropertie
 
 ### MeterFilter – vệ sĩ cardinality
 ~~~java
-@Bean
-MeterFilter sanitizeFilter() {
-    return MeterFilter.builder()
-        // 1. Drop tag cardinality cao
-        .denyTagValues("uri", v -> v.matches(".*\\d+.*"))          // uri chứa số (ID) -> drop
-        .denyTagValues("uri", v -> v.contains("swagger"))         // internal endpoint
-        .denyTagKey("requestId")                                   // drop hoàn toàn requestId
-        .denyTagKey("userId")                                      // drop userId
-        // 2. Rename tag cho nhất quán
-        .replaceTagValues("status", v -> v.startsWith("2") ? "2xx" : v.startsWith("4") ? "4xx" : "5xx")
-        .renameTag("method", "http_method")
-        .renameTag("uri", "http_route")
-        // 3. Giới hạn cardinality tag (Boot 3.2+)
-        .maxTagValues("http_route", 200)                           // tối đa 200 route
-        // 4. Thêm tag chung cho toàn app
-        .commonTag("service", "order-service")
-        .commonTag("environment", env)                             // dev/staging/prod
-        .build();
+// MeterFilter không có builder(): mỗi filter là một bean, Boot gắn vào registry theo @Order
+@Bean @Order(1)
+MeterFilter dropHighCardinalityTags() {      // xoá hẳn tag requestId, userId
+    return MeterFilter.ignoreTags("requestId", "userId");
+}
+@Bean @Order(2)
+MeterFilter statusClass() {                  // 200, 201 -> 2xx; UNKNOWN giữ nguyên
+    return MeterFilter.replaceTagValues("status", v -> v.matches("[1-5]\\\\d\\\\d") ? v.charAt(0) + "xx" : v);
+}
+@Bean @Order(3)
+MeterFilter renameUriTag() {                 // chữ ký thật: (tiền tố tên meter, key cũ, key mới)
+    return MeterFilter.renameTag("http.server.requests", "uri", "http_route");
+}
+@Bean @Order(4)
+MeterFilter capRoutes() {  // trần max-uri-tags của Boot chỉ đếm key uri: đổi tên thì tự đặt trần cho key mới
+    return MeterFilter.maximumAllowableTags("http.server.requests", "http_route", 200, MeterFilter.deny());
+}
+@Bean @Order(5)
+MeterFilter commonTags(Environment env) {    // tag cùng key do code đặt vẫn thắng
+    return MeterFilter.commonTags(Tags.of("service", "order-service",
+            "environment", env.getProperty("DEPLOY_ENV", "dev")));
 }
 ~~~
-- **denyTagKey/Values**: loại bỏ tag hoặc giá trị tag không mong muốn.
-- **replaceTagValues**: gom nhóm giá trị (status 200,201→2xx).
-- **maxTagValues**: capping cardinality, giá trị vượt limit gom vào "other".
-- **commonTag**: tag mặc định cho mọi meter.
+- **ignoreTags(keys...)**: xoá hẳn tag theo key ở mọi meter. Micrometer không có filter xoá theo giá trị tag; muốn bỏ cả meter theo điều kiện thì dùng {{MeterFilter.deny(id -> ...)}}.
+- **replaceTagValues(key, fn, giữ nguyên...)**: gom nhóm giá trị (status 200, 201 → 2xx); các tham số sau lambda là giá trị giữ nguyên.
+- **renameTag(prefix, from, to)** và **maximumAllowableTags(prefix, key, max, onMaxReached)** đều cần tiền tố tên meter. Từ giá trị thứ max+1, filter onMaxReached quyết định: với {{MeterFilter.deny()}} meter mới thành NOOP (request vẫn chạy nhưng không được đếm), không có chế độ gom vào "other".
+- Registry chạy map của **mọi** filter trước rồi mới hỏi accept, nên trần max-uri-tags mà Boot gắn sẵn cho key uri (mặc định 100) không còn thấy tag sau khi đổi tên: phải tự đặt trần cho http_route. Đo trên Micrometer 1.17.2 với 250 uri khác nhau: có đổi tên thì lọt 200 meter (trần của capRoutes), không đổi tên thì dừng ở 100.
+- **commonTags(Iterable<Tag>)**: tag mặc định cho mọi meter; Boot còn có property {{management.metrics.tags.*}}.
 - **Đăng ký**: @Bean MeterFilter tự động áp dụng cho **tất cả** meter (kể cả auto-config của Boot).
 
 ### Exemplars – liên kết metric ↔ trace
 ~~~yaml
 management:
-  prometheus:
-    metrics:
-      export:
-        exemplars:
-          enabled: true
   tracing:
     sampling:
-      probability: 0.1
+      probability: 0.1   # head sampling: chỉ span được sample mới thành exemplar
 ~~~
+- Không có property {{management.prometheus.metrics.export.exemplars.enabled}} (metadata Boot 4.1.2): khi có micrometer-tracing (bridge OTel hoặc Brave) và bean Tracer, Boot 3.3+ và 4.x tự tạo bean {{SpanContext}} cho PrometheusMeterRegistry (Boot 3.2 dùng {{SpanContextSupplier}} của simpleclient cũ). Boot 4.1 thêm {{management.tracing.exemplars.include}} (mặc định sampled-traces; none để tắt; all không dùng được với Prometheus).
 - **Exemplar**: gắn {{traceId}}, {{spanId}} vào một sample của metric (counter/histogram).
 - Prometheus lưu exemplar kèm sample value → từ metric (p95 latency cao) click traceId → mở Jaeger/Tempo xem trace đầy đủ.
 - **Không cần tag traceId** (cardinality vô hạn) → exemplars giải quyết drill-down mà không bùng series.
-- Yêu cầu: Micrometer Tracing + OpenTelemetry + Prometheus hỗ trợ exemplars (Prometheus 2.40+).
+- Yêu cầu: Micrometer Tracing (bridge OTel hoặc Brave); Prometheus bật {{--enable-feature=exemplar-storage}} và scrape bằng định dạng OpenMetrics (định dạng text 0.0.4 không chở exemplar).
 
 ### Naming convention – tuân thủ Micrometer
 | Quy tắc | Sai | Đúng |
@@ -25030,10 +25056,10 @@ annotations: { summary: "Error budget burning fast" }
 - Micrometer xuất histogram bucket → Prometheus tính SLI chính xác **khi 0.5s là một mốc bucket**. Bộ bucket mặc định của Micrometer không có mốc này, nên phải khai báo SLO 500ms cho Timer (xem mục Pitfall); nếu không, selector {{le="0.5"}} không khớp series nào, recording rule rỗng và alert burn rate im lặng.
 
 ### Pitfall production
-- **Quên MeterFilter**: deploy service mới → cardinality bùng ngay. Luôn có MeterFilter mặc định trong starter/platform.
+- **Quên MeterFilter**: service mới tự gắn tag high-cardinality (userId, path thô) mà không có lớp chặn → cardinality bùng ngay sau deploy (uri mặc định của Boot đã là route template, có trần 100 giá trị). Luôn có MeterFilter mặc định trong starter/platform.
 - **Tag status full code (200, 201, 404, 500)**: 4-5 giá trị × nhiều route = series x4. Dùng status class (2xx/4xx/5xx) hoặc outcome (success/client_error/server_error).
-- **Uri full path với ID**: {{/orders/123/items/456}} → mỗi request một series. **Bắt buộc** dùng uri template ({{/orders/:id/items/:itemId}}) – Micrometer Web MVC/WebFlux auto-extract template từ handler mapping.
-- **Không bật exemplar**: debug latency cao phải tra log qua traceId thủ công. Bật exemplars + tracing sampling 10-100%.
+- **Uri full path với ID**: {{/orders/123/items/456}} → mỗi request một series. Mặc định Spring MVC/WebFlux đã gắn uri là route template lấy từ handler mapping (/orders/{id}/items/{itemId}); request không khớp handler nào nhận NOT_FOUND, REDIRECTION hoặc UNKNOWN. Full path chỉ lọt vào khi code tự ghi: filter tự tạo Timer với request URI, {{ServerRequestObservationConvention}} tự viết, hoặc RestTemplate/RestClient gọi bằng URL nối chuỗi ({{http.client.requests}} lấy chuỗi đó làm uri).
+- **Không có exemplar**: debug latency cao phải tra log qua traceId thủ công. Thêm micrometer-tracing để Boot nối exemplar, sampling 10-100% tùy traffic, bật exemplar-storage ở Prometheus.
 - **Nhầm bucket mặc định của Micrometer**: dãy [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10] giây là bucket mặc định của Prometheus client_java 1.x, **không phải của Micrometer**. Timer của Micrometer không xuất bucket nào cho tới khi bật {{publishPercentileHistogram()}} hoặc khai báo SLO. Khi bật histogram, bucket lấy từ bộ giá trị dựng sẵn {{PercentileHistogramBuckets}}, lọc trong khoảng {{minimumExpectedValue}} (mặc định 1ms) tới {{maximumExpectedValue}} (mặc định 30s): 68 bucket cộng {{+Inf}} (đo trên Micrometer 1.17). Các mốc dày ở giá trị nhỏ rồi thưa dần; quanh 200ms là 179, 201, 224, 246ms, nên p99 ~ 200ms không hề thô. Hai vấn đề thật: mỗi tổ hợp tag tốn 69 series {{_bucket}}, và không có mốc đúng 0.5s (gần nhất là 0.447s và 0.537s) nên recording rule SLI ở trên không có dữ liệu. Sửa: thêm mốc SLO bằng {{Timer.builder(...).serviceLevelObjectives(Duration.ofMillis(500))}} hoặc property {{management.metrics.distribution.slo.http.server.requests=500ms}} (Boot 3.x và 4.x); nếu cần bớt series thì thu hẹp dải expected value (dải 5ms–2s còn 40 bucket).
 
 ### Sự cố production: Prometheus OOM do high cardinality
@@ -25043,36 +25069,39 @@ annotations: { summary: "Error budget burning fast" }
 1. {{prometheus_tsdb_head_series}} metric chỉ 2.1M series (bình thường ~50k).
 2. Top 10 metric theo series: {{http.server.requests}} chiếm 1.9M series.
 3. Label {{uri}} của {{http.server.requests}} có 45k giá trị khác nhau – full path chứa orderId, userId.
-4. Nguyên nhân: service mới deploy quên MeterFilter, Spring MVC auto-tag {{uri}} là full request path (kể cả dynamic segment).
+4. Nguyên nhân: service mới tự viết bean {{ServerRequestObservationConvention}} đặt uri bằng request URI thô "để xem từng đơn", rồi nâng {{management.metrics.web.server.max-uri-tags}} từ 100 lên 100000 để tắt WARN "Reached the maximum number of 'uri' tags". Mặc định Boot giữ uri là route template và chặn ở 100 giá trị.
 
 **Sửa:**
-1. Hotfix: thêm MeterFilter denyTagValues uri chứa số, maxTagValues http_route=200, replaceTagValues status→class.
-2. Reload Prometheus config (không restart) – series giảm từ 2.1M → 45k trong 5 phút.
-3. Hardening: thêm MeterFilter vào platform starter, bắt buộc mọi service có. CI gate: test cardinality ước lượng < 10k series/service.
-4. Thêm alert {{prometheus_tsdb_head_series > 100000}} (warning) và {{> 500000}} (critical).
+1. Cầm máu ở Prometheus (app chưa kịp deploy lại): thêm {{metric_relabel_configs}} với {{action: drop}} cho series {{http_server_requests_seconds.*}} có uri chứa số, reload config bằng {{POST /-/reload}} (cần cờ {{--web.enable-lifecycle}}) hoặc SIGHUP, không restart: series mới ngừng vào TSDB ngay. Không dùng {{labeldrop}} cho uri: bỏ label phân biệt làm nhiều series trùng label set (tài liệu Prometheus nhắc labeldrop phải giữ metric còn duy nhất).
+2. Sửa gốc ở app: xoá convention tự viết, trả max-uri-tags về 100, thêm các bean MeterFilter ở trên (replaceTagValues cho status, maximumAllowableTags cho route), rolling deploy.
+3. {{prometheus_tsdb_head_series}} không giảm ngay sau reload: series cũ chỉ bị dọn khỏi head block ở lần head compaction kế tiếp (Prometheus cắt khối 2 giờ khi head chứa khoảng 3 giờ dữ liệu), nên 1–3 giờ sau mới về 45k.
+4. Hardening: thêm MeterFilter vào platform starter, bắt buộc mọi service có. CI gate: test cardinality ước lượng < 10k series/service.
+5. Thêm alert {{prometheus_tsdb_head_series > 100000}} (warning) và {{> 500000}} (critical).
 
 **Kết quả:** Memory Prometheus ổn định 3GB, scrape 2s, dashboard load < 3s. Zero incident cardinality 6 tháng sau.
 
 ### Trả lời mẫu khi phỏng vấn
-"Micrometer facet metric, Prometheus backend. High cardinality (tag userId, requestId, full URL) tạo time series vô hạn → Prometheus OOM. Tôi dùng MeterFilter sanitize: deny tag cardinality cao (requestId, userId), replace status full code thành class (2xx/4xx/5xx), maxTagValues cap route 200, commonTag service/env. Exemplars gắn traceId vào metric sample để drill-down không cần tag traceId. Naming convention: base unit (seconds, bytes), snake_case, prefix domain. SLO alerting: recording rule tính SLI (tỷ lệ request < 500ms), alert burn rate error budget thay vì ngưỡng p99 tuyệt đối. Sự cố production: service mới quên MeterFilter, tag uri full path có orderId → 2M series, Prometheus OOM 16GB. Fix hotfix MeterFilter deny uri chứa số + maxTagValues, series giảm 2.1M→45k, hardening: MeterFilter trong starter, CI gate cardinality, alert head_series. Kết quả ổn định 6 tháng."
+"Micrometer là facade metric, Prometheus là backend. High cardinality (tag userId, requestId, full URL) tạo time series vô hạn → Prometheus OOM. Trong platform starter tôi khai báo mỗi MeterFilter là một bean có @Order: ignoreTags bỏ requestId, userId; replaceTagValues đổi status thành class 2xx/4xx/5xx; maximumAllowableTags đặt trần 200 route; commonTags gắn service/env. Tôi cũng nhớ mặc định Spring MVC đã gắn uri là route template và Boot chặn ở 100 giá trị, nên full path chỉ lọt vào khi code tự ghi. Exemplars gắn traceId vào sample của bucket để drill-down mà không cần tag traceId. Naming convention: base unit (seconds, bytes), snake_case, prefix domain. SLO alerting: recording rule tính SLI (tỷ lệ request < 500ms), alert burn rate error budget thay vì ngưỡng p99 tuyệt đối. Sự cố production: service mới tự viết convention đặt uri là path thô rồi nâng max-uri-tags để tắt cảnh báo → 2.1M series, Prometheus OOM 16GB. Tôi cầm máu bằng metric_relabel_configs drop rồi reload Prometheus, sửa gốc ở app, và chờ head compaction 1–3 giờ để head_series về 45k. Hardening: MeterFilter trong starter, CI gate cardinality, alert head_series. Kết quả ổn định 6 tháng."
 
 > Senior tip: **MeterFilter là dòng phòng thủ đầu tiên** – bắt buộc trong platform starter, không để team tự config. Kết hợp exemplars + tracing sampling 10% cho drill-down. Cardinality review trước deploy: ước lượng series = (số route) × (số status class) × (số outcome) × (số environment) – nếu > 10k/service thì review tag. Luôn có alert prometheus_tsdb_head_series.
 
 ### Cơ chế chi tiết: MeterFilter áp dụng như thế nào
-1. **MeterRegistry** tạo meter (Counter, Timer, Gauge...).
-2. Trước khi register, registry chạy qua **chuỗi MeterFilter** (đăng ký bằng @Bean, thứ tự theo @Order).
-3. Mỗi filter có thể: **accept** (giữ nguyên), **deny** (bỏ meter), **transform** (đổi name, tag, description).
-4. Filter sau nhận kết quả filter trước → pipeline.
-5. **Common tags** (registry.config().commonTags()) áp dụng cuối cùng cho tất cả meter.
+1. Code gọi {{Timer.builder(...).register(registry)}} (hoặc binder của Boot đăng ký meter).
+2. Registry chạy {{map(id)}} của **mọi** filter theo thứ tự đã thêm (Boot thêm các bean MeterFilter theo {{@Order}}); filter sau nhận id đã đổi của filter trước (đổi tên, thêm/bỏ/đổi tag).
+3. Với id cuối cùng, registry hỏi {{accept(id)}} từng filter theo thứ tự: filter đầu tiên trả DENY hoặc ACCEPT quyết định, NEUTRAL thì hỏi tiếp; DENY nghĩa là trả về meter NOOP. Vì vậy một filter accept đặt trước sẽ vô hiệu các deny/trần đặt sau.
+4. Meter được nhận thì {{configure(id, config)}} của từng filter chỉnh cấu hình histogram/SLO.
+5. {{registry.config().commonTags(...)}} chỉ thêm một filter commonTags vào **cuối danh sách tại lúc gọi**, không phải bước "áp dụng sau cùng"; tag cùng key do code đặt vẫn thắng (đọc mã nguồn MeterRegistry của Micrometer 1.17.2).
 
 ### Mẹo: custom MeterFilter cho business metric
 ~~~java
-@Bean @Order(10)  // chạy sau filter sanitize platform
-MeterFilter businessFilter() {
-    return MeterFilter.builder()
-        .denyMeter(id -> id.getName().startsWith("jvm.") && !id.getTag("area").equals("heap")) // chỉ giữ jvm heap
-        .replaceTagValues("payment_provider", v -> v.toLowerCase()) // normalize
-        .build();
+@Bean @Order(10)  // chạy sau các filter sanitize của platform
+MeterFilter jvmHeapOnly() {
+    // getTag trả null khi meter không có tag area: viết "heap".equals(...) để không NPE
+    return MeterFilter.deny(id -> id.getName().startsWith("jvm.") && !"heap".equals(id.getTag("area")));
+}
+@Bean @Order(11)
+MeterFilter normalizeProvider() {
+    return MeterFilter.replaceTagValues("payment_provider", v -> v.toLowerCase(Locale.ROOT));
 }
 ~~~
 
@@ -25387,7 +25416,7 @@ Service thanh toán cần cấu hình 5 cổng (VNPAY, MoMo, ZaloPay, OnePay, Vi
   topic: 'spring',
   level: 'lead',
   q: 'Hệ thống 50 microservice dùng Micrometer + Prometheus. Bạn đặt quy tắc naming metric và tag như thế nào để tránh high cardinality, khi nào dùng Timer vs DistributionSummary, và cách dùng Exemplars liên kết trace với metric?',
-  a: `**Tóm tắt:** Quy tắc vàng: **metric name ổn định, tag giá trị hữu hạn (low cardinality)**. Name theo convention {{domain_subdomain_action}} (ví dụ {{http_server_requests_seconds}}, {{payment_gateway_duration_seconds}}). Tag chỉ dùng cho giá trị **có số lượng biết trước**: {{status}}, {{method}}, {{outcome}}, {{error_code}}, {{payment_provider}}. **TUYỆT ĐỐI KHÔNG** tag {{user_id}}, {{request_id}}, {{trace_id}}, {{session_id}}, {{path}} động, {{card_number}}, {{order_id}}. High cardinality làm Prometheus nổ bộ nhớ (mỗi cặp name+tag là một time series). Timer dùng cho **latency** (có histogram buckets), DistributionSummary cho **kích thước** (payload size, queue depth). Exemplars gắn {{trace_id}} vào bucket histogram – Prometheus 2.47+/OpenTelemetry 1.19+ mới hỗ trợ.
+  a: `**Tóm tắt:** Quy tắc vàng: **metric name ổn định, tag giá trị hữu hạn (low cardinality)**. Name theo convention {{domain_subdomain_action}} (ví dụ {{http_server_requests_seconds}}, {{payment_gateway_duration_seconds}}). Tag chỉ dùng cho giá trị **có số lượng biết trước**: {{status}}, {{method}}, {{outcome}}, {{error_code}}, {{payment_provider}}. **TUYỆT ĐỐI KHÔNG** tag {{user_id}}, {{request_id}}, {{trace_id}}, {{session_id}}, {{path}} động, {{card_number}}, {{order_id}}. High cardinality làm Prometheus nổ bộ nhớ (mỗi cặp name+tag là một time series). Timer dùng cho **latency** (có histogram buckets), DistributionSummary cho **kích thước** (payload size, queue depth). Exemplars gắn {{trace_id}} vào bucket histogram: Micrometer tự lấy từ span đang được sample lúc ghi, Prometheus chỉ lưu khi bật {{--enable-feature=exemplar-storage}}.
 
 ### Convention tên metric
 | Phần | Quy tắc | Ví dụ |
@@ -25397,7 +25426,7 @@ Service thanh toán cần cấu hình 5 cổng (VNPAY, MoMo, ZaloPay, OnePay, Vi
 | Action | Động từ chỉ đo lường gì | {{duration_seconds}}, {{total}}, {{active}}, {{errors_total}} |
 | Unit | Bắt buộc ở cuối ({{_seconds}}, {{_bytes}}, {{_total}}) | Theo Prometheus naming best practice |
 
-**Ví dụ**: {{payment_gateway_duration_seconds}}, {{order_created_total}}, {{kafka_consumer_lag}}, {{thread_pool_active}}.
+**Ví dụ**: {{payment_gateway_duration_seconds}}, {{order_placed_total}}, {{kafka_consumer_lag}}, {{thread_pool_active}}. Tránh tên counter kết thúc bằng created: registry Prometheus của Micrometer cắt hậu tố dành riêng này, counter {{order.created}} ra {{order_total}} (đo trên Micrometer 1.17.2).
 
 ### Tag – phân loại low vs high cardinality
 | Tag | Cardinality | Cho phép? | Giải pháp cho high cardinality |
@@ -25421,9 +25450,9 @@ Service thanh toán cần cấu hình 5 cổng (VNPAY, MoMo, ZaloPay, OnePay, Vi
 | Đặc điểm | Timer | DistributionSummary |
 |---|---|---|
 | Đo lường | **Thời gian** (latency) | **Kích thước/độ lớn** (bytes, count, queue depth) |
-| Single vị trí | Có (histogram buckets) | Có |
+| Histogram bucket | Có ({{publishPercentileHistogram}}) | Có |
 | Count/sum/max | Tự động | Tự động |
-| Unit chuẩn | {{_seconds}} | {{_bytes}}, {{_total}} |
+| Unit chuẩn | {{_seconds}} (Micrometer tự đổi) | tự khai báo qua {{baseUnit}}, ví dụ {{_bytes}} |
 | Exemplars | **Có** (gắn trace_id) | Có (ít dùng hơn) |
 
 **Timer builder**:
@@ -25448,33 +25477,40 @@ DistributionSummary.builder("http.server.request.size.bytes")
 ~~~
 
 ### High cardinality – nguyên nhân và giải pháp
-**Sự cố điển hình**: 50 service, mỗi service 10 endpoint, mỗi endpoint tag {{uri}} (path gốc) + {{user_id}} → 50 × 10 × 10.000 user = 5 triệu time series. Prometheus OOM, scrape timeout 30s.
+**Sự cố điển hình**: 50 service, mỗi service 10 endpoint; tag {{uri}} mặc định là route template nên chỉ có 10 giá trị, nhưng team thêm tag {{user_id}} → 50 × 10 × 10.000 user = 5 triệu time series (chưa nhân method, status). Prometheus OOM, scrape timeout 30s.
 
 **Giải pháp theo mức độ**:
 1. **MeterFilter deny/normalize** (chạy trước khi meter đăng ký):
 ~~~java
-@Bean @Order(10)
-MeterFilter sanitizeFilter() {
-    return MeterFilter.builder()
-        .denyMeter(id -> id.getName().startsWith("jvm.") && !id.getTag("area").equals("heap"))
-        .replaceTagValues("payment_provider", v -> v.toUpperCase()) // normalize
-        .replaceTagValues("uri", v -> normalizeUri(v)) // /api/orders/123 -> /api/orders/{id}
-        .build();
+@Bean @Order(10)   // MeterFilter không có builder(): mỗi filter là một bean, Boot gắn theo @Order
+MeterFilter jvmHeapOnly() {   // getTag trả null nếu meter không có tag area
+    return MeterFilter.deny(id -> id.getName().startsWith("jvm.") && !"heap".equals(id.getTag("area")));
+}
+@Bean @Order(12)   // /api/orders/123 -> /api/orders/{id}; normalizeUri ở cấu hình đầy đủ cuối bài
+MeterFilter normalizeUriTag() {
+    return MeterFilter.replaceTagValues("uri", v -> normalizeUri(v));
 }
 ~~~
 2. **CommonTags** gán tag chung cho toàn app ({{application}}, {{env}}, {{region}}) – không lặp ở mỗi meter.
-3. **Exemplars** cho trace_id: thay vì tag {{trace_id}} (high cardinality), gắn trace_id vào **bucket histogram** của Timer. Prometheus 2.47+ lưu exemplar cùng bucket.
+3. **Exemplars** cho trace_id: thay vì tag {{trace_id}} (high cardinality), gắn trace_id vào **bucket histogram** của Timer. Không có API gắn exemplar bằng tay; registry tự lấy từ span đang trong scope lúc ghi:
 ~~~java
-Timer.builder("payment.gateway.duration.seconds")
+Timer timer = Timer.builder("payment.gateway.duration.seconds")
     .tag("provider", "vnpay")
+    .publishPercentileHistogram()        // exemplar nằm trên dòng _bucket
     .register(meterRegistry);
 
-// Khi đo:
-var sample = timer.start();
-// ... gọi gateway ...
-sample.stop(exemplar -> exemplar.tag("trace_id", currentTraceId()));
+// Không có API gắn exemplar bằng tay: Timer.Sample chỉ có stop(Timer).
+// Lúc ghi, registry tự đọc trace_id/span_id của span đang trong scope.
+Span span = tracer.nextSpan().name("vnpay.charge").start();
+try (Tracer.SpanInScope ignored = tracer.withSpan(span)) {
+    Timer.Sample sample = Timer.start(meterRegistry);
+    callGateway();
+    sample.stop(timer);                  // span đã sample, còn trong scope -> có exemplar
+} finally {
+    span.end();
+}
 ~~~
-Yêu cầu: **Prometheus 2.47+**, **OpenTelemetry 1.19+**, **Micrometer 1.12+**. Exemplar chỉ lưu cho **một số bucket** (sample), không phải mọi observation.
+Với Boot, dùng Observation API ({{Observation.createNotStarted(...).observe(...)}}) thì span và timer được tạo cùng lúc; Boot ghi timer khi span còn trong scope ({{TracingAwareMeterObservationHandler}}) nên exemplar tự có. Yêu cầu: micrometer-tracing (bridge OTel hoặc Brave) để Boot (3.3+ và 4.x) tạo bean {{SpanContext}} cho PrometheusMeterRegistry; Prometheus bật exemplar-storage và scrape định dạng OpenMetrics. Mỗi dòng bucket mang tối đa **một** exemplar, không phải mọi observation (xem mục cơ chế bên dưới).
 
 ### SLO-based alerting – không alert ngưỡng máy
 Thay vì alert "p99 > 500ms", dùng **SLO**: "p95 latency < 300ms trong 99.9% các request trong 30 ngày".
@@ -25482,49 +25518,61 @@ Thay vì alert "p99 > 500ms", dùng **SLO**: "p95 latency < 300ms trong 99.9% c�
 - Error budget: {{1 - SLO}} = 0.1% → alert khi error budget burn rate > 2x.
 
 ### Pitfall production
-- **Tag {{uri}} gốc từ Spring MVC** ({{/api/orders/123}}) tạo high cardinality. Micrometer có {{WebMvcTagsProvider}} customize – bắt buộc normalize thành {{/api/orders/<id>}}.
+- **Tưởng tag {{uri}} của Spring MVC là path gốc** ({{/api/orders/123}}): mặc định uri đã là route template (/api/orders/{id}); request không khớp handler nào nhận NOT_FOUND, REDIRECTION hoặc UNKNOWN. Path gốc chỉ lọt vào khi code tự ghi (filter tự tạo Timer, convention tự viết, client gọi bằng URL nối chuỗi). Muốn đổi tag thì khai báo bean {{ServerRequestObservationConvention}}, thường kế thừa {{DefaultServerRequestObservationConvention}} của spring-web; {{WebMvcTagsProvider}} đã deprecated từ Boot 3.0 và bị xoá ở Boot 3.2.
 - **{{publishPercentiles}} thay vì {{publishPercentileHistogram}}** – Prometheus không tính được p99 chính xác trên nhiều instance.
 - **Bật histogram mà để nguyên dải {{minimumExpectedValue}}/{{maximumExpectedValue}}** – Timer mặc định dùng dải 1ms–30s: 68 bucket cộng {{+Inf}} lấy từ bộ dựng sẵn {{PercentileHistogramBuckets}} (đo trên Micrometer 1.17), dày ở giá trị nhỏ rồi thưa dần. Quanh 200ms các mốc là 179, 201, 224, 246ms (cách nhau khoảng 22ms) nên p99 ~ 200ms không hề thô; cái giá là 69 series {{_bucket}} cho **mỗi** tổ hợp tag, nhân lên trên 50 service. Đặt dải theo latency thật của từng Timer (ví dụ 5ms–2s còn 40 bucket) và thêm {{serviceLevelObjectives}} khi cần mốc đúng ngưỡng SLO (300ms hay 500ms đều không phải mốc mặc định).
-- **MeterFilter không @Order** – filter sanitize chạy sau filter khác, metric high cardinality đã được đăng ký.
-- **Ghi metric trong hot path không dùng Timer.sample()** – {{timer.record(() -> ...)}}. Dùng {{Timer.Sample.start()}}/{{stop()}}.
+- **Bean MeterFilter không có @Order**: map chạy theo thứ tự nên đổi tên/chuẩn hóa đặt sai chỗ cho kết quả khác; ở bước accept, filter đầu tiên trả ACCEPT hoặc DENY quyết định, nên một {{acceptNameStartsWith}} đặt trước sẽ bỏ qua mọi deny/trần đặt sau.
+- **Dùng nhầm Timer.Sample**: {{timer.record(() -> ...)}} hợp khi đo trọn một khối code; {{Timer.start(registry)}} rồi {{sample.stop(timer)}} dùng khi bắt đầu và kết thúc nằm ở hai chỗ (callback async) hoặc tag như outcome chỉ biết lúc xong. {{Timer.Sample}} chỉ có {{stop(Timer)}}, không có overload nhận exemplar.
 
 ### Ví dụ đời thực
-Hệ thống 50 service expose {{/actuator/prometheus}}, Prometheus scrape 30s. Dashboard p99 latency "biến mất" 10 phút mỗi ngày. Điều tra: số series từ 500k lên 2.5M khi traffic cao. Metric {{http_server_requests_seconds}} tag {{uri}} (path gốc) + {{user_id}} tạo 2M series. Nguyên nhân: Micrometer mặc định tag {{uri}} là path gốc, team không customize. Xử lý: (1) {{MeterFilter @Order(10)}} normalize {{uri}} thành {{/api/orders/<id>}}, deny tag {{user_id}}, {{trace_id}}; (2) bật {{publishPercentileHistogram}} cho Timer, đặt {{minimumExpectedValue=5ms}}, {{maximumExpectedValue=2s}} theo latency thật của gateway (40 bucket thay vì 68 của dải mặc định 1ms–30s); (3) thêm Exemplars gắn {{trace_id}} vào bucket histogram (Prometheus 2.48, OpenTelemetry 1.20). Kết quả: series giảm từ 2.5M xuống 80k, scrape 1s, p99 dashboard ổn định, Exemplars cho phép nhảy từ metric p99 bucket sang trace chi tiết trong 1 click.
+Hệ thống 50 service expose {{/actuator/prometheus}}, Prometheus scrape 30s. Dashboard p99 latency "biến mất" 10 phút mỗi ngày. Điều tra: số series từ 500k lên 2.5M khi traffic cao. Metric {{http_server_requests_seconds}} mang tag {{uri}} là path gốc cộng {{user_id}}, tạo 2M series. Nguyên nhân: Spring MVC mặc định gắn uri là route template, nhưng team đã viết {{ServerRequestObservationConvention}} riêng để thêm user_id và đặt uri bằng request URI thô, rồi nâng {{management.metrics.web.server.max-uri-tags}} lên rất cao để tắt WARN. Xử lý: (1) bỏ convention tự viết, thêm bean MeterFilter chuẩn hóa {{uri}} (normalizeUriTag ở cấu hình cuối bài) làm phòng tuyến thứ hai, ignoreTags {{user_id}}, {{trace_id}}; (2) bật {{publishPercentileHistogram}} cho Timer, đặt {{minimumExpectedValue=5ms}}, {{maximumExpectedValue=2s}} theo latency thật của gateway (40 bucket thay vì 68 của dải mặc định 1ms–30s); (3) thêm Exemplars gắn {{trace_id}} vào bucket histogram (micrometer-tracing, Prometheus bật exemplar-storage). Kết quả: series giảm từ 2.5M xuống 80k, scrape 1s, p99 dashboard ổn định, Exemplars cho phép nhảy từ metric p99 bucket sang trace chi tiết trong 1 click.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi đặt convention metric name {{domain_subdomain_action_unit}} (ví dụ payment_gateway_duration_seconds). Tag chỉ dùng giá trị low cardinality: status, method, outcome, error_code, payment_provider. Tuyệt đối không tag user_id, order_id, trace_id, path động – đó là nguyên nhân số 1 làm Prometheus OOM. Timer cho latency (có histogram buckets, publishPercentileHistogram), DistributionSummary cho payload size. Exemplars gắn trace_id vào bucket histogram thay vì tag – cần Prometheus 2.47+, OpenTelemetry 1.19+. Tôi dùng MeterFilter @Order(10) deny tag high cardinality, normalize uri, và đặt expected range cho Timer buckets. SLO-based alert thay vì ngưỡng máy. Pitfall hay gặp: dev thêm tag user_id làm Prometheus OOM, publishPercentiles thay vì histogram, bật histogram với dải mặc định 1ms–30s khiến mỗi tổ hợp tag tốn 69 series bucket. Tôi review cardinality hàng tháng như review bill AWS. Kinh nghiệm: 50 service không có naming convention sẽ tạo ra hàng triệu series trong tuần."
+"Tôi đặt convention metric name {{domain_subdomain_action_unit}} (ví dụ payment_gateway_duration_seconds). Tag chỉ dùng giá trị low cardinality: status, method, outcome, error_code, payment_provider. Tuyệt đối không tag user_id, order_id, trace_id, path động – đó là nguyên nhân số 1 làm Prometheus OOM. Timer cho latency (có histogram buckets, publishPercentileHistogram), DistributionSummary cho payload size. Exemplars gắn trace_id vào bucket histogram thay vì tag: registry tự lấy trace_id từ span đang được sample lúc ghi, còn Prometheus phải bật exemplar-storage và scrape bằng OpenMetrics. Tôi khai báo các bean MeterFilter có @Order: ignoreTags bỏ tag high cardinality, replaceTagValues chuẩn hóa uri do code tự ghi, và đặt expected range cho Timer buckets; tôi cũng nhớ mặc định uri đã là route template, Boot còn chặn ở 100 giá trị. SLO-based alert thay vì ngưỡng máy. Pitfall hay gặp: dev thêm tag user_id làm Prometheus OOM, publishPercentiles thay vì histogram, bật histogram với dải mặc định 1ms–30s khiến mỗi tổ hợp tag tốn 69 series bucket. Tôi review cardinality hàng tháng như review bill AWS. Kinh nghiệm: 50 service không có naming convention sẽ tạo ra hàng triệu series trong tuần."
 
 ### Cơ chế từng bước: Exemplars trong Micrometer và Prometheus
-1. **Client side**: Timer.sample() → stop(exemplar -> exemplar.tag("trace_id", traceId)). Micrometer gắn exemplar vào observation.
-2. **MeterRegistry (PrometheusMeterRegistry)**: Khi flush, observation có exemplar được ghi vào bucket histogram tương ứng.
-3. **Prometheus 2.47+**: Lưu exemplar cùng bucket trong TSDB. Mỗi bucket giữ số lượng hữu hạn exemplar (mặc định 100/exemplar per bucket per scrape).
-4. **Query**: {{histogram_quantile(0.99, sum(rate(http_server_requests_seconds_bucket[5m])))}} ra p99. UI (Grafana) đọc exemplar từ bucket p99 → hiển thị trace_id → nhảy thẳng tới trace trong Tempo/Jaeger.
-5. **Sample rate**: Không phải mọi observation đều có exemplar. Tỉ lệ exemplar ~ 1/100 observation (tùy cấu hình). Với traffic lớn vẫn đủ trace đại diện.
+1. **Client side**: không có API gắn exemplar bằng tay. Khi Timer/Counter ghi giá trị, PrometheusMeterRegistry hỏi {{SpanContext}} (Boot 3.3+ và 4.x tạo từ Tracer của Micrometer Tracing): có span đang trong scope và đã được sample thì lấy trace_id, span_id.
+2. **Lấy mẫu ở client** (client Prometheus 1.x mà Micrometer 1.13+ dùng): mỗi bucket giữ tối đa một exemplar; exemplar chỉ bị thay sau ít nhất 7 giây, hết hạn sau 70 giây, và sampler nghỉ ít nhất 90ms giữa hai lần lấy mẫu (giá trị mặc định đọc trong mã nguồn client 1.7.0). Vì vậy exemplar là mẫu đại diện, không phải mọi observation.
+3. **Scrape**: exemplar có trong định dạng OpenMetrics và protobuf (Prometheus chỉ xin protobuf khi bật native histogram); định dạng text 0.0.4 không chở exemplar (dòng mẫu thật ở cuối mục này).
+4. **Prometheus**: chỉ lưu khi bật {{--enable-feature=exemplar-storage}}; kho exemplar là một vòng đệm cố định dùng chung cho mọi series, kích thước đặt bằng {{max_exemplars}} trong khối {{storage.exemplars}} (mặc định 100000).
+5. **Query**: {{histogram_quantile(0.99, sum(rate(http_server_requests_seconds_bucket[5m])))}} ra p99. Grafana đọc exemplar của các bucket quanh p99 → hiển thị trace_id → nhảy thẳng tới trace trong Tempo/Jaeger. Traffic lớn vẫn đủ trace đại diện, nhưng chỉ trong số request đã được head sampling chọn.
+
+Dòng scrape thật từ registry Micrometer 1.17.2 (Timer khai báo mốc SLO 100ms và 500ms nên có bucket le="0.5"; định dạng OpenMetrics, phần sau dấu # là exemplar):
+~~~text
+payment_gateway_duration_seconds_bucket{provider="vnpay",le="0.5"} 3 # {span_id="00f067aa0ba902b7",trace_id="4bf92f3577b34da6a3ce929d0e0e4736"} 0.32 1798166107.017
+~~~
 
 ### Cấu hình MeterFilter hoàn chỉnh
 ~~~java
-@Bean @Order(10)
-MeterFilter globalFilter(MeterRegistry registry) {
-    return MeterFilter.builder()
-        // 1. Chỉ giữ jvm metric cần thiết
-        .denyMeter(id -> id.getName().startsWith("jvm.") && !id.getTag("area").equals("heap"))
-        // 2. Deny high cardinality tag phổ biến
-        .denyTag("user_id", "request_id", "session_id", "trace_id", "order_id", "card_number")
-        // 3. Normalize uri: /api/orders/123 -> /api/orders/{id}
-        .replaceTagValues("uri", v -> {
-            // logic normalize: thay số bằng {id}, uuid bằng {uuid}
-            return v.replaceAll("/\\d+", "/{id}")
-                    .replaceAll("/[0-9a-f-]{36}", "/{uuid}");
-        })
-        // 4. Normalize payment_provider viết hoa
-        .replaceTagValues("payment_provider", String::toUpperCase)
-        // 5. Gom error_code hiếm thành OTHER
-        .replaceTagValues("error_code", v -> Set.of("VALIDATION_ERROR", "GATEWAY_TIMEOUT", "INSUFFICIENT_FUNDS").contains(v) ? v : "OTHER")
-        .build();
+// MeterFilter không có builder(): mỗi filter là một bean, Boot gắn vào registry theo @Order
+@Bean @Order(10)   // 1. Chỉ giữ jvm metric về heap (getTag trả null nếu meter không có tag area)
+MeterFilter jvmHeapOnly() {
+    return MeterFilter.deny(id -> id.getName().startsWith("jvm.") && !"heap".equals(id.getTag("area")));
+}
+@Bean @Order(11)   // 2. Xoá tag high cardinality phổ biến
+MeterFilter dropIdTags() {
+    return MeterFilter.ignoreTags("user_id", "request_id", "session_id", "trace_id", "order_id", "card_number");
+}
+@Bean @Order(12)   // 3. Chuẩn hóa uri do code tự ghi
+MeterFilter normalizeUriTag() {
+    return MeterFilter.replaceTagValues("uri", v -> normalizeUri(v));
+}
+static String normalizeUri(String v) {   // thay UUID trước: thay số trước sẽ cắt dở UUID bắt đầu bằng số
+    return v.replaceAll("/[0-9a-f-]{36}", "/{uuid}")
+            .replaceAll("/\\\\d+", "/{id}");
+}
+@Bean @Order(13)   // 4. Viết hoa payment_provider
+MeterFilter normalizeProvider() {
+    return MeterFilter.replaceTagValues("payment_provider", v -> v.toUpperCase(Locale.ROOT));
+}
+@Bean @Order(14)   // 5. Gom error_code hiếm thành OTHER; các tham số sau lambda là giá trị giữ nguyên
+MeterFilter groupErrorCodes() {
+    return MeterFilter.replaceTagValues("error_code", v -> "OTHER",
+            "VALIDATION_ERROR", "GATEWAY_TIMEOUT", "INSUFFICIENT_FUNDS");
 }
 ~~~
 
-> Senior tip: **metric cardinality là chi phí ẩn**. Trước khi thêm tag, hãy hỏi: "giá trị này có bao nhiêu giá trị khác nhau trong 30 ngày?". Nếu > 100 thì đừng tag – dùng Exemplars hoặc logstructured. Hãy review metric cardinality hàng tháng như review bill AWS.
+> Senior tip: **metric cardinality là chi phí ẩn**. Trước khi thêm tag, hãy hỏi: "giá trị này có bao nhiêu giá trị khác nhau trong 30 ngày?". Nếu > 100 thì đừng tag – dùng Exemplars hoặc structured log. Hãy review metric cardinality hàng tháng như review bill AWS.
 `,
   follow: [
     'Sự khác biệt giữa publishPercentileHistogram và publishPercentiles trong Timer builder là gì, và khi nào dùng cái nào?',
@@ -25746,7 +25794,7 @@ Service thanh toán dùng {{@ConfigurationProperties(prefix="payment")}} bind co
 - {{http_server_requests_total}} (Counter, unit dimensionless, suffix {{_total}})
 - {{jvm_memory_used_bytes}} (Gauge, unit bytes)
 - {{db_pool_active_connections}} (Gauge, không có unit suffix vì dimensionless)
-- {{business_order_created_total}} (Counter, domain business)
+- {{business_order_placed_total}} (Counter, domain business; tránh tên kết thúc bằng created vì registry Prometheus của Micrometer cắt hậu tố này: counter {{business.order.created}} ra {{business_order_total}})
 **Sai:** {{httpServerRequests}}, {{request_duration_ms}}, {{ordersCreated}}, {{memoryUsage}} (thiếu unit, sai case, không domain).
 ### Tag (label) – low cardinality only
 | Tag tốt (low cardinality) | Tag xấu (high cardinality) |
@@ -25756,51 +25804,66 @@ Service thanh toán dùng {{@ConfigurationProperties(prefix="payment")}} bind co
 | {{uri}} (normalize: {{/api/orders/<id>}}) | {{order_id}} |
 | {{error_code}} (gom: {{VALIDATION_ERROR}}, {{GATEWAY_TIMEOUT}}, {{OTHER}}) | {{trace_id}}, {{session_id}} |
 | {{region}}, {{datacenter}} | {{card_number}}, {{email}} |
-**Quy tắc 10-20:** Nếu một tag có > 20 giá trị khác nhau trong 30 ngày → **không tag**, dùng Exemplars hoặc logstructured.
-### MeterFilter – sanitize global (chạy một lần khi registry khởi tạo)
+**Quy tắc 10-20:** Nếu một tag có > 20 giá trị khác nhau trong 30 ngày → **không tag**, dùng Exemplars hoặc structured log.
+### MeterFilter – sanitize global (gắn vào registry lúc khởi động, chạy cho mỗi meter mới đăng ký)
 ~~~java
-@Bean
-MeterFilter globalFilter(MeterRegistry registry) {
-    return MeterFilter.builder()
-        // 1. Chỉ giữ jvm metric cần thiết (giảm cardinality jvm.*)
-        .denyMeter(id -> id.getName().startsWith("jvm.") && !id.getTag("area").equals("heap"))
-        // 2. Deny high cardinality tag phổ biến
-        .denyTag("user_id", "request_id", "session_id", "trace_id", "order_id", "card_number")
-        // 3. Normalize uri: /api/orders/123 -> /api/orders/{id}
-        .replaceTagValues("uri", v -> v.replaceAll("/\\\\d+", "/{id}")
-                                            .replaceAll("/[0-9a-f-]{36}", "/{uuid}"))
-        // 4. Normalize enum-like tag viết hoa/chuẩn hóa
-        .replaceTagValues("payment_provider", String::toUpperCase)
-        // 5. Gom error_code hiếm thành OTHER
-        .replaceTagValues("error_code", v ->
-            Set.of("VALIDATION_ERROR", "GATEWAY_TIMEOUT", "INSUFFICIENT_FUNDS").contains(v) ? v : "OTHER")
-        .build();
+// MeterFilter không có builder(): mỗi filter là một bean, Boot gắn vào registry theo @Order
+@Bean @Order(10)   // 1. Chỉ giữ jvm metric về heap (getTag trả null nếu meter không có tag area)
+MeterFilter jvmHeapOnly() {
+    return MeterFilter.deny(id -> id.getName().startsWith("jvm.") && !"heap".equals(id.getTag("area")));
+}
+@Bean @Order(11)   // 2. Xoá tag high cardinality phổ biến
+MeterFilter dropIdTags() {
+    return MeterFilter.ignoreTags("user_id", "request_id", "session_id", "trace_id", "order_id", "card_number");
+}
+@Bean @Order(12)   // 3. Chuẩn hóa uri do code tự ghi
+MeterFilter normalizeUriTag() {
+    return MeterFilter.replaceTagValues("uri", v -> normalizeUri(v));
+}
+static String normalizeUri(String v) {   // thay UUID trước: thay số trước sẽ cắt dở UUID bắt đầu bằng số
+    return v.replaceAll("/[0-9a-f-]{36}", "/{uuid}")
+            .replaceAll("/\\\\d+", "/{id}");
+}
+@Bean @Order(13)   // 4. Viết hoa payment_provider
+MeterFilter normalizeProvider() {
+    return MeterFilter.replaceTagValues("payment_provider", v -> v.toUpperCase(Locale.ROOT));
+}
+@Bean @Order(14)   // 5. Gom error_code hiếm thành OTHER; các tham số sau lambda là giá trị giữ nguyên
+MeterFilter groupErrorCodes() {
+    return MeterFilter.replaceTagValues("error_code", v -> "OTHER",
+            "VALIDATION_ERROR", "GATEWAY_TIMEOUT", "INSUFFICIENT_FUNDS");
 }
 ~~~
-- {{denyMeter}}: loại bỏ toàn bộ meter không cần (giảm số time series).
-- {{denyTag}}: xóa tag high cardinality **trước khi** ghi ra Prometheus.
-- {{replaceTagValues}}: chuẩn hóa giá trị tag (uri template, uppercase enum, gom bucket).
+- {{MeterFilter.deny(predicate)}} (hoặc {{denyNameStartsWith(prefix)}}, mỗi lần một tiền tố): bỏ cả meter, meter thành NOOP nên không tạo time series.
+- {{ignoreTags(keys...)}}: xoá tag theo key **trước khi** meter được tạo, nên registry không giữ series mang tag đó.
+- {{replaceTagValues(key, fn, giữ nguyên...)}}: chuẩn hóa giá trị tag (uri, enum viết hoa, gom bucket); các tham số sau lambda là giá trị giữ nguyên.
+- Micrometer 1.17.2 không có {{MeterFilter.builder()}}, {{denyMeter}} hay {{denyTag}} (kiểm bằng javap); Boot 3.x/4.x tự gắn mọi bean {{MeterFilter}} vào registry theo {{@Order}}.
 ### Exemplars – liên kết metric ↔ trace không tăng cardinality
-Exemplars (OpenMetrics/Protobuf) gắn {{trace_id}}/{{span_id}} vào **mẫu quan sát** (ví dụ một điểm dữ liệu của Timer) thay vì tag tất cả time series.
+Exemplars (OpenMetrics/Protobuf) gắn {{trace_id}}/{{span_id}} vào **mẫu quan sát** (ví dụ một điểm dữ liệu của Timer) thay vì tag tất cả time series. Micrometer không có API kiểu {{ObservationConfig.builder().addContextProvider(...)}} hay {{Context.of(...)}} ({{ObservationRegistry}} chỉ tạo bằng {{create()}} hoặc dùng {{NOOP}}; {{ObservationConfig}} chỉ có observationHandler, observationPredicate, observationFilter và observationConvention): exemplar do PrometheusMeterRegistry tự lấy qua interface {{SpanContext}} của client Prometheus. Boot 3.3+ và 4.x tạo sẵn bean này khi có Micrometer Tracing (bridge OTel hoặc Brave); không dùng Boot thì tự nối:
 ~~~java
-@Bean
-ObservationRegistry observationRegistry(MeterRegistry registry) {
-    return ObservationRegistry.builder()
-        .observationConfig(ObservationConfig.builder()
-            .addContextProvider(context -> {
-                // Lấy trace_id từ MDC/OpenTelemetry context
-                String traceId = MDC.get("trace_id");
-                if (traceId != null) {
-                    return Context.of("trace_id", traceId);
-                }
-                return Context.empty();
-            })
-            .build())
-        .build();
+// Không dùng Boot: tự nối Tracer của Micrometer Tracing với registry Prometheus
+PrometheusMeterRegistry prometheusRegistry(Tracer tracer) {
+    SpanContext spanContext = new SpanContext() {   // io.prometheus.metrics.tracer.common.SpanContext
+        @Override public String getCurrentTraceId() {
+            Span span = tracer.currentSpan();
+            return span == null ? null : span.context().traceId();
+        }
+        @Override public String getCurrentSpanId() {
+            Span span = tracer.currentSpan();
+            return span == null ? null : span.context().spanId();
+        }
+        @Override public boolean isCurrentSpanSampled() {   // chỉ span đã sample mới thành exemplar
+            Span span = tracer.currentSpan();
+            return span != null && Boolean.TRUE.equals(span.context().sampled());
+        }
+        @Override public void markCurrentSpanAsExemplar() { }   // Boot cũng để trống
+    };
+    return new PrometheusMeterRegistry(PrometheusConfig.DEFAULT, new PrometheusRegistry(),
+            Clock.SYSTEM, spanContext);
 }
 ~~~
 Khi query Prometheus: {{http_server_requests_seconds_bucket}} → Exemplars chứa {{trace_id="abc123"}} → nhảy đến Jaeger/Zipkin/Tempo xem trace chi tiết.
-**Yêu cầu:** Prometheus 2.40+ (Exemplars experimental), 2.45+ (GA); OpenTelemetry SDK 1.30+; Tempo/Jaeger/Zipkin hỗ trợ Exemplars query.
+**Yêu cầu:** Prometheus bật {{--enable-feature=exemplar-storage}} (vẫn là feature flag) và scrape bằng định dạng OpenMetrics; span phải được sample lúc ghi (Boot mặc định {{management.tracing.sampling.probability=0.1}}); Boot 4.1 có thêm {{management.tracing.exemplars.include}} (mặc định sampled-traces, none để tắt). Grafana cấu hình exemplar trên data source Prometheus để link trace_id sang Tempo/Jaeger/Zipkin.
 ### Histogram bucket tùy chỉnh cho SLO p99
 Timer mặc định **không xuất bucket nào**, chỉ có {{_count}}, {{_sum}} và {{_max}}. Dãy {{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}} giây hay được trích là bucket mặc định của Prometheus client_java 1.x, không phải của Micrometer. Khi bật percentile histogram, Micrometer lấy bucket từ bộ giá trị dựng sẵn {{PercentileHistogramBuckets}}, lọc trong khoảng {{minimumExpectedValue}} (mặc định 1ms) tới {{maximumExpectedValue}} (mặc định 30s): 68 bucket cộng {{+Inf}} (đo trên Micrometer 1.17). Các mốc dày ở giá trị nhỏ rồi thưa dần: quanh 200ms là 179, 201, 224, 246ms (cách nhau khoảng 22ms), quanh 500ms chỉ có 447ms và 537ms. Vậy p99 ~ 200ms không bị thô; cái giá thật là 69 series {{_bucket}} cho mỗi tổ hợp tag, và ngưỡng SLO tròn như 200ms hay 500ms không trùng mốc nào. Tùy chỉnh theo hai hướng: thu hẹp dải expected value để bớt bucket, thêm mốc SLO để có bucket đúng ngưỡng.
 ~~~java
@@ -25830,16 +25893,16 @@ MeterFilter httpServerHistogram() {
 - {{publishPercentiles(0.99)}}: xuất series có nhãn {{quantile="0.99"}} tính sẵn ở từng instance; không cộng gộp được giữa các pod.
 ### Pitfall production
 - **Cardinality explosion**: dev thêm tag {{user_id}} cho metric {{http_server_requests_seconds}} → 500k user → 500k time series → Prometheus OOM, scrape timeout, alert rule fail. **Phòng**: CI gate chạy script check cardinality (demo: {{docker run prometheus...}} + query {{count by (__name__)}}).
-- **Double counting**: tự tạo {{Counter.builder("my.requests.total").tag("uri", uri).register()}} mà Boot cũng auto-create {{http.server.requests}} → duplicate. **Sửa**: dùng {{Observation}} API (Boot 3.1+) hoặc {{MeterFilter.denyMeter}} để tắt auto metric nếu tự tạo.
-- **Unit mismatch**: Timer record {{Duration.ofMillis(200)}} nhưng metric name {{_seconds}} → Prometheus hiểu 200 giây. **Luôn dùng {{record(Duration)}} và name {{_seconds}}**.
-- **Missing Exemplars**: có trace_id trong log nhưng không gắn vào metric → không nhảy từ dashboard đến trace. **Sửa**: config {{ObservationRegistry}} + {{ContextProvider}}.
+- **Double counting**: tự tạo {{Counter.builder("my.requests.total").tag("uri", uri).register()}} mà Boot cũng auto-create {{http.server.requests}} → duplicate. **Sửa**: dùng {{Observation}} API (có từ Boot 3.0) hoặc {{MeterFilter.deny(...)}} / {{denyNameStartsWith(...)}} để tắt metric tự động nếu tự tạo.
+- **Unit mismatch**: {{timer.record(Duration.ofMillis(200))}} luôn đúng (xuất 0.2 giây) vì Timer tự đổi đơn vị. Lỗi xảy ra với {{DistributionSummary}}: đặt tên {{x.latency.seconds}} rồi {{record(200)}} bằng mili giây thì Prometheus thấy {{x_latency_seconds_sum 200.0}}, tức 200 giây (đo trên Micrometer 1.17.2). **Đo thời gian luôn dùng Timer với {{record(Duration)}}**; DistributionSummary chỉ cho kích thước, số lượng.
+- **Missing Exemplars**: có trace_id trong log nhưng không gắn vào metric → không nhảy từ dashboard đến trace. **Sửa**: thêm micrometer-tracing (bridge OTel hoặc Brave) để Boot (3.3+ và 4.x) tạo bean {{SpanContext}} cho PrometheusMeterRegistry, bật exemplar-storage ở Prometheus, kiểm bằng scrape có header {{Accept: application/openmetrics-text}}.
 ### Ví dụ đời thực
 Hệ thống 20 service Spring Boot 3 gửi metric về Prometheus (thu gom bởi Prometheus Operator). Một dev thêm tag {{user_id}} vào {{http_server_requests_seconds}} để debug "user nào request chậm". Sau deploy, cardinality metric nhảy từ 2.000 series lên 1.2 triệu series (50k user × 24 uri × 1 status). Prometheus pod OOM kill, scraping toàn hệ thống gián đoạn 45 phút, alert {{PrometheusTargetMissing}} nổ hàng loạt.
-Điều tra: query {{topk(10, count by (__name__, job))}} thấy {{http_server_requests_seconds}} chiếm 95% series. Log commit cho thấy thay đổi {{MeterFilter}} thêm tag {{user_id}}.
-Xử lý: rollback tag {{user_id}}; thêm {{MeterFilter.denyTag("user_id", "request_id", ...)}} global cho toàn hệ thống (chia sẻ qua starter observability); viết CI check cardinality: {{count by (__name__) < 50000}} mỗi job. Kết quả: cardinality ổn định ~3.000 series, Prometheus stable.
+Điều tra: query {{topk(10, count by (__name__, job))}} thấy {{http_server_requests_seconds}} chiếm 95% series. Log commit cho thấy một {{ServerRequestObservationConvention}} tự viết thêm tag {{user_id}} lấy từ request (MeterFilter chỉ thấy Meter.Id nên không gắn được tag theo request).
+Xử lý: rollback tag {{user_id}}; thêm {{MeterFilter.ignoreTags("user_id", "request_id", ...)}} global cho toàn hệ thống (chia sẻ qua starter observability); viết CI check cardinality: {{count by (__name__) < 50000}} mỗi job. Kết quả: cardinality ổn định ~3.000 series, Prometheus stable.
 ### Trả lời mẫu khi phỏng vấn
-"Micrometer metric tên theo convention {{<domain>_<subsystem>_<name>_<unit>}} snake_case, unit suffix bắt buộc: {{_seconds}}, {{_bytes}}, {{_total}}. Tag chỉ low cardinality (<20 giá trị/30 ngày): status, method, uri (normalize template), error_code (gom bucket). High cardinality (user_id, request_id, trace_id) **tuyệt đối không tag** – dùng Exemplars gắn trace_id vào mẫu quan sát để nhảy từ dashboard đến trace. MeterFilter global: denyMeter không cần, denyTag high cardinality, replaceTagValues normalize uri/template, uppercase enum, gom error_code. Histogram bucket tùy chỉnh cho p99 chính xác. Pitfall: dev thêm tag user_id làm Prometheus OOM – phòng bằng CI gate check cardinality và denyTag global trong starter observability. Tôi luôn review cardinality hàng tháng như review bill AWS: trước khi thêm tag, hỏi 'giá trị này có bao nhiêu giá trị khác nhau trong 30 ngày?', nếu > 100 thì đừng tag."
-> Senior tip: **Metric cardinality là chi phí ẩn**. Trước khi thêm tag, hãy hỏi: "giá trị này có bao nhiêu giá trị khác nhau trong 30 ngày?". Nếu > 100 thì đừng tag – dùng Exemplars hoặc logstructured. Hãy review metric cardinality hàng tháng như review bill AWS.
+"Micrometer metric tên theo convention {{<domain>_<subsystem>_<name>_<unit>}} snake_case, unit suffix bắt buộc: {{_seconds}}, {{_bytes}}, {{_total}}. Tag chỉ low cardinality (<20 giá trị/30 ngày): status, method, uri (route template), error_code (gom bucket). High cardinality (user_id, request_id, trace_id) **tuyệt đối không tag** – dùng Exemplars: PrometheusMeterRegistry tự gắn trace_id của span đang được sample vào mẫu quan sát, Prometheus bật exemplar-storage, nên từ dashboard nhảy thẳng tới trace. MeterFilter global, mỗi filter một bean có @Order: deny bỏ meter không cần, ignoreTags bỏ tag high cardinality, replaceTagValues chuẩn hóa uri, enum và gom error_code. Histogram bucket tùy chỉnh cho p99 chính xác. Pitfall: dev thêm tag user_id làm Prometheus OOM – phòng bằng CI gate check cardinality và ignoreTags global trong starter observability. Đo thời gian tôi luôn dùng Timer với record(Duration), không dùng DistributionSummary ghi mili giây. Tôi luôn review cardinality hàng tháng như review bill AWS: trước khi thêm tag, hỏi 'giá trị này có bao nhiêu giá trị khác nhau trong 30 ngày?', nếu > 20 thì đừng tag."
+> Senior tip: **Metric cardinality là chi phí ẩn**. Trước khi thêm tag, hãy hỏi: "giá trị này có bao nhiêu giá trị khác nhau trong 30 ngày?". Nếu > 20 (quy tắc 10-20 ở trên) thì đừng tag – dùng Exemplars hoặc structured log. Hãy review metric cardinality hàng tháng như review bill AWS.
 `,
   follow: [
     'Sự khác biệt giữa publishPercentileHistogram và publishPercentiles trong Timer builder là gì, và khi nào dùng cái nào?',
