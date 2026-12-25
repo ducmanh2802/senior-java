@@ -16936,5 +16936,329 @@ log.error("Loi xu ly request", e);
     'Ghi ro sau khi sua: P99 phuc hoi, khong thread BLOCKED tren {{PrintStream.println}}.'
   ],
   tags: ['logging', 'printstream', 'system-out', 'stdout', 'synchronized', 'contention', 'logback', 'asyncappender', 'jstack']
+},
+{
+  id: 'lab-thread-095',
+  category: 'thread',
+  title: 'Phaser: một party không đến phase, các party khác chờ awaitAdvance vĩnh viễn',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Batch** (Java 21, Spring Boot 3.4, pod 4 vCPU) tạo báo cáo tổng hợp theo 3 phase: trích xuất, biến đổi, tải lên. Dùng {{java.util.concurrent.Phaser}} để đồng bộ: mỗi worker đăng ký là party, gọi {{arriveAndAwaitAdvance()}} ở cuối mỗi phase để chuyển sang phase tiếp theo. Phaser bắt đầu với 3 parties (worker-1, worker-2, worker-3). Lúc **14:30 ngày 28/12/2026**, worker-2 ném exception DB trong phase 2 (biến đổi) **trước khi gọi arriveAndAwaitAdvance()**, không đến barrier của phase 2. Worker-1 và worker-3 gọi {{awaitAdvance()}} và chờ vĩnh viễn vì Phaser cần đủ tất cả parties đã đăng ký mới mở cổng phase tiếp theo.
+
+**Triệu chứng:** Job báo cáo không hoàn thành thêm, 2 thread WAITING mãi tại {{Phaser.awaitAdvance}}, worker-2 đã kết thúc task lỗi và quay về pool. Không deadlock (Found 0 deadlock) vì không có vòng chờ monitor — chỉ 2 thread chờ 1 thread không bao giờ đến phase.
+
+**Dữ liệu thu thập:** {{jcmd 1 Thread.print -l}} lúc 14:31:10, log batch, code {{ReportPhaserJob}}.`,
+  artifacts: [
+    {
+      name: 'jstack-batch-phaser.txt',
+      lang: 'text',
+      content: `2026-12-28 14:31:10
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"batch-phaser-1" #41 daemon prio=5 os_prio=0 tid=0x00007f8b9a123000 nid=0x41a1 waiting on condition  [0x00007f8b3affc000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.4/LockSupport.java:371)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionNode.block(AbstractQueuedSynchronizer.java:2280)
+        at java.util.concurrent.Phaser.awaitAdvance(Phaser.java:2490)
+        at vn.pay.batch.ReportPhaserJob.lambda$process$1(ReportPhaserJob.java:58)
+        at vn.pay.batch.ReportPhaserJob$$Lambda$123.run(ReportPhaserJob.java)
+        at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+        at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+        at java.lang.Thread.run(Thread.java:1583)
+
+"batch-phaser-3" #43 daemon prio=5 os_prio=0 tid=0x00007f8b9a156000 nid=0x41a3 waiting on condition  [0x00007f8b372fc000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        ... (giống batch-phaser-1, WAITING tại Phaser.awaitAdvance) ...
+
+"batch-phaser-2" #42 daemon prio=5 os_prio=0 tid=0x00007f8b9a1f4800 nid=0x41a2 waiting on condition  [0x00007f8b367fc000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.4/LockSupport.java:371)
+        at java.util.concurrent.LinkedBlockingQueue.take(LinkedBlockingQueue.java:435)
+        at java.util.concurrent.ThreadPoolExecutor.getTask(ThreadPoolExecutor.java:1070)
+        at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+        at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+        at java.lang.Thread.run(Thread.java:1583)
+
+# batch-phaser-2 task đã ném exception và kết thúc, thread quay về pool chờ việc — không bao giờ gọi arriveAndAwaitAdvance() cho phase 2
+# Found 0 deadlock.`,
+    },
+    {
+      name: 'batch-phase.log',
+      lang: 'text',
+      content: `2026-12-28 14:30:05.102  INFO 1 --- [batch-phaser-1] vn.pay.batch.ReportPhaserJob    : phase=1 done extract=10000 waiting barrier
+2026-12-28 14:30:05.105  INFO 1 --- [batch-phaser-3] vn.pay.batch.ReportPhaserJob    : phase=1 done transform=9000 waiting barrier
+2026-12-28 14:30:05.108 ERROR 1 --- [batch-phaser-2] vn.pay.batch.ReportPhaserJob    : phase=2 DB connection refused after 5000ms
+2026-12-28 14:30:05.110 WARN  1 --- [batch-phaser-2] vn.pay.batch.ReportPhaserJob    : exception before arriveAndAwaitAdvance(), phase never advances for phase 2
+2026-12-28 14:31:10.000  WARN 1 --- [batch-scheduler] vn.pay.batch.BatchJob        : job still running after 65s, expected 10s`,
+    }
+  ],
+  questions: [
+    'Vì sao worker-1 và worker-3 chờ vĩnh viễn tại {{Phaser.awaitAdvance()}}?',
+    'Tại sao {{Found 0 deadlock}} dù 2 thread WAITING mãi? Phân biệt deadlock (vòng chờ) và phaser-wait (chờ party chưa đến).',
+    'Sửa thế nào để job không treo khi một worker lỗi: timeout trên awaitAdvance(), deregister party lỗi, hay thay Phaser bằng CompletableFuture?'
+  ],
+  hints: [
+    'Phaser(n) cần đủ n parties gọi {{arriveAndAwaitAdvance()}} trước khi cổng phase mở. Worker-2 lỗi trước khi gọi awaitAdvance → chỉ còn 2 party, barrier không bao giờ mở.',
+    'Không có vòng chờ monitor (không có thread A chờ B chờ A) nên HotSpot báo Found 0 deadlock — đây là chờ phaser thiếu party, không phải deadlock cổ điển.',
+    'Dùng {{phaser.awaitAdvance(timeout, unit)}} để không chờ vĩnh viễn; bắt {{IllegalStateException}} nếu phaser bị terminated; khi worker lỗi, gọi {{phaser.deregister()}} để giảm số party cần thiết, sau đó các party còn lại có thể avancce.',
+    'Lưu ý {{CompletableFuture.allOf}} cũng chỉ hoàn thành khi tất cả future đã xong — phải đặt timeout cho từng task hoặc cho chính allOf, nếu không vẫn treo khi một task không bao giờ xong.'
+  ],
+  answer: `**Tóm tắt:** {{Phaser(3)}} yêu cầu đủ 3 parties gọi {{arriveAndAwaitAdvance()}} trước khi cổng phase mở. Worker-2 ném exception DB **trước khi gọi arriveAndAwaitAdvance()**, nên chỉ còn 2 party (worker-1, worker-3) chờ mãi. Job treo vì phase không bao giờ advanced, không phải deadlock (không có vòng chờ), do đó HotSpot in {{Found 0 deadlock}}.
+
+### Nguyên gốc
+
+~~~java
+public void run() {
+    phaser.register();                       // đăng ký party
+    for (int phase = 0; phase < 3; phase++) {
+        compute(phase);                      // worker-2 lỗi ở phase 2, ném exception
+        phaser.arriveAndAwaitAdvance();      // worker-1, worker-3 chờ mãi: chỉ 2/3 party
+    }
+    phaser.arriveAndDeregister();            // Worker-2 không bao giờ đến đây
+}
+~~~
+
+- {{Phaser}} đếm số party đã gọi {{arriveAndAwaitAdvance()}}. Khi đủ parties, cổng phase mở và tất cả được released.
+- Nếu một party **không bao giờ gọi arriveAndAwaitAdvance()** (lỗi, treo, thread chết), các party còn lại chờ vĩnh viễn tại {{awaitAdvance()}}.
+- Không có deadlock vì không có thread giữ tài nguyên chờ thread khác — chỉ là 2 thread chờ 1 thread không đến. HotSpot deadlock detector tìm **chu trình chờ**, không tìm "chờ thiếu party", nên báo {{Found 0 deadlock}}.
+
+### Dẫn chứng
+
+- {{batch-phaser-1}} và {{batch-phaser-3}} {{WAITING (parking)}} tại {{java.util.concurrent.Phaser.awaitAdvance}} (dòng 58) — chờ worker-2 đến phase.
+- {{batch-phaser-2}} {{WAITING (parking)}} tại {{LinkedBlockingQueue.take}} ← {{ThreadPoolExecutor.getTask}}: task của worker-2 đã ném exception và kết thúc, thread đã quay về pool chờ việc — nó không còn chạy {{ReportPhaserJob}} nữa nên không bao giờ gọi {{awaitAdvance()}} cho phase 2.
+- {{batch-phase.log}}: worker-1 và worker-3 ghi waiting barrier, worker-2 ghi exception before arriveAndAwaitAdvance().
+- {{Found 0 deadlock}}: xác nhận không có chu trình chờ monitor, chỉ là phaser chờ party thứ 3.
+
+### Cách sửa
+
+**1. Dùng timeout trên awaitAdvance() (khuyên dùng):**
+
+~~~java
+try {
+    boolean advanced = phaser.awaitAdvance(phaser.getPhase(), 30, TimeUnit.SECONDS);
+    if (!advanced) {
+        // timeout: một party không đến kịp
+        log.error("phaser timeout phase={}", phase);
+    }
+} catch (InterruptedException e) {
+    Thread.currentThread().interrupt();
+    log.error("phaser await bị interrupt phase={}", phase, e);
+}
+~~~
+
+**2. Worker lỗi deregister để giải phóng các party đang chờ:**
+
+Khi worker lỗi, gọi {{phaser.deregister()}} trước khi thoát: số party cần thiết giảm đi, các party còn lại có thể advance. Nhưng lưu ý deregister phải được gọi **trước** khi thread kết thúc, và remaining parties phải xử lý trường hợp phase bị hủy.
+
+~~~java
+boolean completed = false;
+try {
+    compute(phase);
+    completed = true;
+} catch (Exception e) {
+    log.error("worker lỗi phase={}", phase, e);
+    phaser.arriveAndDeregister(); // giảm số party, giải phóng party đang chờ
+}
+if (completed) {
+    try {
+        boolean advanced = phaser.awaitAdvance(phaser.getPhase(), 30, TimeUnit.SECONDS); // vẫn đặt timeout như cách 1
+        if (!advanced) {
+            log.error("phaser timeout phase={}", phase);
+        }
+    } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        log.error("phaser await bị interrupt phase={}", phase, e);
+    }
+}
+~~~
+
+**3. Thay Phaser bằng CompletableFuture.allOf (khuyên dùng cho async):**
+
+~~~java
+CompletableFuture[] futures = workers.stream()
+    .map(w -> CompletableFuture.runAsync(w::compute, executor))
+    .toArray(CompletableFuture[]::new);
+CompletableFuture.allOf(futures).orTimeout(30, TimeUnit.SECONDS).join();
+~~~
+
+Lưu ý quan trọng: {{allOf}} **chỉ hoàn thành (dù thành công hay lỗi) khi tất cả future đã xong**. Một future lỗi nhanh không làm {{allOf}} xong sớm và không hủy các future còn lại — nếu một task treo mãi, {{allOf().join()}} vẫn treo mãi. Vì vậy phải kèm timeout: đặt {{orTimeout}} cho từng task (hoặc cho chính {{allOf}} như trên), và khi một task lỗi thì hủy các task còn lại thay vì chờ chúng.
+
+### Phòng ngừa
+
+- Luôn đặt timeout cho {{Phaser.awaitAdvance()}}; không gọi awaitAdvance không thời hạn trong job production.
+- Code review: mọi chỗ dùng {{Phaser}} / {{CountDownLatch}} phải xử lý trường hợp một party không đến (timeout, exception, deregister).
+- Giám sát metric: số thread WAITING tại Phaser kéo dài > threshold → alert.
+- Ưu tiên {{CompletableFuture.allOf}} / {{ExecutorService.invokeAll}} với timeout thay vì barrier phù hợp khi cần chờ nhiều task.
+
+> Senior tip: Phaser và CountDownLatch là công cụ đồng bộ mạnh nhưng nguy hiểm khi một party thất bại — các party còn lại treo vĩnh viễn. Luôn hỏi "nếu một worker chết/lỗi, những worker còn có treo không?". Nếu có, hãy dùng timeout hoặc CompletableFuture. Found 0 deadlock không có nghĩa là hệ thống khỏe — có thể là 2 thread chờ mãi 1 thread không đến, và deadlock detector không tìm được vì không có vòng chờ.`,
+  rubric: [
+    'Chỉ ra đúng: Phaser(3) cần 3 parties, worker-2 lỗi trước khi gọi arriveAndAwaitAdvance() → chỉ 2 party chờ mãi, không phải deadlock (Found 0 deadlock).',
+    'Phân biệt deadlock (vòng chờ monitor) và phaser-wait (chờ party chưa đến); giải thích tại sao HotSpot báo Found 0 deadlock.',
+    'Đề xuất sửa: awaitAdvance(timeout) + bắt IllegalStateException/InterruptedException, deregister party khi lỗi để giải phóng party đang chờ, hoặc thay bằng CompletableFuture.allOf kèm timeout (allOf một mình không tự xong sớm khi một future lỗi).',
+    'Nêu phòng ngừa: timeout luôn đặt cho awaitAdvance(), code review phaser/latch, giám sát thread WAITING, ưu tiên CompletableFuture khi phù hợp.'
+  ],
+  tags: ['phaser', 'barrier', 'thread-synchronization', 'batch', 'timeout', 'broken-barrier', 'completablefuture', 'deregister']
+},
+{
+  id: 'lab-thread-096',
+  category: 'thread',
+  title: 'ExecutorService.submit() ném exception bị nuốt vì không gọi get()',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Notification** (Spring Boot 3.4, Java 21, pod 4 vCPU) gửi email thông báo qua nhà cung cấp ngoài. Mỗi request nộp task gửi email vào {{ExecutorService}} bằng {{submit()}} (trả về {{Future}}), nhưng **không gọi {{get()}}** để lấy kết quả. Khi nhà cung cấp email trả 500 hoặc timeout, task ném exception, exception được gom vào {{Future}} nhưng vì không ai gọi {{get()}} nên exception **bị nuốt yên lặng**, không log, không propagate ra controller. Email không gửi được, khách hàng không nhận thông báo, hệ thống vẫn phản hồi 200 OK như thể gửi thành công.
+
+**Triệu chứng:** Từ **10:00 ngày 29/12/2026**, vận hành nhận báo khách hàng không nhận email xác nhận đơn hàng. Metric email gửi thành công giảm 90%, nhưng log ứng dụng không có exception mới, controller vẫn trả 200 OK. Không deadlock, không OOM, CPU thấp. Thread dump thấy worker thread idle (WAITING trong queue), không thread BLOCKED.
+
+**Dữ liệu thu thập:** Log ứng dụng, code {{NotificationService}}, jstack luồng executor.`,
+  artifacts: [
+    {
+      name: 'notification-service.java',
+      lang: 'java',
+      content: `public class NotificationService {
+    private final ExecutorService executor = Executors.newFixedThreadPool(8);
+    private final EmailClient emailClient;
+
+    public void sendEmail(Order order) {
+        // submit() trả Future nhưng KHÔNG gọi get() -> exception bị nuốt
+        executor.submit(() -> emailClient.send(order.getEmail(), order.getInvoice()));
+    }
+}
+
+public class EmailClient {
+    public void send(String to, String content) {
+        // có thể ném IOException/SocketTimeoutException khi email server lỗi
+        throw new IOException("email server returned 500");
+    }
+}`
+    },
+    {
+      name: 'app.log',
+      lang: 'text',
+      content: `2026-12-29 10:00:01.102  INFO 1 --- [http-nio-8080-exec-10] vn.pay.notify.NotificationService : submit email task order=9981
+2026-12-29 10:00:01.105  INFO 1 --- [http-nio-8080-exec-10] vn.pay.notify.OrderController   : response 200 OK order=9981
+# sau đó: không log exception nào từ emailClient, không log gửi thành công/thất bại
+# metric email thành công giảm 90%, khách hàng khẳng định không nhận email`
+    },
+    {
+      name: 'jstack-executor.txt',
+      lang: 'text',
+      content: `2026-12-29 10:05:00
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"notification-pool-1" #31 daemon prio=5 os_prio=0 tid=0x00007f8b9a123000 nid=0x41a1 waiting on condition  [0x00007f8b3affc000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.4/LockSupport.java:371)
+        at java.util.concurrent.LinkedBlockingQueue.take(LinkedBlockingQueue.java:435)
+        at java.util.concurrent.ThreadPoolExecutor.getTask(ThreadPoolExecutor.java:1070)
+        at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+        at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+        at java.lang.Thread.run(Thread.java:1583)
+
+... (tất cả 8 worker notification-pool-* WAITING trong queue, không có task đang chạy)
+# Không thread BLOCKED, không deadlock — executor idle, nhưng task gửi email trước đó đã ném exception bị nuốt trong Future chưa ever get()`,
+    }
+  ],
+  questions: [
+    'Tại sao exception từ emailClient bị nuốt yên lặng, không log và không propagate ra controller?',
+    'ExecutorService.submit() xử lý exception từ task như thế nào? Và tại sao không có exception mới bị ném ra?',
+    'Sửa thế nào: gọi get() trên Future, dùng CompletableFuture với exceptionally/handle, hay bắt exception trong task? So sánh trade-off.'
+  ],
+  hints: [
+    '{{ExecutorService.submit()}} trả về {{Future}}. Nếu task ném exception, exception được lưu trong {{Future}} (trường {{ExecutionException}}) và **chỉ được ném lại khi gọi {{get()}}**. Nếu không gọi {{get()}}, exception mất vĩnh viễn.',
+    'Luồng worker vẫn sống và WAITING trong queue, không deadlock, không BLOCKED — chỉ là kết quả task bị bỏ qua vì không ai truy xuất Future.',
+    'Sửa: (a) gọi {{future.get()}} để lấy kết quả (bị block, có thể timeout); (b) dùng {{CompletableFuture}} với {{exceptionally}}/{{handle}} để xử lý lỗi không block; (c) bắt exception bên trong task và log rõ.'
+  ],
+  answer: `**Tóm tắt:** {{NotificationService.sendEmail}} dùng {{executor.submit()}} trả về {{Future}} nhưng **không gọi {{get()}}**. Khi {{emailClient.send()}} ném {{IOException}}, exception được gom vào {{Future}} dưới dạng {{ExecutionException}} nhưng vì không ai gọi {{get()}} nên exception **bị nuốt**, không log, không propagate ra controller. Controller vẫn trả 200 OK, email không gửi được. Không deadlock/I/O — chỉ **kết quả task bị bỏ qua vì Future chưa được truy xuất**. Sửa: gọi {{get()}} (có timeout), hoặc dùng {{CompletableFuture}} với {{exceptionally}}/{{handle}}, hoặc bắt exception bên trong task và log rõ.
+
+### Nguyên gốc
+
+~~~java
+// NotificationService.java — phiên bản lỗi
+public void sendEmail(Order order) {
+    executor.submit(() -> emailClient.send(order.getEmail(), order.getInvoice())); // Future bị bỏ qua
+}
+~~~
+
+1. **submit() trả Future, exception lưu trong Future**: Khi Runnable/Callable nộp qua {{submit()}} ném exception, executor không ném exception ra thread gọi. Thay vào đó, exception được gom vào {{Future}} trả về (trường {{ExecutionException}} khi gọi {{get()}}).
+2. **Không gọi get() = exception mất**: Nếu không gọi {{future.get()}}, exception trong {{Future}} không bao giờ được ném ra, không được log, không được xử lý. Task "chạy xong" từ perspectives executor, nhưng kết quả thực sự là thất bại.
+3. **Không exception mới**: Vì exception đã bị gom trong Future cũ và không có task mới được submit lại, không có exception mới bị ném ra. Chỉ im lặng, metric giảm.
+4. **Không deadlock/OOM**: Worker idle, CPU thấp — vấn đề là dữ liệu/kết quả bị mất chứ không phải treo luồng.
+
+### Dẫn chứng
+
+- Code: {{executor.submit(...)}} trả Future nhưng không gán vào biến, không gọi {{get()}}.
+- Log: controller trả 200 OK, không có log exception từ {{emailClient}}, metric email thành công giảm.
+- Jstack: worker notification-pool-* WAITING trong queue, không BLOCKED, không deadlock → executor khỏe, task trước đó đã xong (với exception nuốt).
+
+### Cách sửa
+
+**1. Gọi get() trên Future (đồng bộ, có timeout):**
+
+~~~java
+public void sendEmail(Order order) throws Exception {
+    Future<?> future = executor.submit(() -> emailClient.send(order.getEmail(), order.getInvoice()));
+    future.get(5, TimeUnit.SECONDS); // ném ExecutionException nếu task lỗi, controller có thể xử lý
+}
+~~~
+
+- Exception từ task được ném lại tại {{get()}} (bao bọc trong {{ExecutionException}}), controller có thể bắt và trả lỗi phù hợp.
+- Trade-off: Tomcat thread bị block trong {{get()}}, chậm hơn async thuần.
+
+**2. Dùng CompletableFuture với exceptionally/handle (khuyên dùng, async):**
+
+~~~java
+public CompletableFuture<Void> sendEmailAsync(Order order) {
+    return CompletableFuture.runAsync(() -> emailClient.send(order.getEmail(), order.getInvoice()), executor)
+        .exceptionally(ex -> {
+            log.error("Gửi email thất bại order={}", order.getId(), ex);
+            return null; // không ném lỗi ra ngoài, nhưng đã log
+        });
+}
+~~~
+
+- {{exceptionally}} catches exception từ task, log rõ, không để exception nuốt.
+- Không block Tomcat thread, async hoàn toàn.
+
+**3. Bắt exception bên trong task (log ngay tại chỗ):**
+
+~~~java
+executor.submit(() -> {
+    try {
+        emailClient.send(order.getEmail(), order.getInvoice());
+    } catch (Exception ex) {
+        log.error("Gửi email thất bại order={}", order.getId(), ex);
+    }
+});
+~~~
+
+- Exception được log ngay tại worker, không bị nuốt.
+- Trade-off: controller không biết việc gửi thành công hay không (fire-and-forget).
+
+### So sánh
+
+| Cách | Exception bị nuốt? | Tomcat block? | Phức tạp | Khi nào |
+|---|---|---|---|---|
+| submit() không get() (lỗi) | **Có** | Không | Thấp (nhưng sai) | Tránh dùng |
+| submit() + get() timeout | Không | Có | Trung bình | Cần biết kết quả ngay |
+| CompletableFuture exceptionally | Không | Không | Trung bình | Async, cần log lỗi |
+| Bắt exception trong task | Không | Không | Thấp | Fire-and-forget, chỉ cần log |
+
+### Phòng ngừa
+
+- **Quy tắc code review**: Mọi {{executor.submit()}} phải xử lý kết quả Future (call {{get()}} hoặc dùng CompletableFuture) hoặc bắt exception bên trong task. Không để Future bị bỏ qua.
+- **Static analysis**: Phát hiện {{submit()}}/{{execute()}} không gán kết quả vào biến hoặc không gọi {{get()}}.
+- **Giám sát**: Alert metric email thành công giảm đột ngột, hoặc số task hoàn thành khác với số task nộp.
+- **Test**: Gửi exception từ downstream trong test, verify exception được log hoặc propagate, không bị nuôt.
+
+> Senior tip: ExecutorService.submit() là "bẫy im lặng" — task ném exception không làm threads gọi crash, chỉ gom lỗi vào Future. Nếu không gọi {{get()}} hoặc dùng {{CompletableFuture}} với xử lý lỗi, exception biến mất vĩnh viễn. Luôn hỏi "nếu task này thất bại, tôi có biết không?" và bắt lỗi ở nơi thích hợp.`,
+  rubric: [
+    'Chỉ ra đúng: submit() trả Future, exception lưu trong Future dưới dạng ExecutionException, không gọi get() → exception bị nuốt, không log, không propagate.',
+    'Giải thích cơ chế submit(): executor không ném exception ra thread gọi, chỉ gom vào Future; get() mới ném lại.',
+    'Đề xuất sửa: gọi get() có timeout, hoặc CompletableFuture exceptionally/handle, hoặc bắt exception trong task và log. So sánh trade-off bảng.',
+    'Nêu phòng ngừa: quy tắc xử lý Future/submit(), static analysis, giám sát metric, test gửi exception verify không bị nuốt.'
+  ],
+  tags: ['executorservice', 'submit', 'future', 'exception-swallowed', 'silent-failure', 'get', 'completablefuture', 'exceptionally', 'thread-pool']
 }
 );
