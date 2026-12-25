@@ -12646,13 +12646,13 @@ Hệ thống IoT 100.000 thiết bị, mỗi thiết bị ghi 1 bản ghi/giây 
   topic: 'aws',
   level: 'lead',
   q: 'Hệ thống thanh toán đang active-passive (vùng chính xử lý, vùng phụ standby). Business muốn chuyển sang active-active để giảm RTO về gần 0 và tăng availability. Bạn đánh giá khi nào nên chuyển, thiết kế conflict resolution và idempotency thế nào, và chi phí tăng ra sao?',
-  a: `**Tóm tắt:** Active-active giảm RTO về gần 0 và tăng availability, nhưng tăng độ phức tạp dramatically: conflict resolution, idempotency, data consistency, chi phí gấp 2-3 lần. Chỉ chuyển khi RTO < 1 phút là bắt buộc (SLA nghiêm ngặt) và team đủ năng lực vận hành. Thiết kế: DynamoDB Global Tables (multi-region, last-writer-wins hoặc custom conflict resolution), idempotency key toàn cầu, outbox pattern cho event, và degraded mode khi conflict. Chi phí: compute + storage + data transfer replication tăng gấp đôi; monitoring và testing phức tạp hơn.
+  a: `**Tóm tắt:** Active-active giảm RTO về gần 0 và tăng availability, nhưng tăng độ phức tạp đáng kể: conflict resolution, idempotency, data consistency, chi phí gấp 2-3 lần. Chỉ chuyển khi RTO < 1 phút là bắt buộc (SLA nghiêm ngặt) và team đủ năng lực vận hành. Thiết kế: DynamoDB Global Tables (chế độ mặc định MREC chỉ có last-writer-wins, không cắm được logic merge riêng, nên phải tránh để hai vùng cùng ghi một item, ví dụ mỗi tài khoản có một vùng chủ), idempotency key toàn cầu, outbox pattern cho event, và degraded mode khi conflict. Chi phí: compute + storage + data transfer replication tăng gấp đôi; monitoring và testing phức tạp hơn.
 
 ### Cơ chế từng bước: chuyển active-passive sang active-active
-1. **Đánh giá nhu cầu.** RTO < 1 phút và availability 99.99%+ mới justify active-active. Nếu RTO 5 phút chấp nhận được, active-passive + warm standby đủ và rẻ hơn.
-2. **Chọn data store.** DynamoDB Global Tables (multi-region, automatic replication, conflict resolution last-writer-wins) hoặc Aurora Global Database (primary one region at a time, không true active-active write). Với thanh toán cần write cả hai vùng → DynamoDB Global Tables.
-3. **Conflict resolution.** Last-writer-wins (LWW) dựa trên timestamp; nếu hai vùng ghi cùng key cùng lúc, bản ghi mới hơn thắng, bản cũ mất. Với thanh toán, cần custom conflict resolution (merge) hoặc idempotency key để tránh mất dữ liệu.
-4. **Idempotency toàn cầu.** Idempotency key = transactionId + region, lưu trong DynamoDB với condition expression. Nếu hai vùng nhận cùng transactionId, chỉ một vùng xử lý, vùng khác nhận duplicate và bỏ qua.
+1. **Đánh giá nhu cầu.** RTO < 1 phút và availability 99.99%+ mới đáng để chuyển sang active-active. Nếu RTO 5 phút chấp nhận được, active-passive + warm standby đủ và rẻ hơn.
+2. **Chọn data store.** DynamoDB Global Tables (multi-region, replication tự động; chế độ MREC mặc định giải quyết conflict bằng last-writer-wins) hoặc Aurora Global Database (chỉ một vùng primary nhận ghi tại một thời điểm, không phải active-active write thật). Với thanh toán cần write cả hai vùng → DynamoDB Global Tables. Nếu cần RPO bằng 0, Global Tables có chế độ multi-Region strong consistency (MRSC, GA tháng 6/2025): mỗi lần ghi được đồng bộ sang ít nhất một vùng khác trước khi trả về, ghi đồng thời cùng item từ vùng khác bị từ chối bằng ReplicatedWriteConflictException thay vì LWW; đổi lại latency ghi cao hơn, cần đúng 3 vùng (3 replica hoặc 2 replica + 1 witness) và không hỗ trợ transaction, TTL.
+3. **Conflict resolution.** Last-writer-wins (LWW) dựa trên timestamp nội bộ và áp dụng cho cả item, không merge từng attribute; nếu hai vùng ghi cùng key cùng lúc, bản ghi mới hơn thắng, bản kia mất mà không được ghi vào CloudWatch hay CloudTrail. Global Tables không cho cắm logic merge riêng, nên với thanh toán phải thiết kế để conflict không xảy ra: mỗi tài khoản có một vùng chủ (home Region) nhận mọi lệnh ghi số dư, bút toán ghi append-only với key duy nhất thay vì ghi đè; hoặc dùng MRSC.
+4. **Idempotency toàn cầu.** Idempotency key = transactionId do client sinh, không ghép region (ghép region thì cùng một giao dịch có hai key khác nhau ở hai vùng và bị xử lý hai lần), lưu trong DynamoDB với condition expression. Với MREC, condition chỉ được kiểm tra trên bản sao của vùng nhận request: nếu hai vùng nhận cùng transactionId gần như đồng thời, cả hai đều ghi thành công. Muốn chỉ một vùng xử lý, định tuyến mọi request của cùng tài khoản về vùng chủ, hoặc dùng MRSC (condition được kiểm tra trên phiên bản mới nhất của item).
 5. **Event sourcing / outbox.** Mỗi giao dịch ghi vào outbox table; relay publish event sang EventBridge cross-region; consumer idempotent xử lý.
 6. **Degraded mode.** Khi một vùng hỏng, vùng còn lại xử lý toàn bộ traffic; khi vùng hỏng phục hồi, sync dữ liệu và resolve conflict.
 
@@ -12663,13 +12663,14 @@ Hệ thống IoT 100.000 thiết bị, mỗi thiết bị ghi 1 bản ghi/giây 
 | Availability | 99.9% | 99.99%+ |
 | Chi phí | 1.5-2x | 2-3x |
 | Độ phức tạp | Trung bình | Cao |
-| Conflict resolution | Không cần | Cần (LWW hoặc custom) |
+| Conflict resolution | Không cần | Cần (LWW sẵn có; tránh conflict bằng vùng chủ hoặc MRSC) |
 | Idempotency | Per-region | Toàn cầu |
 
 ### Java: idempotency toàn cầu với DynamoDB (<= 30 dòng)
 ~~~java
-// transactionId + region làm idempotency key toàn cầu
-String idempotencyKey = transactionId + "#" + region;
+// Idempotency key = transactionId, KHÔNG ghép region (ghép thì mỗi vùng một key, giao dịch chạy hai lần)
+// MREC chỉ kiểm tra condition trên bản sao local: chạy đoạn này ở vùng chủ của tài khoản
+String idempotencyKey = transactionId;
 Map<String, AttributeValue> item = Map.of(
     "idempotencyKey", AttributeValue.fromS(idempotencyKey),
     "status", AttributeValue.fromS("PROCESSING"),
@@ -12689,16 +12690,16 @@ try {
 
 ### Lỗi hay gặp
 - **Chuyển active-active chỉ vì "cool".** Triệu chứng: chi phí gấp 3, team không đủ năng lực vận hành, conflict resolution sai làm mất tiền. Cách tránh: chỉ chuyển khi RTO < 1 phút bắt buộc.
-- **LWW làm mất dữ liệu thanh toán.** Triệu chứng: hai vùng ghi cùng tài khoản, bản ghi mới hơn thắng, bản cũ (giao dịch) mất. Cách tránh: custom conflict resolution hoặc idempotency key toàn cầu.
-- **Không có idempotency toàn cầu.** Triệu chứng: cùng transaction xử lý hai lần ở hai vùng, tiền bị trừ hai lần. Cách tránh: idempotency key = transactionId + region.
+- **LWW làm mất dữ liệu thanh toán.** Triệu chứng: hai vùng ghi cùng tài khoản, bản ghi mới hơn thắng, bản cũ (giao dịch) mất. Cách tránh: không để hai vùng ghi cùng một item (vùng chủ cho mỗi tài khoản, bút toán append-only) hoặc dùng MRSC; idempotency key không cứu được trường hợp này vì đây là hai giao dịch khác nhau.
+- **Không có idempotency toàn cầu.** Triệu chứng: cùng transaction xử lý hai lần ở hai vùng, tiền bị trừ hai lần. Cách tránh: idempotency key = transactionId (không ghép region), kiểm tra ở vùng chủ hoặc trên bảng MRSC.
 - **Quên degraded mode.** Triệu chứng: một vùng hỏng, vùng còn lại không scale đủ, traffic bị reject. Cách tránh: auto-scaling + capacity planning cho full traffic ở một vùng.
-- **Monitoring không cross-region.** Triệu chứng: conflict không được phát hiện, dữ liệu drift. Cách tránh: CloudWatch cross-region dashboard + alarm.
+- **Monitoring không cross-region.** Triệu chứng: conflict không được phát hiện, dữ liệu drift. Cách tránh: CloudWatch cross-region dashboard + alarm trên ReplicationLatency; vì MREC không ghi conflict vào CloudWatch hay CloudTrail, cần thêm job đối soát bút toán giữa hai vùng.
 
 ### Ví dụ đời thực
-Hệ thống thanh toán active-passive, RTO 5 phút, availability 99.9%. Business yêu cầu RTO < 1 phút cho SLA mới. Đội đánh giá: active-active với DynamoDB Global Tables, idempotency key toàn cầu, outbox pattern. Chi phí tăng từ 12.000 lên 32.000 USD/tháng (gấp 2.7). Conflict resolution: custom merge cho số dư (cộng delta thay vì overwrite), idempotency key = transactionId + region. Sau 3 tháng vận hành: RTO thực tế 15 giây (chỉ DNS propagation), availability 99.995%, conflict rate 0.01% (được resolve tự động), chi phí được duyệt vì SLA mới mang lại doanh thu. Kinh nghiệm: active-active chỉ đáng khi RTO < 1 phút bắt buộc và team đủ năng lực.
+Hệ thống thanh toán active-passive, RTO 5 phút, availability 99.9%. Business yêu cầu RTO < 1 phút cho SLA mới. Đội đánh giá: active-active với DynamoDB Global Tables, idempotency key toàn cầu, outbox pattern. Chi phí tăng từ 12.000 lên 32.000 USD/tháng (gấp 2.7). Conflict resolution theo hướng tránh conflict thay vì merge: mỗi tài khoản gắn một vùng chủ theo hash accountId, số dư chỉ cập nhật ở vùng chủ, bút toán ghi append-only; idempotency key = transactionId. Sau 3 tháng vận hành: RTO thực tế dưới 1 phút (health check phát hiện lỗi, rồi chuyển traffic và vùng chủ sang vùng còn lại), availability 99.995%, 0.01% giao dịch rơi vào cửa sổ chuyển vùng chủ và được job đối soát xử lý tự động, chi phí được duyệt vì SLA mới mang lại doanh thu. Kinh nghiệm: active-active chỉ đáng khi RTO < 1 phút bắt buộc và team đủ năng lực.
 
 ### Trả lời mẫu khi phỏng vấn
-Active-active giảm RTO về gần 0 và tăng availability, nhưng tăng độ phức tạp dramatically: conflict resolution, idempotency toàn cầu, chi phí gấp 2-3 lần. Tôi chỉ chuyển khi RTO < 1 phút là bắt buộc (SLA nghiêm ngặt) và team đủ năng lực. Thiết kế: DynamoDB Global Tables cho write cả hai vùng, custom conflict resolution (merge delta thay vì LWW cho số dư), idempotency key = transactionId + region lưu trong DynamoDB với condition expression, outbox pattern cho event, degraded mode khi một vùng hỏng. Chi phí: compute + storage + data transfer replication tăng gấp đôi; monitoring cross-region và testing phức tạp hơn. Kinh nghiệm: active-active chỉ đáng khi RTO < 1 phút bắt buộc; nếu RTO 5 phút chấp nhận được, active-passive + warm standby rẻ hơn và đơn giản hơn.
+Active-active giảm RTO về gần 0, nhưng độ phức tạp và chi phí tăng đáng kể, thường gấp 2-3 lần, nên tôi chỉ chuyển khi SLA bắt buộc RTO dưới 1 phút và team đủ sức vận hành; nếu RTO 5 phút chấp nhận được thì active-passive cộng warm standby rẻ và đơn giản hơn nhiều. Về dữ liệu, tôi dùng DynamoDB Global Tables, nhưng phải nói rõ: chế độ mặc định MREC chỉ có last-writer-wins trên cả item, không cắm được logic merge riêng. Vì vậy tôi thiết kế để conflict không xảy ra: mỗi tài khoản có một vùng chủ, số dư chỉ cập nhật ở vùng chủ, bút toán ghi append-only với key duy nhất. Idempotency key là transactionId, không ghép region, và được kiểm tra ở vùng chủ, vì với MREC condition expression chỉ chạy trên bản sao local, hai vùng có thể cùng ghi thành công. Nếu business đòi RPO bằng 0 thì tôi cân nhắc chế độ MRSC, chấp nhận latency ghi cao hơn và không có transaction. Event đi qua outbox, consumer idempotent. Cuối cùng là capacity: mỗi vùng phải gánh được toàn bộ traffic khi vùng kia sập, kèm dashboard cross-region và job đối soát để phát hiện drift.
 
 > Senior tip: Active-active không phải "active-passive tốt hơn" mà là trade-off khác: chi phí và độ phức tạp tăng gấp đôi, chỉ đáng khi RTO < 1 phút bắt buộc. Conflict resolution và idempotency toàn cầu là hai bài toán khó nhất, không phải infrastructure.
 `,
@@ -12714,35 +12715,38 @@ Active-active giảm RTO về gần 0 và tăng availability, nhưng tăng độ
   topic: 'aws',
   level: 'senior',
   q: 'Team 6 người muốn chạy API Spring Boot 24/7 mà không quản lý cluster Kubernetes hay task definition phức tạp. AWS App Runner khác ECS Fargate và Lambda thế nào về chi phí và vận hành, và khi nào chọn cái nào?',
-  a: `**Tóm tắt:** AWS App Runner là dịch vụ container hoàn toàn quản lý: bạn kết nối GitHub hoặc ECR, nó tự build image, deploy, scale và vá hệ điều hành — không cần viết task definition, không quản cluster, không có cold start như Lambda. Với team 6 người không có SRE, App Runner là lựa chọn vận hành nhẹ nhất cho API 24/7 tải ổn định; ECS Fargate linh hoạt hơn nhưng bạn phải tự quản task definition, service, target group và ALB; Lambda chỉ phù hợp tác vụ ngắn event-driven vì cold start Java và giới hạn 15 phút mỗi lần gọi.
+  a: `**Tóm tắt:** AWS App Runner là dịch vụ container hoàn toàn quản lý: bạn đưa image từ ECR (hoặc kết nối GitHub nếu dùng managed runtime), nó deploy, scale theo số request đồng thời và lo toàn bộ hạ tầng — không cần viết task definition, không quản cluster, không có cold start như Lambda. Nhưng từ 30/4/2026 App Runner **không nhận khách hàng mới** (khách cũ vẫn dùng và tạo service mới được, AWS không thêm tính năng mới) và AWS khuyến nghị **ECS Express Mode**: chỉ cần image và hai IAM role, ECS tự dựng service Fargate, ALB, auto scaling và networking trong account của bạn, không tính phí thêm. Vì vậy với team 6 người không có SRE, lựa chọn vận hành nhẹ nhất cho API 24/7 tải ổn định hiện nay là ECS Express Mode (account mới) hoặc giữ App Runner (account đã dùng); ECS Fargate cấu hình tay linh hoạt hơn nhưng bạn phải tự quản task definition, service, target group và ALB; Lambda chỉ phù hợp tác vụ ngắn event-driven vì cold start Java và giới hạn 15 phút mỗi lần gọi.
 
 ### Cơ chế từng bước
-1. **App Runner**: đẩy code lên GitHub, App Runner tự build Docker image (hoặc dùng image từ ECR), chạy service behind load balancer, scale theo CPU/memory, bạn không nhìn thấy máy hay cluster. Vì sao: toàn bộ vận hành hạ tầng được AWS lo, team chỉ quan tâm code.
+1. **App Runner**: đẩy code lên GitHub để App Runner tự build bằng managed runtime (Java chỉ có Corretto 8 và 11, nên Spring Boot 3.x/4.x cần Java 17+ phải build image trong CI rồi đẩy lên ECR), chạy service sau load balancer có sẵn, scale theo số request đồng thời mỗi instance (max concurrency, mặc định 100), mỗi HTTP request tối đa 120 giây, bạn không nhìn thấy máy hay cluster. Vì sao: toàn bộ vận hành hạ tầng được AWS lo, team chỉ quan tâm code.
 2. **ECS Fargate**: bạn viết task definition (CPU, memory, image, env, IAM task role), tạo service, gắn ALB và target group, tự cấu hình health check và auto scaling. Vì sao: bạn kiểm soát mọi chi tiết nhưng phải vận hành thêm nhiều thành phần.
-3. **Lambda**: bạn đóng gói JAR hoặc container image, mỗi lần gọi tạo môi trường mới, nạp JVM và khởi động Spring context (cold start thường vài giây với Java), giới hạn 15 phút mỗi lần gọi. Vì sao: chỉ trả tiền khi có request, nhưng không hợp API 24/7 tải ổn định vì compute đắt và phải dùng RDS Proxy để pool connection.
+3. **Lambda**: bạn đóng gói JAR hoặc container image, khi chưa có môi trường rảnh (lần gọi đầu hoặc lúc scale out), Lambda tạo môi trường mới, nạp JVM và khởi động Spring context (cold start thường vài giây với Java; các lần gọi sau tái sử dụng môi trường ấm), giới hạn 15 phút mỗi lần gọi. Vì sao: chỉ trả tiền khi có request, nhưng không hợp API 24/7 tải ổn định vì compute đắt và phải dùng RDS Proxy để pool connection.
+4. **ECS Express Mode** (ra mắt 11/2025, AWS khuyến nghị thay App Runner): một lệnh {{aws ecs create-express-gateway-service}} với image, task execution role và infrastructure role; ECS tự tạo trong account của bạn service Fargate có URL riêng, ALB có HTTPS (nhiều service cùng cấu hình mạng dùng chung một ALB), auto scaling và monitoring. Không tính phí thêm, chỉ trả Fargate, ALB, CloudWatch. Vì sao: giữ sự đơn giản kiểu App Runner nhưng mọi tài nguyên ECS bên dưới vẫn chỉnh trực tiếp được khi cần tính năng nâng cao.
 
 ### So sánh chi phí và vận hành (ước tính, API 200 request/giây ổn định)
 | Tiêu chí | App Runner | ECS Fargate | Lambda |
 |---|---|---|---|
+| Nhận khách hàng mới | Không (từ 30/4/2026) | Có | Có |
 | Quản cluster | Không | Không | Không |
 | Viết task definition/service | Không | Có | Không |
 | Cold start Java | Không | Không | Có, vài giây |
-| Tối đa mỗi lần gọi | Không giới hạn | Không giới hạn | 15 phút |
-| Connection pool tới RDS | Task chia sẻ pool | Task chia sẻ pool | Mỗi môi trường một pool, dễ bùng nổ |
-| Chi phí compute (24/7, ổn định) | Trung bình | Trung bình | Đắt (tính request × thời gian × bộ nhớ) |
+| Tối đa mỗi request | 120 giây | Không giới hạn cứng (ALB idle timeout mặc định 60 giây, chỉnh được) | 15 phút mỗi lần gọi |
+| Connection pool tới RDS | Instance chia sẻ pool | Task chia sẻ pool | Mỗi môi trường một pool, dễ bùng nổ |
+| Chi phí compute (24/7, ổn định) | Cao hơn Fargate (us-east-1: 0.064 so với khoảng 0.04 USD/vCPU-giờ) nhưng đã gồm load balancer | Thấp nhất, cộng thêm ALB | Đắt (tính request × thời gian × bộ nhớ) |
 | Công sức vận hành (team 6) | Rất thấp | Trung bình | Thấp nhưng cần thiết kế stateless |
 
 ### Khi nào chọn cái nào
-- **App Runner**: API Spring Boot 24/7, tải ổn định, team không muốn quản cluster hay task definition. Mặc định cho team nhỏ.
+- **ECS Express Mode**: mặc định mới cho team nhỏ chạy API Spring Boot 24/7, tải ổn định, không muốn tự ráp task definition, ALB và auto scaling.
+- **App Runner**: chỉ khi account đã là khách hàng App Runner; service đang chạy ổn thì giữ (vẫn tạo service mới được), nhưng AWS không thêm tính năng mới nên lên kế hoạch chuyển dần sang ECS Express Mode bằng Route 53 weighted routing.
 - **ECS Fargate**: cần kiểm soát chính xác CPU/memory, sidecar container, hoặc đã có kiến thức ECS và muốn tùy chỉnh sâu.
 - **Lambda**: tác vụ ngắn (webhook, xử lý file, cron), tải thưa thất thường, chấp nhận cold start. Không dùng cho API 24/7 tải cao.
 
 ### Ví dụ đời thực
-Một công ty fintech 6 người chạy API thanh toán Spring Boot. Ban đầu dùng ECS Fargate: viết task definition, cấu hình ALB, target group, health check, auto scaling — người DevOps bỏ khoảng 10 giờ/tuần vận hành. Chuyển sang App Runner: kết nối GitHub, App Runner tự build và deploy khi push code, scale tự động, không quản cluster. Kết quả: thời gian vận hành giảm khoảng 70%, deploy từ 20 phút xuống 5 phút, chi phí compute tương đương (App Runner giá tương đương Fargate cùng cấu hình), và người DevOps có thời gian tập trung vào tính năng. Lần duy nhất họ quay lại ECS là khi cần sidecar container để xử lý log đặc biệt.
+Một công ty fintech 6 người chạy API thanh toán Spring Boot. Ban đầu dùng ECS Fargate: viết task definition, cấu hình ALB, target group, health check, auto scaling — người DevOps bỏ khoảng 10 giờ/tuần vận hành. Chuyển sang App Runner: CI build image Java 17 đẩy lên ECR, App Runner tự deploy khi có image mới, scale tự động, không quản cluster. Kết quả: thời gian vận hành giảm khoảng 70%, deploy từ 20 phút xuống 5 phút, hóa đơn compute tăng khoảng 15% (đơn giá vCPU-giờ của App Runner cao hơn Fargate, bù một phần nhờ không trả ALB riêng) nhưng được chấp nhận vì người DevOps có thời gian tập trung vào tính năng. Lần duy nhất họ quay lại ECS là khi cần sidecar container để xử lý log đặc biệt. Năm 2026, khi App Runner ngừng nhận khách hàng mới và không còn tính năng mới, họ chuyển dần sang ECS Express Mode bằng Route 53 weighted routing (10%, 50%, rồi 100% traffic).
 
 ### Trả lời mẫu khi phỏng vấn
-Với team 6 người không có SRE, tôi chọn App Runner làm mặc định cho API Spring Boot 24/7 tải ổn định vì nó hoàn toàn quản lý: kết nối GitHub, tự build image, deploy, scale, vá hệ điều hành, không cần task definition hay quản cluster, và không có cold start như Lambda. ECS Fargate linh hoạt hơn nhưng bắt buộc tôi viết task definition, cấu hình service, ALB, target group, health check và auto scaling — người DevOps bỏ nhiều giờ vận hành. Lambda chỉ trả khi có request nhưng cold start Java vài giây và giới hạn 15 phút mỗi lần gọi, thêm vào mỗi môi trường Lambda chỉ xử lý một request nên connection pool tới RDS dễ bùng nổ, phải dùng RDS Proxy. Tôi chỉ chọn Lambda cho webhook, xử lý file, cron ngắn. Kinh nghiệm: App Runner tiết kiệm thời gian đội, hãy tính cả công sức vận hành lẫn chi phí compute trước khi quyết định.
-> Senior tip: App Runner kiểm soát ít hơn ECS Fargate (không có sidecar, không tùy chỉnh sâu task networking), nên chỉ chọn khi không cần tính năng nâng cao; nếu sau này cần sidecar hay contrôle chi tiết, hãy migrate sang ECS Fargate.`,
+Trước hết tôi lưu ý một thay đổi: từ 30/4/2026 App Runner không nhận khách hàng mới, AWS không thêm tính năng cho nó nữa và khuyến nghị ECS Express Mode. Nên với team 6 người không có SRE, nếu là account mới tôi chọn ECS Express Mode: đưa image và hai IAM role, ECS tự dựng service Fargate, ALB có HTTPS và auto scaling, không tính phí thêm, khi cần chỉnh sâu thì sửa thẳng tài nguyên ECS. Nếu đang chạy App Runner ổn thì giữ, nhưng nhớ ba điểm: scale theo số request đồng thời chứ không theo CPU, mỗi request tối đa 120 giây, và managed runtime Java chỉ có Corretto 8, 11 nên Spring Boot 3 phải tự build image đẩy lên ECR. Về giá, App Runner đắt hơn Fargate theo vCPU-giờ nhưng đã gồm load balancer. ECS Fargate cấu hình tay linh hoạt nhất nhưng tôi phải tự lo task definition, service, target group, health check. Lambda tôi chỉ dùng cho webhook, xử lý file, cron ngắn: cold start Java vài giây khi tạo môi trường mới, giới hạn 15 phút, và ở chế độ mặc định mỗi môi trường chỉ xử lý một request nên connection pool tới RDS dễ bùng nổ, phải có RDS Proxy.
+> Senior tip: App Runner kiểm soát ít hơn ECS Fargate (không có sidecar, không tùy chỉnh sâu task networking) và đã ngừng nhận khách hàng mới, nên đừng chọn nó cho dự án mới; nếu đang dùng mà cần sidecar hay kiểm soát chi tiết, hãy migrate sang ECS Express Mode hoặc ECS Fargate, chuyển traffic dần bằng Route 53 weighted routing để rollback được.`,
   follow: [
     'App Runner và ECS Fargate khác nhau ở điểm nào về kiểm soát mạng và sidecar?',
     'Lambda cold start Java ảnh hưởng p99 như thế nào, và SnapStart giúp gì?',
