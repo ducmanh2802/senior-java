@@ -21603,4 +21603,156 @@ Thư viện reconciliation cho 20 service có hàm {{timKiem(List<DonHang> danhS
   ],
   tags: ['generics', 'PECS', 'wildcard', 'functional interface', 'stream', 'Comparator']
 },
+{
+  id: 'core-147',
+  topic: 'core',
+  level: 'senior',
+  q: 'ThreadPoolExecutor điều khiển trạng thái và số worker bằng biến {{ctl}} (AtomicInteger) như thế nào, và thứ tự xử lý task là core → queue → max → reject?',
+  a: `**Tóm tắt:** {{ctl}} là một {{AtomicInteger}} duy nhất gộp hai trường vào 32 bit: 3 bit cao là {{runState}}, 29 bit thấp là {{workerCount}}. Khi submit task, executor đi theo thứ tự: nếu đang RUNNING và workerCount < corePoolSize thì tạo worker mới; nếu không thì offer vào queue; nếu queue đầy và workerCount < maximumPoolSize thì tạo worker mới; nếu cả hai đều đầy thì reject (mặc định ném RejectedExecutionException). Bẫy: {{LinkedBlockingQueue}} mặc định capacity = Integer.MAX_VALUE làm {{maximumPoolSize}} vô dụng.
+
+### Vì sao gộp vào một AtomicInteger
+Nếu runState và workerCount là hai biến riêng, thread A có thể đọc state=RUNNING rồi workerCount tăng bởi thread B → A tạo worker trong khi đã SHUTDOWN. Gộp thành một word integer cho phép CAS nguyên tử trên cả hai trường. JDK 17 định nghĩa:
+~~~java
+private final AtomicInteger ctl = new AtomicInteger(ctlOf(RUNNING, 0));
+private static final int COUNT_BITS = Integer.SIZE - 3; // 29
+private static final int CAPACITY   = (1 << COUNT_BITS) - 1;
+private static final int RUNNING    = -1 << COUNT_BITS;
+private static int ctlOf(int rs, int wc) { return rs | wc; }
+private static int runStateOf(int c)     { return c & ~CAPACITY; }
+private static int workerCountOf(int c)  { return c & CAPACITY; }
+~~~
+
+### Thứ tự xử lý: core → queue → max → reject
+~~~java
+int c = ctl.get();
+if (workerCountOf(c) < corePoolSize) {
+    if (addWorker(command, true)) return;
+    c = ctl.get();
+}
+if (isRunning(c) && workQueue.offer(command)) {
+    int recheck = ctl.get();
+    if (!isRunning(recheck) && remove(command)) reject(command);
+    else if (workerCountOf(recheck) == 0) addWorker(null, false);
+    return;
+}
+if (!addWorker(command, false)) reject(command);
+~~~
+Nhánh (1): workerCount < corePoolSize → tạo core worker. Nhánh (2): offer vào queue thành công. Nhánh (3): queue đầy → tạo worker mới (core=false). Nhánh (4): không tạo được → reject.
+
+### Vì sao LinkedBlockingQueue không giới hạn làm maximumPoolSize vô dụng
+{{LinkedBlockingQueue}} mặc định capacity = {{Integer.MAX_VALUE}}. Khi queue không bao giờ đầy, nhánh (2) offer luôn trả true, nên code không bao giờ đi tới nhánh (3). Pool chỉ giữ corePoolSize thread → queue phình đến OOM. Muốn dùng maximumPoolSize phải dùng queue capacity hữu hạn ({{ArrayBlockingQueue}} hoặc {{LinkedBlockingQueue(capacity)}}).
+
+### Ví dụ đời thực
+Service xử lý 2000 request/s, corePoolSize=8, maxPoolSize=64, queue=LinkedBlockingQueue() (vô hạn). Mỗi task 50ms → throughput tối đa 160 req/s. Queue phình: dư 1840 task/s × 1KB = 1.8MB/s; sau 10 phút ~1GB → OOM. Giám sát thấy active threads chỉ 8, queue size tăng tuyến tính. Sửa: đổi sang ArrayBlockingQueue(200) + CallerRunsPolicy → thread HTTP tự chạy task (backpressure), throughput giảm nhưng không OOM.
+
+### Trả lời mẫu khi phỏng vấn
+"ThreadPoolExecutor dùng một AtomicInteger tên ctl gộp runState (3 bit cao) và workerCount (29 bit thấp) để mọi thay đổi trạng thái và số worker đều nguyên tử qua CAS. Thứ tự xử lý task: nếu workerCount < corePoolSize thì tạo core worker; nếu không thì offer vào queue; nếu queue đầy và workerCount < maximumPoolSize thì tạo worker mới; nếu cả hai đều đầy thì reject. Bẫy lớn: nếu dùng LinkedBlockingQueue mặc định capacity là Integer.MAX_VALUE thì offer không bao giờ trả false, nên nhánh tạo worker vượt core bị bỏ qua, maximumPoolSize vô dụng và queue phình đến OOM. Muốn dùng max pool size phải dùng ArrayBlockingQueue hoặc LinkedBlockingQueue(capacity) hữu hạn. Trong production tôi luôn đặt capacity hữu hạn và chọn CallerRunsPolicy để backpressure."
+
+> Senior tip: Luôn đặt capacity queue hữu hạn và chọn policy phù hợp. Metric bắt buộc: active threads, queue size, completed tasks, rejected count.
+  `,
+  follow: [
+    'Vì sao {{ctl}} gộp runState và workerCount vào một AtomicInteger thay vì hai biến volatile riêng?',
+    '{{LinkedBlockingQueue}} mặc định capacity bao nhiêu và vì sao làm {{maximumPoolSize}} vô dụng?',
+    'Khi nào dùng {{CallerRunsPolicy}} thay vì {{AbortPolicy}} và khác biệt backpressure thế nào?'
+  ],
+  tags: ['ThreadPoolExecutor', 'ctl', 'AtomicInteger', 'corePoolSize', 'maximumPoolSize', 'RejectedExecutionHandler', 'LinkedBlockingQueue', 'backpressure']
+},
+{
+  id: 'core-148',
+  topic: 'core',
+  level: 'senior',
+  q: 'CompletableFuture: stage không có hậu tố Async chạy trên thread nào, và {{*Async}} mặc định dùng ForkJoinPool.commonPool gây bẫy gì khi bị I/O chặn?',
+  a: `**Tóm tắt:** Stage không có hậu tố Async ({{thenApply}}, {{thenAccept}}, {{thenRun}}) chạy trên thread đã hoàn thành stage trước (hoặc caller nếu stage đã done). Stage có hậu tố Async mặc định dùng {{ForkJoinPool.commonPool()}}. Bẫy: nếu task trong commonPool làm I/O blocking (HTTP call, DB query), nó chiếm thread của commonPool → các task khác bị đói, throughput sụt mạnh. Giải pháp: truyền Executor riêng cho I/O.
+
+### Cơ chế stage không Async
+Khi stage trước hoàn thành, nó gọi uniApplyStage → nếu executor == null thì tryFire chạy trực tiếp trên thread hiện tại. Nếu stage trước đã done, thenApply chạy đồng bộ trên thread gọi thenApply (thường là main/caller) — "synchronous completion".
+~~~java
+public <U> CompletableFuture<U> thenApply(Function<? super T,? extends U> fn) {
+    return uniApplyStage(null, fn);
+}
+public <U> CompletableFuture<U> thenApplyAsync(Function<? super T,? extends U> fn) {
+    return uniApplyStage(asyncPool, fn);
+}
+static final Executor asyncPool = ForkJoinPool.commonPool();
+~~~
+
+### Bẫy commonPool bị I/O chặn
+{{ForkJoinPool.commonPool()}} có parallelism = số CPU - 1 (thường 7-15 thread), dùng chung cho parallelStream và CompletableFuture.*Async không truyền executor. Nếu một task làm I/O blocking 200ms, thread đó bị chiếm. Với 8 thread, chỉ cần 8 request đồng thời → tất cả task khác phải chờ. Throughput sụt từ hàng nghìn xuống hàng chục req/s. Đây là lỗi production kinh điển.
+
+### Giải pháp
+Truyền Executor riêng cho I/O:
+~~~java
+Executor ioPool = Executors.newFixedThreadPool(50);
+CompletableFuture.supplyAsync(() -> httpClient.get(url), ioPool)
+    .thenApplyAsync(json -> parse(json), ForkJoinPool.commonPool())
+    .thenAcceptAsync(result -> save(result), ioPool);
+~~~
+Quy tắc: CPU-bound → commonPool; I/O-bound → ExecutorService riêng. Không bao giờ trộn I/O vào commonPool.
+
+### Ví dụ đời thực
+Service aggregating data từ 3 microservice dùng supplyAsync(callServiceA, commonPool). Mỗi call 100ms I/O. Với 8 thread commonPool, throughput tối đa 80 req/s. Khi tải 500 req/s, queue commonPool phình, latency p99 từ 100ms lên 5s, CPU chỉ 20%. Sửa: tạo ioPool 64 thread cho HTTP call, commonPool chỉ cho parse JSON. Throughput tăng lên 600 req/s, latency p99 về 120ms.
+
+### Trả lời mẫu khi phỏng vấn
+"Stage không có hậu tố Async chạy trên thread đã hoàn thành stage trước, hoặc caller nếu stage đã done (synchronous completion). Stage có Async mặc định dùng ForkJoinPool.commonPool, có parallelism = số CPU - 1. Bẫy kinh điển: nếu task trong commonPool làm I/O blocking như HTTP call hay DB query, nó chiếm thread của pool dùng chung, làm các task khác bị đói, throughput sụt mạnh. Giải pháp là truyền Executor riêng cho I/O-bound task: CPU-bound dùng commonPool, I/O-bound dùng ExecutorService riêng capacity lớn. Tôi luôn tách hai pool và đặt tên thread rõ ràng để giám sát."
+
+> Senior tip: Tên "Async" không đồng nghĩa với "nhanh". CommonPool chỉ dành cho CPU-bound. I/O trong commonPool là bug production kinh điển. Luôn truyền Executor rõ ràng cho I/O.
+  `,
+  follow: [
+    '{{thenApply}} trên một stage đã done (isDone == true) chạy trên thread nào và vì sao gây bất ngờ?',
+    'Vì sao {{ForkJoinPool.commonPool()}} có parallelism = số CPU - 1 và dùng chung cho {{parallelStream}}?',
+    'Khi nào nên dùng {{thenApply}} (sync) thay vì {{thenApplyAsync}}?'
+  ],
+  tags: ['CompletableFuture', 'ForkJoinPool', 'commonPool', 'thenApply', 'thenApplyAsync', 'Executor', 'I/O blocking', 'async']
+},
+{
+  id: 'core-149',
+  topic: 'core',
+  level: 'lead',
+  q: 'Đọc mã nguồn JDK 17 bằng {{unzip -p src.zip}} để giải thích cơ chế nội bộ: tại sao phải trích dẫn dòng code thật khi trả lời phỏng vấn Senior/Lead?',
+  a: `**Tóm tắt:** Khi trả lời phỏng vấn Senior/Lead, trích dẫn dòng code JDK thật (file + dòng) biến câu trả lời từ "tôi nghĩ" thành "JDK làm như thế này, dòng X". Cách đọc: {{unzip -p "/c/Program Files/Java/jdk-17/lib/src.zip" java.base/java/util/concurrent/ThreadPoolExecutor.java}}. Đây là kỹ năng phân biệt mid và senior.
+
+### Vì sao trích dẫn dòng code thật quan trọng
+Phỏng vấn Senior/Lead thường hỏi "bạn chắc chắn JDK làm vậy không?" — câu trả lời "tôi nghĩ là…" mất điểm. Trích dẫn file + dòng + đoạn code cho thấy bạn đã đọc source. Nó cũng giúp tránh bịa: nhiều dev senior tin rằng {{HashMap.get}} dùng chaining đơn thuần, nhưng JDK 8+ chuyển sang tree khi bucket size ≥ 8 (TREEIFY_THRESHOLD) — chỉ đọc source mới biết chính xác.
+
+### Cách đọc source JDK 17
+JDK 17 source nằm trong {{C:\Program Files\Java\jdk-17\lib\src.zip}}. Không giải nén toàn bộ, dùng {{unzip -p}} đọc từng file:
+~~~bash
+unzip -p "/c/Program Files/Java/jdk-17/lib/src.zip" java.base/java/util/concurrent/ThreadPoolExecutor.java | sed -n '180,230p'
+"/c/Program Files/Java/jdk-17/bin/javap" -p java.util.HashMap
+unzip -p "/c/Program Files/Java/jdk-17/lib/src.zip" java.base/java/util/HashMap.java | grep -n "TREEIFY_THRESHOLD"
+~~~
+Ví dụ kết quả grep:
+~~~text
+235:    static final int TREEIFY_THRESHOLD = 8;
+236:    static final int UNTREEIFY_THRESHOLD = 6;
+237:    static final int MIN_TREEIFY_CAPACITY = 64;
+~~~
+Khi trả lời: "HashMap bucket chuyển từ linked list sang red-black tree khi size ≥ 8 (TREEIFY_THRESHOLD, dòng 260 HashMap.java), và chỉ khi capacity ≥ 64." — có file + dòng + hằng số.
+
+### Các file nên đọc cho phỏng vấn Senior
+| Class | File trong src.zip | Điều cần biết |
+|---|---|---|
+| ThreadPoolExecutor | java.base/java/util/concurrent/ThreadPoolExecutor.java | ctl, execute(), addWorker() |
+| HashMap | java.base/java/util/HashMap.java | treeifyBin, resize, hash() |
+| ConcurrentHashMap | java.base/java/util/concurrent/ConcurrentHashMap.java | tableSizeFor, initTable, transfer |
+| CompletableFuture | java.base/java/util/concurrent/CompletableFuture.java | uniApplyStage, asyncPool |
+| ArrayList | java.base/java/util/ArrayList.java | grow(), elementData |
+| String | java.base/java/lang/String.java | hash (cached), value (byte[]) |
+
+### Ví dụ đời thực
+Trong một buổi phỏng vấn Lead tại ngân hàng, câu hỏi: "ConcurrentHashMap.get() có lock không?" Ứng viên trả lời "không lock, dùng volatile read" — đúng nhưng thiếu bằng chứng. Ứng viên senior hơn nói: "ConcurrentHashMap.get() (dòng ~990 JDK 17) đọc tabAt(tab, i) qua volatile, không lock; chỉ put/remove mới dùng synchronized trên node đầu bucket." Có file + dòng → thuyết phục.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi trả lời Senior/Lead tôi luôn trích dẫn source JDK thật: file, dòng, hằng số. Ví dụ HashMap bucket chuyển sang red-black tree khi size ≥ 8 (TREEIFY_THRESHOLD, HashMap.java dòng ~260) và chỉ khi capacity ≥ 64. Cách đọc: unzip -p src.zip java.base/java/util/HashMap.java rồi grep hằng số, không giải nén toàn bộ. Điều này biến câu trả lời từ 'tôi nghĩ' thành 'JDK làm như thế này'. Mid thuộc lý thuyết; senior biết JDK làm gì và chứng minh được. Tôi cũng dùng javap để xem API công khai. Lưu ý: JDK 8/11/17/21 có khác biệt (String lưu byte[] từ JDK 9, virtual threads từ JDK 21), nên luôn ghi rõ phiên bản khi trích dẫn."
+
+> Senior tip: Đọc source JDK là kỹ năng phân biệt mid và senior. Không cần thuộc lòng, nhưng biết cách tìm (unzip -p + grep + javap) và trích dẫn file/dòng. Luôn ghi rõ JDK version.
+  `,
+  follow: [
+    'Vì sao {{unzip -p}} tốt hơn giải nén toàn bộ src.zip (hàng trăm MB)?',
+    'Khi nào dùng {{javap}} thay vì đọc source, và {{javap -c}} cho biết gì?',
+    'Hằng số {{TREEIFY_THRESHOLD}} và {{MIN_TREEIFY_CAPACITY}} trong HashMap dùng để làm gì và vì sao cần cả hai?'
+  ],
+  tags: ['JDK source', 'unzip', 'javap', 'HashMap', 'TREEIFY_THRESHOLD', 'senior interview', 'code reading']
+}
+
 );
