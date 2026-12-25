@@ -8927,5 +8927,267 @@ Cách sửa: giới hạn kích thước danh sách hoặc dùng các cấu trú
     'Làm sao thiết kế alert memory để phát hiện rò rỉ sớm, không phải chờ container restart vòng?'
   ],
   tags: ['remote', 'on-call', 'oom', 'memory-leak', 'jvm', 'heap-dump', 'incident', 'lead'],
+},
+{
+  id: 'remote-097',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Bạn là dev remote viết design doc cho một tính năng backend lớn để team khác múi giờ review bất đồng bộ. Bạn sẽ cấu trúc doc và quy trình review như thế nào?',
+  a: `**Tóm tắt:** Design doc phải tự giải thích, có quyết định rõ ràng, và review bất đồng bộ bằng comment thread có deadline. Mục tiêu: người đọc ở múi giờ khác hiểu trong 15 phút mà không cần họp.
+
+### Cơ chế và vì sao
+
+Design doc là tài liệu mô tả **vấn đề → giải pháp → trade-off → kế hoạch**. Vì reviewer không cùng múi giờ, doc phải chứa đủ context để họ review mà không cần hỏi lại.
+
+Cấu trúc đề xuất:
+1. **Context & Problem** (vấn đề, số liệu, ai bị ảnh hưởng).
+2. **Goals / Non-goals** (điều gì làm, điều gì KHÔNG làm).
+3. **Proposed Solution** (sơ đồ, API, schema).
+4. **Alternatives Considered** (so sánh bảng).
+5. **Rollout & Rollback** (feature flag, migration).
+6. **Open Questions** (câu hỏi cần reviewer trả lời).
+
+Quy trình review:
+- Đặt deadline review (ví dụ 72 giờ) và ghi rõ timezone.
+- Reviewer để comment thread; tác giả resolve từng comment.
+- Sau deadline, nếu không có blocking comment thì approve.
+
+### Pitfall production
+
+- Doc quá dài → reviewer bỏ đọc. Giới hạn 2-3 trang.
+- Không ghi non-goals → scope creep.
+
+### Ví dụ đời thực
+
+Team VN viết design doc cho migration DB, team EU review trong 48h, phát hiện thiếu rollback plan, bổ sung trước khi code.
+
+### Trả lời mẫu khi phỏng vấn
+
+Tôi cấu trúc design doc theo 6 phần: context, goals/non-goals, proposed solution, alternatives, rollout/rollback, open questions. Vì reviewer ở múi giờ khác, doc phải tự giải thích và có sơ đồ. Tôi đặt deadline review 72 giờ, yêu cầu comment thread, và resolve từng comment. Sau deadline nếu không có blocking comment thì approve. Non-goals rất quan trọng để tránh scope creep. Doc giới hạn 2-3 trang để reviewer đọc hết.
+
+> Senior tip: Design doc tốt giảm 80% cuộc họp và tránh rework production.`,
+  follow: [
+    'Làm sao xử lý conflict ý kiến giữa reviewer?',
+    'Khi nào cần RFC thay vì design doc?'
+  ],
+  tags: ['remote', 'design-doc', 'async', 'review', 'senior'],
+},
+{
+  id: 'remote-098',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Làm remote, task của bạn bị chặn bởi team khác (chờ họ bàn giao schema/API). Bạn báo cáo tiến độ và xử lý thế nào?',
+  a: `**Tóm tắt:** Khi bị chặn, chuyển sang task phụ, ghi rõ blocker trong standup, và escalate nếu blocker kéo dài > 2 ngày. Không ngồi chờ.
+
+### Cơ chế và vì sao
+
+Blocker là dependency chưa sẵn sàng. Nếu không xử lý, sprint trễ. Giải pháp:
+- Ghi blocker vào ticket và standup (async).
+- Chuyển sang task không phụ thuộc (refactor, test, docs).
+- Escalate lên manager/tech lead nếu blocker > 2 ngày.
+- Nếu có thể, viết mock/stub để tiếp tục dev.
+
+### Pitfall production
+
+- Không escalate → blocker kéo dài cả sprint.
+- Viết mock không khớp contract → integration fail.
+
+### Ví dụ đời thực
+
+Dev VN bị chặn bởi team DB chưa cung cấp schema, chuyển sang viết unit test và mock repository, sau 3 ngày escalate, team DB cung cấp schema, integration mất 1 ngày thay vì 5.
+
+### Trả lời mẫu khi phỏng vấn
+
+Khi bị chặn bởi team khác, tôi không ngồi chờ. Tôi ghi blocker rõ ràng trong ticket và standup async, chuyển sang task không phụ thuộc như refactor, test, hoặc docs. Nếu blocker kéo dài hơn 2 ngày, tôi escalate lên tech lead. Trong lúc chờ, tôi viết mock/stub dựa trên contract đã thỏa thuận để tiếp tục dev, nhưng đánh dấu rõ là mock để tránh integration fail sau này.
+
+> Senior tip: Blocker không được giấu; transparency là chìa khóa remote.`,
+  follow: [
+    'Làm sao viết mock khớp contract?',
+    'Khi nào nên escalate?'
+  ],
+  tags: ['remote', 'blocker', 'async', 'standup', 'senior'],
+},
+{
+  id: 'remote-099',
+  topic: 'remote',
+  level: 'lead',
+  q: 'Lúc 2 giờ sáng giờ Việt Nam, bạn là người on-call duy nhất khi hệ thống Java trên production gặp sự cố. Bạn xử lý và khôi phục thế nào?',
+  a: `**Tóm tắt:** On-call 2 giờ sáng: triage nhanh, mitigation trước, RCA sau. Dùng runbook, alert, và escalation matrix. Mục tiêu khôi phục service trong 15 phút, RCA trong 24h.
+
+### Cơ chế và vì sao
+
+On-call là người trực sự cố. Vì chỉ có một người và giờ khuya, cần:
+1. **Triage**: kiểm tra alert, metric, log. Xác định service ảnh hưởng.
+2. **Mitigation**: rollback, restart, scale out, circuit breaker. Không fix root cause lúc 2h sáng nếu có mitigation.
+3. **Communication**: notify team/stakeholder qua Slack/PagerDuty.
+4. **RCA**: sau khi khôi phục, viết postmortem trong 24h.
+
+### Pitfall production
+
+- Fix root cause lúc khuya → sai lầm, service down lâu hơn.
+- Không có runbook → panic.
+
+### Ví dụ đời thực
+
+2h sáng, API thanh toán timeout. On-call check Grafana thấy DB connection pool exhausted. Mitigation: restart service + scale pool. Service khôi phục trong 8 phút. RCA ngày hôm sau: connection leak do code mới, fix và deploy.
+
+### Trả lời mẫu khi phỏng vấn
+
+Lúc 2 giờ sáng, tôi ưu tiên triage và mitigation, không fix root cause ngay. Tôi check alert và metric để xác định service ảnh hưởng, sau đó rollback hoặc restart để khôi phục trong 15 phút. Tôi notify team qua Slack/PagerDuty. Sau khi service ổn, tôi viết RCA trong 24h. Runbook và escalation matrix rất quan trọng để không panic. Mitigation trước, RCA sau.
+
+> Senior tip: On-call tốt là người khôi phục nhanh, không phải người fix sâu lúc khuya.`,
+  follow: [
+    'Làm sao viết runbook hiệu quả?',
+    'Khi nào escalate on-call?'
+  ],
+  tags: ['remote', 'on-call', 'incident', 'production', 'lead'],
+},
+{
+  id: 'remote-100',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Làm remote async, design doc của bạn nhận nhiều comment mâu thuẫn từ reviewer ở các múi giờ khác nhau. Bạn xử lý thế nào để vẫn chốt được quyết định kiến trúc mà không bị "review vô tận"?',
+  a: `**Tóm tắt:** Dùng RFC template có mục "Open questions" và "Decision log"; gom comment theo chủ đề, đặt deadline review async (ví dụ 48 giờ), escalate qua synchronous call ngắn nếu còn mâu thuẫn sau 2 vòng, và ghi rõ ai là decision owner.
+
+### Vì sao async review dễ bị "vô tận"
+
+Reviewer ở các múi giờ khác nhau đọc doc vào lúc khác nhau, comment chồng chéo, và vì không có "người quyết định cuối cùng" (decision owner) được nêu rõ, mọi ý kiến đều được coi là blocker. Kết quả: PR/doc bị treo nhiều ngày.
+
+### Cách xử lý từng bước
+
+1. **RFC template chuẩn**: Problem, Goals/Non-goals, Proposed solution, Alternatives considered, Trade-offs, Open questions, Decision owner, Review deadline.
+2. **Decision owner**: nêu rõ 1 người (thường là author hoặc tech lead) có quyền chốt sau khi nghe ý kiến. Reviewer là advisor, không phải approver vô điều kiện.
+3. **Time-box**: đặt review deadline rõ (48–72 giờ). Sau deadline, author tổng hợp comment và chốt, không chờ thêm.
+4. **Gom comment theo chủ đề**: thay vì trả lời từng comment, nhóm thành "Concern A", "Concern B", trả lời một lần.
+5. **Async discussion thread**: dùng một comment tổng hợp "Decision log" ghi từng quyết định và lý do; reviewer có thể challenge trong 24 giờ.
+6. **Escalate**: nếu còn mâu thuẫn sau 2 vòng, hẹn synchronous call 30 phút (record lại) giữa author + 2 reviewer đại diện; kết quả ghi vào decision log.
+
+### Bảng trade-off
+
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Review async thuần | Không cần họp, tôn trọng múi giờ | Dễ bị vô tận, khó chốt |
+| Sync call ngay | Nhanh chốt | Khó sắp xếp múi giờ, mất async |
+| Decision owner chốt | Rõ ràng, nhanh | Cần trust và rõ vai trò |
+
+### Pitfall production
+
+- Không ghi decision log → 3 tháng sau không ai nhớ vì sao chọn Kafka thay vì RabbitMQ.
+- Reviewer cảm thấy bị "bỏ qua" → cần communicate rõ vai trò advisor trước.
+
+### Ví dụ đời thực
+
+Team EU/US review design doc migrate sang Kafka. Sau 2 vòng async còn 2 ý kiến mâu thuẫn (partition key). Author tổng hợp, escalate sync call 30 phút giữa lead EU và lead US, chốt partition by tenantId. Decision log ghi lại. Doc approved sau 4 ngày thay vì 2 tuần.
+
+### Trả lời mẫu khi phỏng vấn
+
+Khi design doc nhận comment mâu thuẫn từ nhiều múi giờ, tôi dùng RFC template với decision owner và review deadline rõ ràng. Tôi gom comment theo chủ đề, trả lời một lần, và ghi decision log. Nếu còn mâu thuẫn sau hai vòng async, tôi escalate bằng sync call ngắn 30 phút với đại diện reviewer, rồi ghi kết quả vào log. Reviewer là advisor, decision owner có quyền chốt. Cách này giữ async-first nhưng tránh review vô tận, và tạo audit trail cho quyết định kiến trúc.
+
+> Senior tip: Async review cần "decision owner" rõ ràng; nếu không ai có quyền chốt, mọi ý kiến đều thành blocker.`,
+  follow: [
+    'RFC template nên có những mục nào?',
+    'Làm sao giữ reviewer engage khi async?',
+    'Khi nào nên escalate từ async sang sync?',
+  ],
+  tags: ['remote', 'design-doc', 'async', 'rfc', 'senior'],
+},
+{
+  id: 'remote-101',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Làm remote, task chính của bạn bị chặn bởi team khác (chờ họ bàn giao schema/API). Bạn báo cáo tiến độ với manager và stakeholder thế nào để không bị coi là "đang rảnh"?',
+  a: `**Tóm tắt:** Chuyển sang task phụ có giá trị (spike, test, docs), công khai dependency blocker trong standup async, đặt ETA rõ với team kia, và báo cáo "đang làm gì khác" thay vì "đang chờ".
+
+### Vì sao bị coi là rảnh
+
+Nếu chỉ nói "đang chờ team X", manager không thấy output, và stakeholder không biết tiến độ. Remote càng khó vì không có "presence" để chứng minh đang làm việc.
+
+### Cách xử lý từng bước
+
+1. **Xác định blocker cụ thể**: team nào, deliverable gì, ETA họ cam kết, và impact đến task bạn.
+2. **Tìm việc thay thế có giá trị**: viết test cho phần đã có, spike giải pháp, cập nhật docs, refactor nhỏ, chuẩn bị migration script. Đây là "parallel work" vẫn tiến bộ.
+3. **Async standup báo cáo**: "Task A blocked by team X (ETA Fri). Đang làm B (test coverage) và C (spike). Nếu team X trễ, plan B là ...".
+4. **Liên hệ team kia**: đặt meeting ngắn (15 phút) hoặc message rõ ràng: cần gì, khi nào, tại sao. Ghi lại cam kết.
+5. **Escalate nếu trễ**: nếu ETA bị trễ > 2 ngày, báo manager để họ coordinate cross-team, không tự "chịu đựng".
+6. **Partial delivery**: nếu có thể, ship phần không phụ thuộc dependency trước (feature flag, mock).
+
+### Bảng trade-off
+
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Chỉ chờ | Đơn giản | Mất thời gian, bị coi rảnh |
+| Parallel work | Vẫn tiến bộ | Có thể phải redo nếu dependency đổi |
+| Escalate sớm | Giải quyết nhanh | Có thể gây friction cross-team |
+
+### Pitfall production
+
+- Làm việc "vô hình" không báo cáo → manager nghĩ bạn rảnh.
+- Không escalate → blocker kéo dài, sprint fail.
+
+### Ví dụ đời thực
+
+Task migration DB bị chặn vì team Platform chưa cung cấp schema mới. Bạn báo cáo: "Blocked by Platform, ETA Wed. Đang viết test integration và spike rollback script. Nếu trễ, sẽ ship migration partial với feature flag". Manager hài lòng, Platform được nhắc nhở, ship đúng hạn.
+
+### Trả lời mẫu khi phỏng vấn
+
+Khi task bị chặn bởi team khác, tôi không chỉ "chờ" mà chuyển sang parallel work có giá trị như test, spike, docs. Tôi báo cáo async standup rõ: blocker là gì, ETA, đang làm gì thay thế, và plan B. Tôi liên hệ team kia đặt cam kết rõ, và escalate cho manager nếu ETA bị trễ. Nếu có thể, ship phần không phụ thuộc dependency trước. Cách này giữ momentum và minh bạch tiến độ với stakeholder.
+
+> Senior tip: "Đang chờ" không phải trạng thái; luôn có "parallel work" để chứng minh momentum.`,
+  follow: [
+    'Làm sao escalate cross-team hiệu quả?',
+    'Khi nào nên dùng feature flag để ship partial?',
+    'Làm sao đo "momentum" của dev remote?',
+  ],
+  tags: ['remote', 'blocked', 'progress', 'stakeholder', 'senior'],
+},
+{
+  id: 'remote-102',
+  topic: 'remote',
+  level: 'lead',
+  q: 'Lúc 2 giờ sáng giờ Việt Nam, bạn là on-call duy nhất và hệ thống Java production gặp sự cố nghiêm trọng (P1). Bạn xử lý thế nào để vừa khôi phục nhanh vừa phối hợp với team global đang ngủ?',
+  a: `**Tóm tắt:** Ưu tiên mitigation và khôi phục trong 15 phút, thông báo đúng kênh (PagerDuty/Slack) theo escalation matrix, ghi timeline, và chỉ escalate người cần thiết (không đánh thức cả team) cho đến khi có bằng chứng cần thêm người.
+
+### Vì sao on-call remote khó
+
+Bạn là người duy nhất tỉnh, không có đồng nghiệp bên cạnh để pair. Team global đang ngủ, đánh thức sai người gây fatigue và friction. Cần balance giữa "khôi phục nhanh" và "không làm phiền không cần thiết".
+
+### Cách xử lý từng bước
+
+1. **Triage nhanh (0–5 phút)**: check alert, metric (error rate, latency, DB pool), recent deploy. Xác định service ảnh hưởng và blast radius.
+2. **Mitigation (5–15 phút)**: rollback deploy mới nhất, restart service, scale pool, hoặc bật feature flag tắt tính năng lỗi. Mục tiêu khôi phục, không fix root cause.
+3. **Thông báo (ngay khi xác định P1)**: post vào kênh incident (Slack #incident) với template: "P1: service X, symptom Y, mitigation Z, ETA khôi phục". PagerDuty alert người on-call global theo escalation matrix.
+4. **Escalation matrix**: chỉ gọi người cần: on-call secondary, DBA nếu DB issue, SRE nếu infra. Không đánh thức toàn team.
+5. **Timeline**: ghi từng bước và timestamp vào incident doc (Google Doc/Notion) để team global xem khi tỉnh.
+6. **RCA sau**: trong 24 giờ, viết RCA blameless, ghi root cause, mitigation, action items. Họp review với team khi mọi người tỉnh.
+
+### Bảng trade-off
+
+| Hành động | Ưu | Nhược |
+|---|---|---|
+| Mitigation ngay | Khôi phục nhanh | Có thể che giấu root cause tạm |
+| Escalate sớm | Thêm tay | Gây fatigue, friction |
+| Chờ team tỉnh | Không làm phiền | Service down lâu |
+
+### Pitfall production
+
+- Fix root cause lúc khuya → sai lầm, service down lâu hơn.
+- Không ghi timeline → team global không hiểu chuyện gì xảy ra.
+- Đánh thức sai người → friction và fatigue.
+
+### Ví dụ đời thực
+
+2h sáng, API thanh toán timeout, DB connection pool exhausted. On-call check Grafana, rollback deploy mới nhất, service khôi phục trong 8 phút. Post incident channel với template. Chỉ page DBA (vì pool issue) và on-call secondary. Ghi timeline. RCA ngày hôm sau: connection leak do code mới, fix và deploy. Action item: thêm alert pool usage.
+
+### Trả lời mẫu khi phỏng vấn
+
+Lúc 2 giờ sáng, tôi ưu tiên triage và mitigation trong 15 phút, không fix root cause ngay. Tôi check alert và metric để xác định blast radius, rollback hoặc restart để khôi phục. Tôi post incident channel với template rõ và page đúng người theo escalation matrix, không đánh thức cả team. Tôi ghi timeline để team global xem khi tỉnh. Sau khi ổn, tôi viết RCA blameless trong 24 giờ và review cùng team. Mitigation trước, RCA sau, escalate đúng người.
+
+> Senior tip: On-call remote tốt là người khôi phục nhanh và escalate đúng người, không phải người fix sâu lúc khuya.`,
+  follow: [
+    'Làm sao viết escalation matrix hiệu quả?',
+    'Khi nào nên đánh thức người khác lúc khuya?',
+    'Làm sao giữ RCA blameless?',
+  ],
+  tags: ['remote', 'on-call', 'incident', 'production', 'lead'],
 }
 );
