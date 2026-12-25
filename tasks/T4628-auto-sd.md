@@ -28,4 +28,8 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-- Added sd-154, sd-155.
+- Đã thêm `sd-154` (form B2B multi-tenant: cô lập dữ liệu, quota/noisy neighbor, showback, export/webhook theo tenant) và `sd-155` (log 200 service như bằng chứng: WORM, hash chain/Merkle, anchor độc lập, legal hold, erasure/crypto-shredding, forensic, clock skew/missing log) vào `js/data/sd-problems.js`, nối tiếp `sd-153`.
+- Góc chọn vì chủ đề form/log đã bão hoà: `sd-154` không lặp lại phần version/spam/export/webhook mà đi vào tenancy/isolation/chi phí theo khách; `sd-155` không lặp lại thu thập/chi phí/redaction mà đi vào tính bất biến, bằng chứng và điều tra.
+- Đã tránh các chủ đề bị cấm: token bucket/rate limit chi tiết, circuit breaker, idempotency key cơ bản, cache stampede, phân trang keyset/OFFSET, virtual threads, 4 golden signals, graceful shutdown/probe.
+- Kiểm tra: `node --check js/data/sd-problems.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js sd-problems.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4628-auto-sd.md` → `check-owned: OK`.
+- Lưu ý: `node scripts/validate.js` toàn repo (chạy chung nhiều agent) vẫn báo lỗi ngoài phạm vi task, đều ở file không thuộc quyền sở hữu của T4628 và không sửa: `js/data/lessons-architecture.js` / `lesson-architecture-022` body 1950 < 2500, `js/data/lessons-banking.js` / `lesson-banking-053` body 2001 < 2500, `lesson-banking-054` body 1845 < 2500. File của tôi: `node scripts/validate.js sd-problems.js` → `OK — không có lỗi.` và `check-owned: OK`. Sau khi các lesson đó được owner sửa, full validate sẽ OK. Không git commit/push.
