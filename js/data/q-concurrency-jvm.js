@@ -63,11 +63,6 @@ Ví dụ số liệu: 2 thread, mỗi thread {{counter++}} 100.000 lần trên b
 - **Dùng nhiều field volatile riêng lẻ để giữ một bất biến** (ví dụ min và max): reader có thể thấy min mới, max cũ. Cách tránh: gói vào object immutable và publish qua một reference volatile, hoặc dùng lock.
 - **Dùng Thread.sleep trong test để "chứng minh" đúng**: sleep không tạo happens-before. Cách tránh: dùng jcstress cho litmus test, hoặc lý luận bằng các rule ở trên.
 
-### Trả lời miệng 1 phút
-"happens-before là quy tắc của Java Memory Model: nếu A happens-before B thì B chắc chắn thấy mọi thứ A đã ghi. Lý do cần nó là CPU có cache riêng từng core và JIT được phép xếp lại lệnh, nên không có quy tắc thì thread này có thể đọc giá trị cũ của thread kia. Các nguồn happens-before hay dùng là unlock trước lock trên cùng monitor, ghi volatile trước đọc volatile, start và join của thread, và tính bắc cầu. volatile cho tôi visibility và ordering nên rất hợp làm cờ dừng hay publish một object; nhưng nó không làm count++ nguyên tử vì đó là ba bước đọc, cộng, ghi. Trong thực tế, cờ thì tôi dùng volatile, đếm thì dùng AtomicInteger hoặc LongAdder, còn bất biến nhiều field thì dùng lock hoặc object immutable."
-
-
-
 ### Ví dụ đời thực
 Một service Spring Boot xử lý webhook thanh toán. Team dùng cờ {{volatile boolean shuttingDown}} để worker dừng khi deploy. Ban đầu cờ không volatile: trên laptop test 1000 lần đều dừng đúng, nhưng trên production ARM (AWS Graviton) một worker thỉnh thoảng không dừng, giữ connection DB đến timeout 30 giây, và alert "thread stuck" xuất hiện 1-2 lần/tuần. Điều tra: thread dump thấy worker vẫn trong while(!shuttingDown), JIT đã hoist biến ra ngoài vòng; thêm -XX:+PrintCompilation cho thấy method được compile sau ~10k lần gọi. Sửa: đánh dấu volatile, redeploy, alert biến mất hoàn toàn trong 30 ngày theo dõi. Đồng thời đổi counter thống kê từ volatile int sang LongAdder vì metric bị lệch ~3% dưới tải 2000 rps.
 
@@ -142,9 +137,6 @@ if (lock.tryLock(200, TimeUnit.MILLISECONDS)) {
 - **Dùng StampedLock trong code gọi đệ quy/lồng nhau**: triệu chứng là thread tự treo chính nó. Cách tránh: chỉ dùng StampedLock trong class nhỏ, đóng gói kín, không gọi callback khi đang giữ lock.
 - **Chọn ReadWriteLock theo cảm tính**: triệu chứng là chậm hơn synchronized khi đoạn đọc ngắn. Cách tránh: benchmark bằng JMH với tỷ lệ đọc/ghi thật.
 - **Lock trong JVM cho dữ liệu nằm ở DB**: chạy 3 pod là 3 lock riêng, không bảo vệ được gì. Cách tránh: khoá/điều kiện ở tầng DB.
-
-### Trả lời miệng 1 phút
-"Mặc định tôi dùng synchronized vì gọn, không thể quên unlock, và JVM tối ưu tốt khi không tranh chấp. Khi cần tryLock có timeout để tránh deadlock, cần chờ mà ngắt được, cần fair, hoặc cần nhiều Condition, tôi chuyển sang ReentrantLock — nó xây trên AQS và CAS, đổi lại phải unlock trong finally. ReadWriteLock cho phép nhiều reader song song, chỉ có lợi khi đọc áp đảo và đoạn đọc đủ dài. StampedLock thêm optimistic read, nhanh nhất cho read-heavy nhưng không reentrant và dễ dùng sai. Kinh nghiệm của tôi là không chọn theo lý thuyết mà đo bằng JMH trên tải thật; nhiều lần đổi về synchronized mà throughput không giảm."
 
 ### Ví dụ đời thực
 Một service inventory giữ tồn kho trong ConcurrentHashMap và dùng ReentrantReadWriteLock bảo vệ thao tác reserve. Ban đầu team chọn ReadWriteLock vì "đọc nhiều hơn ghi", nhưng profiling JMH cho thấy đoạn readLock chỉ giữ 200 ns, chi phí quản lý lock còn lớn hơn nên throughput thấp hơn synchronized 12%. Sau khi đổi sang synchronized, p99 cải thiện từ 18 ms xuống 11 ms ở 800 rps. Sau đó xuất hiện bug: một method recursive gọi lại chính nó trong khi giữ lock — với StampedLock tự deadlock ngay, còn ReentrantLock thì chạy được. Quyết định cuối cùng: giữ synchronized cho path chính, chỉ dùng ReentrantLock ở chỗ cần tryLock timeout khi gọi sang payment service.
@@ -234,9 +226,6 @@ new ThreadPoolExecutor(
 - **Task ném exception không ai hay**: với {{submit()}}, exception nằm im trong Future. Cách tránh: bọc try-catch trong task và log, hoặc dùng {{execute()}} cùng UncaughtExceptionHandler.
 - **Pool JDBC không tune song song**: 200 thread với 10 connection = 190 thread xếp hàng chờ connection, timeout hàng loạt. Cách tránh: kích thước pool thread phải khớp với pool connection và giới hạn của DB.
 - **Đặt max lớn mà queue vô hạn rồi tưởng pool sẽ tự co giãn**: pool mãi chỉ có core thread. Cách tránh: hiểu đúng thứ tự ở trên.
-
-### Trả lời miệng 1 phút
-"ThreadPoolExecutor xử lý submit theo thứ tự: chưa đủ core thì tạo thread, đủ core thì vào queue, queue đầy mới tạo thêm tới max, max rồi thì reject. Điểm hay bị hiểu sai là queue được ưu tiên trước thread vượt core, nên dùng queue vô hạn thì max coi như vô nghĩa và burst sẽ thành latency rồi OOM. Policy tôi hay dùng là AbortPolicy để fail fast trả 503, hoặc CallerRunsPolicy cho batch nội bộ để có backpressure. Sizing thì CPU-bound bằng số core, IO-bound theo core nhân một cộng W trên C, rồi kiểm chứng bằng Little's law và metric queue size, active count. Trên production tôi luôn yêu cầu queue bounded, policy ghi rõ và thread có tên."
 
 ### Ví dụ đời thực
 API search sản phẩm với core 4, max 8, queue 100. Một chiến dịch flash sale đẩy burst 110 request cùng lúc: 4 task chạy, 100 nằm queue, 4 thread thời vụ chạy thêm 4 task, 2 request bị reject với 503. Before: dùng Executors.newFixedThreadPool(4) với queue vô hạn → p99 từ 80 ms lên 9 s, heap tăng dần rồi OOM sau 2 giờ. Sau: đổi sang ThreadPoolExecutor với queue bounded 100 và CallerRunsPolicy, p99 giữ dưới 200 ms, không còn OOM; metric queue.size() alert khi > 70% giúp scale consumer trước khi reject.
@@ -692,9 +681,6 @@ try {
 - **InheritableThreadLocal với pool**: giá trị chỉ được copy lúc **tạo** thread, nên thread pool cũ giữ giá trị của request đầu tiên. Cách tránh: không dùng InheritableThreadLocal với pool.
 - **ThreadLocal chứa object lớn với virtual thread**: mỗi task một bản, hàng trăm nghìn task là hàng trăm nghìn bản. Cách tránh: giữ ThreadLocal nhỏ, hoặc chuyển ScopedValue.
 
-### Trả lời miệng 1 phút
-"ThreadLocal cho mỗi thread một bản giá trị riêng, tôi hay dùng cho context của request như MDC hay security context. Bên trong, mỗi Thread có một ThreadLocalMap, key là tham chiếu yếu tới ThreadLocal còn value là tham chiếu mạnh. Trong thread pool, thread sống suốt đời app nên nếu không remove thì value nằm mãi, vừa rò heap vừa có thể để request sau đọc nhầm dữ liệu của request trước, và trên Tomcat còn gây leak classloader khi redeploy. Vì vậy tôi luôn set ở filter và remove trong finally ở cùng chỗ. Với Java 21 và virtual thread, tôi giữ ThreadLocal thật nhỏ và hướng tới ScopedValue."
-
 ### Ví dụ đời thực
 Hệ thống thanh toán Spring Boot dùng filter set MDC userId + requestId. Một request xử lý lỗi ném exception trước khi MDC.clear() chạy; thread quay lại pool giữ userId cũ. Request sau dùng cùng thread (không set userId vì gọi service nội bộ) đọc MDC lấy userId của request trước → ghi log audit sai, transaction bị gán nhầm user, gây khiếu nại 50+ case/tuần. Heap dump (MAT) cho thấy giá trị ThreadLocal của các thread {{http-nio-8080-exec-*}} giữ {{UserContext}} khoảng 2 MB mỗi thread × 200 thread = 400 MB Old Gen không giải phóng. Sửa: bọc chain.doFilter trong try/finally gọi MDC.clear(); thêm test integration ép exception ở giữa filter kiểm tra MDC clear. Kết quả: leak heap biến mất, audit log đúng 100% trong 30 ngày theo dõi. Đồng thời chuyển SimpleDateFormat ThreadLocal sang DateTimeFormatter bất biến.
 
@@ -784,9 +770,6 @@ Ví dụ số (cỡ độ lớn, tuỳ máy): 16 thread cùng tăng counter, Ato
 - **Dùng LongAdder cho sinh ID/số thứ tự**: không có incrementAndGet nên không lấy được giá trị duy nhất. Cách tránh: AtomicLong.
 - **Hàm truyền vào updateAndGet có side effect**: hàm có thể bị gọi nhiều lần khi CAS fail. Cách tránh: hàm thuần, không log/gọi API bên trong.
 - **Vòng CAS tự viết trên dữ liệu nóng**: triệu chứng là CPU 100% nhưng throughput thấp. Cách tránh: LongAdder, hoặc giảm tranh chấp bằng cách chia nhỏ dữ liệu.
-
-### Trả lời miệng 1 phút
-"CAS là lệnh nguyên tử của CPU: chỉ ghi giá trị mới nếu giá trị hiện tại vẫn như mình đã đọc. AtomicInteger dùng nó trong vòng lặp: đọc, tính, CAS, thất bại thì thử lại, nên không có thread nào bị ngủ. Hạn chế đầu tiên là ABA: giá trị đổi rồi đổi về như cũ thì CAS không biết; tôi xử lý bằng AtomicStampedReference hoặc version number. Hạn chế thứ hai là khi tranh chấp cao, nhiều thread CAS cùng một cache line nên fail liên tục; LongAdder giải quyết bằng cách chia thành nhiều cell rồi cộng khi đọc. Nên metric thì tôi dùng LongAdder, còn giá trị cần chính xác từng thời điểm như sinh ID thì dùng AtomicLong."
 
 ### Ví dụ đời thực
 Service định giá real-time tăng counter lượt xem sản phẩm. Dùng AtomicLong.incrementAndGet() cho 100k sản phẩm, traffic 50k rps. Profiling async-profiler cho thấy 40% CPU time ở vòng CAS của AtomicLong (cache line bouncing giữa 32 core). Chuyển sang LongAdder: CPU giảm 35%, throughput tăng từ 42k lên 68k ops/s. Tuy nhiên sinh ID đơn hàng dùng LongAdder → sum() trả giá trị xấp xỉ khi còn update, dẫn đến trùng ID đơn 0.02% đơn. Sửa: ID dùng AtomicLong (độ chính xác tuyệt đối), metric dùng LongAdder. Kết quả: không còn trùng ID, metric vẫn nhanh. Một bug khác: team dùng AtomicReference.updateAndGet(fn) với fn có side effect log → CAS fail gọi lại log nhiều lần, log nhiễu. Sửa: hàm thuần, log ở ngoài.
@@ -879,9 +862,6 @@ Vì sao đúng: class {{Holder}} chỉ được khởi tạo khi {{Holder.INSTAN
 - **synchronized cả method getInstance()**: đúng nhưng mọi lần gọi đều phải lấy lock. Cách tránh: holder idiom cho cả lazy lẫn nhanh.
 - **Constructor nặng (gọi DB/mạng) trong holder**: lỗi một lần là class hỏng tới khi restart (ExceptionInInitializerError rồi NoClassDefFoundError). Cách tránh: không làm I/O trong khởi tạo static.
 
-### Trả lời miệng 1 phút
-"Double-checked locking kiểm tra null bên ngoài lock để đường nóng không phải khoá, rồi kiểm tra lại bên trong synchronized để chỉ tạo một instance. Field phải volatile vì new gồm cấp phát, chạy constructor và gán tham chiếu, và JIT hay CPU có thể làm thread khác thấy phép gán trước khi constructor xong; thread đó bỏ qua lock và dùng object nửa xây. volatile tạo happens-before giữa lần ghi và lần đọc nên ai thấy tham chiếu cũng thấy object đã khởi tạo đầy đủ. Tuy vậy trong thực tế tôi ưu tiên holder idiom hoặc enum vì JVM tự lo thread-safety, và trong Spring thì để container quản lý singleton."
-
 ### Ví dụ đời thực
 Module cache cấu hình dùng DCL không volatile. Trên CI (x86, JDK 11) test 10k lần đều pass. Triển khai production ARM Graviton2 (JDK 17): 1 tuần sau log xuất hiện NPE tại Config.url.length() 12 lần/ngày, không repro local. Thread dump thấy Config instance không null nhưng field url = null. Nguyên nhân: ARM có mô hình bộ nhớ yếu hơn x86, JIT reorder ghi instance trước constructor. Sửa: thêm volatile vào field instance. Kết quả: NPE biến mất hoàn toàn 60 ngày theo dõi. Học bài: team quy chuẩn chỉ dùng holder idiom hoặc @Configuration bean cho singleton; cấm DCL thủ công. Review bắt buộc grep "volatile" khi thấy pattern instance null check + synchronized.
 
@@ -966,9 +946,6 @@ Ví dụ số để phân biệt Semaphore và rate limit: Semaphore(5) với m�
 - **Semaphore release nhiều hơn acquire** (release trong finally dù acquire thất bại, hoặc release hai lần): số permit tăng dần, giới hạn mất tác dụng. Cách tránh: acquire **trước** try, release trong finally; với tryAcquire thì chỉ release khi trả về true.
 - **CyclicBarrier bị broken**: một thread ném lỗi/timeout làm mọi thread đang chờ nhận BrokenBarrierException. Cách tránh: thiết kế reset/retry, hoặc chuyển sang Phaser.
 - **Dùng CountDownLatch cho nhiều vòng**: latch không reset; vòng thứ hai await trả về ngay. Cách tránh: CyclicBarrier hoặc tạo latch mới mỗi vòng.
-
-### Trả lời miệng 1 phút
-"Bốn công cụ này đều là synchronizer của java.util.concurrent nhưng giải bốn bài khác nhau. CountDownLatch là chờ N việc xong, dùng một lần, tôi hay dùng để fan-out rồi đợi tất cả, luôn countDown trong finally và await có timeout. CyclicBarrier là nhóm worker chờ nhau tại mỗi pha, dùng lại được, có barrier action, nhưng một thread lỗi là cả barrier broken. Semaphore giới hạn số việc chạy đồng thời, ví dụ tối đa 5 call tới đối tác; nó không phải rate limit theo giây. Phaser dành cho nhiều pha với số thành viên thay đổi. Thực tế phần lớn nhu cầu chỉ là CountDownLatch hoặc CompletableFuture.allOf."
 
 ### Ví dụ đời thực
 Batch tính toán rủi ro portfolio: chia 100k vị thế thành 4 stage (load data, calc greeks, agg, write DB), mỗi stage cần chờ tất cả worker xong mới sang stage sau. Dùng CyclicBarrier(50) cho 50 worker, barrier action flush cache giữa các stage. Stage 2 worker 1 ném ArithmeticException (chia cho 0 greeks) trước khi tới điểm hẹn → CyclicBarrier không bao giờ đủ 50 party, 49 worker còn lại treo ở {{await()}} tới khi timeout/interrupt (CyclicBarrier chỉ broken khi một thread đang chờ bị interrupt/timeout hoặc barrier action ném lỗi; các thread đang chờ khác khi đó nhận BrokenBarrierException), cả batch treo. Sửa: chuyển sang Phaser — register 50 party, arriveAndDeregister() cho worker lỗi thoát ra không làm hỏng phaser; stage sau số party tự giảm. Kết quả: batch chạy ổn định 30 ngày, p99 120 s, recovery từ lỗi 1 worker mất 2 s thay vì fail cả batch. Đồng thời giới hạn gọi pricing API ngoài bằng Semaphore(20) (tối đa 20 call đang bay), kèm RateLimiter 20 rps để chặn burst.
@@ -4884,9 +4861,6 @@ int read() {
 - **Publish nhiều field liên quan bằng nhiều volatile riêng**: reader thấy tổ hợp lẫn lộn giữa bản cũ và bản mới. Cách tránh: gói thành object immutable, publish một reference.
 - **Kết luận "đã đúng" vì chạy ổn trên laptop x86**: bug lộ trên ARM/Graviton. Cách tránh: lý luận bằng happens-before, kiểm bằng jcstress.
 
-### Trả lời miệng 1 phút
-"Nguyên nhân là không có happens-before giữa writer và reader, tức là data race: JIT và CPU được phép làm lệnh ghi cờ hiện ra trước lệnh ghi value, nên reader thấy ready bằng true nhưng value vẫn cũ. Cách sửa là khai báo ready là volatile, writer ghi value trước rồi mới bật cờ, reader đọc cờ trước rồi mới đọc value: ghi volatile có ngữ nghĩa release, đọc volatile có ngữ nghĩa acquire, cộng tính bắc cầu nên value chắc chắn nhìn thấy được. Nhưng volatile không làm thao tác ghép thành nguyên tử, và nếu cần snapshot nhiều field thì tôi publish một object immutable qua một reference volatile hoặc dùng lock. Tôi không dùng sleep hay test stress để chứng minh đúng, mà chỉ ra cạnh happens-before cụ thể và kiểm bằng jcstress khi cần."
-
 ### Ví dụ đời thực
 Triệu chứng: sau reload cấu hình giới hạn tốc độ API, một số instance vẫn áp dụng giới hạn cũ trong vài phút, còn instance khác đã dùng giá trị mới.
 Điều tra: mỗi instance log "config version" khi khởi động và khi reload; thấy các instance khác version, dù reload đã chạy trên tất cả pod.
@@ -4965,9 +4939,6 @@ Với Java 21 có thể thay pool bằng {{newVirtualThreadPerTaskExecutor()}} c
 - **Tạo executor mới trong mỗi request**: số thread tăng mãi, rò bộ nhớ. Cách tránh: executor là bean dùng chung, có shutdown.
 - **Executor riêng nhưng queue vô hạn**: không còn kẹt commonPool nhưng latency tăng dần rồi OOM. Cách tránh: queue bounded + AbortPolicy + trả 503.
 - **Bỏ timeout cho call đối tác**: đối tác chậm là worker kẹt hết. Cách tránh: timeout ở HTTP client và orTimeout ở future.
-
-### Trả lời miệng 1 phút
-"Parallel stream chạy trên commonPool, pool dùng chung cả JVM chỉ có số core trừ một worker. Nếu trong lambda có HTTP hay JDBC thì worker đứng chờ I/O, không steal được việc khác, và ForkJoinPool không tự bù thread vì driver không báo trước; thế là mọi CompletableFuture async không truyền executor và các parallel stream khác bị đói, endpoint không liên quan cũng timeout. Tôi thiết kế lại bằng bulkhead: mỗi dependency một executor có số thread và queue hữu hạn, rejection rõ ràng, timeout cho từng call, semaphore theo quota đối tác; hoặc virtual thread cộng semaphore trên Java 21. Parallel stream tôi chỉ giữ cho tính toán thuần trên dữ liệu lớn, và theo dõi metric của commonPool để phát hiện ai đó lại block trong đó."
 
 ### Ví dụ đời thực
 Triệu chứng: sau thêm endpoint tổng hợp báo cáo dùng parallelStream gọi 3 API đối tác, các API không liên quan (đặt hàng, tra cứu) cũng chậm và timeout; thread dump thấy ForkJoinPool.commonPool-worker đang đọc socket.
