@@ -6924,7 +6924,7 @@ Lỗi hay gặp:
 Khi một bean có method {{@Async}}, Spring (cụ thể là {{AsyncAnnotationBeanPostProcessor}}, một {{BeanPostProcessor}} chạy ở {{postProcessAfterInitialization}}) tạo proxy cho bean đó. Proxy override method {{@Async}} để:
 
 1. Tạo {{Runnable}} hoặc {{Callable}} bọc lời gọi method gốc.
-2. Submit lên {{Executor}} được cấu hình (mặc định {{SimpleAsyncTaskExecutor}} — **tạo thread mới mỗi lần**, không pool, **không dùng cho production**).
+2. Submit lên {{Executor}}: executor ghi tên trong {{@Async("tên")}} nếu có, không thì executor mặc định. Trong app Spring Boot, executor mặc định là bean {{applicationTaskExecutor}} do Boot tự tạo (một {{ThreadPoolTaskExecutor}}, xem mục Executor mặc định bên dưới). Chỉ khi không tìm ra executor mặc định nào (điển hình: Spring thuần chưa khai báo bean {{TaskExecutor}}) Spring mới tự dựng {{SimpleAsyncTaskExecutor}}: **mỗi task một thread mới**, không pool, không giới hạn số thread.
 3. Trả về ngay cho caller: nếu method trả {{void}} thì không trả gì; nếu trả {{Future<T>}} hoặc {{CompletableFuture<T>}} thì trả future để caller có thể lấy kết quả sau.
 
 ~~~java
@@ -6984,33 +6984,79 @@ Triệu chứng production: request {{placeOrder}} bình thường ~50ms bỗng 
 
 **Cách sửa** (theo thứ tự ưu tiên):
 1. **Tách method async sang bean riêng** (khuyến nghị): {{NotificationService}} inject vào {{OrderService}}, gọi {{notificationService.sendConfirmation()}} — đi qua proxy của NotificationService.
-2. **{{TransactionTemplate}} / {{TaskExecutor}} thủ công**: inject {{ThreadPoolTaskExecutor}} và submit task bằng code trong method.
+2. **Gọi {{TaskExecutor}} thủ công**: inject executor (ví dụ {{ThreadPoolTaskExecutor}}) rồi tự submit ngay trong method: {{taskExecutor.execute(() -> sendConfirmation())}}. Không cần proxy nên self-call không còn là vấn đề; đổi lại exception của task không đi qua {{AsyncUncaughtExceptionHandler}}, bạn phải tự bắt và log trong lambda.
 3. **Self-injection**: {{@Lazy OrderService self}} hoặc {{ObjectProvider<OrderService>}} rồi {{self.getObject().sendConfirmation()}} — chạy được nhưng call graph tối nghĩa, unit test khó.
 4. **AspectJ weaving** (hiếm): compile-time weaving chèn advice vào bytecode target, self-call cũng bị chặn.
 
-### Executor: chọn pool đúng cho CPU-bound vs IO-bound
+### Executor mặc định: Boot tạo gì cho @Async
 
-Spring Boot tự cấu hình {{ThreadPoolTaskExecutor}} bean tên {{applicationTaskExecutor}} khi có {{spring.task.execution}} config. Mặc định (nếu không config) {{AsyncAnnotationBeanPostProcessor}} dùng {{SimpleAsyncTaskExecutor}} — **tạo thread mới mỗi submit**, không giới hạn, **rất nguy hiểm** dưới tải (OOM, thread explosion).
+Spring Boot (3.x và 4.x) **tự tạo** bean {{applicationTaskExecutor}} mỗi khi bạn chưa khai báo bean {{Executor}} nào, không cần dòng config nào. Đó là một {{ThreadPoolTaskExecutor}} có {{@Lazy}} (chỉ khởi tạo khi lần đầu cần tới), đọc giá trị từ {{spring.task.execution.*}}; không cấu hình gì thì nhận mặc định: **core 8, max {{Integer.MAX_VALUE}}, queue {{Integer.MAX_VALUE}}**, keep-alive 60s, {{allow-core-thread-timeout=true}}, tên thread {{task-1}}, {{task-2}}…
+
+| Boot | Executor mặc định của @Async | Ghi chú |
+|---|---|---|
+| 3.0–3.1 | {{applicationTaskExecutor}} ({{ThreadPoolTaskExecutor}}), kèm alias {{taskExecutor}} | Spring tìm thấy nó vì là bean {{TaskExecutor}} duy nhất, hoặc qua tên {{taskExecutor}} |
+| 3.2–3.4 | Như trên; riêng khi {{spring.threads.virtual.enabled=true}} và chạy Java 21+ thì bean này là {{SimpleAsyncTaskExecutor}} dùng virtual thread | Virtual thread: mỗi task một thread ảo, không pool, không queue; muốn chặn số task chạy đồng thời thì đặt {{spring.task.execution.simple.concurrency-limit}} |
+| 3.5+ và 4.x | Như 3.2–3.4 nhưng bỏ alias {{taskExecutor}}; Boot đăng ký một {{AsyncConfigurer}} trỏ @Async vào {{applicationTaskExecutor}} khi bạn chưa có {{AsyncConfigurer}} riêng. Nếu bạn có {{AsyncConfigurer}} riêng mà {{getAsyncExecutor()}} trả null (ví dụ chỉ để gắn exception handler): 4.x vẫn dùng {{applicationTaskExecutor}}; 3.5.x lùi về cách tìm mặc định của Spring, nên khi context có thêm {{taskScheduler}} của {{@EnableScheduling}} thì @Async rơi về {{SimpleAsyncTaskExecutor}} | Thêm {{spring.task.execution.mode=force}}: vẫn tạo {{applicationTaskExecutor}} kể cả khi bạn đã có bean {{Executor}} riêng |
+
+Hệ quả quan trọng nhất của mặc định này: queue gần như vô hạn nên pool **không bao giờ vượt 8 thread** (thread vượt core chỉ được tạo khi queue đầy, xem đoạn code ở mục sau). Dưới tải, @Async không làm nổ thread mà **xếp hàng không giới hạn**: task chờ ngày càng lâu, heap phình theo số task trong queue, và task chưa chạy bị bỏ khi app tắt (xem bullet shutdown ở mục Lỗi hay gặp).
+
+{{SimpleAsyncTaskExecutor}} kiểu thread-per-task chỉ là phương án cuối của Spring khi không tìm ra executor mặc định: không có {{AsyncConfigurer}} trả executor, không có bean {{TaskExecutor}} duy nhất (hoặc {{@Primary}}), cũng không có bean tên {{taskExecutor}}. Điều này xảy ra với Spring thuần chưa khai báo executor, và với app Boot đã tự khai báo executor riêng (Boot lùi lại, không tạo {{applicationTaskExecutor}}) mà context có từ hai bean {{TaskExecutor}} trở lên: hai pool tự khai báo, hoặc một pool cộng {{taskScheduler}} mà Boot tạo cho {{@EnableScheduling}}.
+
+### Executor: chọn pool đúng cho CPU-bound vs IO-bound
 
 | Loại tác vụ | Executor khuyến nghị | Cấu hình quan trọng |
 |---|---|---|
 | **CPU-bound** (tính toán, mã hóa, nén) | Fixed thread pool = số core CPU | {{corePoolSize = maxPoolSize = Runtime.getRuntime().availableProcessors()}}, {{queueCapacity = 0}} (không queue, từ chối overload) |
-| **IO-bound** (gọi HTTP, SMTP, DB, file) | Cached thread pool hoặc fixed pool lớn | {{corePoolSize}} nhỏ, {{maxPoolSize}} lớn (200–500), {{queueCapacity}} đủ lớn (1000+), {{keepAliveSeconds}} 60–120 |
-| **Hỗn hợp** | Tách 2 executor: {{cpuExecutor}} và {{ioExecutor}}, dùng {{@Async("ioExecutor")}} chọn pool | Đặt bean executor tên khác nhau, qualifier trong @Async |
+| **IO-bound** (gọi HTTP, SMTP, DB, file) | Pool lớn nhưng có giới hạn, cỡ theo Little's law: số thread ≈ số task/giây × thời gian mỗi task | {{corePoolSize = maxPoolSize}} (ví dụ 200) kèm {{allowCoreThreadTimeOut=true}} để thread rảnh tự thu hồi; {{queueCapacity}} bounded và nhỏ (vài chục tới vài trăm). Nếu để core < max thì queue phải nhỏ, vì thread vượt core **chỉ được tạo khi queue đã đầy** |
+| **Hỗn hợp** | Tách 2 executor: {{cpuExecutor}} và {{ioExecutor}}, dùng {{@Async("ioExecutor")}} chọn pool | Đặt bean executor tên khác nhau, ghi tên trong @Async; nhớ chỉ định executor mặc định (xem đoạn cuối mục này) |
 
-Ví dụ cấu hình IO-bound production (Spring Boot 3, {{application.yml}}):
+Vì sao cấu hình hay gặp "core 20, max 200, queue 1000" hầu như chỉ chạy 20 thread? {{ThreadPoolExecutor}} (nằm bên dưới {{ThreadPoolTaskExecutor}}) nhận task mới theo thứ tự cố định:
+1. Pool còn ít hơn core thread: tạo thread mới.
+2. Đủ core thread: **đẩy task vào queue**.
+3. Chỉ khi queue **đầy** mới tạo thêm thread, tối đa tới max.
+4. Đủ max và queue cũng đầy: gọi {{RejectedExecutionHandler}} (mặc định {{AbortPolicy}}; {{ThreadPoolTaskExecutor}} ném {{TaskRejectedException}}).
+
+~~~java
+// Chạy thật với JDK 17: 200 task IO-bound cùng chờ (latch đóng vai SMTP chậm)
+CountDownLatch io = new CountDownLatch(1);
+Runnable waitIo = () -> {
+    try { io.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+};
+ThreadPoolExecutor bigQueue = new ThreadPoolExecutor(20, 200, 60, TimeUnit.SECONDS,
+        new LinkedBlockingQueue<>(1000));
+ThreadPoolExecutor smallQueue = new ThreadPoolExecutor(20, 200, 60, TimeUnit.SECONDS,
+        new LinkedBlockingQueue<>(50));
+for (int i = 0; i < 200; i++) { bigQueue.execute(waitIo); smallQueue.execute(waitIo); }
+System.out.println(bigQueue.getPoolSize() + " thread, " + bigQueue.getQueue().size() + " chờ");
+// 20 thread, 180 chờ: queue chưa đầy nên max 200 vô tác dụng
+System.out.println(smallQueue.getPoolSize() + " thread, " + smallQueue.getQueue().size() + " chờ");
+// 150 thread, 50 chờ: queue nhỏ đầy ngay nên pool nở thêm 130 thread
+io.countDown(); bigQueue.shutdown(); smallQueue.shutdown();
+~~~
+Với queue 1000, 180 task đứng chờ dù pool còn được phép mở thêm 180 thread; pool chỉ nở khi đã có đủ 1000 task chờ, lúc đó latency đã rất cao. Mặc định của Boot (core 8, queue {{Integer.MAX_VALUE}}) là trường hợp cực đoan của cùng hiện tượng: pool kẹt ở 8 thread.
+
+Ví dụ cấu hình IO-bound production cho {{applicationTaskExecutor}} ({{application.yml}}, Boot 3.x/4.x):
 ~~~yaml
 spring:
   task:
     execution:
       pool:
-        core-size: 20
+        core-size: 200                    # bằng max-size: có task là tạo thread, tới 200, không chờ queue đầy
         max-size: 200
-        queue-capacity: 1000
+        allow-core-thread-timeout: true   # mặc định của Boot: thread rảnh quá keep-alive tự thu hồi
         keep-alive: 60s
+        queue-capacity: 500               # bounded: đầy thì từ chối, không ăn dần heap
       thread-name-prefix: "io-task-"
 ~~~
-Bean {{ThreadPoolTaskExecutor}} tên {{applicationTaskExecutor}} sẽ được tạo với config này. Muốn pool riêng cho CPU-bound, khai báo thêm {{@Bean("cpuExecutor")}} và dùng {{@Async("cpuExecutor")}}.
+Không có property nào chọn rejection policy (không tồn tại {{spring.task.execution.pool.rejected-execution-handler}}). Muốn {{CallerRunsPolicy}} thì khai báo bean customizer; Boot áp nó vào mọi executor dựng từ builder của Boot, gồm cả {{applicationTaskExecutor}}:
+~~~java
+@Bean // Boot 3.2+; Boot 3.1 dùng TaskExecutorCustomizer với cùng chữ ký
+ThreadPoolTaskExecutorCustomizer callerRunsWhenFull() {
+    // pool và queue đều đầy: thread gọi @Async tự chạy task (backpressure)
+    return executor -> executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
+}
+~~~
+Muốn thêm pool riêng (ví dụ {{cpuExecutor}}) thì cẩn thận: chỉ cần **một** bean {{Executor}} do bạn khai báo là Boot thôi tạo {{applicationTaskExecutor}} (3.5+ giữ lại được bằng {{spring.task.execution.mode=force}}). Khi đó @Async không ghi tên chạy trên {{cpuExecutor}} nếu nó là bean {{TaskExecutor}} duy nhất; context có từ hai bean {{TaskExecutor}} trở lên mà không bean nào {{@Primary}} hay tên {{taskExecutor}} thì rơi về {{SimpleAsyncTaskExecutor}}. Bẫy hay gặp: {{@EnableScheduling}} làm Boot tạo thêm bean {{taskScheduler}} ({{ThreadPoolTaskScheduler}}), mà class này cũng là một {{TaskExecutor}}, nên chỉ một {{cpuExecutor}} cộng {{@EnableScheduling}} là @Async đã chạy trên {{SimpleAsyncTaskExecutor}} (Boot 3.x và 4.x đều vậy). Cách an toàn: tự khai báo đủ các pool, chọn rõ một pool mặc định ({{@Primary}}, tên {{taskExecutor}} hoặc {{AsyncConfigurer.getAsyncExecutor()}}) và luôn ghi tên trong {{@Async("cpuExecutor")}}; từ Boot 3.2 nên dựng các pool bằng {{ThreadPoolTaskExecutorBuilder}} được inject để dùng chung customizer và {{TaskDecorator}}.
 
 ### Exception handling trong @Async
 
@@ -7032,26 +7078,32 @@ Bean {{ThreadPoolTaskExecutor}} tên {{applicationTaskExecutor}} sẽ được t
 
 ### Lỗi hay gặp trên production
 
-- **Dùng SimpleAsyncTaskExecutor mặc định (không pool)**: mỗi @Async tạo thread mới. Dưới tải 100 req/s gửi email, 100 thread/s được tạo → OOM sau vài phút. Triệu chứng: {{java.lang.OutOfMemoryError: unable to create new native thread}}, thread count tăng không giảm. Cách sửa: **bắt buộc cấu hình thread pool** qua {{spring.task.execution.pool}} hoặc khai báo {{ThreadPoolTaskExecutor}} bean.
+- **Không biết @Async đang chạy trên executor nào**: với Boot, mặc định là {{applicationTaskExecutor}} 8 thread với queue không giới hạn, nên sự cố hay gặp là task xếp hàng dài (bullet queue bên dưới) chứ không phải nổ thread. Nổ thread xảy ra khi Spring rơi về {{SimpleAsyncTaskExecutor}}: Spring thuần chưa khai báo bean {{TaskExecutor}}, hoặc app Boot tự khai báo executor riêng mà context có từ hai bean {{TaskExecutor}} (hai pool, hoặc một pool cộng {{taskScheduler}} của {{@EnableScheduling}}), không bean nào {{@Primary}} hay tên {{taskExecutor}}, cũng không có {{AsyncConfigurer}} (log INFO ở lần gọi @Async đầu tiên: {{More than one TaskExecutor bean found within the context, and none is named 'taskExecutor'}}). Khi đó mỗi lời gọi tạo một thread mới; số thread sống cùng lúc ≈ số task/giây × thời gian mỗi task, ví dụ 100 email/giây × SMTP treo 30 giây ≈ 3000 thread. Triệu chứng: thread count tăng theo tải tới giới hạn của OS/container rồi {{java.lang.OutOfMemoryError: unable to create native thread: possibly out of memory or process/resource limits reached}} (JDK 17; JDK 8 in ra {{unable to create new native thread}}). Cách sửa: chỉ định executor mặc định rõ ràng ({{@Primary}} hoặc {{AsyncConfigurer}}), ghi tên executor trong {{@Async("...")}}, và khi test thì log tên thread để chắc task chạy đúng pool.
 - **@Async self-invocation nuốt async**: request chậm bất thường, không có lỗi. Triệu chứng: latency tăng gấp 10 lần, thread name vẫn là HTTP thread. Cách sửa: tách bean async riêng (số 1), hoặc inject self proxy cẩn thận.
-- **Queue không giới hạn (queueCapacity = Integer.MAX_VALUE)**: task tích lũy khi pool đầy, memory tăng, GC liên tục, cuối cùng OOM. Cấu hình queueCapacity hợp lý (1000–10000) và {{ThreadPoolTaskExecutor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy())}} để caller chạy task khi queue đầy (backpressure).
+- **Queue không giới hạn (queueCapacity = Integer.MAX_VALUE)**: đây chính là mặc định của {{applicationTaskExecutor}}, và cũng là mặc định của {{new ThreadPoolTaskExecutor()}} tự tạo (còn tệ hơn: core chỉ 1 thread). Pool đứng yên ở core, mọi task dư dồn vào queue: latency của task tăng dần, heap tăng, GC liên tục, cuối cùng có thể OOM, và task còn trong queue bị bỏ khi app tắt nếu không bật await-termination. Cách sửa: queue bounded, đủ nhỏ để max-size còn tác dụng (hoặc đặt core = max), kèm {{setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy())}} cho bean tự khai báo hoặc bean {{ThreadPoolTaskExecutorCustomizer}} cho executor của Boot, để caller tự chạy task khi pool và queue đều đầy (backpressure).
 - **Exception trong @Async void mất trắng**: task ném exception, không ai bắt, chỉ log ERROR. Triệu chứng: log thấy lỗi nhưng caller không biết, retry không xảy ra. Cách sửa: dùng {{CompletableFuture}} hoặc custom {{AsyncUncaughtExceptionHandler}} gửi alert/metric.
 - **Thread pool chia sẻ giữa IO-bound và CPU-bound**: CPU-bound chiếm thread, IO-bound chờ queue → latency IO tăng vọt. Cách sửa: tách 2 executor như bảng trên.
 - **Shutdown không chờ task xong**: mặc định {{waitForTasksToCompleteOnShutdown=false}}, nên ở bước destroy khi context đóng, {{ThreadPoolTaskExecutor}} gọi {{shutdownNow()}}: task đang chạy bị interrupt, task còn trong queue bị bỏ. Đến hết Spring Framework 6.0 (Boot ≤ 3.1), executor không tham gia phase stop nên tăng {{spring.lifecycle.timeout-per-shutdown-phase}} cũng vô ích; từ 6.1 (Boot 3.2+), executor là {{SmartLifecycle}}: phase stop chờ các task đang chạy xong, tối đa bằng timeout đó (Boot mặc định 30s, quá hạn vẫn bị interrupt), còn task trong queue không được đảm bảo chạy. Muốn chạy hết cả queue thì đặt {{spring.task.execution.shutdown.await-termination=true}} kèm {{spring.task.execution.shutdown.await-termination-period}}: executor gọi {{shutdown()}} thay cho {{shutdownNow()}} rồi chờ tối đa period đó (thiếu period thì context đóng ngay, task dang dở bị cắt khi JVM thoát); hai property này chỉ áp vào executor Boot cấu hình sẵn ({{applicationTaskExecutor}} hoặc bean dựng từ builder của Boot), bean tự {{new ThreadPoolTaskExecutor()}} thì gọi {{setWaitForTasksToCompleteOnShutdown(true)}} và {{setAwaitTerminationSeconds(...)}}. Còn {{server.shutdown=graceful}} (mặc định từ Boot 3.4) chỉ chờ các request HTTP đang xử lý, không chờ task của executor.
 
-### Ví dụ đời thực: Email chậm làm sập thread pool
+### Ví dụ đời thực: Email xác nhận trễ hơn 3 giờ vì executor mặc định của Boot
 
-Hệ thống đặt hàng: {{@Async void sendEmail()}} dùng pool mặc định {{SimpleAsyncTaskExecutor}}. Black Friday, 5000 đơn/phút, mỗi email 2 giây (SMTP chậm). Thread tạo: 5000 × 2 = 10.000 thread đồng thời. JVM crash OOM. Log thấy {{Thread count: 10000+}}, CPU 100% do context switch. Fix: cấu hình {{spring.task.execution.pool.max-size=200}}, {{queue-capacity=5000}}, {{rejected-execution-handler=CallerRunsPolicy}}. Kết quả: thread tối đa 200, queue hấp thụ 5000, caller (HTTP thread) chạy task khi queue đầy → backpressure tự nhiên, latency request tăng nhẹ nhưng app không sập.
+Hệ thống đặt hàng chạy Spring Boot 3.3, {{@Async void sendEmail()}} không ghi tên executor và không có dòng config {{spring.task.execution}} nào, nên chạy trên {{applicationTaskExecutor}} mặc định: 8 thread, queue {{Integer.MAX_VALUE}}. Ngày thường 300 đơn/phút (5 đơn/giây), SMTP trả lời trong 200ms: 8 thread gửi được 8 / 0,2 = 40 email/giây, dư sức.
+
+- **Triệu chứng:** Black Friday, 5000 đơn/phút ≈ 83 đơn/giây, SMTP chậm lên 2 giây/email. Không có exception, không nổ thread, nhưng khách liên tục báo chưa nhận email xác nhận.
+- **Điều tra:** Micrometer cho thấy {{executor.active}} đứng yên ở 8 và {{executor.queued}} tăng đều; thread dump chỉ có {{task-1}} tới {{task-8}}, đều chờ socket SMTP. Tính lại: theo Little's law cần ≈ 83 × 2 ≈ 167 email chạy đồng thời, nhưng queue không bao giờ đầy nên pool không nở quá 8 thread. 8 thread chỉ gửi được 8 / 2 = 4 email/giây = 240 email/phút, queue tăng ≈ 5000 − 240 = 4760 task/phút. Sau 10 phút cao điểm queue đã ≈ 47.600 task: email của đơn vừa đặt phải chờ ≈ 47.600 / 240 ≈ 198 phút, hơn 3 giờ.
+- **Sự cố kép:** deploy bản vá giữa cao điểm; với cấu hình shutdown mặc định, task còn trong queue bị bỏ khi context đóng, hàng chục nghìn email xác nhận mất hẳn.
+- **Xử lý:** đặt timeout cho SMTP ({{mail.smtp.connectiontimeout}}, {{mail.smtp.timeout}} qua {{spring.mail.properties.*}}); cấu hình lại pool: {{core-size}} = {{max-size}} = 200 (≈ 167 lúc đỉnh cộng dư 20%), {{queue-capacity: 2000}} (chờ tối đa ≈ 2000 / (200 / 2 giây) = 20 giây); thêm bean {{ThreadPoolTaskExecutorCustomizer}} gắn {{CallerRunsPolicy}} vì Boot không có property chọn rejection policy. Về lâu dài chuyển email sang bảng outbox ghi cùng transaction đặt hàng, để app tắt giữa chừng cũng không mất email.
+- **Kết quả đo được:** đợt sale sau, pool lên 200 thread lúc đỉnh rồi tự thu về khi hết cao điểm ({{allow-core-thread-timeout}}), {{executor.queued}} dưới 100, email đến trong vài giây. Lúc SMTP chập chờn, queue đầy và HTTP thread tự chạy task: latency đặt hàng tăng lên vài giây (backpressure) nhưng heap ổn định.
 
 ### Liên hệ phỏng vấn
 
 1. **@Async hoạt động dựa trên cơ chế nào? Lời gọi nội bộ this.asyncMethod() có chạy async không?** — @Async dùng AOP proxy (cùng cơ chế @Transactional). Proxy submit task lên Executor. this.asyncMethod() là self-call trên target, không qua proxy → chạy đồng bộ, không ném lỗi.
-2. **Mặc định Spring Boot dùng Executor nào cho @Async? Vì sao nguy hiểm?** — SimpleAsyncTaskExecutor: tạo thread mới mỗi submit, không giới hạn, không pool. Dưới tải cao gây OOM thread explosion. Phải cấu hình ThreadPoolTaskExecutor.
-3. **Khi nào chọn fixed thread pool, khi nào chọn cached/large pool?** — CPU-bound: fixed pool = số core, queue=0. IO-bound: core nhỏ, max lớn (200+), queue lớn. IO-bound cần nhiều thread chờ I/O, CPU-bound chỉ cần thread bằng core.
-4. **Exception trong @Async void method bị mất làm sao bắt?** — Custom AsyncUncaughtExceptionHandler (implement handle(Throwable, Method, Object...)) đăng ký bean, hoặc đổi trả về CompletableFuture để caller xử lý exceptionally().
-5. **Làm sao tách executor cho CPU-bound và IO-bound?** — Khai báo 2 bean ThreadPoolTaskExecutor (cpuExecutor, ioExecutor), dùng @Async("ioExecutor") chọn pool. Hoặc Spring Boot 3.2+ config spring.task.execution.pools.*.
+2. **Mặc định Spring Boot dùng Executor nào cho @Async? Có gì nguy hiểm?** — Bean applicationTaskExecutor mà Boot tự tạo khi chưa có bean Executor nào: ThreadPoolTaskExecutor core 8, max và queue đều Integer.MAX_VALUE, nên pool kẹt ở 8 thread và task dư xếp hàng vô hạn (latency tăng, heap phình, mất task khi tắt app). Boot 3.2+ bật spring.threads.virtual.enabled trên Java 21+ thì bean này là SimpleAsyncTaskExecutor chạy virtual thread; 3.5+ có thêm spring.task.execution.mode=force. SimpleAsyncTaskExecutor tạo thread mới cho mỗi task chỉ là phương án cuối khi Spring không tìm ra executor mặc định (Spring thuần không có TaskExecutor, hoặc có nhiều executor mà không cái nào @Primary hay tên taskExecutor).
+3. **Khi nào chọn fixed thread pool, khi nào chọn cached/large pool?** — CPU-bound: fixed pool = số core, queue=0. IO-bound: pool lớn cỡ theo Little's law (task/giây × thời gian chờ I/O), đặt core = max kèm allowCoreThreadTimeOut, queue bounded và nhỏ. Đừng ghép core nhỏ với queue lớn: ThreadPoolExecutor chỉ tạo thread vượt core khi queue đã đầy, nên max gần như vô tác dụng. IO-bound cần nhiều thread chờ I/O, CPU-bound chỉ cần thread bằng core.
+4. **Exception trong @Async void method bị mất làm sao bắt?** — Custom AsyncUncaughtExceptionHandler (implement handleUncaughtException(Throwable, Method, Object...)) rồi trả nó từ AsyncConfigurer.getAsyncUncaughtExceptionHandler() (Spring không tự nhặt một bean handler đứng riêng; trên Boot 3.5.x nên override luôn getAsyncExecutor() để trả applicationTaskExecutor, xem bảng phiên bản ở trên), hoặc đổi trả về CompletableFuture để caller xử lý exceptionally().
+5. **Làm sao tách executor cho CPU-bound và IO-bound?** — Khai báo 2 bean ThreadPoolTaskExecutor (cpuExecutor, ioExecutor), dùng @Async("ioExecutor") chọn pool. Boot không có property cho nhiều pool (spring.task.execution.pool.* chỉ là cấu hình của builder mà applicationTaskExecutor dùng), nên từ 3.2 hãy dựng các bean bằng ThreadPoolTaskExecutorBuilder được inject rồi ghi đè kích thước cho từng pool. Nhớ rằng khai báo bean Executor riêng làm Boot thôi tạo applicationTaskExecutor (trừ mode=force ở 3.5+), nên phải chọn rõ executor mặc định (@Primary, tên taskExecutor hoặc AsyncConfigurer) cho các @Async không ghi tên.
 
-> Senior tip: Luôn đo thread pool active/rejected/queue size qua Micrometer (executor.active, executor.queue.remaining). Một pool IO-bound queue đầy là dấu hiệu backpressure cần thiết, không phải bug — nhưng nếu pool CPU-bound queue đầy thì code đang làm việc sai (nên dùng queue=0).`,
+> Senior tip: Khi review một @Async, câu hỏi đầu tiên là "chạy trên executor nào, tối đa bao nhiêu thread, queue chứa bao nhiêu task". Với executor mặc định của Boot, dashboard có {{executor.pool.size}} đứng yên ở 8 trong khi {{executor.queued}} tăng đều là dấu hiệu pool không theo kịp (queue vô hạn nên pool không bao giờ nở). Luôn theo dõi {{executor.active}}, {{executor.queued}}, {{executor.queue.remaining}} qua Micrometer; Micrometer không đếm task bị từ chối, nên tự đếm trong {{RejectedExecutionHandler}}. Queue IO-bound đầy là backpressure đang làm đúng việc; pool CPU-bound thường xuyên từ chối task nghĩa là việc đến nhiều hơn số core xử lý nổi, cần giảm tải hoặc thêm máy, tăng thread không giúp.`,
     exercises: [{
       title: 'Proxy @Async mô phỏng: submit task lên executor, self-invocation chạy đồng bộ',
       prompt: `Viết {{AsyncProxy.wrap(target, iface, executor)}} trả về proxy cài {{iface}} dùng {{java.lang.reflect.Proxy}}. Proxy override method có annotation {{@Async}}:
@@ -7278,7 +7330,10 @@ Lỗi hay gặp khi làm bài:
     }],
     check: [
       { q: 'Service A inject Service B, cả hai có method @Async. A.method1() (sync) gọi B.method2() (@Async). method2 chạy async hay sync?', options: ['Async, vì B được inject dưới dạng proxy', 'Sync, vì A gọi B.method2() là lời gọi nội bộ', 'Tùy cấu hình executor', 'Spring ném lỗi vì nested async'], answer: 0, explain: `B được inject là proxy. A.method1() gọi proxy.method2() → proxy chặn, submit task lên executor → async. Chỉ self-invocation (this.method() trong CÙNG bean) mới bị bỏ qua.` },
-      { q: 'Mặc định Spring Boot không cấu hình spring.task.execution.pool thì @Async dùng Executor nào?', options: ['ThreadPoolTaskExecutor core=10', 'SimpleAsyncTaskExecutor (tạo thread mới mỗi submit)', 'ForkJoinPool.commonPool()', 'SingleThreadExecutor'], answer: 1, explain: `AsyncAnnotationBeanPostProcessor fallback về SimpleAsyncTaskExecutor khi không tìm thấy bean Executor phù hợp. SimpleAsyncTaskExecutor không pool, tạo thread mới mỗi lần submit — cực kỳ nguy hiểm production.` },
+      { q: 'App Spring Boot 3.x (Java 17, không bật virtual threads) có @EnableAsync, không khai báo bean Executor nào và không có dòng cấu hình spring.task.execution nào. Method @Async không ghi tên executor sẽ chạy trên executor nào?', options: ['SimpleAsyncTaskExecutor: mỗi lần gọi tạo một thread mới, không giới hạn', 'ForkJoinPool.commonPool(), giống CompletableFuture.supplyAsync() không truyền executor', 'ThreadPoolTaskExecutor tên applicationTaskExecutor do Boot tạo: core 8, max và queue đều là Integer.MAX_VALUE', 'ThreadPoolTaskExecutor tên applicationTaskExecutor do Boot tạo: core 8, max 200, queue 1000'], answer: 2, explain: `**Đúng là C.** Khi app chưa có bean {{Executor}} nào, auto-configuration {{TaskExecutionAutoConfiguration}} của Boot tạo bean {{applicationTaskExecutor}} ({{@Lazy}}): một {{ThreadPoolTaskExecutor}} dùng mặc định của {{spring.task.execution.pool}} là core 8, max {{Integer.MAX_VALUE}}, queue {{Integer.MAX_VALUE}}, keep-alive 60s, tên thread {{task-N}}. Boot 3.0–3.4 đặt thêm alias {{taskExecutor}} để Spring vẫn tìm thấy nó khi context có nhiều bean {{TaskExecutor}}; từ 3.5 bỏ alias và đăng ký một {{AsyncConfigurer}} trỏ vào bean này. Vì queue vô hạn, pool không bao giờ quá 8 thread.
+- **A sai:** {{SimpleAsyncTaskExecutor}} kiểu thread-per-task chỉ là phương án cuối của Spring khi không tìm ra executor mặc định: Spring thuần không có bean {{TaskExecutor}}, hoặc app tự khai báo nhiều executor mà không cái nào {{@Primary}} hay tên {{taskExecutor}}. Boot 3.2+ chỉ dùng {{SimpleAsyncTaskExecutor}} (chạy virtual thread) làm {{applicationTaskExecutor}} khi bật {{spring.threads.virtual.enabled=true}} trên Java 21+, còn đề bài là Java 17 và không bật.
+- **B sai:** {{ForkJoinPool.commonPool()}} là executor mặc định của {{CompletableFuture.supplyAsync()}} và {{runAsync()}} khi không truyền executor; @Async chỉ dùng nó nếu bạn tự cấu hình như vậy.
+- **D sai:** đúng tên bean và core 8, nhưng max và queue mặc định đều là {{Integer.MAX_VALUE}}; 200 và 1000 là số người ta hay tự đặt. Mà kể cả đặt max 200, queue 1000 thì pool vẫn chỉ chạy 8 thread cho tới khi có đủ 1000 task chờ, vì thread vượt core chỉ được tạo khi queue đã đầy.` },
       { q: 'Method @Async void ném RuntimeException. Ai bắt exception đó?', options: ['Caller của method @Async', 'AsyncUncaughtExceptionHandler (mặc định log ERROR)', 'Thread pool tự retry', 'Exception bị nuốt hoàn toàn'], answer: 1, explain: `Void method không trả future nên caller không thể lấy exception. Spring chuyển cho AsyncUncaughtExceptionHandler (mặc định log ERROR). Nên custom handler để alert/metric, hoặc đổi trả CompletableFuture.` },
       { q: 'Tại sao self-invocation (this.asyncMethod()) làm @Async chạy sync?', options: ['Vì proxy không thể override method private', 'Vì lời gọi this.method() đi thẳng trên target, không qua proxy', 'Vì executor từ chối task lồng nhau', 'Vì Spring detecting đệ quy và tắt async'], answer: 1, explain: `Proxy chỉ chặn lời gọi từ BÊN NGOÀI (caller cầm proxy). Target không biết mình được bọc, this.method() là lời gọi Java thường trên target, proxy không bao giờ được hỏi. Đây là giới hạn của proxy-based AOP, không phải bug.` }
     ],
