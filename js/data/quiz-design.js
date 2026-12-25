@@ -6045,5 +6045,217 @@ Thuật ngữ:
 - **Xoá log**: phá audit trail.
 
 > Senior tip: Dùng saga pattern với trạng thái rõ ràng (PENDING/COMPLETED/FAILED/COMPENSATED) và idempotent compensation.`
+  },
+  {
+    id: 'qz-design-111', topic: 'design', level: 'mid',
+    q: 'Hệ thống có 10.000 request/giây vào service đọc dữ liệu, mỗi request đọc 1 object 1KB. Ước lượng băng thông và QPS cache cần thiết nhất là?',
+    options: [
+      '10 MB/s và cache phải chịu 10.000 QPS',
+      '100 MB/s và cache phải chịu 1.000 QPS',
+      '1 MB/s và cache phải chịu 100.000 QPS',
+      '10 KB/s và cache phải chịu 10.000 QPS'
+    ],
+    answer: 0,
+    explain: `**Tóm tắt:** 10.000 req/s × 1KB = 10.000 KB/s ≈ 10 MB/s; cache nằm trước DB nên cache phải chịu toàn bộ 10.000 QPS.
+
+### Vì sao
+- QPS (queries per second) là số request mỗi giây. Dung lượng = QPS × kích thước mỗi response.
+- Nếu cache hit ratio 95%, DB chỉ chịu 500 QPS, nhưng cache vẫn phải trả 10.000 QPS.
+
+### Lỗi hay gặp
+- Nhân sai đơn vị (KB vs MB) hoặc quên cache vẫn nhận toàn bộ traffic.
+
+> Senior tip: Luôn tính cả cache tier và DB tier riêng; cache thường là điểm nghẽn đầu tiên.`
+  },
+  {
+    id: 'qz-design-112', topic: 'design', level: 'senior',
+    q: 'Cache-aside (lazy loading) và write-through khác nhau chủ yếu ở điểm nào? (Chọn 2)',
+    options: [
+      'Cache-aside chỉ điền cache khi miss; write-through luôn ghi cache khi ghi DB',
+      'Write-through đảm bảo cache luôn có dữ liệu mới nhất sau mỗi write',
+      'Cache-aside luôn nhất quán mạnh giữa cache và DB',
+      'Write-through không cần TTL vì dữ liệu luôn mới'
+    ],
+    answer: [0, 1],
+    multi: true,
+    explain: `**Tóm tắt:** Cache-aside điền cache khi miss (có thể stale), write-through ghi cache đồng thời với DB (cache luôn mới).
+
+### Vì sao
+- Cache-aside: app đọc cache; miss thì đọc DB rồi điền cache. Write có thể không cập nhật cache → stale.
+- Write-through: mọi write đi qua cache rồi DB, cache luôn mới nhưng write latency tăng.
+
+### Lỗi hay gặp
+- Cho rằng cache-aside nhất quán mạnh — sai, có thể stale trong TTL.
+
+> Senior tip: Chọn write-through cho dữ liệu ít write nhiều read; cache-aside cho dữ liệu ít thay đổi.`
+  },
+  {
+    id: 'qz-design-113', topic: 'design', level: 'senior',
+    q: 'Consistent hashing dùng để làm gì khi thêm/bớt node trong cluster cache?',
+    options: [
+      'Chỉ di chuyển một phần nhỏ key thay vì rehash toàn bộ',
+      'Đảm bảo mọi key luôn nằm trên cùng một node',
+      'Tăng throughput lên gấp đôi',
+      'Loại bỏ nhu cầu replication'
+    ],
+    answer: 0,
+    explain: `**Tóm tắt:** Consistent hashing ánh xạ key và node lên cùng vòng tròn; thêm/bớt node chỉ ảnh hưởng key lân cận, không rehash toàn bộ.
+
+### Vì sao
+- Hash thông thường: thêm node thay đổi modulo N → hầu hết key di chuyển → cache miss storm.
+- Consistent hashing: mỗi node chịu trách nhiệm cung lân cận → chỉ ~1/N key di chuyển.
+
+### Lỗi hay gặp
+- Nghĩ consistent hashing đảm bảo phân bố đều tuyệt đối — cần virtual node để cân bằng.
+
+> Senior tip: Dùng virtual node (100-200 per physical node) để phân bố đều hơn.`
+  },
+  {
+    id: 'qz-design-114', topic: 'design', level: 'senior',
+    q: 'Sharding theo key (user_id) trong DB: điều gì thường gây hotspot?',
+    options: [
+      'Một user (celebrity) có traffic lớn hơn nhiều user khác',
+      'Số shard quá nhiều',
+      'Primary key không phải UUID',
+      'Index bị thiếu'
+    ],
+    answer: 0,
+    explain: `**Tóm tắt:** Hotspot xảy ra khi một key (celebrity user) có traffic vượt trội, dồn tải vào một shard.
+
+### Vì sao
+- Sharding phân tán theo key; nếu phân bố key không đều (power-law), một shard chịu phần lớn tải.
+- Giải pháp: sub-sharding, caching, hoặc tách celebrity data.
+
+### Lỗi hay gặp
+- Tăng số shard không giải quyết hotspot nếu key distribution không đều.
+
+> Senior tip: Đo phân bố key trước khi chọn shard key; tránh shard theo thời gian (hot shard mới nhất).`
+  },
+  {
+    id: 'qz-design-115', topic: 'design', level: 'senior',
+    q: 'Replication đồng bộ (sync) vs bất đồng bộ (async): trade-off chính là gì?',
+    options: [
+      'Sync đảm bảo nhất quán mạnh nhưng tăng write latency; async nhanh nhưng có thể mất dữ liệu khi primary crash',
+      'Async luôn nhất quán mạnh',
+      'Sync không cần quorum',
+      'Async luôn an toàn hơn sync'
+    ],
+    answer: 0,
+    explain: `**Tóm tắt:** Sync chờ replica xác nhận → nhất quán mạnh, latency cao; async không chờ → nhanh, rủi ro mất dữ liệu.
+
+### Vì sao
+- Sync: primary chờ replica ack trước khi trả success; nếu replica chậm, write chậm.
+- Async: primary trả success ngay; replica lag có thể mất write gần nhất khi primary crash.
+
+### Lỗi hay gặp
+- Cho rằng async replication vẫn đảm bảo zero data loss.
+
+> Senior tip: Dùng semi-sync (chờ ít nhất 1 replica) để cân bằng durability và latency.`
+  },
+  {
+    id: 'qz-design-116', topic: 'design', level: 'lead',
+    q: 'CAP theorem trong thực tế: hệ thống phân tán thường chọn gì? (Chọn 2)',
+    options: [
+      'Partition tolerance (P) là bắt buộc vì network partition luôn có thể xảy ra',
+      'Khi partition xảy ra, phải chọn giữa consistency (C) và availability (A)',
+      'Luôn có thể đạt cả C và A khi không partition',
+      'PACELC bổ sung: khi không partition, trade-off giữa latency và consistency'
+    ],
+    answer: [0, 3],
+    multi: true,
+    explain: `**Tóm tắt:** Partition tolerance bắt buộc; khi partition phải chọn C hoặc A. PACELC thêm trade-off latency vs consistency khi không partition.
+
+### Vì sao
+- CAP: chỉ chọn 2 trong C/A/P, nhưng P là bắt buộc nên thực tế chọn CP hoặc AP.
+- PACELC: Else (không partition) trade-off Latency vs Consistency.
+
+### Lỗi hay gặp
+- Nhầm CAP là 3 thuộc tính luôn trade-off đồng thời; thực ra chỉ khi partition.
+
+> Senior tip: Nhiều hệ thống chọn AP + eventual consistency, dùng CRDT hoặc quorum tuning.`
+  },
+  {
+    id: 'qz-design-117', topic: 'design', level: 'senior',
+    q: 'Idempotency trong API thanh toán: cách thực hiện đúng nhất là gì?',
+    options: [
+      'Client gửi idempotency key; server lưu key + kết quả, request trùng trả kết quả cũ',
+      'Dùng HTTP GET thay vì POST',
+      'Retry tự động không cần key',
+      'Hash toàn bộ body làm key'
+    ],
+    answer: 0,
+    explain: `**Tóm tắt:** Idempotency key do client tạo; server lưu key và kết quả để request trùng trả lại kết quả cũ, tránh charge hai lần.
+
+### Vì sao
+- Network retry có thể gửi cùng request nhiều lần; không có key → duplicate charge.
+- Key phải unique per operation (UUID), có TTL và lưu atomic.
+
+### Lỗi hay gặp
+- Dùng body hash làm key: cùng payload nhưng khác thời điểm vẫn coi là trùng.
+
+> Senior tip: Lưu idempotency record trong cùng transaction với business data để atomic.`
+  },
+  {
+    id: 'qz-design-118', topic: 'design', level: 'mid',
+    q: 'Khi nào nên dùng message queue thay vì event stream (Kafka)?',
+    options: [
+      'Khi cần mỗi message được xử lý đúng một lần và xóa sau khi ack',
+      'Khi cần replay dữ liệu lịch sử',
+      'Khi cần nhiều consumer group độc lập',
+      'Khi cần lưu trữ lâu dài và partition'
+    ],
+    answer: 0,
+    explain: `**Tóm tắt:** Queue (RabbitMQ/SQS) phù hợp task processing, message bị xóa sau ack; stream (Kafka) phù hợp event sourcing, replay, nhiều consumer.
+
+### Vì sao
+- Queue: point-to-point, ack → delete; đơn giản cho job background.
+- Stream: append-only log, consumer group, replay, retention.
+
+### Lỗi hay gặp
+- Dùng queue cho event sourcing → mất khả năng replay.
+
+> Senior tip: Chọn theo nhu cầu replay và số consumer, không theo throughput đơn thuần.`
+  },
+  {
+    id: 'qz-design-119', topic: 'design', level: 'mid',
+    q: 'CDN giúp giảm latency chủ yếu bằng cơ chế nào?',
+    options: [
+      'Cache nội dung tĩnh tại edge server gần user',
+      'Nén toàn bộ response bằng gzip',
+      'Tăng bandwidth origin',
+      'Mã hóa TLS tại origin'
+    ],
+    answer: 0,
+    explain: `**Tóm tắt:** CDN cache nội dung tĩnh tại edge (PoP gần user), giảm round-trip đến origin.
+
+### Vì sao
+- Edge server phân tán toàn cầu; request được serve từ PoP gần nhất → latency thấp.
+- Origin chỉ xử lý miss và dynamic content.
+
+### Lỗi hay gặp
+- Nghĩ CDN tăng bandwidth origin; thực ra giảm tải origin.
+
+> Senior tip: Đặt cache key hợp lý và xử lý cache invalidation khi deploy.`
+  },
+  {
+    id: 'qz-design-120', topic: 'design', level: 'senior',
+    q: 'Ước lượng dung lượng lưu trữ 1 năm cho log sự kiện: 1000 events/giây, mỗi event 500 bytes. Kết quả gần nhất là?',
+    options: [
+      'Khoảng 15.8 TB',
+      'Khoảng 1.58 TB',
+      'Khoảng 158 TB',
+      'Khoảng 158 GB'
+    ],
+    answer: 0,
+    explain: `**Tóm tắt:** 1000 × 500 = 500.000 bytes/s ≈ 0.5 MB/s; × 86400 s/ngày × 365 ≈ 15.8 TB.
+
+### Vì sao
+- Bytes/s × giây/ngày × ngày/năm = tổng bytes.
+- 0.5 MB/s × 86.400 = 43.2 GB/ngày; × 365 ≈ 15.8 TB.
+
+### Lỗi hay gặp
+- Quên nhân với 86.400 giây/ngày hoặc nhầm MB/GB.
+
+> Senior tip: Luôn tính với overhead replication (×3) và compression ratio khi plan storage.`
   }
 );
