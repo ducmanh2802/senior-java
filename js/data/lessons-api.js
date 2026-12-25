@@ -8860,4 +8860,349 @@ He thong lich su giao dich tien dien tu: 50 trieu dong, them 2000 giao dich/giay
   related: ['api-003', 'api-017'],
   tags: ['pagination', 'cursor', 'keyset', 'Base64', 'event-stream', 'stable'],
 },
+{
+  id: 'lesson-api-027',
+  track: 'api',
+  order: 27,
+  title: 'Leaky bucket và GCRA: burst được qua ngay hay phải trễ?',
+  level: 'senior',
+  minutes: 45,
+  goals: [
+    'Phân biệt token bucket (cho burst, không trễ) với leaky bucket (hàng đợi, ra đều) và GCRA (policer một trạng thái, tương đương token bucket)',
+    'Cài GCRA bằng biến TAT và công thức tolerance, rồi chứng minh bằng đồng hồ giả rằng burst và nhịp đều đúng',
+    'Cài leaky bucket có hàng đợi hữu hạn, tính độ trễ chờ và trả 429 khi đầy',
+    'Chọn capacity/refill từ hạn mức downstream và ngân hàng thời gian, biết khi nào nên trễ (shape) khi nào từ chối (police)',
+  ],
+  body: `### Tóm tắt
+
+Rate limit không có một hình duy nhất. **Token bucket** cho phép **burst** (nhiều request dồn ngay trong thời gian ngắn) rồi mới hạ về tốc độ nạp; hợp với client con người và quota theo ngày. **Leaky bucket** cổ điển là một **hàng đợi**: request vào hàng nếu còn chỗ, rồi ra với tốc độ cố định, nên downstream không bao giờ thấy burst. **GCRA** (Generic Cell Rate Algorithm) là mô hình gọn không cần hàng đợi: một trạng thái TAT (theoretical arrival time, thời điểm đến lý thuyết) mô phỏng token bucket với cùng công suất và cùng độ sâu burst. Bài này dạy cả ba mô hình, tập trung vào khác nhau: burst được **qua ngay** hay bị **trễ**, và khi nào chọn cái nào.
+
+### 1. Ba mô hình và ba thuật ngữ
+
+| Mô hình | Burst sau im lặng | Downstream thấy | Trạng thái | Độ trễ |
+|---|---|---|---|---|
+| Token bucket | tới capacity | burst rồi đều | tokens + lastRefill | gần 0 |
+| Leaky bucket (hàng đợi) | tới capacity, xếp hàng | đều, có thể chờ | hàng đợi + lastDrain | q / R |
+| GCRA | tới capacity (bằng token bucket) | burst rồi đều | TAT | gần 0 |
+
+- **Burst**: nhiều request dồn trong thời gian ngắn, ví dụ 50 request trong 100ms.
+- **Shape** (điều chỉnh bằng chờ): request được giữ để ra đều; độ trễ tăng, nhưng downstream không bị sốc.
+- **Police** (giám sát và từ chối): request vượt hạn mức bị từ chối ngay bằng 429.
+
+Leaky bucket có cả hai: hàng đợi hữu hạn → shape khi còn chỗ, police khi đầy. GCRA chỉ police, không chờ, nên nó không làm downstream thấy đều hơn token bucket; nó chỉ là cách cài token bucket gọn hơn.
+
+### 2. Token bucket: mốc để so sánh
+
+Token bucket có hai số: capacity C (sức chứa token) và refill R (token/giây). Số token tại thời điểm t là:
+
+~~~text
+tokens(t) = min(C, tokens(t0) + (t - t0) / 1000.0 * R)
+~~~
+
+Với C=20, R=10 token/giây: lọ đầy 20; 20 request tại t=0 đều qua; request thứ 21 bị 429; sau 100ms nạp 1 token, request tiếp theo qua. Sau 60 giây im lặng, lọ vẫn đầy 20, nên 20 request dồn lại qua ngay. Không có độ trễ: request được xét tức thì.
+
+Điểm cần nhớ: token bucket **không** bảo vệ downstream khỏi burst; nó chỉ giới hạn tốc độ trung bình và cho phép một burst có kích thước C. Nếu downstream chỉ chịu 5 request/giây đồng thời, 20 request dồn vẫn có thể làm nó sập.
+
+### 3. Leaky bucket cổ điển: hàng đợi, ra đều
+
+Leaky bucket (lọ rò) hình dung như một cái chậu có lỗ: nước (request) đổ vào, nước chảy ra đều với tốc độ R; chậu đầy thì nước mới bị đè khỏi (từ chối). Trong máy tính, "nước chảy ra" là request được phục vụ/đẩy xuống downstream với tốc độ R.
+
+Cách hoạt động:
+
+- Hàng đợi có sức chứa C (số request đang xử lý + đang chờ).
+- Request đến: nếu hàng chưa đầy thì vào hàng (accepted); nếu đầy thì 429.
+- Mỗi 1/R giây, một request rời hàng và đi xuống downstream (hoặc được xử lý).
+- Burst C được "hấp thụ" nhưng phải mất C/R giây để xả hết.
+
+Ví dụ số: R=10 request/giây (mỗi 100ms), C=3. Tại t=0 có 4 request cùng lúc: 3 vào hệ thống, request thứ 4 bị 429. Request 1 ra ở 0ms, request 2 ở 100ms, request 3 ở 200ms (giả định worker bắt đầu ngay). Nếu request 5 đến ở t=150ms, lúc đó đã có 2 slot rỗng (2 request đã ra), nên nó vào và ra ở 300ms.
+
+Độ trễ: nếu khi request đến hàng có q request (đang xử lý + chờ), nó chờ khoảng q/R giây. Với R=10/s, q=3 → 300ms; q=100 → 10 giây. Đây là lý do **không nên** để hàng đợi không giới hạn: hàng đợi dài biến "được chấp nhận" thành "sẽ timeout", và client retry sẽ làm tải tăng gấp đôi. Hàng đợi hữu hạn + 429 sớm (load shedding) thường tốt hơn cho API đồng bộ.
+
+Vì sao downstream thấy đều: dù 1000 request dồn tại t=0, output chỉ 10/s, nên database/provider không nhận 1000 kết nối đồng thời. Đây là lợi ích chính khi downstream bị giới hạn bởi **số kết nối hoặc CPU**, không chỉ tốc độ.
+
+Trade-off: burst bị đổi thành độ trễ. Nếu client timeout 1 giây và C/R = 30 giây, request "được chấp nhận" vẫn timeout; phải đặt C/R nhỏ hơn ngân hàng thời gian của client, hoặc từ chối sớm.
+
+Về production: Nginx {{limit_req}} dùng mô hình leaky bucket; {{burst=N}} cho phép N request vượt tốc độ, và {{nodelay}} cho chúng xử lý ngay (gần token bucket), không {{nodelay}} thì chúng bị trễ theo rate. Cần kiểm tra bản/docs của nginx đang dùng vì tên tham số có thể khác giữa các bản.
+
+Nhiều instance: nếu mỗi app instance có một hàng đợi riêng, downstream vẫn thấy burst x số instance. Muốn giới hạn tổng thì phải có hàng đợi/limiter dùng chung (gateway, Redis, database) — bài này chỉ cài mô hình một tiến trình.
+
+### 4. GCRA: một số thay cho cả hàng đợi
+
+GCRA dùng hai tham số: T = 1/R (mili-giây cho mỗi request) và tau = (C - 1) * T, với C là độ sâu burst (tương đương capacity token bucket). Trạng thái duy nhất là TAT (theoretical arrival time, thời điểm đến lý thuyết), tính bằng mili-giây.
+
+Khi request đến tại t:
+
+- Nếu t >= TAT - tau: cho qua, rồi TAT = max(TAT, t) + T.
+- Nếu không: từ chối; thời điểm được cho qua tiếp theo là TAT - tau.
+
+Vì sao đúng: với C=20, R=10/s thì T=100ms, tau=1900ms. Sau 19 request tại t=0, TAT=1900ms; request thứ 20 kiểm tra 0 >= 1900-1900=0 nên được qua, TAT thành 2000ms. Request thứ 21 kiểm tra 0 >= 2000-1900=100, sai nên bị từ chối. Đúng 20 request burst, sau đó một request mỗi 100ms.
+
+Sau 60 giây không request, TAT vẫn 2000ms (nó không tự tiến nếu không có request đến). Request tại t=60000: 60000 >= 2000-1900=100 nên được qua, TAT=max(2000,60000)+100=60100ms; các request tiếp theo cũng tạo burst 20 vì tau=1900ms. Đây chính là hành vi token bucket capacity 20, refill 10/s.
+
+Vì sao dùng GCRA: chỉ một số TAT (thay vì hàng đợi hoặc hai biến tokens/lastRefill), dễ kiểm toán, và dùng trong xử lý gom công tín trên mạng. Nhưng nó **vẫn là policer**: burst đi ngay, không trễ. Nếu cần downstream thấy đều, phải dùng hàng đợi (leaky bucket) hoặc chờ ở tầng trên.
+
+Concurrency: hai thread cùng đọc TAT và cùng cho qua sẽ vượt hạn mức (cùng kiểu race condition check-then-act). Phải cập nhật TAT một cách nguyên tử: synchronized trên bucket (vùng tới hạn chỉ vài phép số) hoặc CAS/lock. Với nhiều key, mỗi key một bucket; ConcurrentHashMap.computeIfAbsent để không tạo hai bucket cho một key.
+
+### 5. Chọn tham số và lỗi production
+
+- C (capacity/tau) là burst cho phép; R là tốc độ trung bình bảo vệ downstream. Đặt R bằng hạn mức thực sự của downstream (request/giây), không phải tốc độ trung bình của chính bạn.
+- Đặt C/R nhỏ hơn timeout client, nếu không request được chấp nhận sẽ timeout và client retry.
+- Token bucket C quá lớn → burst khủng khi downstream nhỏ; quá nhỏ → client hay 429 dù tốc độ trung bình thấp.
+- Leaky queue C quá nhỏ → 429 sớm; C quá lớn → 429 muộn nhưng độ trễ lớn. Chọn theo p99 latency và timeout.
+- Retry-After phải tính đúng thời điểm có slot; nếu client retry đồng loạt, có retry storm. Thêm jitter ở client (nghỉ ngẫu nhiên) và giới hạn số lần retry.
+- Giám sát: metric accepted/rejected/queue depth/wait. Queue depth tăng liên tục nghĩa là downstream không kịp; giảm rate hoặc scale downstream, đừng chỉ tăng C.
+- Ví dụ: provider SMS cho 5 request/giây; 4 instance app mỗi instance 5/s → tổng 20/s nếu mọi instance đều chạy ở giới hạn, vượt 5/s. Cách đúng là một gateway/limiter chung 5/s (hoặc chia rõ 5/s tổng), không nhân dư per-instance. Đây là chuyện phân tán; bài này chỉ nêu.
+
+### 6. Ví dụ đời thực
+
+Hệ thống đặt lịch hẹn gọi dịch vụ SMS ngoài để gửi mã xác nhận. Provider cho 5 SMS/giây, nhưng app có 4 instance và mỗi instance tự giới hạn 5/s. Giờ cao điểm 400 request/phút (khoảng 6.7/s), provider chỉ 5/s. Triệu chứng: một phần lớn request SMS không gửi, log thấy 429 từ provider, p95 của API gửi mã tăng vì client retry. Điều tra: xem cấu hình limiter mỗi instance (5/s), số instance (4), và rate của provider (5/s) → tổng 20/s vượt hạn mức. Xử lý: đưa limiter về một gateway chung 5/s, hoặc giảm per-instance xuống khoảng 1.25/s và chấp nhận không đều; thêm retry có jitter và kiểm tra trạng thái gửi trước khi gửi lại. Kết quả: 429 giảm mạnh, p95 ổn, nhưng độ trễ gửi SMS tăng vì chờ slot; nếu cần gửi ngay, dùng hàng đợi bền (outbox) và xử lý lại khi provider có dư. Số liệu minh hoạ: 400 request/phút = 6.7/s; 4 x 5 = 20/s, tức bốn lần hạn mức 5/s của provider; đừng suy ra "4 instance x 5/s" là 5/s.
+
+### 7. Trả lời mẫu khi phỏng vấn
+
+Rate limit có hai mục tiêu khác nhau: giới hạn tốc độ trung bình và quyết định xử lý burst. Token bucket cho phép burst tới capacity, phù hợp khi client con người hoặc quota theo ngày; request được xét tức thì nên độ trễ gần bằng 0. Leaky bucket là hàng đợi: request vào hàng nếu còn chỗ, rồi ra với tốc độ cố định R, nên downstream không thấy burst; đổi lại, request phải chờ q/R và nếu hàng đầy thì 429. GCRA là bản gọn: một trạng thái TAT, với T=1/R và tau=(C-1)T; nó tương đương token bucket cùng capacity, nên burst vẫn đi ngay, không trễ. Khi chọn, tôi hỏi downstream chịu được gì: nếu chỉ tốc độ, token bucket; nếu số kết nối đồng thời hoặc CPU, hàng đợi hữu hạn và 429 sớm; nếu cần chờ, dùng queue nhưng phải đảm bảo C/R nhỏ hơn timeout client. Luôn đo rejected, queue depth và wait; queue depth tăng liên tục nghĩa là downstream không kịp, không phải tăng C.
+
+### Liên hệ phỏng vấn
+
+Interviewer hay hỏi tiếp: khi nào chọn token bucket thay leaky bucket, vì sao GCRA tương đương token bucket, cách tính retryAfter, tại sao không nên block thread khi hàng đầy, và nhiều instance làm sao giới hạn tổng. Nếu được trả lời đúng bốn ý này (burst, trễ, trạng thái, giới hạn tổng) bạn đã đủ cho một câu hỏi rate limiting nâng cao.`,
+  exercises: [
+    {
+      title: 'Gcra: policer một trạng thái với đồng hồ giả và nhiều client',
+      prompt: 'Viết class Gcra (policer) và KeyedGcra (mỗi client một bucket). Chỉ JDK chuẩn, Java 17, không I/O, không Thread.sleep, không dùng thời gian thực: mọi method nhận nowMillis từ caller.\n\n1) Gcra\n- Constructor Gcra(double capacity, double refillPerSecond): capacity > 0, refillPerSecond > 0; nếu sai ném IllegalArgumentException. Bucket bắt đầu đầy: lần gọi đầu tiên với nowMillis = T0 được cho qua và neo TAT = T0.\n- T = 1000.0 / refillPerSecond (mili-giây mỗi request); tau = (capacity - 1) * T.\n- synchronized boolean tryAcquire(long nowMillis): nếu nowMillis >= tat - tau thì cho qua và tat = max(tat, nowMillis) + T; trả true. Nếu không, trả false và không đổi tat. Lần đầu: neo tat = nowMillis rồi kiểm tra như bình thường.\n- synchronized long retryAfterMillis(long nowMillis): trả 0 nếu lần gọi này sẽ được qua; nếu không, trả ceil((tat - tau - nowMillis)) mili-giây, tối thiểu 0; không đổi trạng thái. Nếu chưa neo, trả 0.\n\n2) KeyedGcra\n- Constructor KeyedGcra(double capacity, double refillPerSecond).\n- boolean tryAcquire(String key, long nowMillis): key null hoặc rỗng/toàn khoảng trắng thì ném IllegalArgumentException; mỗi key một Gcra riêng bằng ConcurrentHashMap.computeIfAbsent.\n- int size(): số key đang theo dõi.',
+      starter: 'import java.util.concurrent.ConcurrentHashMap;\n\nclass Gcra {\n    private final double capacity;\n    private final double interval;\n    private final double tau;\n    private double tat;\n    private boolean anchored;\n\n    Gcra(double capacity, double refillPerSecond) {\n        this.capacity = capacity;\n        this.interval = 1000.0 / refillPerSecond;\n        this.tau = (capacity - 1) * interval;\n    }\n\n    boolean tryAcquire(long nowMillis) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    long retryAfterMillis(long nowMillis) {\n        throw new UnsupportedOperationException("TODO");\n    }\n}\n\nclass KeyedGcra {\n    private final ConcurrentHashMap<String, Gcra> buckets = new ConcurrentHashMap<>();\n    private final double capacity;\n    private final double refillPerSecond;\n\n    KeyedGcra(double capacity, double refillPerSecond) {\n        this.capacity = capacity;\n        this.refillPerSecond = refillPerSecond;\n    }\n\n    boolean tryAcquire(String key, long nowMillis) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    int size() {\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
+      tests: 'import java.util.ArrayList;\nimport java.util.List;\nimport java.util.concurrent.CountDownLatch;\nimport java.util.concurrent.ExecutorService;\nimport java.util.concurrent.Executors;\nimport java.util.concurrent.Future;\nimport java.util.concurrent.TimeUnit;\n\npublic class Main {\n    static int passed = 0, total = 0;\n\n    static void check(String name, Runnable r) {\n        total++;\n        try { r.run(); passed++; System.out.println("PASS " + name); }\n        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }\n    }\n\n    static void eq(Object expected, Object actual) {\n        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);\n    }\n\n    public static void main(String[] args) {\n        check("burst capacity then pace with refill", () -> {\n            Gcra g = new Gcra(5, 2.0);\n            for (int i = 0; i < 5; i++) eq(true, g.tryAcquire(0));\n            eq(false, g.tryAcquire(0));\n            eq(500L, g.retryAfterMillis(0));\n            eq(true, g.tryAcquire(500));\n            eq(false, g.tryAcquire(500));\n        });\n        check("pace one per interval after burst", () -> {\n            Gcra g = new Gcra(3, 10.0);\n            boolean[] got = { g.tryAcquire(0), g.tryAcquire(0), g.tryAcquire(0), g.tryAcquire(0), g.tryAcquire(100), g.tryAcquire(200), g.tryAcquire(300), g.tryAcquire(400) };\n            eq(true, got[0]); eq(true, got[1]); eq(true, got[2]); eq(false, got[3]);\n            eq(true, got[4]); eq(true, got[5]); eq(true, got[6]); eq(true, got[7]);\n        });\n        check("idle refill clamps to capacity", () -> {\n            Gcra g = new Gcra(3, 2.0);\n            eq(true, g.tryAcquire(0)); eq(true, g.tryAcquire(0)); eq(true, g.tryAcquire(0)); eq(false, g.tryAcquire(0));\n            for (int i = 0; i < 3; i++) eq(true, g.tryAcquire(10_000));\n            eq(false, g.tryAcquire(10_000));\n        });\n        check("retryAfterMillis does not change state", () -> {\n            Gcra g = new Gcra(2, 1.0);\n            eq(true, g.tryAcquire(0)); eq(true, g.tryAcquire(0));\n            eq(1000L, g.retryAfterMillis(0));\n            eq(1000L, g.retryAfterMillis(0));\n            eq(false, g.tryAcquire(0));\n            eq(true, g.tryAcquire(1000));\n        });\n        check("keys are independent and blank keys are rejected", () -> {\n            KeyedGcra rl = new KeyedGcra(2, 1.0);\n            eq(true, rl.tryAcquire("a", 0)); eq(true, rl.tryAcquire("a", 0)); eq(false, rl.tryAcquire("a", 0));\n            eq(true, rl.tryAcquire("b", 0)); eq(true, rl.tryAcquire("b", 0)); eq(false, rl.tryAcquire("b", 0));\n            eq(2, rl.size());\n            try { rl.tryAcquire("  ", 0); throw new AssertionError("blank key accepted"); }\n            catch (IllegalArgumentException expected) { }\n            try { rl.tryAcquire(null, 0); throw new AssertionError("null key accepted"); }\n            catch (IllegalArgumentException expected) { }\n        });\n        check("concurrent same key allow exactly capacity", () -> {\n            KeyedGcra rl = new KeyedGcra(6, 1.0);\n            int n = 20;\n            ExecutorService pool = Executors.newFixedThreadPool(n);\n            CountDownLatch start = new CountDownLatch(1);\n            List<Future<Boolean>> futures = new ArrayList<>();\n            try {\n                for (int i = 0; i < n; i++) {\n                    futures.add(pool.submit(() -> {\n                        start.await();\n                        return rl.tryAcquire("k", 0);\n                    }));\n                }\n                start.countDown();\n                int allowed = 0;\n                for (Future<Boolean> f : futures) if (f.get(5, TimeUnit.SECONDS)) allowed++;\n                eq(6, allowed);\n                eq(false, rl.tryAcquire("k", 0));\n            } catch (Exception e) {\n                throw new AssertionError(e);\n            } finally {\n                pool.shutdownNow();\n            }\n        });\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+      reference: 'import java.util.concurrent.ConcurrentHashMap;\n\nclass Gcra {\n    private final double capacity;\n    private final double interval;\n    private final double tau;\n    private double tat;\n    private boolean anchored;\n\n    Gcra(double capacity, double refillPerSecond) {\n        if (capacity <= 0) throw new IllegalArgumentException("capacity must be > 0");\n        if (refillPerSecond <= 0) throw new IllegalArgumentException("refillPerSecond must be > 0");\n        this.capacity = capacity;\n        this.interval = 1000.0 / refillPerSecond;\n        this.tau = (capacity - 1) * interval;\n    }\n\n    synchronized boolean tryAcquire(long nowMillis) {\n        if (!anchored) { tat = nowMillis; anchored = true; }\n        if (nowMillis >= tat - tau) {\n            tat = Math.max(tat, nowMillis) + interval;\n            return true;\n        }\n        return false;\n    }\n\n    synchronized long retryAfterMillis(long nowMillis) {\n        if (!anchored) return 0;\n        if (nowMillis >= tat - tau) return 0;\n        long wait = (long) Math.ceil(tat - tau - nowMillis);\n        return Math.max(0L, wait);\n    }\n}\n\nclass KeyedGcra {\n    private final ConcurrentHashMap<String, Gcra> buckets = new ConcurrentHashMap<>();\n    private final double capacity;\n    private final double refillPerSecond;\n\n    KeyedGcra(double capacity, double refillPerSecond) {\n        this.capacity = capacity;\n        this.refillPerSecond = refillPerSecond;\n    }\n\n    boolean tryAcquire(String key, long nowMillis) {\n        if (key == null || key.isBlank()) throw new IllegalArgumentException("key is required");\n        Gcra bucket = buckets.computeIfAbsent(key, k -> new Gcra(capacity, refillPerSecond));\n        return bucket.tryAcquire(nowMillis);\n    }\n\n    int size() {\n        return buckets.size();\n    }\n}',
+      hints: [
+        'Tính interval và tau một lần trong constructor; chỉ TAT thay đổi khi cho qua.',
+        'Lần gọi đầu chưa neo: đặt tat = nowMillis rồi kiểm tra, đừng dùng tau để cho qua vô hạn.',
+        'retryAfterMillis chỉ đọc, không ghi tat; nếu đã đủ quyền thì trả 0.'
+      ],
+      explain: 'GCRA là token bucket viết lại bằng một số: TAT là mốc tiếp theo, tau là dung sai burst. Với C=20, R=10/s thì T=100ms và tau=1900ms, nên 20 request tại cùng một lúc đều qua, sau đó một request mỗi 100ms. Nếu không neo TAT ở lần gọi đầu, bucket sẽ không có mốc và kết quả phụ thuộc giờ bắt đầu. retryAfterMillis phải là hàm thuần: nếu nó ghi TAT thì một lần tính header làm mất quyền của request sau. Với nhiều key, ConcurrentHashMap.computeIfAbsent đảm bảo mỗi key chỉ có một bucket; nếu dùng if-contains-then-put thì hai thread có thể tạo hai bucket cho cùng key và vượt hạn mức. Còn nhớ: GCRA là policer, không có hàng đợi, nên burst đi ngay; muốn downstream thấy đều phải dùng hàng đợi hoặc chờ ở tầng trên.'
+    },
+    {
+      title: 'LeakyQueue: hàng đợi hữu hạn, burst bị trễ, đầy thì 429',
+      prompt: 'Viết class LeakyQueue (hàng đợi hữu hạn, ra đều) và KeyedLeaky (mỗi client một hàng). Chỉ JDK chuẩn, Java 17, không I/O, không Thread.sleep, không dùng thời gian thực: mọi method nhận nowMillis từ caller.\n\n1) LeakyQueue\n- Constructor LeakyQueue(double capacity, double ratePerSecond): capacity > 0, ratePerSecond > 0; nếu sai ném IllegalArgumentException. Hàng bắt đầu rỗng.\n- synchronized boolean tryAccept(long nowMillis): lần gọi đầu neo lastDrainMs = nowMillis. Tính elapsed = nowMillis - lastDrainMs; freed = floor(ratePerSecond * elapsed / 1000); queued = max(0, queued - freed); lastDrainMs = nowMillis. Nếu queued < capacity thì queued++, trả true; nếu không trả false (không đổi queued).\n- int queued(): số request đang trong hệ thống (đang xử lý + chờ), không đổi trạng thái.\n- long estimatedWaitMs(long nowMillis): nếu queued == 0 trả 0; ngược lại trả ceil(queued / ratePerSecond * 1000), không đổi trạng thái. (Đây là chờ ước lượng nếu request được chấp nhận ngay; không phải scheduler thật.)\n\n2) KeyedLeaky\n- Constructor KeyedLeaky(double capacity, double ratePerSecond).\n- boolean tryAccept(String key, long nowMillis): key null/trống thì ném IllegalArgumentException; mỗi key một LeakyQueue riêng bằng ConcurrentHashMap.computeIfAbsent.\n- int size(): số key đang theo dõi.',
+      starter: 'import java.util.concurrent.ConcurrentHashMap;\n\nclass LeakyQueue {\n    private final double capacity;\n    private final double ratePerSecond;\n    private int queued;\n    private long lastDrainMs;\n    private boolean anchored;\n\n    LeakyQueue(double capacity, double ratePerSecond) {\n        this.capacity = capacity;\n        this.ratePerSecond = ratePerSecond;\n    }\n\n    synchronized boolean tryAccept(long nowMillis) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    synchronized int queued() {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    synchronized long estimatedWaitMs(long nowMillis) {\n        throw new UnsupportedOperationException("TODO");\n    }\n}\n\nclass KeyedLeaky {\n    private final ConcurrentHashMap<String, LeakyQueue> buckets = new ConcurrentHashMap<>();\n    private final double capacity;\n    private final double ratePerSecond;\n\n    KeyedLeaky(double capacity, double ratePerSecond) {\n        this.capacity = capacity;\n        this.ratePerSecond = ratePerSecond;\n    }\n\n    boolean tryAccept(String key, long nowMillis) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    int size() {\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
+      tests: 'import java.util.ArrayList;\nimport java.util.List;\nimport java.util.concurrent.CountDownLatch;\nimport java.util.concurrent.ExecutorService;\nimport java.util.concurrent.Executors;\nimport java.util.concurrent.Future;\nimport java.util.concurrent.TimeUnit;\n\npublic class Main {\n    static int passed = 0, total = 0;\n\n    static void check(String name, Runnable r) {\n        total++;\n        try { r.run(); passed++; System.out.println("PASS " + name); }\n        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }\n    }\n\n    static void eq(Object expected, Object actual) {\n        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);\n    }\n\n    public static void main(String[] args) {\n        check("burst fills queue then rejects", () -> {\n            LeakyQueue q = new LeakyQueue(3, 2.0);\n            eq(true, q.tryAccept(0)); eq(true, q.tryAccept(0)); eq(true, q.tryAccept(0));\n            eq(false, q.tryAccept(0));\n            eq(3, q.queued());\n            eq(1500L, q.estimatedWaitMs(0));\n        });\n        check("drain by elapsed time accepts again", () -> {\n            LeakyQueue q = new LeakyQueue(3, 2.0);\n            q.tryAccept(0); q.tryAccept(0); q.tryAccept(0); eq(false, q.tryAccept(0));\n            eq(true, q.tryAccept(500));\n            eq(false, q.tryAccept(500));\n            eq(true, q.tryAccept(1000));\n            eq(true, q.tryAccept(1500));\n            eq(3, q.queued());\n        });\n        check("long idle drains the queue", () -> {\n            LeakyQueue q = new LeakyQueue(2, 1.0);\n            eq(true, q.tryAccept(0)); eq(true, q.tryAccept(0)); eq(false, q.tryAccept(0));\n            eq(true, q.tryAccept(5000));\n            eq(1, q.queued());\n        });\n        check("estimatedWaitMs does not change state", () -> {\n            LeakyQueue q = new LeakyQueue(3, 2.0);\n            q.tryAccept(0); q.tryAccept(0); q.tryAccept(0);\n            eq(1500L, q.estimatedWaitMs(0));\n            eq(1500L, q.estimatedWaitMs(0));\n            eq(false, q.tryAccept(0));\n            eq(3, q.queued());\n        });\n        check("keys are independent and blank keys are rejected", () -> {\n            KeyedLeaky rl = new KeyedLeaky(2, 1.0);\n            eq(true, rl.tryAccept("a", 0)); eq(true, rl.tryAccept("a", 0)); eq(false, rl.tryAccept("a", 0));\n            eq(true, rl.tryAccept("b", 0)); eq(true, rl.tryAccept("b", 0)); eq(false, rl.tryAccept("b", 0));\n            eq(2, rl.size());\n            try { rl.tryAccept("  ", 0); throw new AssertionError("blank key accepted"); }\n            catch (IllegalArgumentException expected) { }\n            try { rl.tryAccept(null, 0); throw new AssertionError("null key accepted"); }\n            catch (IllegalArgumentException expected) { }\n        });\n        check("concurrent same key allow exactly capacity", () -> {\n            KeyedLeaky rl = new KeyedLeaky(6, 1.0);\n            int n = 20;\n            ExecutorService pool = Executors.newFixedThreadPool(n);\n            CountDownLatch start = new CountDownLatch(1);\n            List<Future<Boolean>> futures = new ArrayList<>();\n            try {\n                for (int i = 0; i < n; i++) {\n                    futures.add(pool.submit(() -> {\n                        start.await();\n                        return rl.tryAccept("k", 0);\n                    }));\n                }\n                start.countDown();\n                int accepted = 0;\n                for (Future<Boolean> f : futures) if (f.get(5, TimeUnit.SECONDS)) accepted++;\n                eq(6, accepted);\n                eq(false, rl.tryAccept("k", 0));\n            } catch (Exception e) {\n                throw new AssertionError(e);\n            } finally {\n                pool.shutdownNow();\n            }\n        });\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+      reference: 'import java.util.concurrent.ConcurrentHashMap;\n\nclass LeakyQueue {\n    private final double capacity;\n    private final double ratePerSecond;\n    private int queued;\n    private long lastDrainMs;\n    private boolean anchored;\n\n    LeakyQueue(double capacity, double ratePerSecond) {\n        if (capacity <= 0) throw new IllegalArgumentException("capacity must be > 0");\n        if (ratePerSecond <= 0) throw new IllegalArgumentException("ratePerSecond must be > 0");\n        this.capacity = capacity;\n        this.ratePerSecond = ratePerSecond;\n    }\n\n    synchronized boolean tryAccept(long nowMillis) {\n        if (!anchored) { lastDrainMs = nowMillis; anchored = true; }\n        long elapsed = nowMillis - lastDrainMs;\n        if (elapsed > 0) {\n            long freed = (long) Math.floor(ratePerSecond * elapsed / 1000.0);\n            queued = Math.max(0, queued - (int) freed);\n            lastDrainMs = nowMillis;\n        }\n        if (queued < capacity) { queued++; return true; }\n        return false;\n    }\n\n    synchronized int queued() {\n        return queued;\n    }\n\n    synchronized long estimatedWaitMs(long nowMillis) {\n        if (queued == 0) return 0;\n        return (long) Math.ceil(queued / ratePerSecond * 1000.0);\n    }\n}\n\nclass KeyedLeaky {\n    private final ConcurrentHashMap<String, LeakyQueue> buckets = new ConcurrentHashMap<>();\n    private final double capacity;\n    private final double ratePerSecond;\n\n    KeyedLeaky(double capacity, double ratePerSecond) {\n        this.capacity = capacity;\n        this.ratePerSecond = ratePerSecond;\n    }\n\n    boolean tryAccept(String key, long nowMillis) {\n        if (key == null || key.isBlank()) throw new IllegalArgumentException("key is required");\n        LeakyQueue queue = buckets.computeIfAbsent(key, k -> new LeakyQueue(capacity, ratePerSecond));\n        return queue.tryAccept(nowMillis);\n    }\n\n    int size() {\n        return buckets.size();\n    }\n}',
+      hints: [
+        'Tách phần "drain theo elapsed" khỏi phần "cộng một request": drain chạy trước, rồi mới kiểm tra sức chứa.',
+        'Dùng floor cho số request được xả; không được xả phần lẻ vì không có request nửa giây.',
+        'estimatedWaitMs chỉ chia và làm tròn lên, không được sửa queued hay lastDrainMs.'
+      ],
+      explain: 'Leaky queue khác token bucket ở chỗ nó chấp nhận burst vào hàng rồi xả đều, nên burst đổi thành độ trễ chứ không mất. Cùng capacity 3 và rate 2/s, ba request đầu vào, request thứ bốn bị 429; sau 500ms một slot rỗng nên có thêm một request. Nếu hàng đợi không giới hạn, request sẽ chờ rất lâu mà client vẫn tưởng thành công; do đó capacity phải nhỏ hơn ngân hàng thời gian của client. estimatedWaitMs là giá trị ước lượng (queued / rate), không phải lịch trình thật; hệ thống thật cần một scheduler hoặc gắn deadline từng request. Concurrency vẫn là race condition nếu không synchronized: hai thread cùng đọc queued và cùng cộng sẽ nhận quá capacity.'
+    }
+  ],
+  check: [
+    {
+      q: 'Khác nhau cốt lõi giữa token bucket và leaky bucket hàng đợi là gì?',
+      options: [
+        'Token bucket cho burst qua ngay; leaky queue chấp nhận burst vào hàng rồi ra đều, nên có độ trễ',
+        'Token bucket dùng hàng đợi, leaky bucket dùng hai biến số',
+        'Leaky bucket không bao giờ từ chối request',
+        'Token bucket luôn làm downstream thấy đều'
+      ],
+      answer: 0,
+      explain: 'Token bucket xét tức thì và cho burst tới capacity. Leaky queue cho request vào hàng nếu còn chỗ và xả với tốc độ R, nên burst bị trễ q/R; khi hàng đầy thì 429. Hai mô hình không phải "một dùng hàng đợi, một dùng biến số" theo cách đó: cả hai đều có trạng thái, và leaky bucket có thể từ chối khi đầy.'
+    },
+    {
+      q: 'Với C=20, R=10 request/giây, giá trị tau = (C-1)*T của GCRA là bao nhiêu?',
+      options: [
+        '100ms',
+        '1900ms',
+        '2000ms',
+        '200ms'
+      ],
+      answer: 1,
+      explain: 'T=1/R=100ms; tau=(20-1)*100ms=1900ms. Độ sâu burst là 20 request, nhưng tolerance để 20 request tại cùng một lúc đều qua là 19 khoảng cách, không phải 20.'
+    },
+    {
+      q: 'Khi nào nên chọn leaky bucket hàng đợi thay vì token bucket?',
+      options: [
+        'Khi downstream chịu được burst nhưng không chịu độ trễ',
+        'Khi downstream bị giới hạn bởi số kết nối/CPU và có thể chờ, với ngân hàng thời gian của client lớn hơn C/R',
+        'Khi muốn bỏ hoàn toàn việc từ chối request',
+        'Khi chỉ có một instance và không có downstream'
+      ],
+      answer: 1,
+      explain: 'Leaky queue dùng khi cần downstream thấy đều và chờ chấp nhận được; token bucket phù hợp khi cần burst tức thì và chấp nhận 429. Không có phương án "bỏ từ chối" nếu downstream vượt hạn mức; và chỉ có một instance không giải quyết vấn đề downstream.'
+    },
+    {
+      q: 'Vì sao hàng đợi không giới hạn thường là ý tồi cho API đồng bộ?',
+      options: [
+        'Vì nó khiến memory luôn bằng 0',
+        'Vì request được chấp nhận nhưng có thể timeout, và client retry làm tải tăng',
+        'Vì nó không thể tính rate limit',
+        'Vì hàng đợi không cần concurrency'
+      ],
+      answer: 1,
+      explain: 'Hàng đợi dài biến request thành "đã nhận" nhưng chưa xong; nếu vượt timeout client, client retry và tải nhân đôi. Hàng đợi hữu hạn + 429 sớm (load shedding) thường tốt hơn cho API đồng bộ.'
+    }
+  ],
+  related: ['api-019', 'api-036', 'api-057'],
+  tags: ['rate limiting', 'leaky bucket', 'GCRA', 'token bucket', 'backpressure']
+},
+{
+  id: 'lesson-api-028',
+  track: 'api',
+  order: 28,
+  title: 'HTTP/2 so với HTTP/1.1: multiplexing, head-of-line blocking và khi nào HTTP/1.1 vẫn đủ',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Giải thích HTTP/2 giữ ngữ nghĩa HTTP/1.1 nhưng đổi framing sang binary, multiplexing nhiều stream trên một connection và nén header bằng HPACK',
+    'Giải thích head-of-line blocking ở tầng ứng dụng (HTTP/1.1) và tầng TCP (HTTP/2), vì sao HTTP/3/QUIC ra đời',
+    'Biết kiểm tra protocol đang dùng (ALPN, curl, DevTools) và các trade-off triển khai (TLS, proxy, timeout, retry, gRPC)',
+    'Chọn HTTP/1.1, HTTP/2 hay HTTP/3 theo workload: số resource, mạng lossy, môi trường proxy/giám sát'
+  ],
+  body: `### Tóm tắt
+
+HTTP/2 **giữ nguyên ngữ nghĩa** của HTTP/1.1: method, status code, header, body, content negotiation, cookie đều còn đó. Thay đổi nằm ở cách truyền: HTTP/2 dùng framing nhị phân, nhiều **stream** chạy đồng thời trên **một** connection TCP, nén header bằng HPACK và có flow control. Nhờ vậy nó khắc phục **head-of-line blocking** ở tầng ứng dụng của HTTP/1.1 (mỗi connection xử lý một request tại một thời điểm, trình duyệt mở khoảng 6 connection mỗi host). Nhưng HTTP/2 vẫn chạy trên TCP, nên một segment mất vẫn có thể làm **tất cả** stream trên connection đó bị dừng (head-of-line ở tầng TCP). HTTP/3 chạy QUIC trên UDP để tách stream độc lập. Bài này giải thích cơ chế, cách đo, và khi nào HTTP/1.1 vẫn đủ.
+
+### 1. HTTP/1.1: điểm mạnh và điểm nghẽn
+
+HTTP/1.1 là text-based: request/response là các dòng text, với persistent connection (keep-alive) để không mở TCP mới cho mọi request. Điều tốt: dễ đọc, dễ debug, tương thích rất rộng. Điểm nghẽn:
+
+- Mỗi connection theo mặc định xử lý một request ở một thời điểm (trừ pipelining, hiếm khi dùng và vẫn còn head-of-line). Trình duyệt mở khoảng **6 connection mỗi host** (con số thay đổi theo trình duyệt/phiên bản) để gửi nhiều song song.
+- Với 80 resource trên một host, HTTP/1.1 cần khoảng 80/6 = 14 "lượt" song song, mỗi lượt gồm thời gian mạng (RTT) và thời gian server. Nếu RTT 100ms và mỗi request 200ms, mức tối giản là 14 x 300ms = 4200ms (mô hình đơn giản, không kể cache/connection reuse chi tiết).
+- Header lặp lại cho mỗi request (Cookie, User-Agent, Accept...) không được nén thành bảng như HTTP/2; body thì không bị nén bởi HTTP/2 (nội dung đã nén ở tầng application là chuyện riêng).
+
+Pipelining (gửi nhiều request trên một connection trước khi nhận response) có tồn tại nhưng rất ít dùng vì một response chậm làm chờ tất cả các request sau trên connection đó — chính là head-of-line.
+
+### 2. HTTP/2: gì thay đổi, gì giữ nguyên
+
+**Giữ nguyên ngữ nghĩa:** {{GET}}/{{POST}}/status code/header/body, cách client và server thương lượng nội dung, cookie, caching. HTTP/2 không phải "một ngôn ngữ API mới"; nó là tầng transport/framing dưới các message HTTP cũ.
+
+**Thay đổi:**
+
+- **Framing nhị phân:** dữ liệu được chia thành frame có loại (HEADERS, DATA, SETTINGS, WINDOW_UPDATE, PING, RST_STREAM, GOAWAY...). Frame nhỏ hơn và dễ parse hơn text, nhưng khó nhìn bằng {{cat}} hơn.
+- **Stream:** mỗi request/response là một stream với ID. Client tạo stream ID lẻ (odd), server có thể tạo stream ID chẵn (ví dụ push, dù push rất ít dùng). Nhiều stream chạy đồng thời trên **một** connection TCP; frame của các stream xen kẽ nhau, nhưng frame của một stream vẫn đúng thứ tự.
+- **Multiplexing:** nhiều request/response chồng lên nhau trên one connection. Đây là điểm khác biệt lớn nhất: không cần 6 connection chỉ để có 6 request song song.
+- **HPACK:** nén header bằng static/dynamic table; header lặp lại (Cookie, User-Agent) được tham chiếu instead of gửi lại. Cần client/server đồng bộ dynamic table, nên proxy hiểu sai HTTP/2 có thể làm hỏng luồng.
+- **Flow control:** mỗi stream và cả connection có cửa sổ (window); receiver dùng WINDOW_UPDATE để cho phép gửi nhiều hơn. Mục đích: stream nhanh không chiếm hết bộ đếm của stream chậm. Lưu ý: flow control khác congestion control; TCP vẫn xử lý mất packet/điểm nút.
+- **Server push:** từng có trong HTTP/2 (PUSH_PROMISE) nhưng rất ít được dùng và các trình duyệt đã bỏ hỗ trợ; đừng thiết kế API/delivery mới dựa vào push.
+- **Priority:** đầu HTTP/2 có cơ chế priority phức tạp, thực tế nhiều implement gần như bỏ qua; RFC 9218 định nghĩa priority header cho HTTP/2/HTTP/3. Đừng giả định thứ tự ưu tiên sẽ được tuân thủ chính xác.
+
+Về TLS: trình duyệt chỉ dùng h2 qua HTTPS (negotiated bằng ALPN trong TLS handshake, giá trị "h2"). h2c (HTTP/2 không TLS) tồn tại cho server/gRPC nội bộ, nhưng trình duyệt không dùng nó. gRPC dùng HTTP/2 cho stream/delimited messages, thường kèm TLS.
+
+Một hệ quả đáng chú ý: một connection dùng chung. Nếu connection có lỗi/timeout, nhiều stream có thể bị ảnh hưởng cùng lúc; ngược lại, connection reuse giảm handshake. Cần timeout/reset theo stream (RST_STREAM) chứ không chỉ đứt connection.
+
+### 3. Head-of-line blocking: hai tầng, không phải một
+
+**Tầng ứng dụng (HTTP/1.1):** một connection chỉ một request tại một thời điểm (không pipelining thực dụng). Nếu response #1 chậm, request #2..#6 trên connection đó chờ. Trình duyệt bù bằng nhiều connection, nhưng số connection có giới hạn và mỗi connection có chi phí TCP/TLS handshake (dù keep-alive giảm chi phí này).
+
+**Tầng TCP (HTTP/2):** HTTP/2 qua TCP; TCP đảm bảo thứ tự byte. Nếu một segment bị mất, receiver phải chờ segment đó đến trước khi xử lý byte phía sau, nên **mọi stream** trên connection đó có thể bị dừng, dù stream khác không phụ thuộc data bị mất. Đây là head-of-line của TCP, không phải của HTTP/2. Trên mạng lossy/mobile (mất packet, RTT cao), hiệu ứng này rõ hơn; trên mạng sạch, HTTP/2 thường nhanh hơn rõ rệt nhờ multiplexing.
+
+**HTTP/3/QUIC:** QUIC chạy trên UDP, có stream độc lập nên một stream mất gói không chặn stream khác (congestion control và tái gửi vẫn ở mức connection). QUIC gộp handshake truyền tải và TLS 1.3 vào một quy trình, hỗ trợ resumption/0-RTT (cần cẩn thận với bảo mật và idempotency của retry). Đổi lại: UDP có thể bị chặn/firewall, CPU cao hơn, và triển khai phức tạp hơn; không phải nơi nào cũng nhanh hơn.
+
+Ngoài ra, flow control của HTTP/2 có thể tạo chờ ở tầng ứng dụng: nếu server/application không đọc data của một stream, window có thể đầy và stream đó (hoặc connection, do window shared) bị chặn. Đây là "application-level HOL" không do mạng, cần đọc response/giải phóng buffer đúng cách.
+
+### 4. Khi nào HTTP/2 không giúp, hay HTTP/1.1 vẫn đủ
+
+- Ít resource, phần lớn là cache 304/3xx, hoặc page nhỏ: chi phí handshake/hpack/flow control có thể không đáng kể; HTTP/1.1 keep-alive vẫn ổn. Nhưng mặc định hiện đại dùng h2 nếu được, nên khó "tránh" h2.
+- Proxy/load balancer terminate h2 rồi mở HTTP/1.1 tới origin: client thấy nhanh hơn, nhưng origin không nhận lợi ích multiplexing; phải kiểm tra protocol end-to-end (client → LB → origin).
+- Môi trường giám sát/debug không hiểu h2: tcpdump/curl cũ, proxy dựa trên text parsing có thể vỡ; chuẩn hóa tool và test.
+- Server CPU hạn chế: HPACK, flow control, nhiều stream tốn CPU; h2 không tự làm server nhanh hơn. Nếu bottleneck là application/DB, đổi protocol không giúp.
+- Mạng rất lossy: h2 có thể không tốt hơn h1 bằng nhiều; HTTP/3 (QUIC) là lựa chọn cần thử, không phải mặc định tuyệt đối. Cũng có thể cần giữ h1 cho client/đường truyền không hỗ trợ.
+- gRPC/internal: h2 là chuẩn; stream, deadline, metadata là phần lớn giá trị, không chỉ multiplexing.
+
+Đừng dựa vào HTTP/1.1 pipelining; nó không phổ biến và vẫn head-of-line.
+
+### 5. Đo bằng cách nào (trước khi tin vào blog)
+
+- Dùng curl để xem protocol: một lệnh curl có tham số in ra http_version, kèm -s -o /dev/null; hoặc dùng curl -v để xem ALPN/protocol. So sánh bằng --http2 / --http1.1 (cú pháp khác nhau theo bản; dùng curl --version để biết hỗ trợ gì).
+- Browser DevTools: cột Protocol (h2, h3, http/1.1) và timing; Network panel cho thấy request/connection nếu mở rộng.
+- Server/LB log: protocol version, số stream, số RST_STREAM/timeout, RTT/loss nếu có.
+- Test trên môi trường giống production: mạng thật/agent lossy, proxy, TLS termination. Chạy trên localhost LAN thường cho h2 đẹp giả tạo.
+- So sánh theo công cụ metric: TTFB, LCP, request count, error/reset rate, CPU; không chỉ "h2 vs h1" một trang.
+
+Số liệu minh hoạ (không phải benchmark): trang 80 resource, RTT 100ms, server 200ms/request: h1 6 connection ~14 lượt ~4.2s; h2 ideal 1 lượt ~300ms; nhưng nếu mạng có 2 tổn thất và mỗi mất làm connection dừng ~300ms, h2 ~300 + 2x300 = 900ms vẫn tốt hơn h1. Trên mạng lossy nhiều hơn, mức chênh thu nhỏ; HTTP/3 có thể giúp nếu QUIC được cho phép.
+
+### 6. Ví dụ đời thực
+
+Trang sản phẩm e-commerce có ~120 asset (ảnh, JS, CSS) trên cùng host. Trước bật h2, trình duyệt dùng ~6 connection, các asset lớn xếp hàng; LCP cao vào giờ cao điểm. Bật h2 ở CDN + origin (và kiểm tra origin cũng h2, không chỉ edge) giúp 120 request chạy nhiều stream trên ít connection; LCP giảm đáng kể trong test mạng sạch. Nhưng trên mạng 4G có mất packet, h2 không cải thiện bằng nhiều như kỳ vọng vì TCP HOL; thử HTTP/3 cho một nhóm và đo LCP/error rate, đồng thời theo dõi CPU proxy và tỷ lệ client không hỗ trợ QUIC. Quyết định không phải "bật h2 là xong" mà là đo trên từng loại mạng và kiểm tra protocol tới origin.
+
+### 7. Trả lời mẫu khi phỏng vấn
+
+HTTP/2 giữ nguyên ngữ nghĩa HTTP/1.1 nhưng đổi sang framing nhị phân, nhiều stream trên một connection TCP, nén header bằng HPACK và có flow control. Nó khắc phục head-of-line ở tầng ứng dụng: không cần nhiều connection cho nhiều request song song. Nhưng vẫn dùng TCP, nên một segment mất có thể dừng mọi stream trên connection đó — head-of-line ở tầng TCP. HTTP/3 dùng QUIC/UDP để stream độc lập, tránh HOL đó, đổi lại UDP có thể bị chặn và CPU cao hơn. Khi chọn, tôi hỏi workload: nhiều resource/đa dạng loại, mạng tốt thì h2 thường tốt; mạng lossy/mobile thì thử h3; hệ thống nội bộ/gRPC thì h2 là chuẩn. Điều quan trọng là đo protocol thật, kiểm tra proxy/LB có terminate h2 và origin có nhận h2 không, và theo dõi reset/error/CPU chứ không chỉ so sánh một trang trên localhost.
+
+### Liên hệ phỏng vấn
+
+Interviewer hay hỏi tiếp: HTTP/2 khác HTTP/1.1 ở phần nào mà vẫn giữ nguyên, vì sao cần HPACK và nó có vấn đề gì với proxy, head-of-line ở TCP giải thích thế nào, khi nào dùng HTTP/3, và làm sao kiểm tra protocol đang thật sự dùng. Trả lời được bốn ý framing/multiplexing, hai tầng HOL, HTTP/3, và cách đo là đủ cho một câu hỏi nâng cao.`,
+  exercises: [
+    {
+      title: 'Simulator lập lịch: HTTP/1.1 nhiều connection so với HTTP/2 một connection',
+      prompt: 'Viết class HttpScheduling với các static method mô hình hoá đơn giản (không phải mô hình chính xác của mạng, chỉ để so sánh chiến lược):\n\n- long h1Total(int requests, int connections, int rttMs, int serverMs): HTTP/1.1 dùng nhiều connection, mỗi connection xử lý request theo thứ tự. parallel = min(requests, connections); rounds = ceil(requests / parallel); trả về rounds * (rttMs + serverMs). Nếu requests = 0 trả 0; requests > 0 và connections <= 0 ném IllegalArgumentException; tham số nào < 0 cũng ném IllegalArgumentException.\n- long h2IdealTotal(int requests, int rttMs, int serverMs): HTTP/2 một connection, mọi stream chạy song song (giả định server xử lý được song song, không mất packet). Nếu requests = 0 trả 0; ngược lại trả rttMs + serverMs. Tham số < 0 ném IllegalArgumentException.\n- long h2WithLossTotal(int requests, int losses, int rttMs, int serverMs, int retransmitMs): như h2IdealTotal nhưng mỗi packet mất làm connection dừng một lần (rttMs + retransmitMs) và retry; cộng losses * (rttMs + retransmitMs) vào kết quả. requests = 0 trả 0; losses < 0 hoặc retransmitMs < 0 ném IllegalArgumentException; requests > 0 với rttMs/serverMs < 0 ném lỗi.\n\nChỉ JDK chuẩn, Java 17, không I/O, không Thread.sleep.',
+      starter: 'class HttpScheduling {\n    static long h1Total(int requests, int connections, int rttMs, int serverMs) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    static long h2IdealTotal(int requests, int rttMs, int serverMs) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    static long h2WithLossTotal(int requests, int losses, int rttMs, int serverMs, int retransmitMs) {\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
+      tests: 'public class Main {\n    static int passed = 0, total = 0;\n\n    static void check(String name, Runnable r) {\n        total++;\n        try { r.run(); passed++; System.out.println("PASS " + name); }\n        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }\n    }\n\n    static void eq(Object expected, Object actual) {\n        if (expected == null ? actual != null : !expected.equals(actual)) throw new AssertionError("expected " + expected + " got " + actual);\n    }\n\n    static void expectThrows(Runnable r) {\n        try { r.run(); throw new AssertionError("expected IllegalArgumentException"); }\n        catch (IllegalArgumentException expected) { }\n    }\n\n    public static void main(String[] args) {\n        check("h1 sixteen requests over six connections", () -> eq(4200L, HttpScheduling.h1Total(80, 6, 100, 200)));\n        check("h2 ideal one round", () -> eq(300L, HttpScheduling.h2IdealTotal(80, 100, 200)));\n        check("h2 with two losses adds retransmission stalls", () -> eq(900L, HttpScheduling.h2WithLossTotal(80, 2, 100, 200, 200)));\n        check("h1 boundary six and seven requests", () -> {\n            eq(300L, HttpScheduling.h1Total(6, 6, 100, 200));\n            eq(600L, HttpScheduling.h1Total(7, 6, 100, 200));\n        });\n        check("zero requests and invalid arguments", () -> {\n            eq(0L, HttpScheduling.h1Total(0, 6, 100, 200));\n            eq(0L, HttpScheduling.h2IdealTotal(0, 100, 200));\n            eq(0L, HttpScheduling.h2WithLossTotal(0, 5, 100, 200, 200));\n            expectThrows(() -> HttpScheduling.h1Total(1, 0, 100, 200));\n            expectThrows(() -> HttpScheduling.h1Total(1, 6, -1, 200));\n            expectThrows(() -> HttpScheduling.h2IdealTotal(1, 100, -1));\n            expectThrows(() -> HttpScheduling.h2WithLossTotal(1, -1, 100, 200, 200));\n        });\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+      reference: 'class HttpScheduling {\n    static long h1Total(int requests, int connections, int rttMs, int serverMs) {\n        if (requests < 0 || connections < 0 || rttMs < 0 || serverMs < 0) throw new IllegalArgumentException("invalid input");\n        if (requests == 0) return 0L;\n        if (connections <= 0) throw new IllegalArgumentException("invalid input");\n        int parallel = Math.min(requests, connections);\n        int rounds = (requests + parallel - 1) / parallel;\n        return (long) rounds * (rttMs + serverMs);\n    }\n\n    static long h2IdealTotal(int requests, int rttMs, int serverMs) {\n        if (requests < 0 || rttMs < 0 || serverMs < 0) throw new IllegalArgumentException("invalid input");\n        if (requests == 0) return 0L;\n        return (long) rttMs + serverMs;\n    }\n\n    static long h2WithLossTotal(int requests, int losses, int rttMs, int serverMs, int retransmitMs) {\n        if (requests < 0 || rttMs < 0 || serverMs < 0) throw new IllegalArgumentException("invalid input");\n        if (requests == 0) return 0L;\n        if (losses < 0 || retransmitMs < 0) throw new IllegalArgumentException("invalid input");\n        long base = (long) rttMs + serverMs;\n        return base + (long) losses * (rttMs + retransmitMs);\n    }\n}',
+      hints: [
+        'h1: chia requests cho parallel rồi làm tròn lên; dùng (requests + parallel - 1) / parallel để tránh double.',
+        'h2 ideal: chỉ một vòng, nên cộng rttMs và serverMs; trường hợp 0 request trả 0.',
+        'h2WithLossTotal: base giống h2 ideal, rồi cộng losses x (rttMs + retransmitMs); kiểm tra trước khi chia/nhân.'
+      ],
+      explain: 'Bài này chỉ so sánh một mô hình đơn giản: h1 bị giới hạn bởi số connection, h2 giả định nhiều stream chạy song song trên một connection. Con số 4200ms cho 80 request/6 connection/100ms/200ms là 14 lượt x 300ms; h2 ideal là 300ms vì mọi stream chồng lên nhau. Mô hình bỏ qua cache, connection reuse, server xử lý song song thực tế, TCP loss chi tiết và HTTP/3; hãy dùng nó để thấy xu hướng, rồi đo thật. Hàm phải validate đầu vào và trả 0 cho 0 request, nếu không sẽ có kết quả vô nghĩa hoặc lỗi khi requests = 0.'
+    },
+    {
+      title: 'Http2Streams: rule ID của stream client và RESET_STREAM',
+      prompt: 'Viết class Http2Tracks cho một client HTTP/2 đơn giản (chỉ stream do client khởi tạo):\n\n- boolean tryOpen(int streamId): chỉ chấp nhận streamId lẻ, > 0, lớn hơn id đã mở/lastInitiated gần nhất, và chưa từng mở/đóng. Nếu hợp lệ: ghi nhận đã mở, trả true; nếu không hợp lệ (chẵn, <= 0, nhỏ hơn hoặc bằng lastInitiated, đã mở/đóng) trả false. ID sau khi đóng không dùng lại.\n- boolean tryReset(int streamId): chỉ reset stream đang mở; nếu có thì bỏ khỏi danh sách mở và trả true; nếu không mở (kể cả id chẵn/đã đóng) trả false.\n- int active(): số stream đang mở.\n- int lastInitiated(): id client đã khởi tạo lớn nhất (0 nếu chưa có).\n\nClass phải deterministic, không I/O, không Thread.sleep. Mỗi instance giữ trạng thái riêng.',
+      starter: 'import java.util.HashSet;\nimport java.util.Set;\n\nclass Http2Tracks {\n    private final Set<Integer> open = new HashSet<>();\n    private int lastInitiated;\n\n    boolean tryOpen(int streamId) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    boolean tryReset(int streamId) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    int active() {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    int lastInitiated() {\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
+      tests: 'public class Main {\n    static int passed = 0, total = 0;\n\n    static void check(String name, Runnable r) {\n        total++;\n        try { r.run(); passed++; System.out.println("PASS " + name); }\n        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }\n    }\n\n    static void eq(Object expected, Object actual) {\n        if (expected == null ? actual != null : !expected.equals(actual)) throw new AssertionError("expected " + expected + " got " + actual);\n    }\n\n    public static void main(String[] args) {\n        check("open odd increasing ids", () -> {\n            Http2Tracks t = new Http2Tracks();\n            eq(true, t.tryOpen(1));\n            eq(true, t.tryOpen(3));\n            eq(true, t.tryOpen(5));\n            eq(3, t.active());\n            eq(5, t.lastInitiated());\n        });\n        check("reject even, non-positive, duplicate and out-of-order", () -> {\n            Http2Tracks t = new Http2Tracks();\n            eq(false, t.tryOpen(2));\n            eq(false, t.tryOpen(0));\n            eq(false, t.tryOpen(-4));\n            eq(true, t.tryOpen(1));\n            eq(false, t.tryOpen(1));\n            eq(false, t.tryOpen(4));\n            eq(false, t.tryOpen(2));\n            eq(true, t.tryOpen(3));\n            eq(2, t.active());\n        });\n        check("reset opens and closed ids cannot be reused", () -> {\n            Http2Tracks t = new Http2Tracks();\n            t.tryOpen(1); t.tryOpen(3); t.tryOpen(5);\n            eq(true, t.tryReset(3));\n            eq(2, t.active());\n            eq(false, t.tryReset(3));\n            eq(false, t.tryOpen(3));\n            eq(true, t.tryOpen(7));\n            eq(3, t.active());\n            eq(7, t.lastInitiated());\n        });\n        check("reset unknown and even ids returns false", () -> {\n            Http2Tracks t = new Http2Tracks();\n            eq(false, t.tryReset(2));\n            eq(false, t.tryReset(9));\n            eq(0, t.active());\n        });\n        check("instances are independent", () -> {\n            Http2Tracks a = new Http2Tracks();\n            Http2Tracks b = new Http2Tracks();\n            a.tryOpen(1); a.tryOpen(3);\n            eq(2, a.active());\n            eq(0, b.active());\n            eq(true, b.tryOpen(1));\n            eq(1, b.active());\n        });\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+      reference: 'import java.util.HashSet;\nimport java.util.Set;\n\nclass Http2Tracks {\n    private final Set<Integer> open = new HashSet<>();\n    private int lastInitiated;\n\n    boolean tryOpen(int streamId) {\n        if (streamId <= 0 || (streamId & 1) == 0) return false;\n        if (streamId <= lastInitiated) return false;\n        if (open.contains(streamId)) return false;\n        open.add(streamId);\n        lastInitiated = streamId;\n        return true;\n    }\n\n    boolean tryReset(int streamId) {\n        if (!open.remove(streamId)) return false;\n        return true;\n    }\n\n    int active() {\n        return open.size();\n    }\n\n    int lastInitiated() {\n        return lastInitiated;\n    }\n}',
+      hints: [
+        'Kiểm tra điều kiện theo thứ tự: id lẻ/>0, lớn hơn lastInitiated, chưa mở; chỉ cập nhật lastInitiated khi mở thành công.',
+        'tryReset dùng Set.remove: trả true nếu đã có, false nếu không; không xóa lastInitiated.',
+        'lastInitiated không bao giờ giảm, nên id đã đóng hoặc nhỏ hơn/equal lastInitiated luôn bị từ chối.'
+      ],
+      explain: 'HTTP/2 client khởi tạo stream với ID lẻ và ID tăng dần; ID chẵn là stream do server khởi tạo, nên client không mở. Một stream sau khi đóng/reset không dùng lại ID, nên tryOpen từ chối mọi id <= lastInitiated, không chỉ id đang mở. Set giữ các stream đang mở để active và tryReset chạy O(1) trung bình. Nếu implement bằng mảng và xóa khe, bạn phải tự đảm bảo không mở lại id cũ; nếu quên lastInitiated, có thể cho mở lại id cũ và phá vỡ giả định của server/implement khác.'
+    }
+  ],
+  check: [
+    {
+      q: 'Điểm khác biệt cốt lõi của HTTP/2 so với HTTP/1.1 là gì?',
+      options: [
+        'Nhiều stream request/response chạy đồng thời trên một connection TCP, với framing nhị phân và HPACK',
+        'HTTP/2 đổi method và status code thành binary',
+        'HTTP/2 nén cả body header và body bằng HPACK',
+        'HTTP/2 bỏ hoàn toàn khái niệm connection'
+      ],
+      answer: 0,
+      explain: 'HTTP/2 giữ ngữ nghĩa HTTP/1.1 (method, status, header, body) nhưng multiplex nhiều stream trên một connection, dùng frame nhị phân và nén header. HPACK nén header, không nén body; HTTP/2 vẫn có connection (một hoặc nhiều).'
+    },
+    {
+      q: 'HTTP/2 còn tồn tại head-of-line blocking ở tầng nào?',
+      options: [
+        'Không còn ở bất kỳ tầng nào',
+        'Tầng TCP: một segment mất có thể làm dừng mọi stream trên connection đó',
+        'Chỉ ở tầng application, còn TCP hoàn toàn độc lập',
+        'Chỉ khi server dùng HTTP/1.1 tới origin'
+      ],
+      answer: 1,
+      explain: 'HTTP/2 khắc phục HOL ở tầng ứng dụng nhờ multiplexing, nhưng chạy trên TCP; TCP đảm bảo thứ tự byte nên mất một segment có thể chặn mọi stream trên connection. HTTP/3/QUIC tách stream độc lập để tránh điều này.'
+    },
+    {
+      q: 'Vì sao trình duyệt thường chỉ dùng HTTP/2 qua HTTPS?',
+      options: [
+        'Vì HTTP/2 yêu cầu nén body',
+        'Vì h2 được négociate qua ALPN trong TLS handshake và trình duyệt không dùng h2c',
+        'Vì HTTP/1.1 không hoạt động trên HTTPS',
+        'Vì TCP không hỗ trợ HTTP/2'
+      ],
+      answer: 1,
+      explain: 'Trình duyệt dùng h2 qua HTTPS với ALPN chọn "h2"; h2c (cleartext) có cho server/gRPC nội bộ nhưng không phải mặc định của trình duyệt. HTTP/1.1 hoạt động cả trên HTTPS và HTTP; TCP hỗ trợ nhiều giao thức, không riêng HTTP/2.'
+    },
+    {
+      q: 'Khi nào HTTP/1.1 có thể vẫn là lựa chọn hợp lý?',
+      options: [
+        'Luôn tốt hơn khi có nhiều asset',
+        'Trang/resource ít, phần lớn được cache, hoặc môi trường proxy/debug không hỗ trợ h2 tốt — nhưng vẫn nên đo protocol thật',
+        'Khi không có TLS',
+        'Khi dùng gRPC'
+      ],
+      answer: 1,
+      explain: 'HTTP/2 thường có lợi, nhưng với ít resource/cache và hệ thống proxy/giám sát phức tạp, lợi ích có thể nhỏ hoặc bị mất khi LB terminate h2 rồi dùng h1 tới origin. gRPC dùng HTTP/2, nên không phải "chọn h1 cho gRPC". Điều quan trọng là đo trên đường truyền thật.'
+    }
+  ],
+  related: ['api-001', 'api-012'],
+  tags: ['http2', 'http1.1', 'multiplexing', 'head-of-line-blocking', 'quic', 'alpn']
+},
 );

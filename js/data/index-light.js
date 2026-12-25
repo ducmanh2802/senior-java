@@ -4774,6 +4774,8 @@ window.DATA_INDEX = {
     {"id":"lesson-api-024","track":"api","order":24,"title":"Phan trang cursor voi sap xep hop (compound sort) va loc xoa mua (soft delete)","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-api-025","track":"api","order":25,"title":"Rate limiter token bucket: Clock gia, nhieu client doc lap, burst","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-api-026","track":"api","order":26,"title":"Phan trang cursor cho luu luu su kien: ma hoa (id, createdAt) Base64, on dinh khi them moi","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-api-027","track":"api","order":27,"title":"Leaky bucket và GCRA: burst được qua ngay hay phải trễ?","level":"senior","minutes":45,"ex":2},
+    {"id":"lesson-api-028","track":"api","order":28,"title":"HTTP/2 so với HTTP/1.1: multiplexing, head-of-line blocking và khi nào HTTP/1.1 vẫn đủ","level":"senior","minutes":40,"ex":2},
     {"id":"lesson-devops-001","track":"devops","order":1,"title":"JVM trong container: MaxRAMPercentage, CPU limit và sizing heap/thread pool","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-devops-002","track":"devops","order":2,"title":"Liveness, readiness, startup probe và state machine graceful shutdown","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-devops-003","track":"devops","order":3,"title":"Rolling, blue-green, canary: hash ổn định chia traffic và tự rollback theo error rate","level":"senior","minutes":35,"ex":1},
