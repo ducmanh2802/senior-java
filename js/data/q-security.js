@@ -14338,4 +14338,144 @@ public OAuth2TokenCustomizer<JwtEncodingContext> tokenCustomizer() {
   ],
   tags: ['OAuth2', 'OIDC', 'PKCE', 'Authorization Code Flow', 'Refresh Token Rotation', 'JWT', 'Spring Authorization Server'],
 },
+{
+  id: 'security-165',
+  topic: 'security',
+  level: 'senior',
+  q: 'Back-office ngân hàng dùng luồng maker-checker với RBAC. Khi chính sách phân quyền phình to (hàng chục vai trò, hàng trăm quyền) và yêu cầu "người tạo không được tự duyệt" cần kiểm tra động theo từng giao dịch, bạn chọn RBAC hay ABAC và thiết kế thế nào?',
+  a: `**Tóm tắt:** RBAC cho vai trò tĩnh (admin, maker, checker) nhưng maker-checker là ràng buộc theo ngữ cảnh giao dịch, nên cần ABAC (hoặc RBAC + attribute policy) để kiểm tra "người tạo != người duyệt" và các điều kiện động như số tiền, chi nhánh, thời gian.
+
+### RBAC là gì và vì sao không đủ
+RBAC (Role-Based Access Control) gán quyền cho vai trò, vai trò gán cho user. Đơn giản, dễ audit, nhưng vai trò tĩnh: nếu user có cả vai trò maker và checker thì RBAC không ngăn họ tự duyệt. Maker-checker là ràng buộc theo đối tượng (transaction), không phải theo vai trò.
+
+### ABAC là gì
+ABAC (Attribute-Based Access Control) đánh giá policy dựa trên thuộc tính của subject (user), resource (giao dịch), action (approve) và environment (thời gian, IP). Policy ví dụ: deny nếu resource.creator == subject.id.
+
+### Thiết kế cho back-office
+- Giữ RBAC cho coarse-grained: ai được vào màn hình duyệt, ai được xem báo cáo.
+- Thêm policy engine (OPA/Open Policy Agent, hoặc Spring AuthorizationManager) cho fine-grained: approve giao dịch chỉ khi creator != approver, số tiền <= hạn mức vai trò, chi nhánh trùng.
+- Lưu audit: mỗi quyết định policy (allow/deny + lý do) để tra cứu.
+
+### Khi nào dùng cái nào
+- RBAC: hệ thống nhỏ, quyền ít thay đổi, không có ràng buộc theo đối tượng.
+- ABAC: quy tắc động, theo ngữ cảnh, cần tách policy khỏi code.
+
+### Pitfall production
+- Policy engine trở thành single point of failure: cache policy, fallback deny.
+- Audit log thiếu lý do deny → khó điều tra.
+- Performance: evaluate policy mỗi request; dùng cache và precompute.
+
+### Ví dụ đời thực
+- Triệu chứng: 17 giao dịch maker = checker do một tài khoản có cả hai vai trò.
+- Điều tra: RBAC chỉ kiểm tra vai trò, không kiểm tra creator.
+- Xử lý: thêm ABAC policy creator != approver; tách vai trò maker/checker ở cấp tài khoản; audit mỗi quyết định.
+- Kết quả: tự duyệt giảm về 0; audit trail đầy đủ.
+
+### Trả lời mẫu khi phỏng vấn
+"RBAC phù hợp cho quyền tĩnh như admin, maker, checker, nhưng maker-checker là ràng buộc theo giao dịch nên tôi dùng ABAC cho phần fine-grained. Tôi giữ RBAC cho coarse-grained (ai vào màn hình nào) và thêm policy engine kiểm tra creator != approver, số tiền, chi nhánh. Policy tách khỏi code để thay đổi không cần deploy. Audit log ghi mỗi quyết định. Pitfall: policy engine phải có fallback deny và cache để không thành bottleneck; audit phải ghi lý do để điều tra. Tôi cũng tách vai trò ở cấp tài khoản để không ai có cả maker và checker cùng lúc."
+
+> Senior tip: **Tách coarse-grained (RBAC) và fine-grained (ABAC)** là mô hình thực tế nhất cho ngân hàng: RBAC dễ audit, ABAC xử lý ngữ cảnh. Đừng cố nhét mọi quy tắc vào vai trò, sẽ phình to và khó maintain.
+`,
+  follow: [
+    'Nếu policy engine (OPA) down, hệ thống nên fail-open hay fail-closed? Vì sao?',
+    'Làm sao audit được lý do deny của ABAC mà không lộ dữ liệu nhạy cảm?',
+    'Khi nào nên dùng Spring @PreAuthorize với SpEL thay vì policy engine riêng?'
+  ],
+  tags: ['RBAC', 'ABAC', 'Maker-Checker', 'Authorization', 'OPA', 'Spring Security'],
+},
+{
+  id: 'security-166',
+  topic: 'security',
+  level: 'senior',
+  q: 'Bảo vệ dữ liệu cá nhân (PII) ở mức kỹ thuật trong backend Java ngân hàng: mã hoá cột, masking trong log, và kiểm soát truy cập theo vai trò. Vì sao chỉ mã hoá DB chưa đủ và thiết kế thế nào?',
+  a: `**Tóm tắt:** Mã hoá at rest (AES-256) bảo vệ khi disk bị đánh cắp nhưng không bảo vệ khi DBA hoặc app đọc dữ liệu; cần kết hợp mã hoá cột (application-level), masking trong log, và kiểm soát truy cập theo vai trò + audit.
+
+### Vì sao chỉ mã hoá DB chưa đủ
+TDE (Transparent Data Encryption) mã hoá file dữ liệu trên disk. Khi DB chạy, dữ liệu plaintext trong memory và DBA query bình thường thấy rõ. Attacker có credential DB cũng đọc được. Cần mã hoá ở application layer, DB chỉ lưu ciphertext.
+
+### Thiết kế 3 lớp
+1. Mã hoá cột (application-level): app mã hoá PII trước khi lưu, key do KMS quản lý. DB chỉ lưu ciphertext. Tra cứu theo số điện thoại/CCCD dùng blind index (hash) hoặc deterministic encryption.
+2. Masking trong log: log chỉ ghi hash/token, không ghi PII rõ. Dùng regex/masker trong logging framework.
+3. Kiểm soát truy cập theo vai trò: chỉ vai trò được phép mới giải mã; audit mọi lần giải mã.
+
+### Trade-off
+- Mã hoá cột: bảo vệ mạnh nhưng phức tạp tra cứu, rotation key khó.
+- TDE: đơn giản nhưng không bảo vệ khỏi DBA/credential leak.
+- Kết hợp: TDE cho defence in depth + application encryption cho PII thật sự nhạy cảm.
+
+### Pitfall production
+- Key rotation: phải re-encrypt dữ liệu cũ; dùng envelope encryption (KEK/DEK) để chỉ rotate KEK.
+- Blind index leak pattern: hash deterministic có thể bị brute force với dữ liệu ít giá trị (số điện thoại). Thêm pepper/salt.
+- Log masking không cover hết: stack trace, error message có thể lộ PII.
+
+### Ví dụ đời thực
+- Triệu chứng: DBA mở pgAdmin vẫn xem được số CCCD rõ.
+- Điều tra: dùng TDE, DBA có quyền SELECT.
+- Xử lý: application-level encryption + role-based access + audit giải mã.
+- Kết quả: DBA chỉ thấy ciphertext; mọi lần giải mã được audit.
+
+### Trả lời mẫu khi phỏng vấn
+"Chỉ mã hoá at rest (TDE) không đủ vì DBA và attacker có credential DB vẫn đọc plaintext. Tôi mã hoá PII ở application layer trước khi lưu DB, key do KMS quản lý, DB chỉ lưu ciphertext. Để tra cứu theo số điện thoại dùng blind index (hash có pepper). Log masking đảm bảo không ghi PII rõ vào log, kể cả stack trace. Kiểm soát truy cập theo vai trò: chỉ vai trò được phép giải mã, và audit mọi lần giải mã. Key rotation dùng envelope encryption: chỉ rotate KEK, DEK giữ nguyên. Pitfall: blind index với dữ liệu ít giá trị dễ brute force nên thêm pepper; log masking phải cover cả exception message. Kết quả: DBA chỉ thấy ciphertext, mọi truy cập PII có audit trail."
+
+> Senior tip: **Defence in depth cho PII**: TDE (chống disk theft) + application encryption (chống DBA/credential leak) + masking (chống log leak) + RBAC + audit. Thiếu một lớp, attacker tìm lớp yếu nhất.
+`,
+  follow: [
+    'Blind index (hash deterministic) để tra cứu PII có rủi ro gì và cách giảm?',
+    'Khi rotate key mã hoá cột, bạn re-encrypt dữ liệu thế nào không downtime?',
+    'Làm sao đảm bảo log masking không bỏ sót PII trong stack trace hoặc error message?'
+  ],
+  tags: ['PII', 'Encryption', 'Masking', 'RBAC', 'KMS', 'Audit', 'PostgreSQL'],
+},
+{
+  id: 'security-167',
+  topic: 'security',
+  level: 'lead',
+  q: 'Bạn phát hiện một API key bị commit lên GitHub public repo. Xử lý khẩn cấp thế nào trong 60 phút đầu, và làm sao ngăn chặn tái phát?',
+  a: `**Tóm tắt:** Trong 60 phút đầu: revoke key ngay, đánh giá thiệt hại (log truy cập), rotate secret, thông báo bên liên quan; sau đó quét lịch sử git, thêm secret scanning, pre-commit hook và đào tạo.
+
+### Bước 1: Revoke ngay (0-5 phút)
+- Revoke API key tại provider (AWS, Stripe, DB...). Không chờ điều tra.
+- Nếu key dùng cho nhiều service, revoke tất cả.
+
+### Bước 2: Đánh giá thiệt hại (5-30 phút)
+- Xem audit log provider: key đã được dùng từ IP nào, khi nào, làm gì.
+- Xác định dữ liệu bị truy cập, tài nguyên bị tạo/xoá.
+- Nếu có dấu hiệu lạm dụng: kích hoạt incident response, thông báo security team.
+
+### Bước 3: Rotate và khôi phục (30-60 phút)
+- Tạo key mới, cập nhật secret manager (Vault/AWS Secrets Manager), redeploy app.
+- Nếu DB password bị lộ: rotate password, cập nhật connection pool (HikariCP refresh).
+- Thông báo đối tác nếu key của họ bị lộ.
+
+### Bước 4: Ngăn tái phát
+- Quét toàn bộ lịch sử git: git log -p | grep secret; dùng gitleaks/trufflehog.
+- Thêm pre-commit hook (gitleaks) và CI secret scanning.
+- Bật GitHub secret scanning + push protection.
+- Đào tạo dev: không hardcode secret, dùng env/secret manager.
+- Thêm .gitignore và template .env.example.
+
+### Pitfall production
+- Chỉ revoke không đủ: attacker có thể đã dùng key để tạo backdoor (user mới, key phụ). Phải audit toàn bộ.
+- Key nằm trong history: xoá commit không đủ (fork/clone đã có). Phải revoke.
+- Secret scanning false negative: key bị encode/base64 có thể không bị bắt.
+
+### Ví dụ đời thực
+- Triệu chứng: GitHub alert secret exposed; key AWS đã bị dùng để tạo EC2 instance đào coin.
+- Điều tra: log CloudTrail cho thấy key dùng từ IP lạ 2 giờ sau commit.
+- Xử lý: revoke key, terminate instance, rotate, quét history, bật push protection.
+- Kết quả: thiệt hại $200; ngăn tái phát bằng scanning + training.
+
+### Trả lời mẫu khi phỏng vấn
+"Trong 60 phút đầu tôi revoke key ngay tại provider, không chờ điều tra, vì attacker có thể đang dùng. Sau đó tôi kiểm tra audit log provider để đánh giá thiệt hại: IP, thời gian, hành động. Nếu có lạm dụng, kích hoạt incident response. Tôi rotate key mới qua secret manager và redeploy app; nếu DB password bị lộ thì rotate password và refresh HikariCP. Sau đó quét toàn bộ lịch sử git bằng gitleaks/trufflehog, bật GitHub secret scanning + push protection, thêm pre-commit hook và CI scanning. Đào tạo dev không hardcode secret. Pitfall: revoke không đủ nếu attacker đã tạo backdoor, phải audit toàn bộ tài nguyên; key trong history không xoá được nên revoke là bắt buộc. Tôi cũng theo dõi chi phí cloud để phát hiện lạm dụng sớm."
+
+> Senior tip: **Revoke trước, điều tra sau.** Trong incident secret leak, thời gian là kẻ thù. Revoke ngay trong phút đầu, sau đó mới đánh giá thiệt hại. Push protection và pre-commit hook là lớp phòng thủ rẻ nhất và hiệu quả nhất.
+`,
+  follow: [
+    'Nếu key bị lộ trong commit đã merge vào main và nhiều người đã clone, revoke có đủ không? Vì sao?',
+    'Làm sao phát hiện attacker đã dùng key bị lộ để tạo backdoor trước khi bạn revoke?',
+    'Secret scanning có thể bỏ sót secret bị encode (base64, hex). Bạn xử lý thế nào?'
+  ],
+  tags: ['Secret Leak', 'Incident Response', 'GitHub', 'Secret Scanning', 'Key Rotation', 'AWS'],
+},
 );
+
