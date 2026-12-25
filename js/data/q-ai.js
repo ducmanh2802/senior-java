@@ -13104,12 +13104,12 @@ Một nền tảng trợ lý pháp lý nội bộ có 100.000 đoạn điều kh
 ### Cơ chế hoạt động
 1. Nhận câu hỏi gốc từ người dùng.
 2. Dùng LLM nhỏ hoặc quy tắc để sinh 3-5 truy vấn biến thể, mỗi truy vấn tập trung vào một khía cạnh (ví dụ: "làm sao đặt lại mật khẩu", "quên mật khẩu tài khoản", "khôi phục truy cập khi bị khóa").
-3. Chạy vector search cho mỗi truy biến thể, lấy top-N đoạn.
+3. Chạy vector search cho mỗi truy vấn biến thể, lấy top-N đoạn.
 4. Gộp tất cả đoạn, loại trùng theo chunk id, giữ đoạn có điểm cao nhất nếu cùng đoạn xuất hiện nhiều lần.
 5. (Tuỳ chọn) Chạy re-ranking trên danh sách gộp để xếp lại theo độ liên quan với câu hỏi gốc.
 6. Đưa top-K vào prompt cho LLM.
 
-### Mã minh họa (giản diện)
+### Mã minh họa (giản lược)
 ~~~java
 class MultiQueryRetriever {
     private final VectorStore store;
@@ -13127,6 +13127,8 @@ class MultiQueryRetriever {
         List<Chunk> merged = new ArrayList<>(best.values());
         if (rerank != null) {
             merged = rerank.rerank(question, merged);
+        } else {
+            merged.sort(Comparator.comparingDouble(Chunk::score).reversed()); // không re-rank thì phải xếp theo điểm
         }
         return merged.subList(0, Math.min(topK, merged.size()));
     }
@@ -13137,7 +13139,7 @@ class MultiQueryRetriever {
 | Thành phần | Lợi ích | Rủi ro |
 |---|---|---|
 | Truy vấn gốc duy nhất | Nhanh, rẻ | Có thể bỏ sót đoạn trả lời một phần |
-| Multi-query (3-5 truy vấn) | Recall cao hơn, tìm được khía cạnh khác nhau | Lệnh gọi vector search gấp 3-5 lần, latency tăng |
+| Multi-query (3-5 truy vấn) | Recall cao hơn, tìm được khía cạnh khác nhau | Thêm một lượt gọi LLM sinh truy vấn, lệnh gọi vector search gấp 3-5 lần, latency tăng |
 | Multi-query + re-ranking | Chất lượng tốt nhất | Latency và chi phí cao nhất, cần tối ưu |
 
 ### Cạm bẫy production
@@ -13148,10 +13150,10 @@ class MultiQueryRetriever {
 - Quên đánh giá recall trên câu hỏi đa khía cạnh: không biết multi-query có thực sự giúp hay không.
 
 ### Ví dụ đời thực
-Một hệ thống hỗ trợ kỹ thuật nội bộ nhận câu hỏi "Tại sao API thanh toán chậm và làm sao sửa?". Vector search với truy vấn gốc chỉ lấy đoạn về cấu hình timeout, bỏ sót đoạn về query cơ sở dữ liệu chậm. Đội dùng multi-query sinh 4 truy vấn: "API thanh toán chậm nguyên nhân", "làm sao tối ưu query cơ sở dữ liệu", "cấu hình timeout API thanh toán", "giám sát latency API thanh toán". Kết quả gộp có 68 đoạn duy nhất, sau re-ranking lấy top-5: 2 đoạn về timeout, 2 đoạn về query cơ sở dữ liệu, 1 đoạn về giám sát. Bot trả lời đầy đủ cả hai nguyên nhân. Trên golden set 400 câu, multi-query giúp recall@5 tăng từ 74% lên 89%. Latency tăng từ 1,5 giây lên 2,8 giây (gấp gần hai lần do 4 lệnh vector search), nhưng đội chấp nhận vì chất lượng câu trả lời kỹ thuật quan trọng hơn tốc độ.
+Một hệ thống hỗ trợ kỹ thuật nội bộ nhận câu hỏi "Tại sao API thanh toán chậm và làm sao sửa?". Vector search với truy vấn gốc chỉ lấy đoạn về cấu hình timeout, bỏ sót đoạn về query cơ sở dữ liệu chậm. Đội dùng multi-query sinh 4 truy vấn: "API thanh toán chậm nguyên nhân", "làm sao tối ưu query cơ sở dữ liệu", "cấu hình timeout API thanh toán", "giám sát latency API thanh toán". Kết quả gộp có 68 đoạn duy nhất, sau re-ranking lấy top-5: 2 đoạn về timeout, 2 đoạn về query cơ sở dữ liệu, 1 đoạn về giám sát. Bot trả lời đầy đủ cả hai nguyên nhân. Trên golden set 400 câu, multi-query giúp recall@5 tăng từ 74% lên 89%. Latency tăng từ 1,5 giây lên 2,8 giây, chủ yếu do thêm lượt gọi LLM sinh truy vấn và bước re-ranking trên 68 đoạn (4 lệnh vector search chỉ chiếm phần nhỏ), nhưng đội chấp nhận vì chất lượng câu trả lời kỹ thuật quan trọng hơn tốc độ.
 
 ### Trả lời mẫu khi phỏng vấn
-"Một câu hỏi thường có nhiều khía cạnh, truy vấn gốc có thể quá hẹp và bỏ sót đoạn quan trọng. Tôi dùng multi-query: từ câu hỏi gốc, sinh 3 đến 5 truy vấn biến thể bằng LLM nhỏ hoặc quy tắc, mỗi truy vấn tập trung vào một khía cạnh khác nhau. Chạy vector search cho mỗi truy vấn, gộp kết quả, loại đoạn trùng theo chunk id, giữ đoạn có điểm cao nhất. Sau đó có thể chạy re-ranking trên danh sách gộp để xếp lại theo độ liên quan với câu hỏi gốc, chỉ giữ top-K đưa vào prompt. Không sinh quá nhiều truy vấn vì mỗi truy vấn là một lần gọi vector search, latency và chi phí tăng tuyến tính. Ở dự án trước, multi-query giúp recall@5 tăng từ 74% lên 89% trên câu hỏi kỹ thuật đa khía cạnh, latency tăng nhưng chấp nhận được vì chất lượng quan trọng hơn."
+"Một câu hỏi thường có nhiều khía cạnh, truy vấn gốc có thể quá hẹp và bỏ sót đoạn quan trọng. Tôi dùng multi-query: từ câu hỏi gốc, sinh 3 đến 5 truy vấn biến thể bằng LLM nhỏ hoặc quy tắc, mỗi truy vấn tập trung vào một khía cạnh khác nhau. Chạy vector search cho mỗi truy vấn, gộp kết quả, loại đoạn trùng theo chunk id, giữ đoạn có điểm cao nhất. Sau đó có thể chạy re-ranking trên danh sách gộp để xếp lại theo độ liên quan với câu hỏi gốc, chỉ giữ top-K đưa vào prompt. Không sinh quá nhiều truy vấn vì mỗi truy vấn thêm một lần gọi vector search và thêm ứng viên cho bước re-ranking, tải và chi phí tăng theo số truy vấn. Ở dự án trước, multi-query giúp recall@5 tăng từ 74% lên 89% trên câu hỏi kỹ thuật đa khía cạnh, latency tăng nhưng chấp nhận được vì chất lượng quan trọng hơn."
 
 > Senior tip: Multi-query chỉ đáng giá khi câu hỏi thật sự đa khía cạnh; với câu hỏi đơn giản, một truy vấn tốt hơn là sinh ra nhiều truy vấn nhiễm kết quả và kéo latency.
 `,
@@ -13167,22 +13169,24 @@ Một hệ thống hỗ trợ kỹ thuật nội bộ nhận câu hỏi "Tại s
   topic: 'ai',
   level: 'senior',
   q: 'Nhiều cuộc hội thoại chia sẻ cùng system prompt và tài liệu ngữ cảnh dài, nhưng mỗi lượt gọi lại gửi toàn bộ prompt khiến chi phí và latency tăng. Bạn dùng prompt prefix caching (context caching) của nhà cung cấp để giảm chi phí như thế nào?',
-  a: `**Tóm tắt:** Prompt prefix caching (vẫn gọi context caching) là tính năng nhà cung cấp lưu bộ nhớ đệm cho phần đầu của prompt (system prompt, tài liệu ngữ cảnh dài) không đổi giữa các lượt gọi. Lượt gọi tiếp theo chỉ gửi phần mới (câu hỏi của người dùng), nhà cung cấp dùng phần đã cache, không tính tiền và không xử lý lại token prefix. Cách này giảm chi phí và latency cho hội thoại dài, nhưng chỉ hiệu quả khi prefix thật sự dài và không đổi, và cần quản lý invalidation khi system prompt hoặc tài liệu thay đổi.
+  a: `**Tóm tắt:** Prompt prefix caching (còn gọi là context caching) cho phép nhà cung cấp dùng lại kết quả đã tính (KV cache) của phần đầu prompt không đổi giữa các lượt (system prompt, tài liệu ngữ cảnh dài): token đọc từ cache vẫn tính tiền nhưng rẻ hơn nhiều, time-to-first-token giảm. Với OpenAI, Anthropic (cache_control) và implicit caching của Gemini, mỗi lượt vẫn gửi đủ prompt và nhà cung cấp tự so khớp prefix; chỉ explicit cache kiểu Gemini mới tạo cache một lần rồi tham chiếu theo tên. Cách này hiệu quả khi prefix dài, ổn định và nằm ở đầu prompt.
 
 ### Cơ chế hoạt động
-1. Phân tách prompt thành phần cố định (prefix: system prompt, hướng dẫn, tài liệu ngữ cảnh) và phần thay đổi (suffix: câu hỏi người dùng, lịch sử mới).
-2. Gửi prefix đến nhà cung cấp lần đầu, nhận cache key (ví dụ: ID context đã cache).
-3. Lượt gọi sau: gửi cache key + phần suffix mới, nhà cung cấp lấy prefix từ cache, chỉ xử lý suffix.
-4. Chi phí tính theo token suffix mới, không tính lại token prefix. Latency giảm vì nhà cung cấp không encode lại prefix.
-5. Khi system prompt hoặc tài liệu ngữ cảnh thay đổi, tạo cache key mới, invalidation cache cũ.
+1. Sắp prompt từ tĩnh đến động: tool definition, system prompt, tài liệu ở đầu; lịch sử hội thoại và câu hỏi mới ở cuối. Cache khớp theo prefix, lệch một ký tự ở đầu là cả phần sau bị miss.
+2. Cache so khớp theo nội dung (OpenAI tự bật, Anthropic bật bằng cache_control, Gemini 2.5 trở lên có implicit caching): nhà cung cấp băm prefix, trùng 100% với một request gần đây còn trong TTL thì dùng lại KV cache thay vì prefill lại. Đổi nội dung là tự miss, không thể dùng nhầm bản cũ.
+3. Explicit cache (Gemini 2.5/3): tạo cached content từ prefix, nhận tên cache, các lượt sau gửi tên đó kèm phần suffix. App tự chọn TTL, trả phí lưu trữ theo giờ và phải tạo cache mới khi nội dung đổi.
+4. Chi phí: token đọc từ cache rẻ hơn nhiều so với giá input thường (nhiều model chỉ tính khoảng 10% hoặc thấp hơn) nhưng không miễn phí; lần ghi cache có thể đắt hơn giá thường (Anthropic: 1,25 lần với TTL 5 phút, 2 lần với TTL 1 giờ). Cache hết hạn khi không được dùng (Anthropic mặc định 5 phút, mỗi lần hit được làm mới miễn phí).
+5. Latency: time-to-first-token giảm vì bỏ qua bước prefill cho prefix; tốc độ sinh output không đổi.
 
-### Mã minh họa (giản diện)
+### Mã minh họa (giản lược)
 ~~~java
+// Explicit cache kiểu Gemini 2.5/3: app tự giữ tên cache. LlmProvider là interface minh hoạ, không phải SDK thật.
+// Với cache so khớp theo nội dung (OpenAI, Anthropic) không cần lớp này: gửi đủ prompt, phần tĩnh đặt đầu.
 class CachedLLMClient {
     private final LlmProvider provider;
     private String cacheKey;
-    private final String systemPrompt;
-    private final String documentContext;
+    private String systemPrompt;
+    private String documentContext;
 
     String ask(String userQuestion) {
         if (cacheKey == null) {
@@ -13191,8 +13195,10 @@ class CachedLLMClient {
         return provider.generateWithCache(cacheKey, userQuestion);
     }
 
-    void invalidate() {
-        cacheKey = null; // tạo cache mới ở lượt gọi sau
+    void reload(String newSystemPrompt, String newDocumentContext) {
+        systemPrompt = newSystemPrompt;
+        documentContext = newDocumentContext;
+        cacheKey = null; // lượt gọi sau tạo cache mới từ nội dung mới
     }
 }
 ~~~
@@ -13200,27 +13206,28 @@ class CachedLLMClient {
 ### Bảng trade-off
 | Cách tiếp cận | Lợi ích | Rủi ro |
 |---|---|---|
-| Gửi toàn bộ prompt mỗi lần | Đơn giản, không phụ thuộc tính năng nhà cung cấp | Chi phí và latency cao khi prefix dài |
-| Prompt prefix caching | Giảm chi phí và latency cho prefix dài | Chỉ chạy được với nhà cung cấp hỗ trợ, cần quản lý cache key |
-| Caching kết quả hoàn toàn | Rẻ nhất cho câu hỏi trùng | Chỉ giúp câu hỏi identical, không giúp câu hỏi mới |
+| Không cache, prefix đổi mỗi lượt | Đơn giản, không phụ thuộc tính năng nhà cung cấp | Chi phí và latency cao khi prefix dài |
+| Cache so khớp theo nội dung | Gần như không đổi code, không dùng nhầm bản cũ | Chỉ hit khi prefix khớp tuyệt đối và còn trong TTL; ghi cache có thể đắt hơn giá thường |
+| Explicit cache (Gemini 2.5/3) | Chủ động chọn TTL, tham chiếu theo tên | Phí lưu trữ theo giờ, app tự quản lý vòng đời và phiên bản cache |
+| Cache câu trả lời | Rẻ nhất cho câu hỏi trùng | Chỉ giúp câu hỏi giống hệt, không giúp câu hỏi mới |
 
 ### Cạm bẫy production
-- Prefix quá ngắn (dưới 1.024 token): overhead quản lý cache lớn hơn lợi ích, không đáng giá.
-- Không invalidation khi system prompt thay đổi: lượt gọi mới dùng prefix cũ, trả lời sai hướng dẫn.
-- Cache key rò rỉ giữa tenant: tenant A thấy context của tenant B (nhất là khi tài liệu ngữ cảnh chứa dữ liệu nhạy cảm).
-- Gửi lịch sử hội thoại trong prefix: cache bị invalidation mỗi lượt vì lịch sử thay đổi, mất lợi ích.
+- Prefix dưới ngưỡng tối thiểu (từ vài trăm đến vài nghìn token tuỳ nhà cung cấp và model): với cache so khớp theo nội dung, request vẫn chạy bình thường nhưng không được cache và không báo lỗi; explicit cache của Gemini thì trả lỗi 400 ngay lúc tạo cache.
+- Explicit cache không gắn phiên bản nội dung: tài liệu đã đổi nhưng app vẫn tham chiếu cache cũ, trả lời sai hướng dẫn.
+- Map cache theo tenant sai (explicit cache): request của tenant A dùng cache chứa tài liệu của tenant B. Nhà cung cấp chỉ tách cache theo organization (có nơi thêm workspace), cô lập tenant trong ứng dụng là việc của bạn.
+- Đặt phần thay đổi trước phần tĩnh (timestamp, tên người dùng ở đầu system prompt): lượt nào cũng miss. Sửa, cắt bớt hoặc tóm tắt lại lịch sử cũ: mọi token từ chỗ sửa trở về sau bị miss. Lịch sử chỉ nối thêm ở cuối thì vẫn cache được.
 - Không đo tỷ lệ cache hit: không biết tính năng này thực sự tiết kiệm bao nhiêu.
 
 ### Ví dụ đời thực
-Một trợ lý pháp lý nội bộ dùng system prompt 2.000 token kèm tài liệu quy định 8.000 token, tổng 10.000 token prefix không đổi. Mỗi lượt hỏi gửi lại toàn bộ 10.000 token, 50.000 lượt mỗi tháng, chi phí prefix khoảng 500 triệu token. Đội bật prompt prefix caching: gửi prefix một lần, nhận cache key, mỗi lượt chỉ gửi câu hỏi (trung bình 200 token). Kết quả: chi phí prefix giảm 99% (chỉ tính một lần), latency trung bình giảm từ 3,2 giây xuống 1,1 giây vì nhà cung cấp không encode lại 10.000 token prefix. Hai tháng sau, nội bộ cập nhật quy định, đội quên invalidation cache: bot vẫn trả lời theo quy định cũ trên 200 lượt trước khi phát hiện. Đội thêm phiên bản system prompt vào cache key, invalidation tự động khi nội dung thay đổi. Sau đó, tỷ lệ cache hit 98%, chi phí tháng tiếp theo giảm 60% so với trước.
+Một trợ lý pháp lý nội bộ dùng system prompt 2.000 token kèm tài liệu quy định 8.000 token, tổng 10.000 token prefix không đổi. Với 50.000 lượt mỗi tháng, đó là khoảng 500 triệu token prefix tính giá input đầy đủ. Đội dùng explicit context cache kiểu Gemini: tạo cache từ prefix, mỗi lượt chỉ gửi tên cache kèm câu hỏi (trung bình 200 token). Phần prefix chuyển sang giá cached, rẻ hơn tới khoảng 90% tuỳ model (cộng phí lưu trữ theo giờ), time-to-first-token trung bình giảm từ 1,6 giây xuống 1,1 giây. Hai tháng sau, quy định nội bộ thay đổi nhưng app vẫn gia hạn TTL cho cache cũ: bot trả lời theo quy định cũ trên 200 lượt trước khi phát hiện. Đội đưa hash nội dung vào key ánh xạ tới tên cache, nội dung đổi là tự tạo cache mới. Sau đó tỷ lệ cache hit 98%, chi phí tháng tiếp theo giảm 60% so với trước.
 
 ### Trả lời mẫu khi phỏng vấn
-"Prompt prefix caching lưu phần đầu prompt không đổi (system prompt, tài liệu ngữ cảnh) ở nhà cung cấp, lượt gọi sau chỉ gửi câu hỏi mới, nhà cung cấp dùng phần đã cache không tính tiền và không xử lý lại. Tôi phân tách prefix cố định và suffix thay đổi, tạo cache key một lần, gửi kèm cache key ở mỗi lượt. Khi system prompt hoặc tài liệu thay đổi, tôi tạo cache key mới để invalidation. Không dùng với prefix quá ngắn vì overhead lớn hơn lợi ích, và không đưa lịch sử hội thoại vào prefix vì lịch sử thay đổi mỗi lượt. Ở dự án trước, prefix 10.000 token, 50.000 lượt mỗi tháng, bật caching kéo chi phí prefix xuống gần không và latency từ 3,2 giây xuống 1,1 giây, tỷ lệ cache hit 98%."
+"Prompt prefix caching cho phép nhà cung cấp dùng lại kết quả đã tính của phần đầu prompt không đổi, như system prompt và tài liệu ngữ cảnh, thay vì xử lý lại mỗi lượt. Với OpenAI, Anthropic hay implicit cache của Gemini, tôi vẫn gửi đủ prompt và nhà cung cấp tự so khớp prefix; với explicit cache kiểu Gemini thì tôi tạo cache một lần rồi tham chiếu theo tên. Điều quan trọng nhất là thứ tự: phần tĩnh đặt đầu, phần thay đổi như câu hỏi, timestamp, thông tin người dùng đặt cuối, vì lệch một ký tự ở đầu là cả lượt bị miss; lịch sử hội thoại chỉ nối thêm ở cuối thì vẫn cache được. Token đọc từ cache không miễn phí, chỉ rẻ hơn nhiều, còn lần ghi cache có thể đắt hơn giá thường, nên prefix phải đủ dài và lưu lượng đủ đều để cache còn sống giữa các lượt. Với explicit cache, tôi gắn hash nội dung vào key và tách key theo tenant. Ở dự án trước, prefix 10.000 token, 50.000 lượt mỗi tháng, tỷ lệ cache hit 98%, chi phí tháng giảm khoảng 60%."
 
-> Senior tip: Prefix caching chỉ đáng tiền khi prefix dài (trên nghìn token) và ổn định; đừng đặt lịch sử hội thoại vào prefix vì mỗi lượt thì cache cũ mất hết lợi ích.
+> Senior tip: Prefix caching chỉ đáng tiền khi prefix dài, ổn định và lưu lượng đủ đều để cache còn sống giữa các lượt; lỗi hay gặp nhất là chèn timestamp hay tên người dùng vào đầu system prompt làm tỷ lệ hit về gần 0, nên theo dõi số token đọc từ cache trong trường usage của mỗi response.
 `,
   follow: [
-    'Bạn invalidation cache khi nào, và làm sao đảm bảo không dùng prefix cũ sau khi system prompt thay đổi?',
+    'Bạn invalidate cache khi nào, và làm sao đảm bảo không dùng prefix cũ sau khi system prompt thay đổi?',
     'Prefix caching có giúp cuộc hội thoại ngắn không, hay chỉ hội thoại dài?',
     'Làm sao ngăn cache key rò rỉ giữa các tenant trong hệ thống dùng chung?'
   ],
@@ -13253,7 +13260,7 @@ Nếu sau 2 vòng mà vẫn không tiến, **mở phiên mới** với bản tó
 Tồi:  "Vẫn lỗi, fix lại đi."
 Tốt:  "Test OrderServiceTest.shouldApplyDiscount fail: expected 90.00, actual 100.00.
        Log cho thấy DiscountPolicy không được gọi (đính kèm log).
-       Giả thuyết: bean DiscountPolicy không được inject vì @Profile('prod').
+       Giả thuyết: bean DiscountPolicy không được inject vì @Profile("prod").
        Hãy xác nhận hoặc bác bỏ giả thuyết dựa trên config dưới đây, chưa sửa code."
 ~~~
 
@@ -13266,8 +13273,9 @@ void shouldApplyTenPercentDiscountForVip() {
 
     BigDecimal total = orderService.checkout(order);
 
-    // Test fail ổn định = có "điều kiện dừng" rõ ràng cho AI
-    assertEquals(new BigDecimal("90.00"), total);
+    // Test fail ổn định = có "điều kiện dừng" rõ ràng cho AI.
+    // So theo giá trị: assertEquals với BigDecimal so cả scale (90.000 khác 90.00), logic đúng vẫn đỏ
+    assertThat(total).isEqualByComparingTo("90.00");
 }
 ~~~
 
@@ -13280,7 +13288,7 @@ void shouldApplyTenPercentDiscountForVip() {
 | Khi nào hợp | Lỗi cú pháp, lỗi biên dịch rõ ràng | Lỗi logic, lỗi chỉ xảy ra trên môi trường thật |
 
 ### Ví dụ đời thực
-Công ty ví điện tử hư cấu MintPay có một dev mất gần một ngày nhờ AI sửa lỗi "số dư lệch 1 đồng". Qua 9 vòng, AI lần lượt đổi kiểu double sang BigDecimal, thêm làm tròn, rồi thêm synchronized, test vẫn đỏ, chi phí phiên đó gấp khoảng 7 lần phiên trung bình. Tech lead yêu cầu dừng, viết test tái hiện với dữ liệu thật của giao dịch lỗi, rồi log từng bước tính phí. Bằng chứng cho thấy phí được làm tròn HALF_UP ở service và HALF_EVEN ở báo cáo. Bản sửa chỉ 2 dòng, mất 40 phút kể cả review. Sau đó team đưa quy tắc "không có test fail thì không nhờ AI sửa lỗi logic"; số vòng trung bình mỗi bug giảm từ 6 xuống 2.
+Công ty ví điện tử hư cấu MintPay có một dev mất gần một ngày nhờ AI sửa lỗi "số dư lệch 1 đồng". Qua 9 vòng, AI lần lượt đổi kiểu double sang BigDecimal, thêm làm tròn, rồi thêm synchronized, số dư vẫn lệch, chi phí phiên đó gấp khoảng 7 lần phiên trung bình. Tech lead yêu cầu dừng, viết test tái hiện với dữ liệu thật của giao dịch lỗi, rồi log từng bước tính phí. Bằng chứng cho thấy phí được làm tròn HALF_UP ở service và HALF_EVEN ở báo cáo. Bản sửa chỉ 2 dòng, mất 40 phút kể cả review. Sau đó team đưa quy tắc "không có test fail thì không nhờ AI sửa lỗi logic"; số vòng trung bình mỗi bug giảm từ 6 xuống 2.
 
 ### Trả lời mẫu khi phỏng vấn
 "Theo kinh nghiệm của em, bảo AI fix lại nhiều lần thất bại vì nó không nhận được thông tin mới. Mỗi lần mình chỉ nói vẫn lỗi, nó đành đoán một nguyên nhân khác, context thì dài thêm và nhiễu thêm, nên càng về sau càng tốn token mà chất lượng càng kém. Em làm theo năm bước. Đầu tiên viết một test tái hiện lỗi fail ổn định. Sau đó nhờ AI liệt kê vài giả thuyết, mỗi cái cần bằng chứng gì. Em tự chạy để lấy bằng chứng thật như log, stack trace, dữ liệu, rồi dán nguyên văn cho AI. Khi đã xác nhận nguyên nhân, em yêu cầu một diff nhỏ chỉ sửa đúng chỗ đó, rồi chạy test. Nếu hai vòng không tiến triển, em mở phiên mới với bản tóm tắt sạch thay vì kéo dài hội thoại cũ. Ở dự án trước, áp dụng quy tắc không có test fail thì không nhờ AI sửa lỗi logic đã giảm số vòng sửa mỗi bug từ khoảng sáu xuống hai."
@@ -13320,7 +13328,7 @@ Code vẫn biên dịch, thậm chí chạy đúng, nhưng reviewer phải sửa
 Những gì đúng cho mọi phiên (stack, lệnh build, quy ước, điều cấm) nên nằm trong một file markdown ở gốc repo mà công cụ tự đọc. Giữ nó ngắn, cụ thể, có lệnh chạy được:
 ~~~text
 ## Stack
-Java 21, Spring Boot 3.3, PostgreSQL 16, Flyway. Dùng jakarta.*, không dùng javax.*.
+Java 21, Spring Boot 3.3, PostgreSQL 16, Flyway. Dùng jakarta.* thay cho javax.* của Java EE cũ (javax.sql, javax.crypto thuộc Java SE vẫn dùng bình thường).
 ## Build & test
 ./mvnw -pl order-service verify   (phải xanh trước khi báo xong)
 ## Quy ước
@@ -13328,7 +13336,7 @@ Java 21, Spring Boot 3.3, PostgreSQL 16, Flyway. Dùng jakarta.*, không dùng j
 - HTTP client: RestClient, timeout lấy từ app.http.*.
 - Không log số tài khoản, số thẻ, CCCD.
 ## Không được
-- Sửa file trong db/migration đã release; tạo migration mới.
+- Sửa file trong db/migration đã release (cần đổi schema thì tạo migration mới).
 ~~~
 
 ### Prompt tồi và prompt tốt
@@ -13414,6 +13422,7 @@ Kế hoạch mẫu cho tính năng trả góp:
 ### Bước 2 là chỗ đáng soi kỹ nhất
 Logic tính tiền là nơi AI hay sai nhỏ (làm tròn, số kỳ cuối). Tách nó thành hàm thuần, test riêng:
 ~~~java
+// Bản rút gọn cho trả góp 0%: chia đều số tiền, chưa tính lãi (rate)
 record Installment(int no, BigDecimal amount) {}
 
 static List<Installment> calculate(BigDecimal total, int months) {
@@ -13482,14 +13491,20 @@ class WithdrawServiceTest {
     @Test
     void withdrawWithinBalance_reducesBalance() {
         service.withdraw(acc, new BigDecimal("200000"));
-        assertEquals(new BigDecimal("300000"), acc.balance());
+        assertThat(acc.balance()).isEqualByComparingTo("300000"); // so theo giá trị, không so scale
+    }
+
+    @Test
+    void withdrawExactBalance_allowed() {
+        service.withdraw(acc, new BigDecimal("500000"));
+        assertThat(acc.balance()).isEqualByComparingTo("0"); // rút hết số dư là hợp lệ
     }
 
     @Test
     void withdrawOverBalance_throwsAndKeepsBalance() {
         assertThrows(InsufficientFundsException.class,
             () -> service.withdraw(acc, new BigDecimal("500001")));
-        assertEquals(new BigDecimal("500000"), acc.balance()); // không trừ dở dang
+        assertThat(acc.balance()).isEqualByComparingTo("500000"); // không trừ dở dang
     }
 
     @ParameterizedTest
@@ -13500,7 +13515,7 @@ class WithdrawServiceTest {
     }
 }
 ~~~
-Ba test này chốt ba quyết định nghiệp vụ mà prompt văn xuôi thường bỏ sót: rút đúng bằng số dư là hợp lệ, lỗi thì không trừ dở dang, số tiền không dương bị từ chối.
+Các test này chốt ba quyết định nghiệp vụ mà prompt văn xuôi thường bỏ sót: rút đúng bằng số dư là hợp lệ (500000 được, 500001 bị từ chối), lỗi thì không trừ dở dang, số tiền không dương bị từ chối.
 
 ### Bẫy khi để AI viết cả test lẫn code
 - **Test xác nhận code sai.** Nếu AI viết code trước rồi viết test theo code, test chỉ chụp lại hành vi hiện tại, kể cả bug.
@@ -13541,7 +13556,7 @@ Công ty fintech hư cấu LotusLend chuyển module tính phí phạt trả ch�
 Model học từ rất nhiều code cũ và mới trộn lẫn. Các lỗi dưới đây có chung một đặc điểm: **cú pháp đúng, biên dịch được, unit test đơn giản vẫn xanh**. Sai chỉ lộ ra khi có proxy thật, dữ liệu thật, tải thật.
 
 ### 1. API bịa hoặc sai phiên bản
-AI có thể gọi method không tồn tại, hoặc trộn API Spring Boot 2 và 3: import javax.persistence thay vì jakarta.persistence, dùng WebSecurityConfigurerAdapter (đã bị bỏ trong Spring Security 6). **Phát hiện:** biên dịch thật, đừng tin code chưa chạy; grep "javax." trong project Boot 3.
+AI có thể gọi method không tồn tại, hoặc trộn API Spring Boot 2 và 3: import javax.persistence thay vì jakarta.persistence, dùng WebSecurityConfigurerAdapter (đã bị bỏ trong Spring Security 6). **Phát hiện:** biên dịch thật, đừng tin code chưa chạy; grep javax.persistence, javax.servlet, javax.validation trong project Boot 3 (javax.sql, javax.crypto thuộc Java SE nên vẫn hợp lệ).
 
 ### 2. @Transactional self-invocation
 ~~~java
@@ -13563,7 +13578,7 @@ AI hay viết orders.forEach(o -> o.getItems().size()) trên quan hệ LAZY: 1 q
 ### 4. Thread-safety
 - SimpleDateFormat hoặc HashMap làm field trong singleton bean, dùng chung giữa các request.
 - Biến instance lưu state của request trong @Service (bean mặc định là singleton).
-**Sửa:** dùng DateTimeFormatter (immutable), ConcurrentHashMap, hoặc biến cục bộ. **Phát hiện:** soi mọi field không final trong bean singleton.
+**Sửa:** dùng DateTimeFormatter (immutable), ConcurrentHashMap, hoặc biến cục bộ. **Phát hiện:** soi mọi field trong bean singleton: field không final, và cả field final trỏ tới object mutable không thread-safe như SimpleDateFormat, HashMap (final chỉ khoá tham chiếu, không khoá object).
 
 ### 5. Nuốt exception
 ~~~java
@@ -13587,7 +13602,7 @@ try {
 | API bịa / javax | import lạ, class không có trong dependency | Biên dịch, grep trong CI |
 | Self-invocation | method có annotation được gọi qua this | Test tích hợp, review |
 | N+1 | vòng lặp gọi getter quan hệ | Đếm query trong test |
-| Thread-safety | field không final trong bean | Review, static analysis |
+| Thread-safety | field không final, hoặc field final trỏ tới object mutable (HashMap, SimpleDateFormat) | Review, static analysis |
 | Nuốt exception | catch (Exception) rồi return | Sonar/Error Prone rule |
 
 ### Ví dụ đời thực
@@ -13596,7 +13611,7 @@ Công ty logistics hư cấu FastShip cho AI sinh service đồng bộ vận đ�
 ### Trả lời mẫu khi phỏng vấn
 "Code AI viết thường sai ở chỗ biên dịch được, unit test đơn giản vẫn xanh, nhưng hành vi phụ thuộc runtime. Em có checklist sáu mục. Một là API bịa hoặc lệch phiên bản, như javax thay vì jakarta trong Boot 3, nên em luôn biên dịch thật. Hai là @Transactional bị gọi qua this, không đi qua proxy nên không có transaction. Ba là N+1 khi lặp qua quan hệ lazy, em bắt bằng test đếm query. Bốn là thread-safety, như field có state trong singleton bean. Năm là nuốt exception, catch Exception rồi return null. Sáu là chi tiết như double cho tiền hay HTTP client không timeout. Em không dựa vào mắt: phần nào tự động được thì đưa vào CI, như đếm query, rule static analysis. Ở dự án trước, một service AI sinh ra có 401 query cho một trang danh sách; sau khi sửa còn 2 query và latency từ gần năm giây xuống dưới hai trăm mili giây."
 
-> Senior tip: Biến mỗi lỗi AI từng mắc thành một kiểm tra tự động (test đếm query, rule CI, grep javax). Review bằng mắt không mở rộng được khi lượng code AI sinh ra tăng gấp nhiều lần.
+> Senior tip: Biến mỗi lỗi AI từng mắc thành một kiểm tra tự động (test đếm query, rule CI, grep javax.persistence). Review bằng mắt không mở rộng được khi lượng code AI sinh ra tăng gấp nhiều lần.
 `,
   follow: [
     'Bạn viết test đếm số query trong Spring Boot thế nào để chặn N+1 ở CI?',
