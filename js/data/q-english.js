@@ -20822,5 +20822,167 @@ I presented this to the executive who set the date, with the risks and the cost 
   ],
   tags: ['leadership', 'deadline', 'rollout', 'communication', 'english'],
   lang: 'en'
+},
+{
+  id: 'english-359',
+  topic: 'english',
+  level: 'senior',
+  q: 'Explain how a HashMap works internally in Java 17/21, including resize, treeification, and why a bad hashCode breaks production. Walk me through it step by step.',
+  a: `**Tóm tắt:** HashMap là bảng băm (hash table) gồm mảng bucket + danh sách liên kết/cây đỏ-đen; tra cứu trung bình O(1). Java 8+ tự chuyển bucket từ linked list sang Red-Black tree khi một bucket quá dài, để tránh tấn công hash collision.
+
+### How it works step by step
+1. Put: tính hashCode() của key, rồi (n-1) & hash để chọn bucket (n luôn lũy thừa 2).
+2. Collision: hai key cùng bucket → linked list; nếu bucket >= 8 và capacity >= 64 → treeification sang Red-Black tree.
+3. Resize: khi size > capacity * 0.75 → mảng mới gấp đôi, rehash; Java 8 tối ưu node chỉ đi về bucket cũ hoặc bucket cũ + oldCap.
+4. Get: tính hash → tìm bucket → duyệt list/tree so sánh equals().
+
+### Why a bad hashCode breaks production
+- hashCode() luôn cùng giá trị → mọi key một bucket → O(n) mọi thao tác → CPU 100%, latency vọt, GC pressure.
+- hashCode không nhất quán với equals() → get() không tìm thấy value đã put → cache miss / dữ liệu "biến mất".
+- Mutable key (thay đổi field sau khi put) → hash bucket thay đổi → không get được.
+
+### Trade-off
+- HashMap: nhanh, không thread-safe, cho phép null.
+- ConcurrentHashMap: thread-safe, không null key/value.
+- LinkedHashMap: giữ thứ tự chèn (LRU cache).
+- TreeMap: sắp xếp theo key, O(log n).
+
+### Ví dụ đời thực
+Service cache user profile bằng HashMap keyed by userId. Dev dùng Profile (mutable, có lastLogin) làm key → sau login hash thay đổi → cache lookup fail → mỗi request query DB → DB connection pool exhausted, p99 từ 30ms lên 2.4s. Fix: key là immutable String userId; cache hit rate 97%, p99 35ms.
+
+### Trả lời mẫu khi phỏng vấn
+In Java, HashMap is backed by an array of buckets. When you call put, it computes the key's hashCode, mixes high bits into low bits, and selects the bucket with (n-1) and hash. If two keys land in the same bucket, they form a linked list; since Java 8, once a bucket reaches eight entries and the table is at least sixty-four, that bucket becomes a Red-Black tree, so worst case is O(log n). When size exceeds capacity times load factor, 0.75 by default, the table doubles and nodes are redistributed, with Java 8 optimizing rehash by only moving nodes to the same or old-plus-capacity bucket. The two contracts that matter most are hashCode and equals: they must agree, and keys should be immutable. A common production bug is using a mutable object as a key; after its fields change, the hash changes, the entry is stranded, and lookups silently fail, which often shows up as cache misses and database overload. For concurrent access I prefer ConcurrentHashMap.
+
+> Senior tip: Luôn nhắc "hashCode/equals contract" và "immutable key" — hai ý interviewer Senior đánh giá cao.
+`,
+  follow: [
+    'What changed in HashMap between Java 7 and Java 8 that fixed the infinite loop during resize?',
+    'How would you size a HashMap when you know it will hold about 100,000 entries?',
+    'When would you choose LinkedHashMap over HashMap, and what is the cost?',
+  ],
+  tags: ['english', 'hashmap', 'collections', 'java-internals'],
+  lang: 'en'
+},
+{
+  id: 'english-360',
+  topic: 'english',
+  level: 'lead',
+  q: 'Describe your current system architecture in two minutes, tracing one customer request end to end and highlighting where it can fail.',
+  a: `**Tóm tắt:** Architecture answer tốt là một câu chuyện có luồng rõ ràng (request → gateway → service → DB/cache → response), nêu quy mô và điểm dễ fail. Tránh liệt kê công nghệ không liên quan.
+
+### Sample answer
+Our platform is a payment orchestration system handling about two million transactions a day across roughly twenty Spring Boot services on Kubernetes in two AWS regions, with a 99.95 percent availability target. Let me trace one checkout. The client calls our API gateway, which does TLS termination, rate limiting, and JWT validation, then routes to the Order service. Order validates the cart, reserves inventory via a Redis atomic decrement, and creates a payment intent by calling the Payment service. Payment calls an external PSP through a circuit breaker with a two-second timeout and one retry on 5xx. On success, Payment publishes a PaymentCompleted event to Kafka; the Order service consumes it and marks the order paid, and a separate Notification service sends the email. The whole synchronous path targets under three hundred milliseconds p99.
+
+Where it can fail: the PSP can time out — we return a pending status and reconcile asynchronously. Redis or Kafka being down degrades to DB-backed inventory and a retry queue. The DB is the single point of truth with a primary and two replicas; failover takes about thirty seconds. I own the Order and Payment services end to end, including on-call.
+
+### Useful phrases
+- Let me trace one request: để em trace một request
+- end to end: trọn vẹn từ đầu đến cuối
+- single point of failure: điểm lỗi đơn lẻ
+- degrades gracefully: suy giảm có kiểm soát
+
+### Lỗi người Việt hay mắc
+- Liệt kê công nghệ thay vì kể luồng: "We use Spring, Kafka, Redis..." không cho interviewer biết hệ thống làm gì.
+- Thiếu số liệu: không nói traffic/SLA → câu trả lời mơ hồ.
+- Không nhắc failure mode: interviewer Senior muốn nghe bạn nghĩ đến lỗi.
+- Nói "we" liên tục không rõ phần mình làm.
+
+### Ví dụ đời thực
+Khi được hỏi architecture, tôi thường vẽ trên bảng trắng: client → gateway → service → DB, rồi đánh dấu timeout/retry ở mỗi hop. Một lần interviewer hỏi "nếu Kafka down thì sao?" — tôi trả lời "Order service vẫn trả pending, event được buffer trong outbox table, relay sau khi Kafka recover" → được đánh giá cao vì nghĩ đến transactional outbox.
+
+### Trả lời mẫu khi phỏng vấn
+Our platform is a payment orchestration system handling about two million transactions a day across roughly twenty Spring Boot services on Kubernetes in two AWS regions, with a 99.95 percent availability target. Let me trace one checkout. The client calls our API gateway, which does TLS termination, rate limiting, and JWT validation, then routes to the Order service. Order validates the cart, reserves inventory via a Redis atomic decrement, and creates a payment intent by calling the Payment service. Payment calls an external PSP through a circuit breaker with a two-second timeout and one retry on 5xx. On success, Payment publishes a PaymentCompleted event to Kafka; the Order service consumes it and marks the order paid, and a separate Notification service sends the email. The whole synchronous path targets under three hundred milliseconds p99. Where it can fail: the PSP can time out — we return a pending status and reconcile asynchronously. Redis or Kafka being down degrades to DB-backed inventory and a retry queue. The DB is the single point of truth with a primary and two replicas; failover takes about thirty seconds. I own the Order and Payment services end to end, including on-call.
+
+> Senior tip: Luôn chuẩn bị "architecture in 2 minutes" và "architecture in 30 seconds" hai phiên bản. Interviewer thường cắt lời sau 90s — nên đặt số liệu và failure mode ở phần đầu.
+`,
+  follow: [
+    'Which component is the biggest bottleneck today, and how would you scale it?',
+    'How do you handle a partial failure where Payment succeeded but Order did not consume the event?',
+    'What would you change if traffic grew ten times?',
+  ],
+  tags: ['english', 'system-design', 'architecture', 'interview'],
+  lang: 'en'
+},
+{
+  id: 'english-361',
+  topic: 'english',
+  level: 'senior',
+  q: 'What would you do right now if a deployment you released breaks production? Walk me through your first ten minutes and the follow-up.',
+  a: `**Tóm tắt:** Ưu tiên khôi phục (rollback) trước điều tra; bảo vệ khách hàng; ghi timeline; RCA không đổ lỗi. Trả lời nên theo timeline: phát hiện → giảm thiểu → rollback → giao tiếp → RCA → phòng ngừa.
+
+### First 10 minutes
+1. T+0 (phát hiện): alert firing (error rate, latency, business metric). Xác nhận không phải false positive.
+2. T+1: đánh giá blast radius: bao nhiêu % traffic, region nào, có charge sai tiền không.
+3. T+2: nếu có feature flag → tắt feature; nếu không → rollback deploy. Không debug trên prod.
+4. T+5: thông báo team/channel. Nếu ảnh hưởng khách hàng → status page.
+5. T+8: verify metric trở lại baseline; check DB/queue không bị backlog.
+6. T+10: post-mortem scheduled; freeze further deploys.
+
+### Follow-up
+- RCA (blameless): timeline, root cause, contributing factors, action items với owner + deadline.
+- Fix: reproduce trong staging, add test, canary deploy.
+- Phòng ngừa: canary/blue-green, smoke test, DB migration backward-compatible, feature flag mặc định off.
+
+### Ví dụ đời thực
+Một deploy thêm field NOT NULL vào bảng orders mà code cũ vẫn insert → insert fail → 5% checkout lỗi. First 2 phút: alert error rate 5%. T+2 rollback code (DB migration giữ nguyên vì backward-compatible). T+5 metric recover. RCA: migration nên nullable + default; thêm contract test giữa code và DB schema; canary deploy mandatory.
+
+### Trả lời mẫu khi phỏng vấn
+If a deployment I released breaks production, my first priority is restoring service, not debugging. In the first minute I confirm the alert is real by checking error rate, latency, and business metrics, and I estimate blast radius — which traffic, which region, whether money is involved. If a feature flag exists I turn it off; otherwise I roll back immediately using kubectl rollout undo or a revert commit, because debugging on production only extends downtime. Within five minutes I notify the team and, if customers are affected, update the status page. I verify metrics return to baseline and check that no queue or database backlog remains. After stabilization I schedule a blameless post-mortem: build a timeline, identify the root cause and contributing factors, and create action items with owners and deadlines. The fix is reproduced in staging with a regression test, then canary-deployed. To prevent recurrence I rely on backward-compatible database migrations, feature flags defaulting to off, smoke tests in CI, and mandatory canary for risky changes. I also make sure the rollback path is tested before every release.
+
+> Senior tip: Câu trả lời nên bắt đầu bằng "restore first, investigate later" — mindset interviewer Senior muốn thấy. Thêm phrase "blameless post-mortem" và "backward-compatible migration".
+`,
+  follow: [
+    'How do you decide between rollback and hotfix?',
+    'What if the rollback itself fails because the database migration is not backward compatible?',
+    'How do you communicate with non-engineering stakeholders during an incident?',
+  ],
+  tags: ['english', 'incident', 'deployment', 'production'],
+  lang: 'en'
+},
+{
+  id: 'english-362',
+  topic: 'english',
+  level: 'senior',
+  q: 'Tell me about a time you improved the performance of a slow system. What was slow, how did you measure it, and what did you change?',
+  a: `**Tóm tắt:** Câu trả lời STAR: tình huống + số liệu trước → công cụ đo → giả thuyết → thay đổi → số liệu sau → bài học. Phải có before/after metric cụ thể và trade-off.
+
+### Sample answer (STAR)
+Situation: Our order history API had p99 latency of 2.8 seconds and timed out for heavy users, causing 4% of requests to fail. Traffic was 200 QPS peak.
+
+Task: Reduce p99 under 500ms without breaking pagination semantics.
+
+Action: I profiled with async-profiler and found 60% time in Hibernate N+1: for each order, a separate query loaded items. I added EntityGraph with attribute paths, and introduced a read-only transaction. I also added a covering index on (user_id, created_at) and switched pagination from OFFSET to keyset (cursor) using (created_at, id). Finally I added a short-lived cache (30s) for the first page only, since 80% of traffic was page 1.
+
+Result: p99 dropped from 2.8s to 320ms, DB CPU from 75% to 22%, timeout rate 0%. Trade-off: keyset pagination cannot jump to arbitrary page; cache adds 30s staleness accepted by product.
+
+### Useful phrases
+- p99 latency: phần trăm thứ 99 của độ trễ
+- bottleneck: nút cổ chai
+- N+1 query problem: vấn đề N+1 query
+- covering index: index bao phủ
+- keyset pagination: phân trang theo cursor
+- trade-off: đánh đổi
+
+### Lỗi người Việt hay mắc
+- Chỉ nói "tôi optimize" không có số liệu.
+- Không nhắc công cụ đo: phải nói async-profiler, JFR, EXPLAIN, Prometheus.
+- Quên trade-off: mọi tối ưu đều có giá.
+- Nói "cache everything": không Senior; phải nói TTL, invalidation, staleness.
+
+### Ví dụ đời thực
+Một endpoint khác: report generation chạy 45s. Tôi dùng JFR thấy 70% time ở ObjectMapper serialization của 50k row. Fix: streaming CSV writer, batch fetch, async job + polling. Kết quả: user nhận file sau 8s, memory heap giảm từ 1.2GB xuống 200MB.
+
+### Trả lời mẫu khi phỏng vấn
+Our order history API had a p99 latency of 2.8 seconds and timed out for heavy users, causing about 4 percent of requests to fail, at 200 QPS peak. I profiled with async-profiler and found 60 percent of time in a Hibernate N+1 problem: each order triggered a separate query to load its items. I added an EntityGraph to fetch items in one query, marked the transaction read-only, and added a covering index on user_id and created_at. I also switched pagination from OFFSET to keyset using created_at and id, and cached only the first page for 30 seconds, since 80 percent of traffic was page one. p99 dropped from 2.8 seconds to 320 milliseconds, database CPU from 75 to 22 percent, and the timeout rate to zero. The trade-off was that keyset pagination cannot jump to an arbitrary page, and the cache adds 30 seconds of staleness, which product accepted. The lesson I took away is to measure before optimizing and to keep the optimization reversible.
+
+> Senior tip: Luôn kết thúc bằng "lesson learned" — interviewer Senior muốn thấy bạn rút ra nguyên tắc. Phrase "measure before optimizing" là kim cương.
+`,
+  follow: [
+    'How did you validate the change did not introduce regressions?',
+    'What would you have done if the bottleneck were the database rather than the ORM?',
+    'How do you decide the cache TTL and invalidation strategy?',
+  ],
+  tags: ['english', 'performance', 'optimization', 'profiling'],
+  lang: 'en'
 }
 );
