@@ -24047,7 +24047,7 @@ gateway -> setShared[Sửa shared-lib: đủ cả 4 module]
 payment -> setPay[Sửa payment, đổi API: payment+gateway]
 ~~~
 
-Với Maven, lệnh {{mvn -pl :payment-api -am ...}} có nghĩa: build module {{payment-api}} kèm các module mà nó phụ thuộc ({{ -am }} là "also make", làm cả phần nền trước). Ngược lại muốn tính dependents của một thư viện, ta lấy danh sách module khai báo dependency vào nó trong đồ thị — nhiều hệ CI tự suy ra từ cấu trúc thư mục và file {{pom.xml}}.
+Với Maven, lệnh {{mvn -pl :payment-api -am ...}} có nghĩa: build module {{payment-api}} kèm các module mà nó phụ thuộc ({{-am}} là "also make", làm cả phần nền trước). Ngược lại muốn tính dependents của một thư viện, ta lấy danh sách module khai báo dependency vào nó trong đồ thị — nhiều hệ CI tự suy ra từ cấu trúc thư mục và file {{pom.xml}}.
 
 ### Bước 3: Nhãn cache đúng là nửa thời gian còn lại
 Cache miss triền miên thường do nhãn cache không chứa nội dung thật của thư viện: nhãn phải gồm mã băm (hash, một dấu vân tay ngắn của nội dung file) của {{pom.xml}} và file cấu hình kho thư viện, cộng phiên bản JDK. Nhãn chỉ theo tên nhánh sẽ lấy cache cũ của người khác hoặc tự hết hạn. Ngược lại, lưu cache lên máy chạy tạm (ephemeral runner, máy dùng xong là hủy) thì lần nào cũng lạnh: khi đó cần cache dùng chung từ xa (remote cache lưu trên kho đối tượng như S3) để nhiều runner chia sẻ kết quả biên dịch và test đã chạy.
@@ -28797,4 +28797,313 @@ Kết quả xoay: xoay lần sau, không kết nối fail, hàng đợi thanh to
     ],
     tags: ['Kubernetes', 'ConfigMap', 'Secret', 'External Secrets Operator', 'Vault', 'HikariCP']
   },
+{
+  id: 'devops-311',
+  topic: 'devops',
+  level: 'senior',
+  q: `Monorepo 40 module Spring Boot của ngân hàng: pipeline CI mất 25 phút, mỗi lần deploy cần audit trail, build tái lập và cùng một artifact chạy qua DEV, UAT, PROD. Bạn giảm xuống dưới 10 phút mà không bỏ kiểm soát, không tạo CI xanh giả, và chứng minh pipeline đúng sau nhiều tháng? Giải thích cache Maven/Gradle, test song song, chỉ build module đổi, và cách bạn làm với audit, reproducibility và immutable artifact.`,
+  a: `**Tóm tắt:** Tốc độ của CI không chỉ là thời gian biên dịch mà là thời gian đến khi một thay đổi được merge và deploy một cách an toàn. Tôi dùng build-once rồi promote cùng một artifact theo digest, cache đúng khóa (dependency, output, configuration) và chỉ build/test tập ảnh hưởng, chạy test song song theo thời lượng với dữ liệu cô lập. Các kiểm soát bắt buộc (SAST, SCA, SBOM, chữ ký, policy, phê duyệt) phải chạy song song hoặc trên fast lane, không được bỏ; metadata build được lưu kèm artifact để audit. Mục tiêu là p95 dưới 10 phút, main xanh, và bằng chứng tái lập được kiểm chứng bằng build lại.
+
+### Hiểu nhanh
+- **CI (tích hợp liên tục)**: máy tự động chạy khi bạn đẩy code: tải code, cài đặt môi trường, biên dịch, chạy test, quét lỗi, build artifact. Giống nhân viên kiểm hàng ngay tại cửa xưởng: hàng lỗi bị chặn trước khi vào kho.
+- **Monorepo**: một kho chứa nhiều module/service chung một chỗ. Ví dụ có {{shared-lib}} dùng chung và {{payment-api}}, {{order-api}} phụ thuộc nó.
+- **Build-once**: build một lần, đẩy artifact (jar/docker image) vào registry, rồi các môi trường chỉ pull và deploy artifact đó. Không build lại ở từng môi trường, vì hai build khác nhau khó chứng minh là cùng một bản.
+- **Artifact bất biến (immutable)**: artifact gắn digest (hash nội dung), không phải tag thay đổi được. Deploy theo digest để biết chính xác nào đang chạy.
+- **Reproducibility (tái lập)**: build lại từ cùng source, cùng dependency, cùng công cụ ra cùng artifact (hoặc ít nhất cùng hành vi và cùng digest sau khi kiểm chứng). Không phải mọi build đều tự động tái lập tuyệt đối; phải đo và kiểm chứng.
+- **Audit trail**: dấu vết ai sửa, khi nào, ảnh hưởng gì, pipeline chạy gì, artifact nào, ai phê duyệt, deploy ở đâu. Cần cho thanh tra và truy vết sự cố.
+- **Critical path (đường găng)**: chuỗi bước nối tiếp không chạy song song; tổng thời gian là độ dài đường găng, không phải tổng mọi công việc. Chạy song song nhiều job làm giảm đường găng, không làm giảm tổng lượng việc.
+- **p50/p95**: p50 là trung vị (50% lần chạy nhanh hơn), p95 là mốc 95% lần chạy nhanh hơn. Với 200 PR/ngày, 5% là 10 PR chờ đuôi; dev cảm nhận đúng những lần đó.
+- **Merge queue**: hàng đợi tích hợp các PR vào nhánh chính theo thứ tự, chạy lại kiểm thử trên kết hợp, để main không đỏ do PR cũ hoặc xung đột.
+- **Test impact (tập ảnh hưởng)**: tập module/test phải chạy khi có thay đổi: module sửa cộng mọi module phụ thuộc vào nó, không chỉ module sửa.
+- **Shard**: chia test thành nhiều phần chạy song song trên nhiều runner; nên chia theo thời lượng lịch sử, không theo số test, và mỗi shard phải có dữ liệu/port/service cô lập.
+
+### Bước 1: Đo timeline và tìm đường găng
+Lấy 20-30 lần chạy gần nhất, ghi timestamp từng giai đoạn và trạng thái cache. Ví dụ 40 module, 200 PR/ngày:
+
+| Giai đoạn | Trước | Sau tối ưu | Cách rút |
+|---|---:|---:|---|
+| Chờ runner | 3,0 | 1,0 | Tăng runner ephemeral, pool ấm, ưu tiên merge queue |
+| Checkout + JDK/toolchain | 1,5 | 1,0 | Image runner có sẵn JDK 21, Maven/Gradle wrapper khoá |
+| Tải dependency (cache miss) | 3,5 | 0,5 | Remote cache, khóa đúng, mirror nội bộ |
+| Build | 5,0 | 3,5 | Chỉ tập ảnh hưởng, build-once, daemon/parallel hợp lý |
+| Unit test | 3,5 | 2,5 | Chỉ module ảnh hưởng, shard theo thời lượng |
+| Integration/contract | 4,5 | 2,5 | Tập ảnh hưởng + dependent, 3 shard, dữ liệu cô lập |
+| Sonar/JaCoCo | 2,0 | 1,5 (song song) | Tách job, không nối tiếp integration |
+| Build/push image | 2,5 | 1,5 | Layer cache, build-once, registry gần runner |
+| Artifact/report | 1,0 | 1,0 | Giữ, cần cho audit |
+| **Đường găng** | **25** | **9,5** | Bỏ qua các bước song song khỏi đường găng |
+
+Điểm dễ hiểu nhầm: Sonar và JaCoCo vẫn chạy và vẫn chặn merge khi xong, nhưng nếu chạy song song với integration thì chúng không cộng thêm 2 phút vào đường găng. Ngược lại, nếu integration phải chờ Sonar xong thì đó mới là đường găng. Vì vậy phải vẽ timeline theo job, không chỉ nhìn tổng pipeline.
+
+### Cache đúng: ba loại khác nhau
+- **Dependency cache**: thư viện đã tải (Maven local repo, Gradle cache). Lưu để khỏi tải lại từ Maven Central/mirror. Khóa phải gồm lockfile/versions catalog, file build, plugin, JDK, OS/arch. Nhãn chỉ theo tên nhánh sẽ miss hoặc dùng cache cũ.
+- **Build output cache**: kết quả biên dịch/test đã chạy (Gradle build cache, bazel-style action cache). Giá trị đúng hơn dependency cache nhưng nguy hiểm hơn: một output bẩn có thể làm CI xanh giả. Chỉ job trên nhánh bảo vệ/trusted được ghi output cache; PR chủ yếu đọc.
+- **Configuration cache**: cache cấu hình build (Gradle), không phải bản build. Bật đúng hướng dẫn của Gradle/Maven, test lại sau khi đổi plugin; không dùng như biện pháp chung cho mọi build tool.
+- Remote cache trên S3/registry nội bộ cho nhiều runner chia sẻ; ephemeral runner chỉ có cache cục bộ sẽ lạnh mỗi lần. BuildKit cache mount cho Docker/Maven/Gradle trong build image.
+- **Cache độc (poison)**: job hỏng ghi kết quả bẩn lên cache dùng chung, mọi job sau dùng lại. Mẹo: tách read/write theo nhánh, khóa bằng hash đầu vào, chạy clean build định kỳ, so sánh digest; không bao giờ ghi cache từ PR fork có secret.
+- Cache không thay thế được việc tránh build lại: nếu source/dependency đổi, cache miss là đúng. Câu hỏi không phải "cache bao nhiêu %" mà "khóa có đủ đầu input không".
+
+### Chỉ build module đổi: tập ảnh hưởng là module sửa + dependent
+Quy tắc đúng: **tập ảnh hưởng = module thay đổi + mọi module phụ thuộc trực tiếp/gián tiếp vào nó**. Sửa {{shared-lib}} đổi chữ ký public hoặc đổi hành vi (ví dụ chuyển amount từ số sang chuỗi) thì {{payment-api}} và {{order-api}} phải build và chạy integration/contract, dù họ không sửa dòng code. Sửa parent POM hoặc versions catalog thì coi như nhiều module con có thể đổi phiên bản, nên rộng tập lại.
+- Với Maven, {{mvn -pl :payment-api -am}} build module đó kèm module nền nó phụ thuộc (also make). Muốn tính cả dependents, cần duyệt đồ thị phụ thuộc theo hướng ngược; nhiều CI tự suy ra từ cấu trúc module và file POM. Không đoán theo thư mục.
+- Phân loại thay đổi: internal-only (không ai phụ thuộc) so với public API/hành vi dùng chung. Thay đổi public API hoặc format dữ liệu kéo theo contract test, integration test, chạy lại dependent.
+- "Chỉ build module đổi" là điểm khởi đầu, không phải đủ. Nếu không có đồ thị phụ thuộc đúng, CI sẽ xanh giả: {{payment-api}} vỡ ở môi trường thật nhưng PR xanh. Bù bằng: full build/nightly trên nhánh chính, merge queue chạy lại trên kết hợp, contract test, và hạn mức tuổi xanh giả (nếu PR không chạy full sau nhiều giờ thì lên full).
+- Test selection: unit cho module sửa, integration/contract cho dependent và public API, E2E/UI theo mức rủi ro. Không cắt hẳn E2E; chạy E2E đầy đủ nightly và trên nhánh chính, trên PR chạy tập ảnh hưởng + smoke.
+
+### Test song song: shard theo thời lượng, cô lập dữ liệu
+- Chia theo thời lượng chạy lịch sử, không theo số test. Một class 14 phút làm cả shard chậm; xếp từ nặng xuống nhẹ thường cân bằng hơn chia đều.
+- Mỗi shard cần môi trường độc lập: database/schema riêng, topic/Kafka namespace riêng, port riêng, bucket/object storage riêng, hoặc reset dữ liệu. Nếu nhiều shard dùng chung DB/topic, test sẽ tranh chấp và flaky.
+- Giới hạn song song theo CPU/IO/disk/file descriptor; quá nhiều process tranh tài có thể làm chậm hơn tuần tự. Đo CPU/IO trước khi tăng; dùng cgroup limit và tùy chọn kích thước heap hợp lý cho từng fork/JVM.
+- Flaky: quarantine có owner/hạn, retry có giới hạn và log lý do; retry mù che bug thật. Test integration cần service/container khởi động nhanh; dùng template/start lại, tránh khởi động database cho từng test class.
+- Các tầng test: unit nhanh, integration/contract, E2E/UI. PR chạy tầng liên quan nhanh; merge queue/full/nightly chạy đầy đủ. Kiểm soát bắt buộc (SAST, SCA, SBOM, chữ ký, policy) chạy song song hoặc fast lane, nhưng phải chạy trên đúng commit/artifact sẽ merge/deploy; không có "fast lane" bỏ qua kiểm tra an toàn bắt buộc.
+- Merge queue: tích hợp PR, chạy lại kiểm thử trên kết hợp, chỉ merge khi xanh; bật auto-merge khi review đủ; giữ queue ngắn, ưu tiên hotfix; nếu queue dài, vấn đề là quy trình/PR lớn chứ không phải máy.
+
+### Audit, reproducibility và immutable artifact
+- **Metadata build** (lưu kèm artifact hoặc registry/artifact store): commit SHA, build ID, pipeline run, JDK/toolchain/phiên bản Maven/Gradle, hash lockfile, digest source, digest artifact, SBOM, chữ ký, kết quả test/check, môi trường, ai chạy/phê duyệt. Không chỉ có tag {{latest}}.
+- **Build-once, promote many**: build ở một chỗ, đẩy artifact + SBOM + chữ ký; DEV/UAT/PROD pull cùng digest, cấu hình khác bằng config/values, không rebuild. Nếu mỗi môi trường build khác thì khó chứng minh "đây là bản đã test".
+- **Reproducibility**: dùng container build cố định, khoá JDK/toolchain/plugin, lockfile/versions catalog, tránh ngày/ngẫu nhiên/random seed không kiểm soát trong artifact khi có thể; build hai lần từ cùng commit và so digest/hash, hoặc so hành vi/test nếu không thể so digest. Đừng tuyên bố tái lập tuyệt đối khi chưa kiểm chứng; hãy nói "tái lập được trong cùng toolchain/container, và chúng tôi kiểm chứng bằng build lại".
+- **Audit**: log pipeline và deploy ai/when/what/why, phê duyệt theo role (separation of duties), changelog, artifact digest, kết quả scan, exception có hạn/owner. Đường khẩn (break-glass) phải được phép nhưng ghi audit đầy đủ và hậu kiểm. Registry bật tag immutable, retention rõ; deploy bằng digest; kiểm tra digest thực tế trong Pod.
+- Nếu config khác nhau giữa môi trường, đó là vấn đề cấu hình, không phải lý do build lại. Dùng ConfigMap/Secret/values đúng môi trường, và test cấu hình ở thấp trước.
+
+### Ví dụ đời thực
+Monorepo ngân hàng 40 module, 200 PR/ngày, p50 25 phút, p95 35 phút. Timeline: chờ runner 3 phút, checkout/tool 1,5, dependency 3,5, build 5, unit 3,5, integration 4,5, Sonar/JaCoCo 2 nối tiếp, image 2,5, artifact 1 (cộng overhead ~3). Team làm: remote cache khóa bằng hash lockfile/build/JDK, build-once + đẩy image một lần, tập ảnh hưởng gồm dependent, 3 shard integration với DB/topic riêng, Sonar/JaCoCo song song, merge queue, kiểm soát bắt buộc chạy song song. Kết quả: đường găng ~9,5 phút, p95 9,5, p50 7, flake 0,8%, change failure rate 3% xuống 1,5%, 100% deploy có metadata/digest, audit truy vết trong vài giây. Có một lần {{shared-lib}} đổi cách đọc số tiền; bản cũ chỉ build module đổi sẽ xanh, nhưng dependent được chạy integration nên lỗi bị bắt trước PROD. Con số là ví dụ; phải thay bằng số thật và đo lại sau mỗi thay đổi.
+
+~~~seq
+title: Build-once và promote theo digest
+actors: PR | CI | Registry | Deploy
+PR -> CI: đẩy commit
+CI -> CI: chọn tập ảnh hưởng, tải cache, build một lần
+CI -> Registry: đẩy artifact, SBOM, chữ ký
+CI -> CI: chạy shard test và kiểm soát bắt buộc
+CI -> Deploy: merge queue promote cùng digest
+Deploy -> Deploy: chạy bằng digest, không build lại
+~~~
+
+### Lỗi hay gặp
+1. **Cache theo tên nhánh hoặc thiếu JDK/build script**: cache miss triền miên hoặc cache xanh giả. Sửa: khóa bằng hash lockfile/build/plugin/JDK/OS/arch, tách read/write theo nhánh, clean build định kỳ.
+2. **Bỏ kiểm soát bắt buộc để nhanh hơn**: SAST/SCA/SBOM/chữ ký/policy phải chạy trên đúng artifact; nếu cần nhanh, chạy song song/fast lane với giới hạn và vẫn chặn merge khi fail.
+3. **Shard dùng chung DB/topic/port**: test tranh chấp, flaky, đôi khi dữ liệu của shard này ảnh hưởng shard khác. Sửa: cô lập hoặc reset, và giảm số shard nếu không cần.
+4. **Build lại mỗi môi trường hoặc deploy theo tag mutable**: khó audit, khó rollback đúng bản. Sửa: build-once, deploy bằng digest, config khác bằng config.
+5. **Retry flaky mù che lỗi**: lỗi thật bị nuốt, main xanh giả. Sửa: quarantine có owner/hạn, retry có lý do, theo dõi tỷ lệ retry.
+6. **Merge queue bị bypass hoặc PR lớn**: queue không giải quyết xung đột/main đỏ. Sửa: bắt buộc merge queue, giới hạn kích thước PR, review SLA.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không bắt đầu từ Gradle hay Maven, tôi bắt đầu từ timeline của nhiều lần chạy chậm nhất và từ đâu là đường găng. Tôi rút xuống dưới mười phút bằng remote cache có khóa đủ, build-once rồi promote cùng digest, tập ảnh hưởng gồm module sửa và mọi dependent, test shard theo thời lượng với dữ liệu cô lập, và tách kiểm soát bắt buộc sang song song hoặc fast lane nhưng không bỏ. Tôi quan tâm p95 và time-to-merge, không chỉ p50; queue runner và review thường là thủ phạm. Tôi cũng phải chứng minh pipeline đúng: metadata build, SBOM, chữ ký, artifact digest, kết quả test và phê duyệt được lưu, deploy bằng digest, và build lại để kiểm chứng tái lập. Chỉ build module đổi nhanh hơn nhưng nếu không có đồ thị phụ thuộc và full build định kỳ thì tạo CI xanh giả, như sửa thư viện dùng chung mà không chạy dependent. Đây là câu trả lời khoảng 190 từ.
+
+> Senior tip: Khi CI vẫn chậm, in ra timeline từng job, số job đang chạy và cache hit/miss trước khi đổi cấu hình build. Nhiều vụ "Maven/Gradle chậm" thực ra là runner không đủ máy, image pull nguội hoặc queue; sửa sai chỗ tốn tiền mà không cải thiện p95.
+`,
+  follow: [
+    'Làm sao xác định tập module ảnh hưởng khi parent POM hoặc versions catalog thay đổi, không bỏ sót module con?',
+    'Vì sao không nên chạy toàn bộ test trên mỗi PR để đạt 10 phút, và vẫn giữ main xanh bằng cách nào?',
+    'Làm sao audit pipeline khi deploy bằng digest và cùng một artifact được promote qua DEV, UAT, PROD?'
+  ],
+  tags: ['CI/CD', 'monorepo', 'Maven', 'Gradle', 'cache', 'test sharding', 'reproducible build', 'SBOM', 'audit']
+},
+{
+  id: 'devops-312',
+  topic: 'devops',
+  level: 'senior',
+  q: `Bạn cần image Spring Boot dưới 100 MB, chạy non-root trên distroless, nhưng app tạo PDF, hiển thị font tiếng Việt, dùng thư viện native/JNI, tính theo timezone và gọi HTTPS ra ngoài. Làm sao chọn base/runtime, thêm đúng thứ cần, không kéo JDK hay shell, và vẫn nhỏ/an toàn? Làm sao test image trước khi deploy và xử lý CVE?`,
+  a: `**Tóm tắt:** Image nhỏ là cắt đúng, không phải cắt nhiều. Chọn distroless hoặc jlink với đúng module, native library, font, timezone và chứng chỉ CA cần, thêm trong build stage rồi copy vào runtime; test bằng smoke test chạy thật (PDF tiếng Việt, timezone, HTTPS, JNI, ghi /tmp, read-only) trước khi deploy. Chạy non-root, read-only rootfs, tmpfs cho /tmp, quét CVE, deploy bằng digest. Đo kích thước, thời gian khởi động và CVE, rồi dừng khi đã đủ.
+
+### Hiểu nhanh
+- **Image** là bộ file hệ thống + runtime + ứng dụng, đóng gói để chạy trên máy/node. **Layer** là từng lớp file do một lệnh build tạo; Docker cache theo layer, nên thứ tự COPY quan trọng.
+- **Distroless** là image rất ít hệ thống: thường không có shell, package manager, vài công cụ; chỉ có runtime/library cần. An toàn hơn về bề mặt tấn công nhưng khó debug.
+- **JDK** gồm compiler, công cụ phát triển và runtime; **JRE** chỉ runtime. Production thường chỉ cần JRE, không cần javac/jshell.
+- **jlink** là công cụ JDK cắt runtime chỉ gồm các module Java cần. **Module** là đơn vị tổ chức của Java API/library; thiếu module có thể lỗi lúc chạy, không phải lúc build.
+- **Native library/JNI**: thư viện C/C++ (hoặc tương tự) được Java gọi qua JNI. Nó phụ thuộc libc/glibc hay musl, thư viện hệ thống và kiến trúc; đây là nơi image nhỏ dễ vỡ nhất.
+- **musl vs glibc**: Alpine dùng musl, Debian/distroless thường glibc. Thư viện native build cho glibc có thể không load trên musl, và hành vi DNS/ngữ số có thể khác. Phải build trong đúng nền tảng libc.
+- **CA bundle/chứng chỉ**: tập chứng chỉ để Java xác thực HTTPS. Thiếu hoặc lỗi thời gây PKIX/unknown certificate. Cập nhật cùng base image.
+- **tzdata**: dữ liệu múi giờ; thiếu có thể sai giờ/ngày. **Locale**: dữ liệu ngôn ngữ/dấu; thiếu có thể sai format số/ngày. **Font**: glyph hiển thị/PDF; thiếu font có thể hiện hộp hoặc mất dấu tiếng Việt.
+- **/tmp**: thư mục tạm; JVM và nhiều thư viện dùng để ghi tạm (PDF, giải nén, file tạm). Nếu read-only rootfs mà không có /tmp ghi được, app lỗi.
+- **read-only rootfs**: filesystem gốc chỉ đọc, chỉ các mount ghi (tmpfs/emptyDir/volume) được ghi. Cần biết app ghi ở đâu; log nên ra stdout, upload/file lớn ra object storage hoặc volume.
+- **CVE** là lỗ hổng đã được ghi nhận; **SBOM** là danh sách thành phần trong image; **digest** là hash nội dung image. Quét CVE không thay thế được test chức năng.
+
+### Vì sao image tối giản lại lỗi
+- Thiếu module Java: {{NoClassDefFoundError}}/{{ClassNotFoundException}} lúc runtime, đặc biệt với reflection, JDBC driver, thư viện nạp dynamic. Build xanh vì compile-time dùng JDK đầy đủ.
+- Thiếu font: PDF/hiển thị chữ tiếng Việt thành hộp, dấu sai, hoặc font fallback không có glyph. Có thể chỉ lỗi ở một ngôn ngữ/khoảng ký tự.
+- Thiếu tzdata/locale: giờ/ngày sai, format số/ngày sai, so sánh thời gian sai. Nếu hardcode timezone trên máy host thì image môi trường khác sẽ lệch.
+- Thiếu CA hoặc CA lỗi thời: HTTPS ra ngoài lỗi PKIX/unknown certificate, dù app và mạng ổn.
+- Native library built sai libc/ kiến trúc: {{UnsatisfiedLinkError}}, lỗi load, hoặc crash khi gọi. Không phải lỗi Java.
+- /tmp không ghi hoặc read-only rootfs: PDF/tạm lỗi, app ghi log/file vào rootfs mà không được phép.
+- Non-root/volume quyền: UID/container gán UID khác quyền sở hữu, ghi log/upload/volume bị permission denied. Cần thiết kế UID/group và quyền volume, không chỉ set user.
+- Quá cắt module: tưởng nhỏ hơn nhưng reflection/Spring/JDBC/JNI cần module/data không thấy trong phân tích tĩnh.
+
+### Chọn runtime: distroless, JRE, jlink, Alpine
+| Lựa chọn | Kích thước | Ưu | Nhược/dùng khi |
+|---|---|---|---|
+| Distroless Java | nhỏ hơn JRE đầy đủ | không shell, ít package, glibc thường | khó debug; cần smoke test; kiểm tra native/font/CA |
+| JRE Debian/Ubuntu | vừa | có shell/tool, dễ debug, glibc | nhiều CVE/hệ thống hơn; khi cần chẩn đoán |
+| jlink trên base tối giản | nhỏ nhất/nhỏ | đúng module, kiểm soát | dễ thiếu module/native/data; phải test nhiều kịch bản |
+| Alpine | nhỏ | nhỏ, musl | native/libc/DNS/PDF có thể lỗi; chỉ dùng khi test kỹ |
+
+Với ngân hàng, ưu tiên distroless Java hoặc jlink trên glibc, pin base image theo version/digest, và chỉ dùng Alpine nếu thư viện native/DNS đã được test rõ ràng. Hình ảnh nhỏ hơn không quan trọng bằng chạy đúng, khởi động ổn và sạch CVE; nhưng size ảnh hưởng pull/registry, nên vẫn đo.
+
+### jlink: cắt module, nhưng reflection là bẫy
+Bắt đầu bằng {{jdeps --print-module-deps}} trên jar/app để thấy module ứng dụng cần, rồi {{jlink}} tạo runtime. Đây chỉ là điểm khởi đầu: Spring, JDBC, thư viện nạp dynamic, JNI và resource có thể dùng lớp qua reflection/cấu hình mà {{jdeps}} tĩnh không thấy. Cách làm thực tế: bắt đầu với bộ module rộng hơn, chạy app và smoke test đầy đủ, rồi mới trim từng bước và chạy lại test; nếu lỗi, thêm module/data cần. Không cắt {{java.base}}/module core, không giả định "không dùng GUI" là bỏ hết module liên quan. Kiểm tra cả native library và tài nguyên (font, cấu hình, mẫu), không chỉ class.
+
+### Native/JNI, PDF, font, tzdata, CA
+- **Native/JNI**: build thư viện native trong cùng stage/base cùng libc/kiến trúc; copy {{.so}} và phụ thuộc của nó, dùng {{ldd}} để xem thiếu gì; đặt đường load đúng ({{java.library.path}}/cấu hình thư viện), test {{System.loadLibrary}}/lệnh gọi thật. Không copy toàn bộ JDK hay toàn bộ {{/usr/lib}} để "cho chắc". Nếu app cần PDF/print/encoding dùng native, xem thư viện đó cần thư mục/font/data nào, không chỉ {{.jar}}.
+- **PDF/font**: copy font có glyph tiếng Việt (và font cần cho PDF/print nếu có) vào image; nếu thư viện PDF cần fontconfig/đường dẫn cấu hình, copy đúng cấu hình; test xuất PDF và trích/render tiếng Việt, không chỉ mở file bằng máy dev. Có thể cần subset/embed font; kiểm tra dung lượng PDF và bảo mật.
+- **Locale/timezone**: đặt locale mong muốn rõ ràng, copy dữ liệu locale nếu cần; dùng {{/usr/share/zoneinfo}} và cấu hình timezone của JVM ({{-Duser.timezone}}/Spring timezone) thay vì tin vào host. Test ngày/giờ quanh DST và múi giờ nếu nghiệp vụ cần.
+- **CA**: copy chứng chỉ CA/cacerts của base và cập nhật cùng chu kỳ; nếu dùng truststore riêng, đảm bảo đúng định dạng và quyền; test HTTPS tới đối tác thật/không gian mạng giống prod. Không hardcode PEM lạ mà không biết nguồn.
+- **/tmp và read-only**: mount tmpfs/emptyDir cho /tmp với dung lượng và UID phù hợp; đặt {{java.io.tmpdir}} nếu cần; log ra stdout; file upload/lưu trữ ra object storage/volume đã khai báo. Kiểm tra app có cố gắng ghi vào {{/app}} hay rootfs không; nếu có, đổi sang đường ghi được.
+
+### Cấu hình container an toàn
+Dockerfile/K8s: chạy UID không phải 0 (ví dụ 10001), {{readOnlyRootFilesystem: true}}, tmpfs cho /tmp, {{allowPrivilegeEscalation: false}}, bỏ capability thừa, seccomp mặc định; chỉ mount đúng volume cần. ENTRYPOINT dạng exec để JVM nhận SIGTERM và graceful shutdown. Với nền tảng gán UID ngẫu nhiên (OpenShift), thiết kế quyền group/volume để chạy được với nhiều UID, không hardcode một UID nếu không cần. Đừng giả định "non-root" là đủ: cần kiểm tra UID thật, quyền ghi, và không có shell/capability thừa.
+
+### Test image trước deploy
+Chạy smoke test trong chính image runtime, với cấu hình giống prod (hoặc staging), không chỉ build:
+- Khởi động app, gọi health/endpoint thật; kiểm tra PDF tiếng Việt (sinh file, kiểm tra nội dung/font), timezone/ngày, HTTPS tới đối tác hoặc server TLS có CA, load native library, ghi/đọc /tmp, ghi log ra stdout.
+- Kiểm tra UID thật, read-only rootfs, không shell, không ghi vào rootfs; kiểm tra volume nếu có.
+- Đo kích thước image, thời gian khởi động, số CVE (critical/high), SBOM; quét cả native/library/thư viện hệ thống, không chỉ JAR.
+- Test trên kiến trúc target (amd64/arm64 nếu multi-arch), và deploy bằng digest, canary 1-5% theo lỗi/độ trễ/khởi động, rollback nếu sai.
+- Lưu artifact SBOM/chữ ký/kết quả test kèm digest; image chạy phải khớp image đã test/scan.
+
+~~~java
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Locale;
+import java.util.TimeZone;
+
+/** Smoke check môi trường runtime: arch, locale, timezone, ghi file tạm. */
+public class RuntimeSmoke {
+    public static void main(String[] args) throws Exception {
+        System.out.println("arch=" + System.getProperty("os.arch"));
+        System.out.println("locale=" + Locale.getDefault() + " tz=" + TimeZone.getDefault().getId());
+        Path tmp = Files.createTempFile("smoke", ".tmp");
+        Files.writeString(tmp, "ok");
+        Files.delete(tmp);
+        System.out.println("tmp=" + tmp.toAbsolutePath().getParent());
+    }
+}
+~~~
+Đoạn này chỉ kiểm tra arch/locale/timezone/tmp; native/JNI, PDF/font và HTTPS phải test bằng kịch bản thật của app, không thay bằng snippet.
+
+~~~seq
+title: Build, test và deploy image tối giản
+actors: Build | Runtime | Scanner | Registry
+Build -> Runtime: copy jar, native lib, font, tzdata, CA
+Runtime -> Scanner: quét image và gắn SBOM
+Scanner -> Registry: image đã ký/attest
+Registry -> Runtime: pull bằng digest
+Runtime -> Runtime: smoke test PDF, timezone, HTTPS, JNI, /tmp
+~~~
+
+### Ví dụ đời thực
+Image 45 MB distroless, app xuất PDF hợp đồng và nhãn vận chuyển. Sau khi chuyển distroless: PDF tiếng Việt hiện hộp/dấu sai, ngày giờ lệch 7 giờ, HTTPS tới đối tác nội bộ lỗi PKIX, và một nhánh PDF dùng thư viện native lỗi {{UnsatisfiedLinkError}}. Điều tra: thiếu font tiếng Việt, thiếu tzdata/đặt timezone theo host, thiếu CA, native library build trên nền libc khác. Cách xử lý: copy font/tzdata/CA, dùng đúng libc/kiến trúc cho native, thêm module cần, mount tmpfs /tmp, chạy smoke test như trên. Kết quả: image 78 MB (vẫn nhỏ), khởi động 1,8 giây, 0 CVE critical/high trong lần quét, 0 sự cố PDF/HTTPS trong 2 tuần; registry/pull giảm nhẹ so với image JRE đầy đủ. Con số là ví dụ; phải đo lại trên môi trường thật.
+
+### Lỗi hay gặp
+1. **Trim module quá tay**: build xanh nhưng runtime lỗi {{NoClassDefFoundError}} do reflection/JDBC/JNI. Sửa: bắt đầu rộng, smoke test thật, trim có kiểm chứng.
+2. **Nhầm musl/glibc**: copy native library build cho glibc vào Alpine (hoặc ngược lại), lỗi load/behavior. Sửa: build trong đúng base/libc, test kiến trúc.
+3. **Chỉ kiểm tra font/CA trên máy dev**: máy có font/CA/system timezone nên lọt. Sửa: smoke test trong image runtime, môi trường giống prod.
+4. **Read-only rootfs nhưng không có /tmp/volume ghi**: PDF/tạm/lưu file lỗi. Sửa: mount tmpfs/volume đúng đường, đổi log/upload ra stdout/object storage.
+5. **Quét chỉ JAR**: CVE trong native/library/hệ thống/base không thấy. Sửa: quét toàn image/SBOM, cập nhật base theo chu kỳ.
+6. **Tin size thay vì đúng/chạy**: image nhỏ hơn nhưng lỗi/start chậm/debug khó. Sửa: đo size, start, CVE, chức năng; ưu tiên đúng.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không tối ưu size bằng cách cắt mọi thứ. Tôi chọn distroless hoặc jlink trên glibc, pin base theo digest, và thêm đúng native library, font, tzdata, CA cần; build native trong cùng libc/kiến trúc, dùng ldd để kiểm tra phụ thuộc. Sau đó tôi chạy smoke test trong image: PDF tiếng Việt, timezone/ngày, HTTPS, load JNI, ghi /tmp, read-only, UID thật, không shell. Tôi quét toàn image/SBOM, đo kích thước và khởi động, deploy bằng digest, canary và rollback. Nếu thiếu module do reflection, tôi bắt đầu rộng rồi trim có kiểm chứng; nếu native/libc lệch, tôi sửa nền build thay vì copy lùx. Image nhỏ chỉ có nghĩa khi chạy đúng và sạch CVE. Đây là câu trả lời khoảng 185 từ.
+
+> Senior tip: Khi image tối giản lỗi, hãy tách nguyên nhân theo lớp: thiếu module Java, thiếu data/font/tzdata/CA, native/libc/kiến trúc, quyền/ghi file, hay cấu hình timezone. Mỗi lớp có công cụ và cách sửa khác nhau; sửa chung "thêm JDK" sẽ làm image to lại và che lỗi.
+`,
+  follow: [
+    'Làm sao biết jlink cần module nào khi app dùng reflection, Spring, JDBC hoặc thư viện nạp dynamic?',
+    'Vì sao image nhỏ hơn có thể chậm khởi động hoặc lỗi native, và khi nào không nên tối ưu kích thước?',
+    'Làm sao xử lý CVE trong thư viện native/font/tzdata khi không có shell để debug trong image?'
+  ],
+  tags: ['Docker', 'image', 'distroless', 'jlink', 'JNI', 'PDF', 'font', 'timezone', 'CVE', 'SBOM']
+},
+{
+  id: 'devops-313',
+  topic: 'devops',
+  level: 'lead',
+  q: `API HTTP xanh nhưng consumer Kafka tồn 2 triệu message, job đối soát đêm fail lặng lẽ, và dashboard chỉ thấy 200. Bạn đặt SLO/SLI cho hệ thống async/batch (lag, độ trễ, success rate, reconciliation) và cảnh báo burn-rate không gây mệt mỏi thế nào? Làm sao phân biệt lỗi kỹ thuật và lỗi nghiệp vụ?`,
+  a: `**Tóm tắt:** SLO HTTP không bao quát async/batch: API 200 chỉ có nghĩa là đã nhận/đưa vào hàng đợi, không có nghĩa đã xử lý và ghi kết quả. Tôi đo lag theo partition/group với cả count và age/throughput, job success/duration và reconciliation; đặt SLO trên mẫu có đủ số lượng (tỉ lệ mẫu tốt trên tổng, hoặc thời gian healthy) và dùng burn-rate cho tỉ lệ lỗi hoặc thời gian vượt ngưỡng. Page chỉ khi impact/age thật và đủ volume, dùng multi-window, runbook và synthetic end-to-end cho ít traffic. Tôi tách lỗi kỹ thuật (timeout/DB/poison/rebalance) khỏi lỗi nghiệp vụ (insufficient funds/invalid account); lỗi nghiệp vụ thường không page như sự cố kỹ thuật nhưng phải được đo và xử lý theo luồng nghiệp vụ.
+
+### Hiểu nhanh
+- **Kafka**: producer gửi message vào topic; topic chia partition để song song/thứ tự; consumer group chia partition cho consumer; mỗi consumer commit offset sau khi xử lý. **Lag** = log end offset (message mới nhất) - committed offset, tính theo partition. **At-least-once** có thể trùng; consumer phải idempotent. **DLQ** là hàng đợi riêng cho message lỗi/poison sau khi retry.
+- **Lag count vs lag age**: count là số message còn; age là độ trễ so với message mới nhất (hoặc ước lượng từ tốc độ). Burst: count cao nhưng consume nhanh nên age thấp, alert theo count sẽ pagine oan. Stall: consumer dừng, có thể count thấp/0 nhưng age tăng, alert theo count sẽ trễ. Vì vậy cần cả hai; age cần timestamp/ước lượng và cần hiểu compacted topic/transactional message có thể làm ngữ nghĩa lag khác.
+- **Batch job**: job có start/end, success/failure, duration, số dòng xử lý, số dòng kỳ vọng, đối soát (reconciliation) giữa hệ thống nguồn/dự án/ledger, retry, lịch chạy. Job "xong" không có nghĩa đúng: có thể bỏ sót dòng, tính sai, hoặc ghi trùng.
+- **SLI/SLO/error budget/burn rate**: SLI là chỉ số đo (ví dụ tỉ lệ message xử lý thành công, tỉ lệ thời gian lag healthy, success rate job). SLO là mục tiêu (99,95% trong 30 ngày). Error budget là phần lỗi/nguồn cho phép. Burn rate = tốc độ đốt budget; với tỉ lệ lỗi, burn rate = error rate / (1 - SLO). Với lag là gauge/ngưỡng, không áp công thức tỉ lệ trực tiếp; dùng "tỉ lệ thời gian/mẫu trên ngưỡng" làm SLI hoặc dùng cảnh báo ngưỡng multi-window.
+- **Lỗi kỹ thuật vs nghiệp vụ**: kỹ thuật = timeout, connection refused, DB down, poison message, deserialization, rebalance, OOM; nghiệp vụ = insufficient funds, invalid account, duplicate request, fraud block. Lỗi nghiệp vụ có thể là luồng bình thường; lỗi kỹ thuật thường cần page/khắc phục. Nhưng lỗi nghiệp vụ nặng (fraud, volume bất thường) vẫn cần cảnh báo riêng.
+- **Synthetic monitoring**: tạo message/thao tác kiểm thử, thực hiện luồng end-to-end, kiểm tra side effect (ledger/status), để đo khi traffic thật thấp; không chỉ gọi /health (health có thể luôn 200 dù DB/worker hỏng).
+
+### Vì sao dashboard HTTP xanh
+Dashboard thường đo ingress/API: request rate, 5xx, latency. Khi consumer tồn hoặc job fail, API vẫn trả 200/202 vì đã nhận và đẩy message/kích hoạt job; lỗi lộ muộn ở worker/job/reconciliation. Nếu Kafka giữ message, khách không thấy ngay; sau khi retention hết hoặc job không chạy, mới phát sinh thiếu thanh toán/đối soát lệch. Dashboard xanh là "cửa ngõ ổn", không phải "hệ thống ổn". Ví dụ: API thanh toán nhận request, publish message, trả 200; consumer crash 30 phút; Kafka còn buffer; API vẫn 200; sau khi consumer hồi phục, hàng đợi giảm nhưng có thể đã quá hạn/retention hoặc job đối soát không chạy.
+
+### Đo lag/age đúng
+- Đo theo consumer group/partition, không chỉ tổng lag. Tổng lag có thể che partition một chậm/rebalance; partition có thể xử lý khác tốc độ.
+- Lag count và lag age: age = now - timestamp của offset cuối/ message mới nhất (tùy metric), hoặc ước lượng = lag / throughput. Nếu không có timestamp, dùng tốc độ consume/produce và cảnh báo growth; đừng đoán chính xác tuyệt đối. Lưu ý timestamp CreateTime vs LogAppendTime, clock skew, compacted topic (lag không phản ánh số message theo nghĩa thông thường) và transactional message.
+- Throughput: consumed/produced per second; nếu consume < produce và age tăng, đó là vấn đề thật; nếu lag cao nhưng age thấp và throughput cao, đó là burst, có thể chờ/cân bằng lại, không page ngay. Cảnh báo trên age sustained và/hoặc growth, kèm volume.
+- Consumer health: rebalance, poll interval, processing time per batch, poison message, DLQ, partition assignment, under-replicated partitions, broker/ISR. Một consumer chậm do xử lý batch quá lớn; tăng consumer/partition có thể giúp nhưng phải kiểm tra thứ tự/side effect.
+- Batch: success rate, duration p95/p99, rows processed vs expected, reconciliation difference (số dòng/tổng tiền/balance), missed/failed runs, retry. Alert trên missed schedule/failure với impact, không chỉ duration; job dài nhưng đúng có thể không page, job ngắn nhưng sai thì page.
+- Business success: transaction đã được ghi ledger/status đúng, idempotent, dedup; process exit 0 có thể vẫn sai nếu side effect không commit hoặc ghi nhầm. Dùng outbox/idempotent consumer/consistent publishing; đo duplicate/missing rate, không chỉ "consumer online".
+
+### Thiết kế SLO cho async/batch
+- Chọn SLO theo impact: payment processing success 99,95% (business success, không chỉ HTTP 200), consumer lag age p95 < 30 giây, batch success 99,5%, reconciliation difference 0 (hoặc tolerance nghiệp vụ), job duration dưới ngưỡng. Ưu tiên chỉ số người dùng/kinh doanh, không dùng CPU/heap.
+- 30 ngày rolling, đủ volume: với ít traffic, SLO trên vài event là nhiễu; dùng synthetic e2e, gom theo domain/tenant, hoặc đặt SLO cho "thời gian healthy" với ngưỡng và volume tối thiểu. Đừng đặt SLO 100% cho batch; có maintenance/retries.
+- Với lag/gauge: định nghĩa SLI = tỉ lệ cửa sổ/mẫu có lag age <= target (hoặc thời gian healthy / tổng thời gian). Error budget = phần time bad cho phép. Burn rate = bad rate / allowed bad rate; nếu SLO 99,9% healthy thì allowed bad 0,1%. Với tỉ lệ success, dùng công thức thường. Đừng lấy lag count làm numerator của công thức tỉ lệ; count là gauge, không phải tỉ lệ.
+- Alert: page khi bad rate cao ở cửa sổ ngắn+dài (ví dụ 5m + 1h cho burn fast, 30m + 6h cho slow), có volume/impact, và age vượt ngưỡng; ticket cho slow burn; synthetic e2e cho ít traffic. Multi-window vừa bắt sự cố nhanh vừa tự tắt khi spike nhỏ; tránh page trên từng spike/retry. Group theo service, có runbook/owner/escalation; page chỉ khi có hành động.
+- Error budget policy: khi budget cạn, giảm rủi ro (tăng capacity/consumer, tạm dừng change rủi ro, replay/DLQ có kiểm soát, đối soát), thông báo product/on-call; không chỉ "freeze mọi thứ". Với async, việc tăng consumer/partition hoặc replay có thể sửa nhanh; với batch, chạy lại job có idempotency và đối soát.
+- Replay/reprocessing: idempotency key, dedup, order/partition; exactly-once khó, dùng at-least-once + idempotent; replay có thể trùng side effect, phải đo và chặn; DLQ với retry có hạn và alert.
+
+~~~seq
+title: Đo lag/age và cảnh báo async
+actors: Producer | Kafka | Consumer | Monitor
+Producer -> Kafka: gửi message
+Kafka -> Consumer: phân phát theo partition
+Consumer -> Monitor: báo committed offset, lag, age, success
+Monitor -> Monitor: tính SLO/burn rate, multi-window, volume
+Monitor -> Monitor: page/ticket/runbook theo impact
+~~~
+
+~~~java
+import java.util.List;
+
+/** Tính lag count/age theo partition và burn rate cho SLI tỉ lệ. */
+public class LagHealth {
+    record Partition(long committed, long logEnd, long latestTimestamp) {}
+
+    static long lagCount(Partition p) {
+        return Math.max(0, p.logEnd() - p.committed());
+    }
+
+    static double lagAgeSeconds(Partition p, long nowMillis) {
+        if (p.latestTimestamp() <= 0) return -1; // không có timestamp: không báo age chính xác
+        return Math.max(0, (nowMillis - p.latestTimestamp()) / 1000.0);
+    }
+
+    static double burnRate(double badEvents, double totalEvents, double slo) {
+        if (totalEvents <= 0) return Double.NaN;
+        double errorRate = badEvents / totalEvents;
+        return errorRate / (1.0 - slo);
+    }
+}
+~~~
+Đoạn này minh hoạ công thức; lag age cần source timestamp đáng tin, và burn rate chỉ áp cho SLI tỉ lệ (success/lỗi), không áp trực tiếp cho lag count.
+
+### Ví dụ đời thực
+Kafka 12 partition, consumer xử lý thanh toán. Một đợt burst 2 triệu message trong 10 phút; alert theo lag count bật, on-call thấy "2 triệu" và pagine, nhưng age chỉ 8 giây và consume đang chạy 20k message/phút, hết sau 6 phút. Đây là false page. Sau đó một partition dừng do poison/rebalance, lag đó tăng 40 phút, 1.200 giao dịch fail, dashboard API vẫn xanh vì request đã 202; reconciliation phát hiện thiếu 1.200 dòng. Cách xử lý: alert theo age/partition kèm volume và growth, thêm consumer/partition phù hợp, xử lý poison/DLQ, idempotent consumer, batch size hợp lý, synthetic e2e, và alert reconciliation khi lệch/age. Kết quả: p95 lag age < 30 giây, false page < 1/tuần, 0 giao dịch fail do stall trong tháng sau, reconciliation 0 lệch chưa xử lý. Con số là ví dụ; phải đo trên traffic thật và kiểm thử poison/rebalance.
+
+### Lỗi hay gặp
+1. **Alert theo lag count**: burst gây false page, stall gây trễ page. Sửa: age/throughput/growth, multi-window, volume.
+2. **Dùng trung bình/latency HTTP**: ẩn p95/age và lỗi async. Sửa: thêm SLI lag/age/job/reconciliation, nhìn phân phối.
+3. **Commit offset trước side effect**: mất/dup dữ liệu; "consumer xong" nhưng chưa ghi. Sửa: thứ tự idempotence/outbox, đo missing/duplicate.
+4. **Đếm lỗi nghiệp vụ như lỗi kỹ thuật**: insufficient funds/invalid account làm page liên tục. Sửa: tách metric lý do, page theo impact/phát sinh, không page từng lỗi hợp lệ.
+5. **Dùng burn rate cho lag count/gauge**: công thức tỉ lệ không đúng. Sửa: dùng tỉ lệ time/mẫu trên ngưỡng hoặc cảnh báo ngưỡng multi-window.
+6. **Traffic thấp**: SLO trên vài event nhiễu. Sửa: synthetic e2e, gom domain/tenant, volume threshold.
+7. **Alert không runbook/owner**: on-call không biết sửa gì. Sửa: runbook, escalation, test game day, đo chất lượng alert.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không dùng SLO HTTP để đo async/batch. Tôi đo lag theo partition với count và age/throughput, success rate nghiệp vụ, job duration/rows và reconciliation; lag count chỉ là gauge, nên alert theo age sustained và volume, không pagine lúc burst. Tôi đặt SLO trên tỉ lệ mẫu tốt hoặc thời gian healthy, đủ volume, dùng synthetic e2e khi traffic thấp; burn-rate áp cho tỉ lệ lỗi hoặc time bad, không áp trực tiếp cho lag count. Page chỉ khi impact/age thật, multi-window, có runbook; lỗi kỹ thuật tách lỗi nghiệp vụ, vì insufficient funds không phải sự cố infra. Với job, success/duration/reconciliation quan trọng hơn "job xong"; tôi dùng idempotent/outbox, DLQ, replay có kiểm soát và đo duplicate/missing. Đây là câu trả lời khoảng 195 từ.
+
+> Senior tip: Khi async "xanh", hãy hỏi ba câu: message đã được xử lý và ghi side effect chưa, job/đối soát đã chạy đúng chưa, và lag age đang tăng hay chỉ cao tạm thời. Ba câu này thường phát hiện lỗi trước khi khách báo.
+`,
+  follow: [
+    'Làm sao đo lag age chính xác khi Kafka không cung cấp timestamp/age metric, và điều gì làm độ tin cậy giảm?',
+    'Khi job đối soát fail hoặc lệch, khi nào nên page và khi nào chỉ chạy reconciliation/manual?',
+    'Làm sao dùng burn-rate cho gauge lag mà không pagine oan trong burst, và xử lý replay trùng side effect?'
+  ],
+  tags: ['Kafka', 'consumer lag', 'SLO', 'SLI', 'burn rate', 'batch', 'reconciliation', 'alerting']
+},
 );
