@@ -13340,6 +13340,420 @@ payment-service payment-events  1          7988961         8018961         30000
     'Nêu cấu hình bảo vệ: DeadLetterPublishingRecoverer cho message deserialize thất bại, addNotRetryableExceptions cho DeserializationException, alert số lỗi deserialize và consumer lag, test staging producer mới/consumer cũ.'
   ],
   tags: ['kafka', 'deserialization', 'schema-evolution', 'backward-compatibility', 'package-change', 'json-deserializer', 'dlq', 'spring-kafka']
+},
+{
+  id: 'lab-incident-082',
+  category: 'incident',
+  title: '40 pod khởi động cùng lúc sau deployment: 3.000 query warm-up giống nhau xuống PostgreSQL trong 2 giây, CPU DB 100% và API 503 trong 3 phút',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Sàn **ShopVN** có service **price-api** (Spring Boot 3.4, Java 17) trả giá sản phẩm cho khách. price-api chạy trên Kubernetes với **40 replica**, mỗi pod có **Tomcat 200 thread** và **HikariCP 30 kết nối** tới **PostgreSQL 15**. PostgreSQL có **max_connections = 400**, trong đó 120 connection được chia cho order-service, payment-service và notification-service, nên price-api chỉ dùng khoảng 280 connection nếu 40 pod cùng mở 30. Bảng **product_price** có khoảng 250.000 dòng (mã SKU và giá hiện hành). price-api cũng có cache in-memory (Caffeine) trong mỗi pod.
+
+**Sự kiện:** 09:00:00 ngày 22/10/2026, team deploy phiên bản mới của price-api (thêm endpoint tĩnh). Deployment Kubernetes có 40 replica và cấu hình **rollingUpdate.maxSurge: 40**, **maxUnavailable: 0**: 40 pod mới cùng được tạo trong khi 40 pod cũ vẫn còn chạy, tức là tạm thời có 80 pod. Mỗi pod mới, sau khi khởi động xong, chạy **WarmUpRunner** — một bộ khởi động nạp lại dữ liệu: nó đọc product_price theo 75 khoảng SKU (40 pod × 75 = 3.000 query) và điền vào cache in-memory. Chương trình không có jitter ngẫu nhiên, không giới hạn số query chạy song song, và probe readiness chỉ kiểm tra HTTP trả 200 nên pod được coi là sẵn sàng ngay khi web server lên, dù WarmUpRunner còn chạy. 40 pod cũ không chạy warm-up và vẫn phục vụ traffic.
+
+**Triệu chứng:** Từ 09:00:00 đến 09:00:02, 3.000 query {{SELECT sku, price FROM product_price WHERE sku BETWEEN ? AND ?}} giống hệt nhau (chỉ khác khoảng SKU) xuống PostgreSQL. CPU DB vọt từ 45% lên 100%, pg_stat_activity có khoảng 398 session đang chạy cùng truy vấn đó. Hikari của 40 pod mới cạn (active 30/30, pending tổng khoảng 1.940), Tomcat của 40 pod mới 200/200 bận (khoảng 8.000 thread), API giá trả 503 với tỷ lệ 41% trong khoảng 3 phút. order-service và payment-service cũng chậm vì dùng chung PostgreSQL. DB CPU về bình thường quanh 09:01 nhưng vài pod còn warm-up đến 09:12 và rollout chưa xong; đội ngũ coi sự cố kết thúc lúc 09:18 khi 40 pod cũ bị hạ. Trong lúc đó hai người đề xuất: "tăng max_connections lên 1.000" và "để tất cả pod chờ 30 giây trước khi warm-up" — cách thứ hai làm khách chờ 30 giây, cách thứ nhất chỉ đẩy lỗi sang hết connection của các service khác.
+
+**Dữ liệu thu thập:** Metric Prometheus 100 ms, pg_stat_activity và pg_stat_statements, log của 40 pod, file Deployment và code WarmUpRunner.`,
+  artifacts: [
+    {
+      name: 'prometheus-09h.txt',
+      lang: 'text',
+      content: `# price-api / PostgreSQL, 22/10/2026 08:59-09:20
+# hikari_act/pend, tomcat_busy: chỉ 40 pod MỚI đang warm-up (40 pod cũ chạy version cũ, không warm-up)
+# queries_2s = số query warm-up hoàn tất trong mỗi giây (sum rate)
+# db_cpu = CPU PostgreSQL 15 (16 core)
+# rejected_503 = tỉ lệ response 503 của GET /api/products/{sku}/price
+
+time          queries_2s  db_cpu  hikari_act  hikari_pend  tomcat_busy  p99     rejected_503  pods_ready
+08:59:58      180         45%     1,200       3            9,600        85 ms   0.0%          80
+09:00:00.0    2,400       88%     1,200       780          9,600        3.1 s   12.0%         80
+09:00:01.0    3,000       100%    1,200       1,940        9,600        12.4 s  41.0%         80
+09:00:02.0    2,100       100%    1,200       1,610        9,600        11.8 s  39.5%         80
+09:00:05.0    1,450       100%    1,200       1,120        9,600        10.2 s  31.0%         80
+09:00:10.0    620         100%    1,200       480          9,600        8.4 s   18.0%         80
+09:00:20.0    210         96%     1,180       96           9,600        4.2 s   6.0%          80
+09:00:40.0    180         78%     980         12           9,600        1.4 s   1.2%          80
+09:01:00.0    170         61%     720         0            8,900        310 ms  0.3%          80
+09:05:00.0    175         48%     540         0            6,100        120 ms  0.0%          80
+09:10:00.0    182         46%     520         0            5,900        110 ms  0.0%          80
+09:18:00.0    188         45%     500         0            5,600        100 ms  0.0%          80
+
+# Ghi chú:
+# - 40 pod mới + 40 pod cũ = 80 pod trong 09:00:00-09:02:00; chỉ 40 pod mới chạy warm-up.
+# - hikari_act 1.200 = 40 pod x 30, tức mọi connection của 40 pod mới đều được dùng.
+# - PostgreSQL max_connections = 400; 120 dành cho 3 service khác -> 280 cho price-api.
+# - 3.000 query trong 2 giây = 1.500 query/giây, mỗi query khoảng 200 dòng.`,
+    },
+    {
+      name: 'db-activity.txt',
+      lang: 'text',
+      content: `-- PostgreSQL 15, 22/10/2026 09:00:01
+shop=# SELECT count(*) AS sessions, count(*) FILTER (WHERE state = 'active') AS active
+     FROM pg_stat_activity WHERE datname = 'shopvn';
+ sessions | active
+----------+-------
+      398 |    372
+
+shop=# SELECT state, wait_event_type, wait_event, count(*)
+     FROM pg_stat_activity WHERE datname = 'shopvn'
+     GROUP BY 1,2,3 ORDER BY 4 DESC LIMIT 6;
+  state  | wait_event_type | wait_event | count
+---------+-----------------+------------+-------
+ active  | CPU             |            |   341
+ active  | IO              | DataFileRead | 22
+ active  | LWLock          | LWLock:BufferContent | 9
+ idle    | Client          |            |    26
+
+shop=# SELECT calls, round(mean_exec_time::numeric, 1) AS mean_ms, round(total_exec_time::numeric, 1) AS total_s, left(query, 90) AS q
+     FROM pg_stat_statements
+     WHERE query ILIKE 'SELECT sku, price FROM product_price%'
+     ORDER BY calls DESC LIMIT 5;
+ calls | mean_ms | total_s | q
+-------+---------+---------+----
+     40 |   4120.5 |    164.8 | SELECT sku, price FROM product_price WHERE sku BETWEEN 100000 AND 100200
+     40 |   4098.2 |    163.9 | SELECT sku, price FROM product_price WHERE sku BETWEEN 100200 AND 100400
+     39 |   4151.0 |    161.9 | SELECT sku, price FROM product_price WHERE sku BETWEEN 100400 AND 100600
+     38 |   4080.4 |    155.1 | SELECT sku, price FROM product_price WHERE sku BETWEEN 100600 AND 100800
+     37 |   4201.7 |    155.5 | SELECT sku, price FROM product_price WHERE sku BETWEEN 100800 AND 101000
+
+shop=# SHOW max_connections;
+ max_connections
+----------------
+             400
+
+shop=# SELECT usename, count(*) FROM pg_stat_activity WHERE datname='shopvn' GROUP BY usename;
+  usename   | count
+------------+------
+ shop_price |   339
+ shop_batch |    43
+ shop_order |    16
+`,
+    },
+    {
+      name: 'pod-logs-price-api.txt',
+      lang: 'text',
+      content: `2026-10-22T09:00:00.114+07:00 INFO 1 --- [price-api] [main] c.v.p.WarmUpRunner   : warm-up start pod=price-api-7d9f8c6b5-abcde chunk=1/75 range=100000-100200
+2026-10-22T09:00:00.118+07:00 INFO 1 --- [price-api] [main] c.v.p.WarmUpRunner   : warm-up start pod=price-api-8c2a1d9e4-fghij chunk=1/75 range=100000-100200
+2026-10-22T09:00:00.121+07:00 INFO 1 --- [price-api] [main] c.v.p.WarmUpRunner   : warm-up start pod=price-api-9b7c3e2d1-klmno chunk=1/75 range=100000-100200
+... (40 pod, mỗi pod in dòng start cho 75 chunk; 3.000 dòng start trong khoảng 2 giây)
+2026-10-22T09:00:00.402+07:00 INFO 1 --- [price-api] [http-nio-8080-exec-1] o.s.web.servlet.DispatcherServlet : GET /api/products/100123/price took 41 ms
+2026-10-22T09:00:00.913+07:00 ERROR 1 --- [price-api] [http-nio-8080-exec-77] com.zaxxer.hikari.pool.HikariPool     : HikariPool-1 - Connection is not available, request timed out after 30000ms (total=30, active=30, idle=0, waiting=902)
+2026-10-22T09:00:01.020+07:00 ERROR 1 --- [price-api] [http-nio-8080-exec-12] o.s.web.servlet.DispatcherServlet : Servlet.service() for servlet [dispatcherServlet] in path [/api/products/100456/price] threw exception
+org.springframework.jdbc.CannotGetJdbcConnectionException: HikariPool-1 - Connection is not available, request timed out after 30000ms (total=30, active=30, idle=0, waiting=1902)
+2026-10-22T09:00:02.110+07:00 INFO 1 --- [price-api] [main] o.s.web.actuator.health.HealthEndpointWebMvcExtension : /actuator/health/readiness returned UP (database: UP) at 09:00:02.110, while WarmUpRunner is at chunk 30/75
+2026-10-22T09:00:03.402+07:00 INFO 1 --- [price-api] [main] c.v.p.WarmUpRunner   : warm-up done pod=price-api-7d9f8c6b5-abcde chunk=75/75 range=118600-118800 in 17.220 s
+2026-10-22T09:00:41.900+07:00 INFO 1 --- [price-api] [main] c.v.p.WarmUpRunner   : warm-up done pod=price-api-9b7c3e2d1-klmno chunk=75/75 range=118600-118800 in 41.780 s
+2026-10-22T09:00:42.010+07:00 WARN  1 --- [price-api] [http-nio-8080-exec-55] c.v.p.WarmUpRunner   : chunk 61/75 failed after 30000ms: HikariPool-1 - Connection is not available, request timed out after 30000ms (total=30, active=30, idle=0, waiting=1940)
+2026-10-22T09:01:00.000+07:00 INFO 1 --- [price-api] [main] c.v.p.WarmUpRunner   : warm-up done pod=price-api-8c2a1d9e4-fghij chunk=75/75 range=118600-118800 in 59.900 s
+`,
+    },
+    {
+      name: 'deployment-and-warmup.yaml',
+      lang: 'text',
+      content: `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: price-api
+spec:
+  replicas: 40
+  strategy:
+    rollingUpdate:
+      maxSurge: 40
+      maxUnavailable: 0
+  template:
+    spec:
+      containers:
+        - name: price-api
+          image: registry.shopvn.vn/price-api:2.14.0
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: 8080 }
+            initialDelaySeconds: 2
+            periodSeconds: 2
+          env:
+            - name: WARMUP_CHUNKS
+              value: "75"
+---
+// WarmUpRunner.java (rút gọn, Java 17)
+@Component
+class WarmUpRunner {
+    private final ProductPriceRepository repo;   // JdbcTemplate, dùng HikariCP của price-api
+    private final Caffeine cache;                // cache in-memory mỗi pod
+
+    @EventListener(ApplicationReadyEvent.class)
+    void warmUp() {
+        for (int c = 1; c <= 75; c++) {           // 75 khoảng SKU
+            List<PriceRow> rows = repo.findBySkuRange(chunkRange(c));  // 1 query từng khoảng
+            cache.putAll(rows.stream().collect(toMap(PriceRow::sku, r -> r.price())));
+        }
+    }
+}
+// Không có jitter, không có giới hạn đồng thời, không có gate readiness.
+// HikariCP dùng chung cho warm-up và API: maximumPoolSize = 30.
+`,
+    }
+  ],
+  questions: [
+    'Vì sao 40 pod tạo 3.000 query và CPU DB 100% dù mỗi query chỉ khoảng 200 dòng? Tính toán từ max_connections, Hikari và số pod.',
+    'Vì sao probe readiness không ngăn được sự cố, và vì sao tăng max_connections hoặc để tất cả pod chờ 30 giây là giải pháp tồi?',
+    'Đề xuất sửa: cách sắp xếp deployment, warm-up (một chủ sở hữu hoặc phân vùng không chồng nhau), giới hạn connection và gate readiness, kèm cách xử lý cache và dữ liệu.'
+  ],
+  hints: [
+    '40 pod × 75 khoảng = 3.000 query. 40 pod × 30 connection = 1.200, nhưng PostgreSQL chỉ cho price-api khoảng 280 (400 trừ 120 cho ba service khác).',
+    'maxSurge 40 khiến 40 pod mới xuất hiện cùng lúc; WarmUpRunner chạy ở ApplicationReadyEvent và probe readiness chỉ kiểm tra HTTP, không biết đã warm-up xong.',
+    'Tăng max_connections làm order/payment/notification hết connection trước; chờ 30 giây làm khách treo 30 giây và 3.000 query vẫn chạy khi pod bắt đầu sau khi hết chờ.',
+    'Đề xuất: maxSurge 1-2 hoặc warm-up delay có jitter; một pod chủ (ví dụ advisory lock của PostgreSQL) hoặc 40 pod phân vùng không chồng nhau; pool warm-up riêng 2 connection/pod; readiness chờ warm-up; statement_timeout; cảnh báo connection so với max_connections.'
+  ],
+  answer: `**Tóm tắt:** Deployment dùng maxSurge 40 nên 40 pod mới cùng khởi động; mỗi pod chạy WarmUpRunner với 75 query và không jitter, không giới hạn, tạo 3.000 query trong 2 giây. PostgreSQL chỉ dành cho price-api khoảng 280 connection (400 trừ 120 cho ba service khác) trong khi 40 pod × 30 = 1.200 connection được yêu cầu, nên Hikari cạn, Tomcat 200/200 bận, API 503 41% trong 3 phút. Đây là thundering herd ở lớp khởi động, không phải lỗi của một query.
+
+### Dòng thời gian
+| Thời điểm | Sự kiện |
+|---|---|
+| 08:59:58 | 80 pod (40 cũ + 40 mới) sẵn sàng, DB CPU 45% |
+| 09:00:00.0 | 40 pod mới gọi ApplicationReadyEvent, bắt đầu 75 query mỗi pod |
+| 09:00:00-09:00:02 | 3.000 query xuống DB, CPU 100%, Hikari pending tổng 1.940 |
+| 09:00:01-09:03:00 | API 503 41%, Tomcat 200/200, order/payment chậm |
+| 09:01:00 | CPU về 61%, 503 về 0,3%, nhưng vài pod còn warm-up đến 09:12 |
+| 09:18 | Rollout xong, pod cũ bị hạ, CPU 45%, 503 0% |
+
+### Nguyên nhân gốc
+1. **maxSurge 40 và không có jitter.** 40 pod mới xuất hiện cùng lúc; mỗi pod chạy 75 query, 40 × 75 = 3.000. Mỗi pod chạy 75 query gần như liên tiếp, 40 pod song song cho 3.000 query trong khoảng 2 giây.
+2. **Warm-up dùng chung pool với API.** WarmUpRunner dùng cùng HikariCP 30/pod như luồng giao dịch. Mỗi pod mở tới 30 connection, 40 pod → 1.200 yêu cầu; PostgreSQL chỉ còn khoảng 280 cho price-api (400 trừ 120 cho order/payment/notification). Phần lớn connection rơi vào hàng chờ 30 giây rồi Hikari ném lỗi.
+3. **Readiness không biết warm-up xong.** Probe readiness chỉ kiểm tra HTTP, không chờ WarmUpRunner. Pod được coi là sẵn sàng sau 2 giây dù mới chạy chunk 1/75, và maxUnavailable 0 giữ 40 pod cũ chạy song song, nên có 80 pod cùng phục vụ.
+4. **Query dài do DB quá tải.** Khi 398 session chạy cùng truy vấn, mỗi query từ vài chục ms lên khoảng 4,1 giây (pg_stat_statements mean_ms = 4.120 s, tức khoảng 4,1 giây), nên connection bị giữ lâu, hàng đợi tăng, và order/payment cũng chậm vì chia sẻ connection.
+5. **Không có ngân sách connection theo workload và không có statement_timeout.** Warm-up và API dùng chung pool; query warm-up không bị giới hạn thời gian, nên một query chậm có thể giữ connection hàng giây.
+
+### Dẫn chứng
+- **prometheus-09h.txt:** 3.000 query/2 giây, CPU 100%, hikari_act 1.200 (40 × 30), hikari_pend 1.940, tomcat_busy 9.600 (40 pod mới × 200, cộng 40 pod cũ ~1.600), 503 41%.
+- **db-activity.txt:** 398 session, 372 active, 341 CPU, 22 chờ IO, 9 LWLock; pg_stat_statements 75 khoảng query × khoảng 40 lần mỗi khoảng, mean_ms ≈ 4,1 giây (4.120 s); max_connections 400; các user khác chiếm 59 session.
+- **pod-logs-price-api.txt:** 40 dòng start trong 2 giây, Hikari "Connection is not available ... waiting=902/1902/1940", readiness UP tại 09:00:02 khi WarmUpRunner mới ở chunk 30/75, một pod xong warm-up sau 41,780 giây.
+- **deployment-and-warmup.yaml:** maxSurge 40, maxUnavailable 0, readinessProbe initialDelay 2 giây/period 2 giây, WARMUP_CHUNKS 75; WarmUpRunner vòng lặp 75 lần không jitter, không giới hạn, dùng chung pool.
+
+### Cách sửa
+**Ngắn hạn (trong sự cố):**
+1. Dừng rollout: kubectl rollout pause price-api hoặc hạ về 40 pod cũ nếu pod mới đang gây tải; nếu rollout đã xong thì scale tạm về 20 pod và cắt warm-up.
+2. Bật giới hạn: đặt WARMUP_CHUNKS theo shard và giới hạn đồng thời toàn cục ở 4 query; dùng pool warm-up riêng 2 connection/pod, API pool 20, connection-timeout 2 giây.
+3. Đặt statement_timeout 5 giây cho query warm-up và tối ưu query (index trên sku, không SELECT thừa).
+4. Đổi readiness: trả 503 cho /actuator/health/readiness cho tới khi warm-up xong (có thời gian tối đa, sau đó có thể trả dữ liệu cũ) để LB không gửi request vào pod chưa sẵn sàng.
+
+**Dài hạn:**
+- **Deployment:** maxSurge 1 hoặc 2, maxUnavailable 0 (hoặc 1), và warm-up delay có jitter 0-120 giây theo pod; tránh để 40 pod xuất hiện cùng lúc. Nếu phải surge nhiều, dùng bước nhỏ và theo dõi connection.
+- **Một chủ sở hữu hoặc phân vùng:** chọn một trong hai: (a) một pod chạy warm-up toàn bộ một lần (dùng advisory lock của PostgreSQL hoặc leader election) và ghi snapshot vào Redis/bảng tạm, các pod chỉ đọc snapshot; hoặc (b) 40 pod chia vùng SKU không chồng nhau (mỗi pod 75/40 khoảng, làm tròn) để không query trùng. Đừng để mọi pod chạy cùng một bộ 75 query.
+- **Connection budget:** tính trước max_connections ≥ (số pod × pool mỗi pod) + connection cho các service khác, hoặc dùng PgBouncer transaction pooling. Tách pool cho warm-up và API; warm-up không được ăn connection của API.
+- **Readiness gate:** readiness chỉ sau khi warm-up xong (hoặc có fallback dữ liệu cũ); startupProbe có timeout riêng để pod không treo vô hạn.
+- **Phòng ngừa:** load test deployment với warm-up giả lập, chaos test DB chậm, dashboard warm-up duration và Hikari pending, alert khi connection đang dùng gần max_connections hoặc p99 DB vượt ngưỡng.
+
+~~~java
+@EventListener(ApplicationReadyEvent.class)
+void warmUp() {
+    if (!warmupLock.tryAcquire()) return;              // một pod chủ, hoặc chỉ pod được giao shard
+    int delay = ThreadLocalRandom.current().nextInt(0, 120);
+    try { Thread.sleep(delay); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+    try (Connection c = warmupDataSource.getConnection()) {   // pool riêng 2 connection
+        repo.findBySkuRangeWithTimeout(chunkRange(1), 5, 1000);
+    }
+}
+~~~
+
+> Senior tip: Khi deploy nhiều pod cùng lúc, tôi luôn tính "số query/connection tối đa lúc khởi động" trước, không chỉ số pod. Câu hỏi nên hỏi: mỗi pod warm-up làm bao nhiêu query, giữ connection bao lâu, và tổng nó có vượt ngân sách connection của DB không? Nếu có, hãy tách warm-up khỏi luồng giao dịch, chỉ một hoặc một phần pod làm, và để readiness chờ thật.`,
+  rubric: [
+    'Xác định đúng: maxSurge 40 + 40 pod × 75 query = 3.000 query trong 2 giây; 40 × 30 = 1.200 connection được yêu cầu nhưng chỉ khoảng 280 dành cho price-api (400 trừ 120), nên Hikari cạn và API 503.',
+    'Giải thích readiness chỉ kiểm tra HTTP nên pod sẵn sàng trước khi warm-up xong; maxUnavailable 0 giữ 40 pod cũ song song, tổng 80 pod; query dài do DB quá tải (mean 4,120 ms) làm connection giữ lâu.',
+    'Dẫn chứng: prometheus 3.000 query/2s, CPU 100%, hikari 1.200 active/1.940 pending, Tomcat 9.600; db-activity 398 session/372 active, 341 CPU, max_connections 400; pod log có Hikari waiting 902-1940 và readiness UP khi còn chunk 30/75.',
+    'Phản biện đúng: tăng max_connections đẩy lỗi sang order/payment/notification; chờ 30 giây làm khách treo và không giảm tải khi pod bắt đầu.',
+    'Đề xuất sửa: maxSurge 1-2 + jitter, một chủ sở hữu hoặc phân vùng SKU không chồng nhau, pool warm-up riêng 2 connection/pod, readiness chờ warm-up, statement_timeout, cảnh báo connection/max_connections và load test deployment.'
+  ],
+  tags: ['thundering-herd', 'warm-up', 'deployment', 'hikari', 'max-connections', 'readiness', 'postgresql', 'kubernetes']
+},
+{
+  id: 'lab-incident-083',
+  category: 'incident',
+  title: 'Mobile retry cùng orderRequestId vẫn 1.850 đơn trùng: khoá idempotency bị eviction khỏi Redis và không có unique constraint ở DB',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Sàn **ShopVN** có **order-service** (Spring Boot 3.3, Java 17, PostgreSQL 15, 6 pod, Tomcat 200 thread, HikariCP 20 connection/pod) và **Redis** 7 (một instance duy nhất, maxmemory 2 GB, policy allkeys-lru). Khách dùng app di động đặt hàng bằng **POST /api/v1/orders**. App gửi header **Idempotency-Key** là một UUID cố định cho một lần checkout. order-service dùng Redis để nhận diện trùng: nếu key đã có thì trả đơn cũ, nếu chưa có thì **SET NX** giá trị PROCESSING, ghi đơn vào PostgreSQL, gọi payment-service trừ tiền, rồi ghi kết quả vào Redis với TTL 24 giờ. Không có unique constraint trên PostgreSQL cho cột **client_request_id** (migration dự kiến bị treo do bảng 12 triệu dòng, nên chưa áp dụng). 91% request dùng app v2.4 (gửi key); 9% dùng app cũ v2.1 (không gửi key, server sinh UUID mới mỗi lần).
+
+**Sự kiện:** 11:47:30, một tính năng mới (recommendation cache) đẩy Redis lên 2 GB, policy allkeys-lru xoá khoảng 380.000 key, trong đó có nhiều key **idem:**. Ở 11:47:40, 11:47:45 và 11:47:50, cùng một khách (U-5512093) gửi lại cùng **orderRequestId** {{ordreq-7f3a91c2}} với ba lần retry (app cấu hình 3 lần, cách 5 giây, mạng chậm). Lần đầu request tới 11:47:39.8 và đang chờ payment (PSP chậm), nhưng key đã bị eviction nên server không thấy; ba request đều tạo đơn mới và gọi payment, thành công 3 lần. Khách bị trừ 3 lần. Từ 11:47 đến 13:10, RAM Redis vẫn đầy vì backfill, nên nhiều key idem tiếp tục bị eviction; kết quả **1.850 đơn trùng** (khoảng 1.240 do key bị eviction + retry, 610 do app cũ không gửi key), tổng giá trị khoảng 1,57 tỷ VND.
+
+**Dữ liệu thu thập:** Log order-service/payment-service, INFO memory và INFO stats của Redis, cấu hình idempotency và migration, kết quả truy vấn tìm đơn trùng, tỉ lệ phiên bản app.`,
+  artifacts: [
+    {
+      name: 'orders-api-retry.log',
+      lang: 'text',
+      content: `{"@timestamp":"2026-12-15T11:47:40.110+07:00","level":"INFO","service":"order-service","thread":"http-nio-8080-exec-88","traceId":"a1","message":"POST /api/v1/orders idempotencyKey=ordreq-7f3a91c2 user=U-5512093 amount=850000 attempt=1 redis=absent -> insert order ORD-20261215-114740-01 charge pending"}
+{"@timestamp":"2026-12-15T11:47:45.210+07:00","level":"INFO","service":"order-service","thread":"http-nio-8080-exec-91","traceId":"a2","message":"POST /api/v1/orders idempotencyKey=ordreq-7f3a91c2 user=U-5512093 amount=850000 attempt=2 redis=absent -> insert order ORD-20261215-114745-02 charge pending"}
+{"@timestamp":"2026-12-15T11:47:50.310+07:00","level":"INFO","service":"order-service","thread":"http-nio-8080-exec-77","traceId":"a3","message":"POST /api/v1/orders idempotencyKey=ordreq-7f3a91c2 user=U-5512093 amount=850000 attempt=3 redis=absent -> insert order ORD-20261215-114750-03 charge pending"}
+{"@timestamp":"2026-12-15T11:47:40.900+07:00","level":"INFO","service":"payment-service","thread":"http-nio-8080-exec-12","traceId":"a1","message":"POST /v1/charges orderId=ORD-20261215-114740-01 amount=850000 idempotencyKey=ordreq-7f3a91c2 -> 200 OK charge=ch_9F3A21"}
+{"@timestamp":"2026-12-15T11:47:46.020+07:00","level":"INFO","service":"payment-service","thread":"http-nio-8080-exec-31","traceId":"a2","message":"POST /v1/charges orderId=ORD-20261215-114745-02 amount=850000 idempotencyKey=ordreq-7f3a91c2 -> 200 OK charge=ch_9F3A77"}
+{"@timestamp":"2026-12-15T11:47:51.140+07:00","level":"INFO","service":"payment-service","thread":"http-nio-8080-exec-54","traceId":"a3","message":"POST /v1/charges orderId=ORD-20261215-114750-03 amount=850000 idempotencyKey=ordreq-7f3a91c2 -> 200 OK charge=ch_9F3B02"}
+# Cùng idempotencyKey nhưng 3 orderId và 3 charge id; không log nào báo key đã tồn tại.`,
+    },
+    {
+      name: 'redis-eviction.txt',
+      lang: 'text',
+      content: `$ redis-cli INFO memory
+used_memory:2147483648
+used_memory_rss:2204855296
+maxmemory:2147483648
+maxmemory_policy:allkeys-lru
+mem_fragmentation_ratio:1.31
+
+$ redis-cli INFO stats
+evicted_keys:380122
+keyspace_hits:81234567
+keyspace_misses:9234567
+expired_keys:1234567
+
+$ redis-cli INFO keyspace
+db0:keys=4210000,expires=4205000
+
+# Ghi chú:
+# - idem:* nằm chung db0 với recommendation cache, nên allkeys-lru có thể xoá key idempotency.
+# - 380.122 key bị xoá trong ~40 giây quanh 11:47:30, nhiều key idem:* trong số đó.
+# - Sau 11:47:30, request mới SET lại key idem, nhưng key cũ có thể đã bị xoá trước khi retry tới.`,
+    },
+    {
+      name: 'idempotency-and-migration.txt',
+      lang: 'text',
+      content: `# order-service application.yml (rút gọn)
+spring:
+  data:
+    redis:
+      host: redis-order
+      port: 6379
+idempotency:
+  redis-key: "idem:"      # prefix + Idempotency-Key
+  ttl: 24h
+  db-unique: false        # chưa có unique constraint
+
+# Luồng xử lý (mô tả):
+# 1. GET idem:{key} -> có kết quả thì trả lại
+# 2. SET idem:{key} PROCESSING PX 86400000 -> nếu thất bại thì 409
+# 3. INSERT order (client_request_id = key) + status
+# 4. gọi payment-service /v1/charges
+# 5. SET idem:{key} result JSON EX 86400000
+# Không có INSERT ... ON CONFLICT, không có unique index.
+
+# V4__add_order_idempotency_unique.sql (đang chờ apply)
+CREATE UNIQUE INDEX CONCURRENTLY ux_orders_client_request_id
+  ON orders (client_request_id);
+ALTER TABLE orders ADD CONSTRAINT ux_orders_client_request UNIQUE USING INDEX ux_orders_client_request_id;
+# Lý do chưa apply: bảng orders 12.000.000 dòng, migration bị hủy khi DB failover 03/12/2026.
+
+# Mobile app config (remote config)
+retry:
+  maxAttempts: 3
+  delayMs: 5000
+  retryOn: [TIMEOUT, NETWORK]
+# v2.4: Idempotency-Key = ordreq-7f3a91c2 (một lần cho mỗi checkout session, giữ nguyên khi retry)
+# v2.1: không gửi header, server sinh UUID mỗi request`,
+    },
+    {
+      name: 'duplicates.sql',
+      lang: 'text',
+      content: `shop=# \\d orders
+                                      Index definitions:
+                                          "orders_pkey" PRIMARY KEY, btree (order_id)
+                                          "orders_user_created_idx" btree (user_id, created_at)
+                                          "orders_status_created_idx" btree (status, created_at)
+                                          -- chưa có index unique trên client_request_id
+
+shop=# SELECT count(*) AS duplicate_groups, sum(c) - count(*) AS extra_orders
+     FROM (SELECT client_request_id, count(*) c FROM orders
+           WHERE client_request_id IS NOT NULL
+           GROUP BY client_request_id HAVING count(*) > 1) d;
+ duplicate_groups | extra_orders
+-----------------+--------------
+             1420 |         1850
+
+shop=# SELECT client_request_id, count(*) AS c, min(created_at) AS first_at, max(created_at) AS last_at, array_agg(order_id ORDER BY created_at) AS orders
+     FROM orders WHERE client_request_id = 'ordreq-7f3a91c2'
+     GROUP BY client_request_id;
+ client_request_id | c | first_at | last_at | orders
+-------------------+---+----------+--------+-------------------------------
+ ordreq-7f3a91c2   | 3 | 11:47:40 | 11:47:50 | {ORD-20261215-114740-01, ORD-20261215-114745-02, ORD-20261215-114750-03}
+
+# Tổng tiền của 1.850 đơn trùng ước tính: 1.850 x 850.000 VND ~ 1.57 tỷ VND.`,
+    },
+    {
+      name: 'mobile-rollout.txt',
+      lang: 'text',
+      content: `# Phiên bản app (11:47-13:10)
+v2.4 (gửi Idempotency-Key): 91.0% request
+v2.1 (không gửi): 9.0% request
+
+# Chia 1.850 đơn trùng
+do key bị eviction + retry: 1.240
+do app v2.1 không gửi key: 610
+
+# Timeline
+11:47:30  recommendation cache đẩy Redis lên 2 GB; evicted_keys tăng vọt
+11:47:39.8 request gốc (payment đang chờ)
+11:47:40.110 / 11:47:45.210 / 11:47:50.310 ba retry cùng ordreq-7f3a91c2
+11:48:18-11:48:28 payment nhận 3 charge 850.000
+13:10:00  Redis được làm mới/ngắt và chỉnh maxmemory-policy; mật độ trùng giảm dần`,
+    }
+  ],
+  questions: [
+    'Tại sao vẫn có đơn trùng khi Idempotency-Key và SET NX tồn tại? Giải thích eviction của Redis, vai trò của PostgreSQL như nguồn sự thật, và ba request cùng key cách 5 giây.',
+    'Tính toán và dẫn chứng: 1.850 đơn trùng, 1.240 do eviction và 610 do app cũ không gửi key; tại sao 3 request tạo 3 đơn và 3 charge.',
+    'Đề xuất sửa: unique constraint ở DB cùng transaction, xử lý IN_PROGRESS và cùng key payload khác, Redis như fast-path hay bỏ, cách xử lý 1.850 đơn trùng đã có và app cũ.'
+  ],
+  hints: [
+    'Redis allkeys-lru với maxmemory 2 GB xoá key idem:* khi recommendation cache phình lên; SET NX chỉ đúng trong khi key còn tồn tại.',
+    'Không có unique constraint trên orders.client_request_id nên ba INSERT đều thành công; Redis chỉ là cache, không phải nguồn sự thật.',
+    'App v2.1 không gửi Idempotency-Key nên server sinh UUID mỗi request; 9% request không thể dedupe bằng key.',
+    'Đề xuất: unique index CONCURRENTLY + ON CONFLICT DO NOTHING rồi SELECT đơn cũ, trạng thái IN_PROGRESS trong cùng transaction, 409/422 cho cùng key payload khác, Redis tách instance/noeviction hoặc bỏ cho dedupe, reconciliation refund đơn thừa.'
+  ],
+  answer: `**Tóm tắt:** Idempotency-Key và SET NX tồn tại, nhưng Redis là store duy nhất và bị allkeys-lru eviction khi maxmemory đầy; không có unique constraint ở PostgreSQL nên ba request cùng key đều tạo đơn và ba lần charge. Đây là lỗi nguồn sự thật và độ bền của dedupe, không phải lỗi của client hoặc lỗi SET NX.
+
+### Cơ chế: tại sao key vẫn tạo trùng
+1. **Redis bị eviction.** allkeys-lru xoá theo thứ tự ít dùng nhất khi 2 GB đầy; recommendation cache phình lên khiến khoảng 380.000 key bị xoá, gồm nhiều key idem. Sau khi key biến mất, lần retry không thấy dữ liệu trùng và đi sang nhánh tạo mới.
+2. **Không có unique constraint ở DB.** orders.client_request_id không có unique index (migration V4 chưa apply). Ba INSERT cùng client_request_id đều thành công; Redis chỉ là cache không có lực cưỡng.
+3. **App cũ không gửi key.** v2.1 không gửi Idempotency-Key, server sinh UUID mỗi request, nên không có gì để dedupe. Đây là 610 trong 1.850 đơn trùng.
+4. **Đồng thời có sai lầm khi Redis và DB cùng ghi.** Nếu Redis báo PROCESSING nhưng DB commit thất bại, key vẫn nói đã xử lý và đơn bị mất; nếu DB commit thành công nhưng Redis SET thất bại, retry tạo đơn mới. Dedupe phải nằm ở cùng transaction với dữ liệu nghiệp vụ, không phụ thuộc một cache riêng.
+
+### Dẫn chứng
+- **orders-api-retry.log:** ba request cùng idempotencyKey=ordreq-7f3a91c2 ở 11:47:40.110, 11:47:45.210, 11:47:50.310, mỗi lần redis=absent và tạo orderId khác nhau; payment-service ghi ba charge ch_9F3A21, ch_9F3A77, ch_9F3B02 cùng amount 850.000.
+- **redis-eviction.txt:** maxmemory 2 GB, maxmemory_policy allkeys-lru, evicted_keys 380.122, db0 có 4.210.000 key; idem:* chung db0 với recommendation cache.
+- **idempotency-and-migration.txt:** luồng chỉ có GET/SET NX, không có ON CONFLICT hay unique index; V4 dùng CREATE UNIQUE INDEX CONCURRENTLY nhưng chưa apply vì bảng 12 triệu dòng và failover 03/12/2026.
+- **duplicates.sql:** orders chỉ có pkey và các index thường, không có unique trên client_request_id; truy vấn cho 1.420 nhóm trùng và 1.850 đơn thừa; nhóm ordreq-7f3a91c2 có 3 đơn.
+- **mobile-rollout.txt:** v2.4 91%, v2.1 9%; 1.850 = 1.240 (eviction + retry) + 610 (app cũ); timeline 11:47:30 eviction, 11:47:40/45/50 ba retry, 11:48:18-28 ba charge.
+
+### Cách sửa
+**Ngắn hạn (xử lý dữ liệu đã trùng):**
+1. Chốt đơn chuẩn cho mỗi client_request_id: giữ đơn sớm nhất, hủy hoặc hoàn tiền các đơn thừa (đã capture thì refund qua payment-service), ghi log và báo khách nếu cần.
+2. Tạo unique index CONCURRENTLY trên orders(client_request_id) trong môi trường có sao lưu, sau đó thêm constraint; chạy trên bảng lớn mà không khóa dài. Đảm bảo null không phá unique (PostgreSQL unique cho phép nhiều NULL, nên chỉ áp cho client_request_id không null).
+3. Theo dõi và đối soát với payment-service: các orderId trùng cùng key phải có ít nhất một charge thành công, các charge thừa được hoàn.
+
+**Dài hạn:**
+- **Nguồn sự thật là DB:** thêm bảng idempotency_keys(key PK, request_hash, status, order_id, response_json, created_at) và INSERT ... ON CONFLICT DO NOTHING trong cùng transaction với orders; nếu insert thất bại thì SELECT đơn/record cũ và trả lại kết quả, không tạo mới. Dùng ON CONFLICT cho mọi lần retry.
+- **Xử lý IN_PROGRESS:** transaction đầu tiên ghi order status IN_PROGRESS và idempotency record (commit nhanh, trước khi gọi payment bên ngoài), rồi cập nhật PAID/FAILED sau khi payment xong. Request thứ hai thấy IN_PROGRESS thì trả 409 kèm Retry-After hoặc chờ ngắn, không tạo đơn. Nếu transaction đầu rollback, record không còn nên retry được.
+- **Cùng key, payload khác:** lưu hash của request đã chuẩn hoá; nếu hash khác với record cũ thì trả 422/409 và không chạy lại.
+- **Redis:** chỉ dùng như fast-path hoặc cache kết quả; nếu dùng, tách instance/DB cho idempotency với maxmemory-policy noeviction hoặc monitoring eviction, và không bao giờ để Redis là nguồn duy nhất. Có thể bỏ Redis cho dedupe và dùng DB.
+- **App cũ:** không thể dedupe nếu client không gửi key ổn định; cập nhật app (remote config chặn v2.1) hoặc dùng checkout token do server cấp ở bước tạo session, client phải echo lại. Mobile nên sinh key một lần cho checkout session, lưu bền (local storage/keychain) qua restart và retry, và disable nút khi đang chờ.
+- **Reconciliation:** job định kỳ tìm nhóm trùng, hoàn tiền đơn thừa, báo cảnh báo; không chỉ sửa mã.
+
+~~~sql
+CREATE UNIQUE INDEX CONCURRENTLY ux_orders_client_request_id
+  ON orders (client_request_id);
+ALTER TABLE orders ADD CONSTRAINT ux_orders_client_request
+  UNIQUE USING INDEX ux_orders_client_request_id;
+
+-- Trong transaction xử lý order:
+INSERT INTO orders (order_id, client_request_id, user_id, amount, status)
+VALUES (:orderId, :requestId, :userId, :amount, 'IN_PROGRESS')
+ON CONFLICT (client_request_id) DO NOTHING
+RETURNING order_id;
+-- Không trả dòng: SELECT theo client_request_id, trả đơn/record cũ (409 nếu đang IN_PROGRESS).
+~~~
+
+> Senior tip: Idempotency chỉ đáng giá khi record dedupe nằm ở cùng nguồn giao dịch với dữ liệu được ghi và có độ bền tương đương. Redis hữu ích để nhanh, nhưng eviction, mất dữ liệu và việc tách hệ thống đều có thể biến nó thành cái bẫy. Khi review một API ghi, tôi luôn hỏi: nếu Redis/xoá key hoặc process crash giữa chừng thì đơn vẫn đúng không? Nếu không, cần unique constraint và trạng thái ở DB.`,
+  rubric: [
+    'Xác định đúng: Redis allkeys-lru eviction 380.122 key (idem:* nằm chung db0) và không có unique index trên orders.client_request_id nên ba request cùng key đều INSERT thành công và ba charge.',
+    'Dẫn chứng: orders-api-retry.log 11:47:40/45/50 cùng key, redis=absent, 3 orderId; payment 3 charge 850.000; redis-eviction maxmemory 2 GB/allkeys-lru/evicted_keys 380122; duplicates.sql 1.420 nhóm (1.850 đơn thừa) và nhóm có 3 đơn.',
+    'Giải thích 1.850 = 1.240 (eviction + retry) + 610 (app v2.1 không gửi key), và sai lầm hai hệ thống (Redis OK nhưng DB rollback, hoặc DB commit mà Redis SET thất bại).',
+    'Đề xuất sửa: unique index CONCURRENTLY + ON CONFLICT DO NOTHING rồi SELECT đơn cũ, trạng thái IN_PROGRESS trong cùng transaction, 409/422 cho cùng key payload khác, Redis chỉ fast-path/tách instance noeviction, reconciliation refund đơn thừa.',
+    'Đề xuất xử lý dữ liệu đã trùng (chốt đơn chuẩn, hủy/hoàn tiền đơn thừa, đối soát payment) và app cũ (update/checkout token, key bền qua retry/restart, disable nút), kèm alert eviction và tỷ lệ trùng.'
+  ],
+  tags: ['idempotency', 'retry', 'redis', 'eviction', 'unique-constraint', 'duplicate-order', 'payment', 'mobile']
 }
 );
 
