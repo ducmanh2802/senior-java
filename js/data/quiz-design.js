@@ -5818,4 +5818,232 @@ GET /transfers/{id}/status
 
 > Senior tip: phát hiện hot key bằng monitoring (Redis hotkeys, slowlog); cân nhắc request coalescing/single-flight.`
   }
+  ,{
+    id: 'qz-banking-068', topic: 'banking', level: 'senior',
+    q: 'Một bút toán điều chỉnh (reversal) trong ledger kép phải được ghi thế nào để giữ audit trail?',
+    options: ['Xoá bút toán gốc và ghi lại bút toán mới','Sửa trực tiếp số tiền trong bút toán gốc','Ghi bút toán đảo ngược mới, tham chiếu bút toán gốc, giữ nguyên lịch sử','Tạo giao dịch mới không liên kết với giao dịch cũ'],
+    answer: 2,
+    explain: `**Tóm tắt:** Ledger kép phải append-only: để sửa sai, ghi bút toán đảo ngược mới tham chiếu bút toán gốc, không xoá/sửa bản ghi cũ, giữ nguyên audit trail.
+
+Thuật ngữ:
+- **Reversal entry**: bút toán mới đảo chiều debit/credit của bút toán gốc để huỷ tác động.
+- **Audit trail**: chuỗi bản ghi bất biến cho phép truy vết mọi thay đổi.
+
+### Vì sao đúng
+~~~text
+t0: GD gốc: nợ A 1.000.000, có B 1.000.000 (sai, cần huỷ)
+t1: ghi reversal: có A 1.000.000, nợ B 1.000.000 (tham chiếu id GD gốc)
+-> tổng A,B về 0; lịch sử vẫn còn đầy đủ
+~~~
+- Không xoá/sửa bản ghi cũ → giữ bằng chứng và thời điểm.
+- Có liên kết → đối soát và kiểm toán truy được nguyên nhân.
+
+### Vì sao các phương án khác sai
+- **Xoá bút toán gốc**: phá audit trail, vi phạm append-only.
+- **Sửa trực tiếp**: mất lịch sử, không truy được ai sửa khi nào.
+- **Giao dịch mới không liên kết**: không thể đối soát với giao dịch gốc.
+
+> Senior tip: Bảng ledger nên có cột reference_entry_id và status (POSTED/REVERSED). Reversal phải idempotent theo (original_id, reason).`
+  }
+  ,{
+    id: 'qz-banking-069', topic: 'banking', level: 'mid',
+    q: 'Khi đối soát phát hiện chênh lệch giữa ledger nội bộ và sao kê ngân hàng, bước đầu tiên hợp lý nhất là gì?',
+    options: ['Tự động điều chỉnh ledger theo sao kê','Tạm dừng toàn bộ hệ thống thanh toán','Phân loại chênh lệch theo thời điểm (in-flight/cut-off) và kiểm tra giao dịch đang xử lý/chưa settle','Xoá các bản ghi nghi ngờ'],
+    answer: 2,
+    explain: `**Tóm tắt:** Chênh lệch thường do giao dịch in-flight hoặc khác cut-off; bước đầu là phân loại theo thời điểm và kiểm tra các giao dịch chưa settle, không tự động sửa hay xoá.
+
+Thuật ngữ:
+- **In-flight transaction**: giao dịch đã khởi tạo nhưng chưa settle hoàn toàn.
+- **Settle**: hoàn tất thanh toán/ghi nhận cuối cùng.
+
+### Vì sao đúng
+- Nhiều chênh lệch là timing: giao dịch gửi sau cut-off sẽ xuất hiện ở batch sau.
+- Kiểm tra in-flight trước giúp tránh điều chỉnh sai.
+- Chỉ khi xác định lỗi thực sự mới tạo adjustment entry có kiểm soát.
+
+### Vì sao các phương án khác sai
+- **Tự động điều chỉnh theo sao kê**: có thể che giấu lỗi nội bộ, vi phạm audit.
+- **Tạm dừng toàn bộ hệ thống**: overkill, không cần thiết.
+- **Xoá bản ghi nghi ngờ**: phá audit trail, mất bằng chứng.
+
+> Senior tip: Luôn có reconciliation report với buckets: matched, timing difference, unmatched; xử lý unmatched theo quy trình có phê duyệt.`
+  }
+  ,{
+    id: 'qz-banking-070', topic: 'banking', level: 'mid', multi: true,
+    q: 'Giao dịch treo (pending hold) trên thẻ nên tuân theo những nguyên tắc nào? (Chọn 2)',
+    options: ['Hold chỉ trừ available balance, không trừ ledger balance ngay','Hold vĩnh viễn cho đến khi khách yêu cầu huỷ','Có thời hạn (expiry) và tự động giải phóng nếu không settle','Không cần ghi log, chỉ cập nhật số dư'],
+    answer: [0, 2],
+    explain: `**Tóm tắt:** Pending hold là reservation tạm thời trên available balance, có expiry và tự giải phóng nếu không settle; phải ghi log đầy đủ.
+
+Thuật ngữ:
+- **Available balance**: số dư khả dụng (đã trừ hold).
+- **Ledger balance**: số dư sổ sách.
+- **Hold expiry**: thời hạn hold.
+
+### Vì sao đúng
+- Tách available vs ledger giúp khách vẫn sở hữu tiền nhưng không thể chi tiêu phần bị hold.
+- Expiry tránh hold bị kẹt vĩnh viễn (ví dụ merchant không capture).
+- Ghi log/audit trail bắt buộc.
+
+### Vì sao các phương án khác sai
+- **Hold vĩnh viễn**: tiền khách bị kẹt, vi phạm SLA.
+- **Không ghi log**: mất bằng chứng, không thể đối soát.
+
+> Senior tip: Chuẩn thẻ thường expiry 7-30 ngày; hệ thống cần job giải phóng hold hết hạn và thông báo khách.`
+  }
+  ,{
+    id: 'qz-banking-071', topic: 'banking', level: 'mid',
+    q: 'ISO 20022 so với ISO 8583 có ưu điểm chính nào cho hệ thống thanh toán hiện đại?',
+    options: ['Nhỏ gọn hơn và parsing nhanh hơn','Dữ liệu phong phú, có thể mang thông tin đầy đủ (remittance, purpose) và hỗ trợ chuẩn hoá toàn cầu','Chỉ dùng cho crypto','Không cần mapping giữa các hệ thống'],
+    answer: 1,
+    explain: `**Tóm tắt:** ISO 20022 cung cấp mô hình dữ liệu phong phú (XML/JSON) cho phép mang đầy đủ thông tin thanh toán và chuẩn hoá toàn cầu, khác với ISO 8583 field-based cho card.
+
+Thuật ngữ:
+- **Remittance information**: thông tin thanh toán kèm theo (nội dung, mã hoá đơn).
+- **Field-based message**: message theo trường cố định (ISO 8583).
+
+### Vì sao đúng
+- Dữ liệu phong phú giảm nhu cầu mapping thủ công.
+- Chuẩn hoá giữa ngân hàng, clearing, fintech.
+
+### Vì sao các phương án khác sai
+- **Nhỏ gọn/nhanh hơn**: ISO 20022 verbose hơn; lợi thế là ngữ nghĩa.
+- **Chỉ crypto**: sai, dùng cho payments fiat.
+- **Không cần mapping**: vẫn cần mapping với hệ thống legacy.
+
+> Senior tip: Migration ISO 20022 thường đi qua lớp translation (ISO 8583 <-> 20022) trong giai đoạn chuyển tiếp.`
+  }
+  ,{
+    id: 'qz-banking-072', topic: 'banking', level: 'mid',
+    q: 'Theo PCI DSS, PAN (Primary Account Number) được lưu trữ phải tuân theo quy tắc nào?',
+    options: ['Lưu đầy đủ PAN ở mọi nơi để tiện tra soát','Phải mask/truncate (chỉ hiển thị 4-6 số cuối/đầu) và bảo vệ bằng mã hoá/tokenization khi lưu','Lưu PAN trong log để debug','Không cần bảo vệ nếu DB nội bộ'],
+    answer: 1,
+    explain: `**Tóm tắt:** PCI DSS yêu cầu PAN được mask/truncate khi hiển thị và bảo vệ (mã hoá/tokenization) khi lưu trữ; không lưu PAN trong log.
+
+Thuật ngữ:
+- **PAN**: số thẻ chính (16 số).
+- **Masking/truncation**: che một phần số thẻ.
+- **Tokenization**: thay thế PAN bằng token không nhạy cảm.
+
+### Vì sao đúng
+- Giảm rủi ro lộ dữ liệu thẻ.
+- Tuân thủ PCI DSS requirement 3.
+
+### Vì sao các phương án khác sai
+- **Lưu đầy đủ PAN**: vi phạm PCI DSS, tăng rủi ro.
+- **Lưu PAN trong log**: log thường không được bảo vệ như DB.
+- **DB nội bộ không cần bảo vệ**: sai, PCI DSS áp dụng bất kể vị trí.
+
+> Senior tip: Dùng tokenization để hệ thống không chạm PAN; chỉ vault/token service xử lý PAN.`
+  }
+  ,{
+    id: 'qz-banking-073', topic: 'banking', level: 'mid',
+    q: 'Trong Java, khi nhân tiền (BigDecimal) với tỷ giá và làm tròn, rounding mode nào thường phù hợp cho tiền tệ?',
+    options: ['ROUND_HALF_UP (làm tròn nửa lên)','ROUND_DOWN (cắt bỏ phần dư)','ROUND_CEILING (luôn làm tròn lên)','Không cần chỉ định rounding mode'],
+    answer: 0,
+    explain: `**Tóm tắt:** Tiền tệ thường dùng ROUND_HALF_UP (hoặc HALF_EVEN theo chuẩn ngân hàng) với scale rõ ràng; phải luôn chỉ định rounding mode để tránh ArithmeticException.
+
+Thuật ngữ:
+- **Scale**: số chữ số sau dấu thập phân.
+- **RoundingMode**: cách làm tròn.
+- **ArithmeticException**: lỗi khi chia BigDecimal không terminate mà không chỉ định rounding.
+
+### Vì sao đúng
+- ROUND_HALF_UP phổ biến cho tiền tệ bán lẻ.
+- Một số ngân hàng dùng HALF_EVEN (banker's rounding) để tránh bias; phải theo quy định nghiệp vụ.
+
+### Vì sao các phương án khác sai
+- **ROUND_DOWN**: mất tiền nhỏ, sai lệch tích luỹ.
+- **ROUND_CEILING**: luôn làm tròn lên, có thể có lợi cho một bên không đúng.
+- **Không chỉ định**: divide có thể throw ArithmeticException.
+
+> Senior tip: Định nghĩa constants MoneyScale=2 (hoặc 4/6 cho FX) và RoundingMode trong một lớp Money utility; không rải rác.`
+  }
+  ,{
+    id: 'qz-banking-074', topic: 'banking', level: 'mid',
+    q: 'Giờ cut-off ảnh hưởng đến ngày value date (ngày giá trị) của giao dịch như thế nào?',
+    options: ['Không ảnh hưởng, value date luôn là ngày gửi','Giao dịch sau cut-off được tính value date vào ngày làm việc tiếp theo (hoặc chu kỳ tiếp theo)','Cut-off chỉ áp dụng cho rút tiền','Value date luôn trễ 3 ngày'],
+    answer: 1,
+    explain: `**Tóm tắt:** Cut-off là mốc thời gian; giao dịch sau cut-off được xử lý ở batch/chu kỳ tiếp theo, nên value date thường chuyển sang ngày làm việc tiếp theo.
+
+Thuật ngữ:
+- **Value date**: ngày tiền thực sự có giá trị/tính lãi.
+- **Batch processing**: xử lý theo lô theo lịch.
+
+### Vì sao đúng
+- Settlement theo lịch; giao dịch sau cut-off không kịp vào batch hôm nay.
+- Ảnh hưởng lãi suất, phí và báo cáo.
+
+### Vì sao các phương án khác sai
+- **Không ảnh hưởng**: sai, cut-off chính là để phân batch.
+- **Chỉ áp dụng rút tiền**: sai, áp dụng cho cả chuyển tiền/thanh toán.
+- **Luôn trễ 3 ngày**: không cố định; tuỳ sản phẩm (T+0/T+1/T+2).
+
+> Senior tip: Công bố cut-off rõ ràng cho khách và đối tác; xử lý timezone (UTC vs local) cẩn thận.`
+  }
+  ,{
+    id: 'qz-banking-075', topic: 'banking', level: 'lead', multi: true,
+    q: 'Khi thiết kế API chuyển tiền, những biện pháp nào giúp tránh duplicate giao dịch khi retry? (Chọn 2)',
+    options: ['Idempotency-Key từ client + lưu kết quả theo key ở server','Dùng timestamp làm key','Unique constraint trên mã giao dịch nghiệp vụ ở DB','Retry không giới hạn'],
+    answer: [0, 2],
+    explain: `**Tóm tắt:** Kết hợp idempotency key ở API và unique constraint ở DB tạo hai lớp bảo vệ chống duplicate khi retry.
+
+Thuật ngữ:
+- **Idempotency-Key**: khoá định danh ý định giao dịch từ client.
+- **Unique constraint**: ràng buộc duy nhất ở DB.
+
+### Vì sao đúng
+- Idempotency key xử lý ở tầng API: trả kết quả cũ nếu trùng.
+- Unique constraint ở DB là lưới an toàn cuối cùng nếu key bị mất/TTL hết.
+
+### Vì sao các phương án khác sai
+- **Dùng timestamp làm key**: timestamp có thể trùng/không ổn định.
+- **Retry không giới hạn**: tăng tải và rủi ro, cần backoff + giới hạn.
+
+> Senior tip: Idempotency key nên có TTL dài hơn cửa sổ retry; DB unique constraint không được bỏ dù có key.`
+  }
+  ,{
+    id: 'qz-banking-076', topic: 'banking', level: 'senior',
+    q: 'Ledger append-only có nhược điểm chính nào cần cân nhắc khi thiết kế?',
+    options: ['Không thể audit','Dung lượng tăng theo thời gian và cần chiến lược lưu trữ/partitioning','Không hỗ trợ concurrency','Không thể tính balance'],
+    answer: 1,
+    explain: `**Tóm tắt:** Append-only ledger giữ mọi bản ghi → dung lượng tăng; cần partitioning/archiving và chiến lược đọc (materialized balance) để hiệu năng.
+
+Thuật ngữ:
+- **Partitioning**: chia bảng theo thời gian/khoá.
+- **Materialized balance**: số dư được tính trước và lưu.
+
+### Vì sao đúng
+- Dữ liệu chỉ tăng, không xoá → cần partition theo thời gian và archive lạnh.
+- Tính balance từ đầu có thể chậm → dùng materialized view/snapshot.
+
+### Vì sao các phương án khác sai
+- **Không thể audit**: ngược lại, append-only tăng auditability.
+- **Không hỗ trợ concurrency**: concurrency xử lý bằng locking/optimistic.
+- **Không thể tính balance**: có thể tính bằng sum, nhưng cần tối ưu.
+
+> Senior tip: Kết hợp event sourcing: lưu events (append-only) + projection (balance) để đọc nhanh.`
+  }
+  ,{
+    id: 'qz-banking-077', topic: 'banking', level: 'mid',
+    q: 'Khi một giao dịch thanh toán thất bại giữa chừng (partial failure), hệ thống nên làm gì để đảm bảo tính nhất quán?',
+    options: ['Bỏ qua và trả success cho client','Ghi nhận trạng thái FAILED và thực hiện compensate/rollback các bước đã làm','Retry ngay lập tức không kiểm tra','Xoá log để "sạch" hệ thống'],
+    answer: 1,
+    explain: `**Tóm tắt:** Partial failure cần ghi trạng thái FAILED và compensate/rollback các bước đã thực hiện, giữ audit trail; không bỏ qua hay xoá log.
+
+Thuật ngữ:
+- **Partial failure**: một số bước thành công, một số thất bại.
+- **Compensation**: hành động bù trừ (hoàn tiền, huỷ hold).
+
+### Vì sao đúng
+- Giữ trạng thái rõ ràng giúp đối soát và retry an toàn.
+- Compensation đảm bảo không để tiền bị kẹt.
+
+### Vì sao các phương án khác sai
+- **Bỏ qua và trả success**: che giấu lỗi, tiền có thể bị mất.
+- **Retry ngay không kiểm tra**: có thể duplicate hoặc lặp lỗi.
+- **Xoá log**: phá audit trail.
+
+> Senior tip: Dùng saga pattern với trạng thái rõ ràng (PENDING/COMPLETED/FAILED/COMPENSATED) và idempotent compensation.`
+  }
 );
