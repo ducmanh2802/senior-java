@@ -5198,4 +5198,244 @@ Tôi thiết kế validate hai lớp. Client-side: biến form lưu từng trư�
   tags: ['vue3', 'form', 'validation', 'spring-boot', 'bean-validation', 'conditional-validation'],
   follow: ['validate lại khi trường điều khiển thay đổi', 'map lỗi Bean Validation theo field', 'toast cho lỗi field ẩn']
 },
+{
+  id: 'frontend-062',
+  topic: 'frontend',
+  level: 'lead',
+  q: 'Ở một app Vue 3 lớn có khoảng 60 màn hình, bạn phân loại state thành state server (dữ liệu lấy từ API), state UI (modal, tab, bộ lọc, nháp form) và state URL (trang, tìm kiếm, sắp xếp, kích thước trang). Nơi nào nên giữ từng loại, Pinia khác props/emit/provide/inject thế nào khi app lớn, và khi nào KHÔNG nên dùng Pinia? Hãy nêu tiêu chí, ví dụ, lỗi production như đăng xuất, SSR và nhiều tab, cách đồng bộ URL, và cách test.',
+  a: `**Tóm tắt:** Chia state thành ba loại: state server (dữ liệu từ API), state UI (modal, tab, nháp form) và state URL (filter, trang, sắp xếp). Dữ liệu server nên có một lớp cache/store theo entity, không nhân bản vào nhiều nơi; state UI chỉ một component thì để trong component, phải sống xuyên route hoặc dùng bởi nhiều cây không cùng cha thì dùng Pinia; state URL nên nằm trong query string để chia sẻ, F5 và back/forward đúng. props/emit cho quan hệ cha-con trực tiếp, provide/inject cho một subtree feature, Pinia cho state toàn app. Không dùng Pinia cho dữ liệu server đã có cache tốt, state chỉ một màn hình, hoặc secret.
+
+### Ba loại state và nơi đặt
+| Loại | Ví dụ | Nơi đặt | Vì sao |
+|---|---|---|---|
+| State server | danh sách đơn hàng, profile, tồn kho | một cache/store theo entity, key gồm bộ lọc/sort/trang | nhiều component cần cùng dữ liệu và nguồn là server |
+| State UI cục bộ | dropdown mở, hover, vị trí scroll, nháp form một màn hình | ref/reactive trong component | chết khi component unmount là hợp lý, tránh store phình |
+| State UI sống xuyên route | wizard, giỏ hàng, cài đặt | Pinia | cần tồn tại khi rời/return và dùng bởi nhiều cây không cùng cha |
+| State URL | filter, trang, sắp xếp, tab, từ khóa tìm kiếm | router query | link chia sẻ được, F5/back/forward giữ đúng ngữ cảnh |
+| Auth/session | token, profile người dùng | cookie HttpOnly ở server; Pinia chỉ chứa profile sau login | secret không nên nằm trong localStorage hay store persist |
+
+### Pinia, props/emit, provide/inject: tiêu chí
+- props/emit: dữ liệu đi từ cha xuống con theo một chiều, sự kiện ngược lại lên cha. Hợp cho quan hệ trực tiếp một đến hai cấp; con không sửa prop trực tiếp, mà emit thay đổi hoặc gọi action ở cha.
+- provide/inject: truyền dữ liệu qua nhiều cấp trong cùng một subtree, ví dụ theme, ngữ cảnh form, ngôn ngữ. Hợp cho subtree feature, không nên dùng cho state toàn app vì coupling ẩn và khó test; nên expose computed/readonly để consumer không sửa trực tiếp.
+- Pinia: state sống xuyên route, cần nhiều action/computed dùng chung, hoặc phải reset rõ ràng khi đăng xuất. Dùng setup store với ref/reactive, computed, action; dùng storeToRefs khi destructure state/computed để giữ reactive, action có thể destructure vì đã bind.
+- Khi KHÔNG dùng Pinia: state chỉ một component và chết với component; dữ liệu server đã có lớp cache tốt và không cần logic phức tạp; app nhỏ mà một store sẽ phình toàn cục; secret hoặc dữ liệu cá nhân nhạy cảm không nên persist.
+
+### URL là nguồn sự thật của view state
+Filter, trang, sắp xếp, kích thước trang và tab mà người dùng có thể muốn chia sẻ hoặc quay lại nên nằm trong query string. Input search có thể giữ trạng thái cục bộ, nhưng sau debounce thì viết vào URL; khi URL đổi, đọc lại state và tải dữ liệu. Đừng đồng bộ hai chiều vô hạn: input cục bộ -> URL sau debounce, URL -> state khi dữ liệu ngoài hoặc back/forward. Đổi filter thường phải reset trang về 1; giữ page cũ sẽ dẫn tới trang rỗng. Không đưa toàn bộ object form dài vào URL, và không đưa secret/token vào query.
+
+~~~text
+const route = useRoute();
+const router = useRouter();
+const filter = computed(() => String(route.query.q ?? ''));
+const page = computed(() => Number(route.query.page ?? 1) || 1);
+
+watch(filter, () => router.replace({ query: { ...route.query, page: 1 } }));
+watch(page, () => router.replace({ query: { ...route.query, page: String(page.value) } }));
+~~~
+
+### Pinia, reset, SSR, nhiều tab
+Pinia tạo một instance Pinia cho app; store là singleton trong app đó, state reactive, action có thể gọi API. Với setup store, $reset không có sẵn nên tự viết để đưa state về ban đầu, gồm cả state lỗi và trạng thái loading. Khi đăng xuất, reset đúng store và xoá cache server-side; nếu có persist plugin, chỉ persist field an toàn, không persist token hay PII toàn bộ. Với SSR, mỗi request cần Pinia riêng; dùng Pinia module-level chung cho mọi request có thể làm state người dùng trước rò sang người sau. Với nhiều tab, có thể lắng nghe storage event hoặc refetch khi focus, nhưng không ghi đè dữ liệu mới hơn một cách mù quáng; ưu tiên server làm nguồn sự thật và so sánh updatedAt/version nếu cần.
+
+~~~java
+@PostMapping("/auth/logout")
+public ResponseEntity<Void> logout(HttpServletResponse response) {
+  // Xoá cookie session ở server; client reset Pinia/cache sau khi nhận 204
+  ResponseCookie cookie = ResponseCookie.from("SESSION", "")
+    .path("/").maxAge(0).httpOnly(true).secure(true).sameSite(SameSite.Lax).build();
+  response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
+  return ResponseEntity.noContent().build();
+}
+~~~
+
+### Bảng trade-off
+| Lựa chọn | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Component local | Ít state, sống đúng vòng đời | Mất khi rời route, khó chia sẻ |
+| props/emit | Rõ ràng, một chiều, dễ test | Phải truyền qua nhiều cấp, dễ nặng |
+| provide/inject | Giảm prop drilling trong subtree | Coupling ẩn, không hợp state toàn app |
+| Pinia | Chia sẻ xuyên route, action/reset rõ | Phình global nếu lạm dụng, phải reset |
+| URL | Share, refresh, back/forward | Không phù hợp dữ liệu lớn/secret, cần đồng bộ |
+
+### Lỗi hay gặp
+- Nhân bản dữ liệu server trong nhiều store hoặc trong component: hai bản lệch sau mutation; chỉ một nguồn, invalidate đúng entity/tag sau khi sửa.
+- Filter/page có cả trong store và URL: hai nguồn sự thật, back/refresh sai; chọn URL cho view state.
+- Logout chỉ xoá token nhưng không reset Pinia/cache: người kế tiếp thấy giỏ hàng, filter, tên của người trước; test trên cùng trình duyệt.
+- SSR dùng một Pinia/module-level cho mọi request: state rò giữa request; mỗi request tạo app/Pinia riêng.
+- Persist toàn bộ store vào localStorage: XSS đọc được token/PII; chỉ persist field an toàn, xoá khi logout, ưu tiên cookie HttpOnly cho session.
+- Destructure state bằng const mà không storeToRefs: mất reactive; action thì destructure được.
+- Dùng provide/inject cho state toàn app: coupling ẩn, khó biết ai thay đổi; chỉ dùng cho subtree.
+- Form nháp một màn hình nằm trong Pinia toàn cục: store phình, khó undo; dùng local hoặc draft storage có debounce, chỉ lên Pinia khi wizard/xuyên route.
+
+### Ví dụ đời thực
+App bán bảo hiểm có khoảng 60 màn hình, 8.000 phiên/ngày. Lỗi: logout chỉ xoá token localStorage, không reset Pinia, nên sau 2 giây người B đăng nhập trên cùng máy thấy giỏ hàng và bộ lọc cuối của người A; khoảng 14 ticket hỗ trợ/quý. Đồng thời filter/page nằm cả trong store và URL, nên bấm back về trang 3 sau khi đã đổi filter. Sửa: logout gọi $reset cho store auth/cart/checkout/ui, xoá cache và key persist không cần, server huỷ session, đồng bộ filter/page sang query string và reset page khi đổi filter; tách 4 store theo domain, mỗi store có $reset rõ ràng. Test đăng xuất assert cart rỗng và URL về mặc định. Kết quả: 0 ticket về dữ liệu người dùng cũ, back/refresh đúng trang, store giảm từ 620 xuống 180 dòng và reset chỉ còn vài chỗ gọi.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi phân loại state theo nguồn sống và phạm vi. Dữ liệu từ server là state server: tôi dùng một lớp cache/store theo entity, key gồm bộ lọc, sắp xếp và trang, và chỉ một bản sao; sau mutation tôi invalidate đúng tag/entity, không copy dữ liệu này vào ba store. State UI chỉ dùng trong một component thì để ref cục bộ; nếu phải sống qua route hoặc dùng bởi nhiều cây không cùng cha, tôi dùng Pinia setup store với action và reset. State của view như filter, trang, sắp xếp, tab nên nằm trong query string vì link chia sẻ được, F5 và back/forward vẫn đúng; không đưa cả object form dài vào URL. props/emit cho cha-con trực tiếp một đến hai cấp, provide/inject cho subtree feature như theme hoặc ngữ cảnh form, còn Pinia cho state toàn app. Lỗi hay gặp là logout chỉ xoá token mà không reset Pinia và cache nên người B thấy dữ liệu A; SSR dùng một Pinia module-level cho mọi request nên rò user; persist cả token/PII vào localStorage bị XSS. Tôi sửa bằng logout gọi reset, xoá cache, server huỷ session, mỗi request SSR có Pinia riêng, và test assert rỗng sau đăng xuất. Tôi cũng tách store theo domain và chỉ persist field an toàn.
+
+> Senior tip: Coi URL là nguồn sự thật của view state, server là nguồn sự thật của dữ liệu, Pinia là nơi tạm của state client sống xuyên route; ba nguồn này không được trùng lặp.
+`,
+  tags: ['vue3', 'pinia', 'state-management', 'router', 'ssr', 'architecture'],
+  follow: ['vì sao không nên lặp dữ liệu server trong nhiều store', 'cách reset Pinia và cache khi đăng xuất', 'khi nào dùng provide/inject thay Pinia trong một feature']
+},
+{
+  id: 'frontend-063',
+  topic: 'frontend',
+  level: 'senior',
+  q: 'Bảng 10.000 dòng đã bật virtual scroll nhưng khi gõ tìm kiếm hoặc bấm sắp xếp ở client, mỗi lần tốn 700–900 ms, CPU máy trạm 100% và bị nhảy frame; dữ liệu vẫn nằm trong client vì app cần xem nhanh khi lọc. Bạn đo và sửa thế nào? Vì sao virtual scroll không giải quyết được? Chi phí nào, ngưỡng nào, khi nào chuyển lọc/sắp xếp lên server, khi nào giữ client (offline/báo cáo), và làm sao đo trước/sau để tránh tối ưu sai?',
+  a: `**Tóm tắt:** Virtual scroll chỉ giảm số node DOM và lần render, không giảm công xử lý dữ liệu. Mỗi gõ vẫn phải filter 10.000 dòng, sắp xếp O(n log n), định dạng cột, rồi mới cập nhật cửa sổ khoảng 40 dòng; 700–900 ms là pipeline dữ liệu cộng layout/paint, không phải 10.000 node. Cần đo trên dữ liệu thật, tách pha filter/sort/format/render/paint, debounce và hủy kết quả cũ; khi dữ liệu lớn và cần index thì chuyển filter/sort lên server, trả DTO từng trang; khi cần offline/báo cáo hoặc rule phức tạp thì giữ client nhưng giảm work bằng index prebuilt, Web Worker, memo, row component, chiều cao cố định, và đặt ngưỡng bằng đo. Tránh tối ưu sai: thêm memo khi gốc là O(n log n), hoặc đẩy lên server khi dữ liệu 2.000 dòng và cần offline.
+
+### Vì sao virtual scroll không đủ
+- 10.000 dòng, 30 cột: mỗi keystroke filter O(n), sort O(n log n), tạo mảng mới, có thể format 300.000 ô (10.000 x 30) nếu computed format toàn bộ, dù chỉ 40 dòng hiển thị.
+- Virtual scroll tái sử dụng DOM, nhưng vẫn phải tính dữ liệu và cập nhật nội dung 40 dòng; chi phí chính nằm trước render.
+- Long task trên 50 ms làm mất frame; CPU 100%, mobile tệ hơn; đo chiều cao động thêm chi phí đo/layout.
+- Sort comparator dùng locale/date/Object có thể đắt; thiếu tie-breaker khiến thứ tự không ổn định.
+- Nếu filtered array mới, v-for và virtual scroll recompute; nếu row component nhận prop object mới, có thể re-render nhiều hơn cần.
+
+### Đo trước khi sửa
+- Dùng dataset production-size: 10.000 dòng, 30 cột, dữ liệu thật (đơn hàng, ngày, tiền), không phải 100 dòng.
+- Chrome DevTools Performance: ghi lại khi gõ một ký tự; xem long task, phân bổ Scripting/Rendering/Painting, call tree của hàm filter/sort/format, FPS/CPU, số node DOM, memory.
+- Thêm performance.mark/measure quanh từng pha (filter, sort, format, vnode, paint) và đo p95 qua 20 thao tác, cả cold và warm; một lần 890 ms không đủ kết luận.
+- Kiểm tra network: dữ liệu đã trong RAM thì không tính parse; nếu gọi API thì tách thời gian mạng và thời gian xử lý.
+- Ví dụ số: filter 120 ms, sort 260 ms, format 180 ms, diff/vnode 180 ms, paint 150 ms, tổng khoảng 890 ms; virtual scroll chỉ giảm phần diff/paint của 10.000 xuống 40 node.
+
+### Thiết kế lại
+- Debounce input 150–300 ms; dùng requestAnimationFrame để gộp nhiều lần gõ; với server, hủy request cũ và dùng token/phiên bản để response cũ không ghi đè response mới.
+- Nếu giữ client: chuẩn hoá dữ liệu tìm kiếm (chuẩn hoá chữ, hoa/thường, khoang trống), dựng index sẵn (Map hoặc trigram) thay vì duyệt 10.000 object mỗi gõ; tách format hiển thị khỏi dữ liệu (chỉ format dòng hiển thị hoặc cache theo giá trị); dùng Web Worker cho filter/sort nặng nếu đo cho thấy main thread bị chặn, nhưng chuyển data có chi phí nên không mặc định; memo kết quả theo (query, sort, version dữ liệu); key ổn định, row component memo, tránh tạo object/function mới trong render; chiều cao dòng cố định nếu có thể để virtual scroll không phải đo động; CSS contain và tránh đọc/ghi layout trong vòng lặp.
+- Nếu lên server: gửi query/sort/pagination; server dùng index trên cột lọc/sort, tránh LIKE bắt đầu bằng % nếu không có full-text/trigram; trả DTO projection không trả entity có lazy relation; tránh N+1; cân nhắc cost COUNT; nén response; không gửi 10.000 dòng chỉ để lọc. Nếu cần chọn/xoá hết, dùng job/export server thay vì load all.
+- Ngưỡng: không có con số tuyệt đối; dưới 2.000 dòng, dòng đơn giản, cần offline thì client thường ổn; 5.000–10.000 dòng với 30 cột/format nặng thì server hoặc worker; nhưng phải đo p95 trên máy yếu và mạng thật. Với báo cáo offline, chỉ cache phần cần (ví dụ 2.000 dòng) chứ không phải toàn bộ.
+- Chọn/xem toàn bộ: export/streaming server; selection theo ID, không load toàn bộ chỉ để export.
+
+~~~java
+@Service
+public class DonHangTimKiemService {
+  private final DonHangRepository repo;
+
+  public DonHangTimKiemService(DonHangRepository repo) { this.repo = repo; }
+
+  public Page<DonHangVo> timKiem(String q, Pageable pageable) {
+    // Trả DTO projection: không trả entity, tránh lazy loading và lộ field
+    return repo.timKiem(q, pageable).map(DonHangVo::from);
+  }
+}
+~~~
+
+### Bảng trade-off
+| Yếu tố | Giữ client | Chuyển server |
+|---|---|---|
+| Kích thước | Nhỏ, cần offline | Lớn, nhiều dữ liệu |
+| Độ trễ | 0 ms, tức thì | 50–300 ms cộng mạng |
+| Index | Index in-memory, hạn chế | Index DB, mạnh hơn |
+| Offline | Có thể | Không |
+| Chi phí | CPU/máy trạm, RAM | Server/DB, latency |
+| Phức tạp | Ít endpoint | Nhiều query/index, cache |
+
+### Lỗi hay gặp
+- Tối ưu sai: thêm memo/virtual scroll khi bottleneck là sort O(n log n) hoặc query DB; đo trên 1.000 dòng rồi production 10.000.
+- Debounce quá dài (500–800 ms) thấy lag; quá ngắn tốn server; không hủy request cũ nên response cũ đè response mới.
+- Sort client mặc định string cho ngày/số, locale, thiếu tie-breaker; server sort khác client nên trang nhảy/trùng/thiếu.
+- Server query thiếu index, LIKE bắt đầu bằng %, COUNT đắt, N+1, trả entity nên DB CPU cao dù client nhẹ.
+- Virtual scroll với danh sách lọc: tổng chiều cao thay đổi nên scroll nhảy; cần reset/anchor khi filter đổi; chiều cao động đo sai.
+- Gửi 10.000 dòng cho search/export; JSON parse/memory/bandwidth, mobile; export nên job/stream.
+- Web Worker chuyển 10.000 object có chi phí; đo trước, ưu tiên index/cache.
+- Cache sau mutation stale; invalidate theo entity/tag; optimistic update phải rollback.
+
+### Ví dụ đời thực
+Bảng đơn hàng nội bộ 10.000 dòng, 30 cột, 2.000 người dùng/ngày. Trước: gõ 3 ký tự tốn 890 ms, CPU 100%, 15 frame drop; virtual scroll chỉ 40 node nhưng filter/sort/format tốn 560 ms. Sửa: debounce 200 ms, server filter/sort với index trên ma_donhang và ngay_tao, trả DTO 50 dòng/trang; p95 180 ms, CPU 25%, không drop. Báo cáo offline 2.000 dòng giữ client với index prebuilt và Web Worker, 120 ms. Ticket bảng chậm giảm từ 40 xuống 4/ngày.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không kết luận chỉ vì virtual scroll; tôi đo pha trên dữ liệu 10.000 dòng và 30 cột. Kết quả thường là filter/sort/format tốn nhiều hơn render: 120 ms filter, 260 ms sort, 180 ms format, 180 ms diff, 150 ms paint. Virtual scroll chỉ giảm 10.000 node xuống khoảng 40 node, nên nó không cứu được O(n log n) của sort hay việc format 300.000 ô. Tôi debounce 200 ms, hủy request cũ và ưu tiên kết quả mới; nếu dữ liệu lớn và cần index, tôi chuyển filter/sort lên server, trả DTO 50 dòng/trang, dùng index và tránh LIKE bắt đầu bằng %; nếu cần offline hoặc rule phức tạp, tôi giữ client nhưng dựng index prebuilt, format lazy/cache, memo, row component, chiều cao cố định, và chỉ cân nhắc Web Worker khi đo cho thấy main thread bị chặn. Tôi đặt ngưỡng bằng p95 trên máy yếu, không bằng cảm giác; export/all-selection dùng job server thay vì load hết. Kết quả: p95 180 ms, CPU 25%, ticket giảm 90%.
+
+> Senior tip: Profile theo pha và đo trên dữ liệu thật; virtual scroll chỉ giải quyết render, không giải quyết filter/sort/format. Chuyển lên server khi dữ liệu lớn và cần index, giữ client khi offline/nhánh phức tạp, đặt ngưỡng bằng đo.
+`,
+  tags: ['vue3', 'performance', 'virtual-scroll', 'large-table', 'profiling', 'pagination'],
+  follow: ['vì sao debounce và hủy request cũ cần cùng nhau', 'khi nào Web Worker đáng cho 10.000 dòng', 'cách xử lý scroll khi danh sách lọc thay đổi']
+},
+{
+  id: 'frontend-064',
+  topic: 'frontend',
+  level: 'senior',
+  q: 'Form đặt hàng 60 trường, server trả lỗi theo field (Bean Validation và rule nghiệp vụ). Bạn thiết kế luồng validate và hiển thị lỗi để người dùng không bị phiền: khi nào validate onBlur, onChange hay chỉ submit, debounce thế nào, sao cho không re-render toàn bộ form mỗi ký tự, làm sao map lỗi server lồng nhau/global (ví dụ lines[0].sku) vào đúng ô và summary, aria-invalid/aria-describedby, focus lỗi đầu tiên, và xử lý lỗi 400/422 khi đang sửa? Hãy nêu contract client-server, lỗi hay gặp và production example.',
+  a: `**Tóm tắt:** Validate theo chuỗi tương tác: chưa chạm thì không báo lỗi; khi blur hoặc submit thì báo; sau khi đã có lỗi thì validate realtime với debounce để lỗi tự hết khi sửa. Không validate mỗi ký tự ngay từ đầu, và không gán object lỗi mới để buộc toàn form re-render; chỉ cập nhật field hoặc section. Server là nguồn sự thật, trả lỗi theo field/path lồng (ví dụ lines[0].sku) và global; client map về đúng ô, lỗi global vào summary, field ẩn vào toast/summary; 400 cho sai định dạng/thiếu, 422 cho nghiệp vụ, giữ nguyên dữ liệu, focus lỗi đầu tiên, dùng aria-invalid/aria-describedby, summary role alert. Contract dùng chung và test để tránh lệch; async unique/limit chỉ server hoặc endpoint kiểm tra riêng debounce, submit vẫn kiểm tra lại.
+
+### Khi nào validate
+- Chưa interact: không báo lỗi đỏ, chỉ có marker bắt buộc nếu cần; tránh nói bắt buộc khi người dùng đang gõ.
+- Blur: validate field khi người dùng rời ô; hợp lý vì đã xong ô đó.
+- Change: chỉ rule realtime (mạnh mật khẩu, định dạng nhanh) hoặc sau khi đã có lỗi; debounce 200–400 ms cho async; abort/token để response cũ không áp dụng.
+- Submit: validate toàn bộ, focus lỗi đầu tiên, scroll vào view, hiện summary; nếu lỗi ở field ẩn do điều kiện, đưa vào summary/toast.
+- Sau lỗi đầu: validate field khi sửa để dọn lỗi; không bật lỗi mới cho field chưa chạm.
+- Cross-field/conditional: computed reactive khi dependency đổi; server validate lại; field ẩn required thì clear giá trị/lỗi hoặc server không yêu cầu khi ẩn; đừng để lỗi field ẩn chặn submit mà người dùng không thấy.
+
+### Tránh re-render toàn form
+- Vue: form reactive/deep, errors reactive object; cập nhật errors.value[field] = msg thay vì errors.value = {...}; nếu dùng computed cho từng lỗi, chỉ component field phụ thuộc mới re-render.
+- Tách form theo section/component; truyền form object hoặc composable context, tránh một component 60 trường với nhiều subtree nặng; props/emit hoặc provide/inject cho form context.
+- Tránh tạo mảng/object mới trong template/computed mỗi keystroke nếu không cần; key ổn định; dùng v-memo cho row/static nếu đo cho cần.
+- Disable submit khi submitting bằng flag, không disable toàn bộ input; chặn double submit; server vẫn kiểm tra trùng/quyền.
+- Accessibility: aria-invalid, aria-describedby trỏ tới id lỗi, error summary ở đầu role alert hoặc aria-live polite, focus lỗi đầu tiên và scroll vào view; không focus mỗi keystroke; màu không phải chỉ dấu duy nhất; hiển thị marker bắt buộc.
+
+### Map lỗi server và contract
+Response nên có shape ổn định, ví dụ { errors: { "lines[0].sku": "Mã hàng không tồn tại", form: "..." } } hoặc ProblemDetail. Map đường dẫn bracket/dot sang field component; nhiều lỗi cùng field thì hiện list hoặc lỗi đầu kèm tổng số; lỗi global vào summary, không gắn vào field đầu; field ẩn vào toast/summary; field lạ vào summary và log. Dùng code lỗi thay vì message hardcode nếu client đa ngôn ngữ. 400 cho body sai định dạng/thiếu bắt buộc, 422 cho JSON hợp lệ nhưng vi phạm nghiệp vụ, 409 cho conflict (trùng/version) nếu API dùng; thống nhất contract và test. Chỉ lặp rule cú pháp ở client cho UX; rule phụ thuộc dữ liệu server (trùng, tồn kho, hạn mức) để server, có thể có endpoint kiểm tra riêng debounce nhưng submit vẫn kiểm tra lại.
+
+~~~java
+public class OrderFormDto {
+  @NotBlank private String customerId;
+  @NotEmpty @Valid private List<LineDto> lines;
+  @NotNull private BigDecimal total;
+}
+public class LineDto {
+  @NotBlank private String sku;
+  @Min(1) private int qty;
+}
+~~~
+
+~~~java
+@Service
+public class OrderService {
+  private final SkuRepository repo;
+
+  public OrderService(SkuRepository repo) { this.repo = repo; }
+
+  public Map<String, String> nguoiDungSai(OrderFormDto dto) {
+    Map<String, String> errors = new LinkedHashMap<>();
+    for (int i = 0; i < dto.getLines().size(); i++) {
+      if (!repo.skuTonTai(dto.getLines().get(i).getSku()))
+        errors.put("lines[" + i + "].sku", "Mã hàng không tồn tại");
+    }
+    return errors; // gộp với lỗi Bean Validation trước khi trả 422
+  }
+}
+~~~
+
+### Bảng thời điểm validate
+| Tình huống | Nên validate | Lý do |
+|---|---|---|
+| Chưa nhập, chưa blur | Không báo đỏ | Tránh làm phiền |
+| Blur | Field | Người dùng đã xong ô |
+| Đã có lỗi, đang sửa | Field realtime, debounce | Dọn lỗi, không nhảy |
+| Submit | Toàn bộ + summary + focus | Chốt trước khi gửi |
+| Async unique/limit | Debounce, abort, server | Tránh race/leakage |
+
+### Lỗi hay gặp
+- Validate mỗi ký tự từ đầu: người dùng thấy bắt buộc khi mới gõ, dễ bỏ cuộc.
+- Gán object errors/form mới mỗi lần: toàn form re-render, 200 ms/keystroke, mobile jank; cập nhật theo key và tách component.
+- Chỉ client: attacker gọi API trực tiếp, dữ liệu rác vào database; server là nguồn sự thật.
+- Path lỗi lồng không khớp: server lines[0].sku, client lines.0.sku hoặc flat, lỗi không hiện; cần canonical path/map.
+- Global error gắn field đầu: sai ô; phải summary.
+- Field ẩn vẫn required/error: submit không chạy mà không thấy lỗi; clear/handle, server rule theo điều kiện.
+- Async race: response cũ đè mới; abort/token/cache theo giá trị.
+- Double submit: không flag/disabled nên tạo đơn trùng; client flag + server unique/409.
+- 400/422 không thống nhất: client coi 422 là lỗi mạng nên không hiện lỗi; thống nhất contract.
+- Mất dữ liệu khi lỗi/reload: giữ form/draft, không reset.
+- i18n: server message hardcode tiếng Việt cho client tiếng Anh; trả code và localize client.
+
+### Ví dụ đời thực
+Form đặt hàng 60 trường, 3.000 đơn/ngày. Trước: chỉ validate khi submit, 18% abandon, 45 ticket/ngày, mỗi lần sửa một lỗi, gõ mỗi ký tự re-render 220 ms. Sau: validate onBlur, sau lỗi đầu realtime debounce 250 ms, cập nhật errors theo key, tách section, summary và aria, map lines[0].sku, thống nhất 400/422; abandon 8%, ticket 12/ngày, render 20 ms, không mất dữ liệu.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi validate theo chuỗi tương tác. Khi người dùng chưa chạm ô thì không báo lỗi đỏ; khi blur tôi validate field, khi submit tôi validate toàn bộ và focus lỗi đầu tiên. Sau khi đã có lỗi, tôi validate realtime với debounce 250 ms để lỗi tự hết khi người dùng sửa, nhưng không validate mỗi ký tự ngay từ đầu vì gây khó chịu. Trên Vue tôi không gán object errors mới mỗi lần gõ; tôi cập nhật theo key và tách form theo section, nên chỉ phần liên quan re-render; với 60 trường, thời gian render giảm từ 220 ms xuống 20 ms. Server là nguồn sự thật: DTO dùng Jakarta Bean Validation cho cú pháp, service trả lỗi nghiệp vụ như mã hàng không tồn tại, gộp thành map path lồng như lines[0].sku và lỗi global; 400 cho sai định dạng, 422 cho nghiệp vụ. Client map path về đúng ô, lỗi global vào summary, field ẩn vào toast, giữ nguyên dữ liệu, dùng aria-invalid/aria-describedby và focus lỗi đầu tiên. Async unique/check có debounce và hủy request cũ, submit vẫn kiểm tra lại. Tôi cũng dùng schema/hằng số chung và test contract để client-server không lệch.
+
+> Senior tip: Validate theo chuỗi tương tác: chưa chạm thì im lặng, blur thì báo, sau lỗi đầu thì realtime để dọn; server là nguồn sự thật và map path lồng về đúng ô.
+`,
+  tags: ['vue3', 'form', 'validation', 'accessibility', 'spring-boot', 'bean-validation', 'ux'],
+  follow: ['vì sao không nên validate mỗi ký tự ngay từ đầu', 'cách map path lồng lines[0].sku về ô', 'xử lý lỗi global và field ẩn']
+},
 );
