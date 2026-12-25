@@ -1,4 +1,4 @@
-﻿/* Topics: concurrency, jvm — owner: task T2. Format: see AGENTS.md */
+﻿/* Topics: concurrency, jvm — owner: task T4674. Format: see AGENTS.md */
 (window.QUESTIONS = window.QUESTIONS || []).push(
 {
   id: 'concurrency-001',
