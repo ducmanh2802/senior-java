@@ -6652,9 +6652,223 @@ public class PartnerServerException extends RuntimeException {
   ],
   tags: ['code-review', 'restclient', 'retry', 'idempotency', 'circuit-breaker', 'timeout', 'thread-pool', 'security', 'pci-dss', 'thundering-herd', 'virtual-thread', 'resilience4j', 'concurrency', 'cache', 'pull-request'],
   },
+
+  {
+    id: 'lab-review-028',
+    category: 'review',
+    title: 'PR "Thêm cache Redis cho trang sản phẩm"',
+    level: 'senior',
+    scenario: `Bạn là Senior trong team Catalog của một sàn thương mại điện tử (Spring Boot 3.3, Java 21, PostgreSQL 15, Redis 7, 3 pod). Một dev mid mở PR thêm cache Redis cho trang sản phẩm để giảm tải DB khi peak 2k QPS. CI xanh (unit test pass). Tech lead nhờ bạn review trước khi merge vào nhánh release tối nay.`,
+    artifacts: [
+      { name: 'PR-5001.md', lang: 'text', content: `PR #5001  feat(product): add Redis cache for product page
+Author: hoa.le   Reviewers: you, lead.minh   Base: release/2027.01
+
+## What
+- @Cacheable trên ProductService.getProduct(id) trả Product entity
+- Cache key = productId (không có locale)
+- TTL chưa cấu hình (mặc định không hết hạn)
+- Không evict khi cập nhật giá
+
+## Why
+Giảm tải DB khi peak 2k QPS trang sản phẩm.
+
+## Notes
+- Spring Boot 3.3, Redis 7, Java 21
+- CI xanh: unit test cache hit/miss
+- Product entity có quan hệ lazy với Category, Images` },
+      { name: 'ProductService.java', lang: 'java', content: `@Service
+public class ProductService {
+
+    @Cacheable(value = "product", key = "#id")  // line 6
+    public Product getProduct(Long id) {         // line 7
+        return productRepository.findById(id).orElseThrow(); // line 8
+    }
+
+    @Cacheable(value = "product", key = "#id")  // line 11
+    private Product getProductInternal(Long id) { // line 12  (private)
+        return productRepository.findById(id).orElseThrow();
+    }
+
+    public Product getProductSelf(Long id) {      // line 16
+        return getProductInternal(id);            // self-invocation
+    }
+
+    @CacheEvict(value = "product", key = "#id") // line 20
+    public void updatePrice(Long id, BigDecimal price) { // line 21
+        productRepository.updatePrice(id, price);
+        // không evict các cache khác (locale, list)
+    }
+}` },
+      { name: 'Product.java', lang: 'java', content: `@Entity
+public class Product {
+    @Id private Long id;
+    private String name;
+    private BigDecimal price;
+    @ManyToOne(fetch = FetchType.LAZY)
+    private Category category;        // line 8 - lazy
+    @OneToMany(fetch = FetchType.LAZY)
+    private List<ProductImage> images; // line 10 - lazy
+    // getters/setters
+}` },
+    ],
+    questions: [
+      'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+      'Viết lại ProductService + cache config cho đúng (public method, key có locale, TTL, evict, DTO thay entity, Jackson) và giải thích lựa chọn.',
+      'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+    ],
+    hints: [
+      'Đọc theo thứ tự rủi ro: cache entity lazy → LazyInitializationException khi đọc từ cache; self-invocation → @Cacheable không có hiệu lực; key thiếu locale → trả nhầm ngôn ngữ; không TTL → dữ liệu cũ mãi; không evict → giá cũ.',
+      '@Cacheable chỉ có hiệu lực khi gọi qua proxy Spring (public method của bean khác). Cache entity JPA có lazy field → khi serialize/deserialize Redis mất session → LazyInitializationException. Nên cache DTO đã materialize.',
+      'Key phải bao gồm mọi tham số ảnh hưởng kết quả (id + locale). TTL bắt buộc để dữ liệu cũ không sống mãi. Evict phải bao phủ mọi thao tác thay đổi (update price, update name, delete).',
+    ],
+    answer: `**Tóm tắt:** PR có 3 blocker làm cache không chạy hoặc trả sai dữ liệu: @Cacheable đặt trên method private và gọi tự trong cùng class (self-invocation) nên annotation bị Spring bỏ qua, khoá cache chỉ có productId thiếu locale nên người dùng từng ngôn ngữ nhận nhầm bản dịch, và cache thẳng entity JPA có quan hệ lazy gây LazyInitializationException khi đọc lại từ Redis. Có 3 major: chưa cấu hình TTL nên dữ liệu cũ sống mãi, không evict khi cập nhật giá nên khách thấy giá cũ, và Jackson serialize vòng lặp hai chiều entity gây StackOverflowError. Minor: cache entity thay vì DTO phẳng. Không approve; đề xuất bản sửa và test cụ thể.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | ProductService 6–9 | @Cacheable trên method **private** getProductInternal, và getProductSelf gọi getProductInternal trong cùng class (self-invocation): lời gọi không qua proxy Spring nên annotation bị bỏ qua | Cache không bao giờ hoạt động, mọi request vẫn đánh PostgreSQL, PR không đạt mục tiêu giảm tải DB |
+| Blocker | ProductService 6 | Khoá cache chỉ là #id, **thiếu locale** trong khi tên sản phẩm phụ thuộc ngôn ngữ | Người dùng mở trang tiếng Anh trước thì bản tiếng Anh được cache; người dùng tiếng Việt vào sau nhận tên tiếng Anh (và ngược lại) — hiển thị sai ngôn ngữ hàng loạt |
+| Blocker | Product.java 8, 10 | Cache thẳng entity JPA có quan hệ LAZY (category, images): khi đọc lại từ Redis không còn Hibernate session đang mở | Truy cập quan hệ lazy ngoài session ném LazyInitializationException, trang sản phẩm trả 500 dù CSDL vẫn bình thường |
+| Major | PR-5001 notes | Chưa cấu hình TTL: mục cache **không bao giờ hết hạn** | Ngay cả khi có nơi xoá sót, dữ liệu cũ sống mãi; bộ nhớ Redis phình và sai lệch kéo dài không có điểm dừng |
+| Major | ProductService 20–21 | updatePrice đổi giá trong CSDL nhưng **không evict cache** (thiếu @CacheEvict hoặc xoá thủ công) | Khách tiếp tục thấy giá cũ sau khuyến mãi: đơn hàng theo giá cũ, tranh chấp và thiệt hại tiền trực tiếp |
+| Major | Product.java 8–10 | Quan hệ hai chiều Product ↔ Category/Images không có @JsonIgnore hay DTO | Jackson serialize vòng lặp vô hạn cho đến StackOverflowError; request tốn CPU, bộ nhớ phình, pod có thể bị giết |
+| Minor | ProductService | Cache entity thay vì DTO phẳng | Entity bị thay đổi cấu trúc tuỳ ngữ cảnh; caller sửa danh sách liên quan sẽ làm bẩn dữ liệu dùng chung — DTO bất biến tránh được |
+
+### Bản sửa đề xuất
+
+~~~java
+public record ProductView(Long id, String name, BigDecimal price, String currency, String localeTag) {}
+
+@Service
+@RequiredArgsConstructor
+public class ProductService {
+
+    private final ProductRepository products;
+    private final CacheManager cacheManager;
+
+    @Cacheable(value = "product-v2", key = "#localeTag + ':' + #id")
+    public ProductView getProduct(Long id, String localeTag) {
+        Product p = products.findById(id)
+                .orElseThrow(() -> new ProductNotFoundException(id));
+        return new ProductView(p.getId(), p.getName(localeTag), p.getPrice(), p.getCurrency(), localeTag);
+    }
+
+    @CacheEvict(value = "product-v2", key = "#localeTag + ':' + #id")
+    @Transactional
+    public void updatePrice(Long id, BigDecimal price, String localeTag) {
+        Product p = products.findById(id).orElseThrow();
+        p.setPrice(price);
+        products.save(p);
+        // evict sau khi transaction commit (dùng TransactionSynchronization.afterCommit) để không xoá giá cũ trước khi commit
+    }
+}
+~~~
+
+- @Cacheable đặt trên method **public** của bean gọi từ bên ngoài, đi qua proxy Spring. Nếu buộc gọi nội bộ, tách method cache sang bean khác.
+- Khoá cache phải chứa mọi tham số làm thay đổi kết quả: productId cộng localeTag. Thiếu một tham số là hai người dùng khác dùng chung một bản sao.
+- Cache DTO record bất biến, không quan hệ hai chiều, không LAZY: serialize an toàn bằng Jackson, đọc từ Redis không cần Hibernate session.
+- Thêm bean RedisCacheManager đặt TTL (ví dụ 10 phút) làm chốt an toàn cuối: kể cả quên xoá ở một đường ghi, dữ liệu cũ tự hết hạn.
+- updatePrice phải evict mọi biến thể locale của sản phẩm sau khi lưu DB (hoặc xoá toàn bộ cache product khi đổi giá hàng loạt). Thứ tự đúng là lưu DB trước, xoá cache sau; các request tiếp theo nạp giá mới.
+- Đăng ký CacheErrorHandler bỏ qua lỗi Redis (log cảnh báo rồi đọc trực tiếp PostgreSQL) để cache hỏng không làm sập trang.
+
+### Test cần thêm trước khi approve
+
+- **Integration test với Redis thật (Testcontainers)**: gọi getProduct() hai lần cùng id và locale, đếm số lần repository bị gọi — phải đúng 1 lần ở lần đầu, lần hai lấy từ cache. Test này bắt được lỗi private/self-invocation mà unit test mock không bắt được.
+- **Test locale**: gọi với vi-VN rồi en-US cho cùng sản phẩm, assert hai tên khác nhau và repository bị gọi 2 lần (hai khoá cache khác nhau).
+- **Test đổi giá**: cache giá cũ, gọi updatePrice(), gọi lại getProduct() — phải thấy giá mới, không phải giá cũ.
+- **Test serialize**: serialize DTO bằng đúng cấu hình Jackson của Redis và đọc lại, assert không StackOverflowError và không LazyInitializationException.
+- **Test TTL**: đặt TTL ngắn (1 giây) trong test, chờ hết hạn, assert lần gọi tiếp theo đọc lại từ DB.
+- **Test Redis down**: dừng Redis tạm thời, assert getProduct() vẫn trả dữ liệu đúng từ PostgreSQL (chậm hơn nhưng không lỗi 500).
+
+### Cách viết comment review
+
+- Blocker: "getProductInternal là private và được getProductSelf gọi cùng class nên @Cacheable không qua proxy, cache không bao giờ chạy. Đặt @Cacheable trên method public getProduct() như bản sửa."
+- Blocker: "Key hiện tại chỉ có id, thiếu locale: user en vào trước thì user vi nhận tên tiếng Anh. Đề xuất key gồm locale như bản sửa."
+- Blocker: "Cache entity có quan hệ LAZY và vòng lặp hai chiều: đọc từ Redis không còn session, Jackson đi vòng Product → Category/Images. Đề xuất cache DTO record phẳng như bản sửa."
+- Blocker: "updatePrice không evict cache nên khách thấy giá cũ vô thời hạn. Thêm evict mọi locale sau khi lưu DB (đã có mẫu code)."
+- Major: "Chưa đặt TTL nên mục cache không hết hạn. Thêm bean RedisCacheManager với entryTtl khoảng 10 phút."
+- Khen phần làm tốt (validate cấu trúc, tách method rõ ràng) và đề nghị pair 20 phút về cơ chế proxy của Spring Cache trước khi sửa tiếp.
+
+> Senior tip: Khi review bất kỳ PR nào gắn @Cacheable, mình kiểm tra 4 điểm theo thứ tự: annotation có qua proxy không (method public, không self-invocation), khoá có đủ mọi tham số ảnh hưởng kết quả không, giá trị cache là DTO phẳng hay entity dính LAZY/vòng lặp, và đường ghi có evict kèm TTL làm chốt an toàn không. Phần lớn sự cố cache trên production mình xử lý (sai ngôn ngữ, sai giá, lỗi 500 lúc nửa đêm) đều nằm trong một trong bốn điểm này — và unit test mock repository hầu như không bắt được điểm nào.`,
+    rubric: [
+      'Chỉ ra @Cacheable trên method private/self-invocation không có hiệu lực (proxy bị bypass)',
+      'Chỉ ra cache entity JPA lazy gây LazyInitializationException khi đọc từ cache (mất session)',
+      'Chỉ ra cache key thiếu locale → trả nhầm ngôn ngữ',
+      'Chỉ ra không TTL → dữ liệu cũ sống mãi',
+      'Chỉ ra không evict khi update giá → trả giá cũ',
+      'Chỉ ra Jackson serialize vòng lặp entity (Product ↔ Category)',
+      'Đề xuất bản sửa: cache DTO materialized, key có locale, TTL, evict đầy đủ, @Cacheable trên public method của bean',
+      'Đề xuất test: integration test cache hit/miss, lazy init, locale, evict, TTL',
+    ],
+    tags: ['code-review', 'cache', 'redis', 'spring-cache', 'lazy-initialization', 'self-invocation', 'jackson', 'ttl', 'evict', 'pull-request'],
+  },
+  {
+    id: 'lab-review-029',
+    category: 'review',
+    title: 'PR "Job đối soát cuối ngày bằng @Scheduled"',
+    level: 'senior',
+    scenario: `Bạn là Senior trong team Finance của một công ty ví điện tử (Spring Boot 3.3, Java 21, PostgreSQL 15, 3 pod sau load balancer). Một dev mid mở PR thêm job đối soát giao dịch cuối ngày bằng @Scheduled chạy lúc 00:00. CI xanh (unit test pass). Tech lead nhờ bạn review trước khi merge vào nhánh release tối nay; job xử lý ~2 triệu giao dịch, chạy ~40 phút.`,
+    artifacts: [
+      { name: 'PR-6001.md', lang: 'text', content: `PR #6001  feat(recon): add daily reconciliation job with @Scheduled
+Author: tien.nguyen   Reviewers: you, lead.hoang   Base: release/2027.01
+
+## What
+- @Scheduled(cron = "0 0 0 * * *") chạy ReconciliationJob.run()
+- findAll() nạp toàn bộ 2 triệu giao dịch vào heap
+- @Transactional trên run() bao cả job
+- So sánh số tiền bằng BigDecimal.equals
+- LocalDateTime.now() không theo múi giờ
+- Catch exception chỉ log.info
+
+## Why
+Đối soát giao dịch cuối ngày với đối tác.
+
+## Notes
+- Spring Boot 3.3, Java 21, 3 pod
+- CI xanh: unit test happy path
+- Job chạy ~40 phút, ~2 triệu dòng` },
+      { name: 'ReconciliationJob.java', lang: 'java', content: `@Component
+public class ReconciliationJob {
+
+    @Scheduled(cron = "0 0 0 * * *")  // line 5 - chạy trên cả 3 pod
+    @Transactional                    // line 6 - bao cả job
+    public void run() {               // line 7
+        List<Transaction> all = transactionRepository.findAll(); // line 8 - 2 triệu dòng
+        for (Transaction t : all) {
+            BigDecimal expected = partnerClient.getAmount(t.getId()); // line 10
+            if (!t.getAmount().equals(expected)) { // line 11 - BigDecimal.equals so cả scale
+                log.info("Lệch: {} {} {}", t.getId(), t.getAmount(), expected); // line 12
+            }
+        }
+        log.info("Xong đối soát");
+    }
+
+    private BigDecimal partnerClientGetAmount(Long id) { return BigDecimal.ZERO; }
+}` },
+    ],
+    questions: [
+      'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+      'Viết lại ReconciliationJob cho đúng (ShedLock, streaming, transaction nhỏ, BigDecimal.compareTo, timezone, error handling) và giải thích lựa chọn.',
+      'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+    ],
+    hints: [
+      'Đọc theo thứ tự rủi ro: chạy trên 3 pod → duplicate job → dữ liệu lệch; findAll 2 triệu dòng → OOM; transaction 40 phút → lock/replica lag; BigDecimal.equals → so scale sai; LocalDateTime.now() → sai múi giờ; nuốt exception → job "thành công" dù lỗi.',
+      'ShedLock dùng DB lock để đảm bảo chỉ 1 pod chạy job. Streaming với fetch size + keyset pagination không nạp hết vào heap. Transaction nhỏ mỗi batch (REQUIRES_NEW) để không giữ lock lâu.',
+      'BigDecimal.equals so cả scale: 1.00 != 1.0 → false negative. Dùng compareTo == 0. LocalDateTime.now(ZoneId.of("Asia/Ho_Chi_Minh")) để đúng múi giờ. Exception phải log.error + alert + retry, không nuốt.',
+    ],
+    answer: `**Tóm tắt:** PR có 3 blocker: job chạy trên cả 3 pod (duplicate, dữ liệu lệch), findAll() 2 triệu dòng vào heap (OOM), transaction bao cả job 40 phút (lock/replica lag). 3 major: BigDecimal.equals so scale (sai lệch), LocalDateTime.now() không theo múi giờ (chạy sai ngày), nuốt exception chỉ log.info (job "thành công" dù lỗi). Minor: không có retry/idempotency. Không approve; đề xuất bản sửa và test cụ thể.`,
+    rubric: [
+      'Chỉ ra @Scheduled chạy trên cả 3 pod → duplicate job, dữ liệu lệch',
+      'Chỉ ra findAll() 2 triệu dòng vào heap → OOM',
+      'Chỉ ra @Transactional bao cả job 40 phút → lock/replica lag/WAL',
+      'Chỉ ra BigDecimal.equals so cả scale → false negative lệch',
+      'Chỉ ra LocalDateTime.now() không theo múi giờ Asia/Ho_Chi_Minh → chạy sai ngày',
+      'Chỉ ra catch exception chỉ log.info → nuốt lỗi, job "thành công"',
+      'Đề xuất bản sửa: ShedLock, streaming batch, transaction nhỏ, BigDecimal.compareTo, timezone, error handling + alert',
+      'Đề xuất test: integration test ShedLock, OOM profile, timezone, BigDecimal scale, error handling',
+    ],
+    tags: ['code-review', 'scheduled', 'shedlock', 'batch', 'transaction', 'bigdecimal', 'timezone', 'error-handling', 'oom', 'pull-request'],
+  },
+
 );
-
-
-
-
-

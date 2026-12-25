@@ -5459,6 +5459,8 @@ window.DATA_INDEX = {
     ["lab-review-025","review","PR \"Job đối soát cuối ngày bằng @Scheduled\"","senior"],
     ["lab-review-026","review","PR \"Hoàn tiền đơn hàng\": self-invocation, N+1, nuốt lỗi","senior"],
     ["lab-review-027","review","PR \"Client gọi đối tác thanh toán\": retry không an toàn, race HashMap, lộ thẻ","lead"],
+    ["lab-review-028","review","PR \"Thêm cache Redis cho trang sản phẩm\"","senior"],
+    ["lab-review-029","review","PR \"Job đối soát cuối ngày bằng @Scheduled\"","senior"],
   ],
   bugs: [
     ["bug-001","Ví điện tử: khách rút được tiền hai lần","senior",["scenario"]],
