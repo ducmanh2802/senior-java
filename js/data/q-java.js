@@ -20122,57 +20122,57 @@ Cluster cache 12 node, 200 vnode/node (2400 entry TreeMap), 500k key. Thêm node
   level: 'mid',
   q: '{{String.hashCode()}} được cache như thế nào? Giải thích thuật toán hash, tại sao dễ bị HashDoS, và {{HashMap}} bảo vệ thế nào (treeify, hash spreading)?',
   a: `**Tóm tắt:** {{String.hashCode()}} tính một lần rồi cache trong field {{hash}} (mặc định 0 = chưa tính). Thuật toán: {{s[0]*31^(n-1) + s[1]*31^(n-2) + ... + s[n-1]}} dùng {{int}} 32-bit, dễ va chạm và bị tấn công HashDoS; {{HashMap}} làm {{hash = key.hashCode()}} rồi {{spread = h ^ (h >>> 16)}} để các bit cao tham gia chọn bucket, và khi bucket dài ≥ 8 ({{TREEIFY_THRESHOLD}}) chuyển sang {{TreeNode}} (cây đỏ-đen) bảo vệ O(log n).
-7: ### Cái gì - vì sao cần - cơ chế bên trong
-8: - **Cache hashCode**: {{String}} có field {{private int hash = 0;}}. Lần đầu gọi {{hashCode()}}, nó duyệt mảng {{byte[] value}} tính theo công thức 31-based, lưu vào {{hash}}. Lần sau trả ngay {{hash}} — O(1). {{hash == 0}} là dấu hiệu chưa tính (và hashCode thật có thể bằng 0, nhưng trường hợp này hiếm, JDK chấp nhận rủi ro tính lại).
-9: - **Thuật toán**: {{hash = 31*hash + c}} cho mỗi char/codepoint. 31 là số nguyên tố nhỏ, nhân nhanh bằng {{(hash << 5) - hash}}. Từ Java 9 với Compact Strings, nếu {{coder == LATIN1}} duyệt {{byte[]}}, còn {{UTF16}} duyệt {{char[]}} (codepoint).
-10: - **Tại sao dễ HashDoS**: {{String.hashCode()}} là deterministic 32-bit. Kẻ tấn công tạo nhiều chuỗi khác nhau nhưng cùng hashCode (ví dụ dùng meet-in-the-middle hoặc brute-force birthday paradox ~77k chuỗi cho collision 50%). Đưa vào {{HashMap}} làm tất cả rơi vào 1 bucket → tra cứu O(n), CPU 100%.
-11: 
-12: ### HashMap bảo vệ thế nào
-13: - **Hash spreading**: trước khi lấy bucket, {{HashMap}} làm {{h ^ (h >>> 16)}} — bit cao của hashCode được xor vào bit thấp. Dù attacker chế tạo hashCode collision ở bit thấp, bit cao vẫn khác nhau (nếu họ không kiểm soát cả 32 bit). Giảm collision đáng kể.
-14: - **Treeify**: khi bucket dài ≥ {{TREEIFY_THRESHOLD = 8}} **và** table size ≥ {{MIN_TREEIFY_CAPACITY = 64}}, {{HashMap}} chuyển linked list sang {{TreeNode}} (red-black tree). Tra cứu từ O(n) thành O(log n). Ngưỡng 8 dựa trên phân tích: collision thật sự hiếm, treeify tốn memory và phức tạp, nên chỉ làm khi cần.
-15: - **Untreeify**: khi resize hoặc remove làm size bucket ≤ 6 ({{UNTREEIFY_THRESHOLD}}), chuyển ngược lại linked list.
-16: 
-17: ~~~java
-18: // HashMap.putVal logic rút gọn
-19: static final int TREEIFY_THRESHOLD = 8;
-20: static final int MIN_TREEIFY_CAPACITY = 64;
-21: 
-22: int hash = key.hashCode();
-23: int h = hash ^ (hash >>> 16);           // hash spreading
-24: int idx = (n - 1) & h;                  // bucket index
-25: // ... chèn vào bucket[idx]
-26: if (binCount >= TREEIFY_THRESHOLD) {
-27:     if (tab.length >= MIN_TREEIFY_CAPACITY)
-28:         treeifyBin(tab, h);             // chuyển sang TreeNode
-29:     else
-30:         resize();                       // mở rộng table thay vì treeify
-31: }
-32: ~~~
-33: 
-34: ### Hình dưới cho thấy: HashMap áp dụng hash spreading rồi treeify khi bucket dài vượt ngưỡng.
-35: ~~~seq
-36: title: HashMap bảo vệ chống HashDoS
-37: actors: Attacker | HashMap | Bucket | TreeNode
-38: Attacker -> HashMap:PUT nhiều key collision hashCode
-39: HashMap -> Bucket: hash spreading (h ^ h>>>16) phân tán
-40: Bucket -> Bucket: collision vẫn xảy ra -> linked list dài
-41: Bucket -> TreeNode: size >= 8 && table >= 64 -> treeify
-42: TreeNode -> Attacker: tra cứu O(log n) thay vì O(n)
-43: ~~~
-44: 
-45: ### Pitfall production
-46: - **Custom key không override hashCode**: dùng {{Object.hashCode()}} (identity hash) → không bị HashDoS nhưng collision cao nếu nhiều key equals.
-47: - **Key mutable**: hashCode đổi sau put → entry mất tích.
-48: - **{{String.hashCode()}} trả 0**: chuỗi rỗng {{""}} hash = 0, trùng với "chưa tính". JDK chấp nhận rủi ro này vì hiếm gặp.
-49: - **Java 9+ Compact Strings**: chuỗi Latin-1 hash nhanh hơn UTF-16 (duyệt byte thay vì char), nhưng thuật toán như nhau.
-50: 
-51: ### Ví dụ đời thực
-52: Một API công khai nhận {{Map<String, String> params}} từ query string, đưa thẳng vào {{HashMap}} xử lý. Kẻ tấn công gửi ~50k tham số có hashCode collision (tạo bằng script offline). Server CPU 100%, p99 latency từ 5ms nhảy lên 12s, thread pool kẹt. Phát hiện qua JFR: {{HashMap.putVal}} chiếm 95% CPU. Khắc phục: (1) giới hạn số param tối đa 1000, (2) dùng {{ConcurrentHashMap}} (cũng có treeify), (3) WAF chặn request query string quá dài. Sau deploy: CPU < 10%, p99 < 10ms.
-53: 
-54: ### Trả lời mẫu khi phỏng vấn
-55: "String.hashCode() tính một lần theo công thức 31-based (hash = 31*hash + c) rồi cache trong field hash, lần sau trả ngay O(1). Vì là deterministic 32-bit, kẻ tấn công có thể tạo hàng chục nghìn chuỗi khác nhau nhưng cùng hashCode bằng meet-in-the-middle hoặc birthday paradox (~77k chuỗi cho 50% collision). Đưa vào HashMap, tất cả rơi vào một bucket, tra cứu xuống O(n), CPU 100% — đây là tấn công HashDoS. HashMap có hai lớp bảo vệ: hash spreading (xor bit cao vào bit thấp qua h ^ (h >>> 16)) để phân tán collision, và treeify — khi bucket dài ≥ 8 và table size ≥ 64, chuyển linked list sang red-black tree O(log n). Tôi từng gặp production sập vì API public không giới hạn số query param: attacker đẩy 50k key collision, p99 latency nhảy từ 5ms lên 12s, thread pool kẹt. Fix: giới hạn số param tối đa, dùng WAF, và nhớ rằng treeify chỉ bật khi table đủ lớn (≥ 64)."
-56: 
-57: > Senior tip: Đừng tự viết hashCode phức tạp — dùng {{Objects.hash(fields...)}} hoặc record. Nếu key do user cung cấp (query param, header, JSON key), **luôn giới hạn số lượng** và cân nhắc {{ConcurrentHashMap}} hoặc keyed by hash của key ({{SHA-256}} cắt 64-bit) thay vì key trực tiếp. Với {{HashMap}} kích thước nhỏ (< 64), treeify không bật — attacker có thể khai thác, nên resize sớm hoặc set capacity ban đầu lớn.`,
+### Cái gì - vì sao cần - cơ chế bên trong
+- **Cache hashCode**: {{String}} có field {{private int hash = 0;}}. Lần đầu gọi {{hashCode()}}, nó duyệt mảng {{byte[] value}} tính theo công thức 31-based, lưu vào {{hash}}. Lần sau trả ngay {{hash}} — O(1). {{hash == 0}} là dấu hiệu chưa tính (và hashCode thật có thể bằng 0, nhưng trường hợp này hiếm, JDK chấp nhận rủi ro tính lại).
+- **Thuật toán**: {{hash = 31*hash + c}} cho mỗi char/codepoint. 31 là số nguyên tố nhỏ, nhân nhanh bằng {{(hash << 5) - hash}}. Từ Java 9 với Compact Strings, nếu {{coder == LATIN1}} duyệt {{byte[]}}, còn {{UTF16}} duyệt {{char[]}} (codepoint).
+- **Tại sao dễ HashDoS**: {{String.hashCode()}} là deterministic 32-bit. Kẻ tấn công tạo nhiều chuỗi khác nhau nhưng cùng hashCode (ví dụ dùng meet-in-the-middle hoặc brute-force birthday paradox ~77k chuỗi cho collision 50%). Đưa vào {{HashMap}} làm tất cả rơi vào 1 bucket → tra cứu O(n), CPU 100%.
+
+### HashMap bảo vệ thế nào
+- **Hash spreading**: trước khi lấy bucket, {{HashMap}} làm {{h ^ (h >>> 16)}} — bit cao của hashCode được xor vào bit thấp. Dù attacker chế tạo hashCode collision ở bit thấp, bit cao vẫn khác nhau (nếu họ không kiểm soát cả 32 bit). Giảm collision đáng kể.
+- **Treeify**: khi bucket dài ≥ {{TREEIFY_THRESHOLD = 8}} **và** table size ≥ {{MIN_TREEIFY_CAPACITY = 64}}, {{HashMap}} chuyển linked list sang {{TreeNode}} (red-black tree). Tra cứu từ O(n) thành O(log n). Ngưỡng 8 dựa trên phân tích: collision thật sự hiếm, treeify tốn memory và phức tạp, nên chỉ làm khi cần.
+- **Untreeify**: khi resize hoặc remove làm size bucket ≤ 6 ({{UNTREEIFY_THRESHOLD}}), chuyển ngược lại linked list.
+
+~~~java
+// HashMap.putVal logic rút gọn
+static final int TREEIFY_THRESHOLD = 8;
+static final int MIN_TREEIFY_CAPACITY = 64;
+
+int hash = key.hashCode();
+int h = hash ^ (hash >>> 16);           // hash spreading
+int idx = (n - 1) & h;                  // bucket index
+// ... chèn vào bucket[idx]
+if (binCount >= TREEIFY_THRESHOLD) {
+if (tab.length >= MIN_TREEIFY_CAPACITY)
+treeifyBin(tab, h);             // chuyển sang TreeNode
+else
+resize();                       // mở rộng table thay vì treeify
+}
+~~~
+
+### Hình dưới cho thấy: HashMap áp dụng hash spreading rồi treeify khi bucket dài vượt ngưỡng.
+~~~seq
+title: HashMap bảo vệ chống HashDoS
+actors: Attacker | HashMap | Bucket | TreeNode
+Attacker -> HashMap:PUT nhiều key collision hashCode
+HashMap -> Bucket: hash spreading (h ^ h>>>16) phân tán
+Bucket -> Bucket: collision vẫn xảy ra -> linked list dài
+Bucket -> TreeNode: size >= 8 && table >= 64 -> treeify
+TreeNode -> Attacker: tra cứu O(log n) thay vì O(n)
+~~~
+
+### Pitfall production
+- **Custom key không override hashCode**: dùng {{Object.hashCode()}} (identity hash) → không bị HashDoS nhưng collision cao nếu nhiều key equals.
+- **Key mutable**: hashCode đổi sau put → entry mất tích.
+- **{{String.hashCode()}} trả 0**: chuỗi rỗng {{""}} hash = 0, trùng với "chưa tính". JDK chấp nhận rủi ro này vì hiếm gặp.
+- **Java 9+ Compact Strings**: chuỗi Latin-1 hash nhanh hơn UTF-16 (duyệt byte thay vì char), nhưng thuật toán như nhau.
+
+### Ví dụ đời thực
+Một API công khai nhận {{Map<String, String> params}} từ query string, đưa thẳng vào {{HashMap}} xử lý. Kẻ tấn công gửi ~50k tham số có hashCode collision (tạo bằng script offline). Server CPU 100%, p99 latency từ 5ms nhảy lên 12s, thread pool kẹt. Phát hiện qua JFR: {{HashMap.putVal}} chiếm 95% CPU. Khắc phục: (1) giới hạn số param tối đa 1000, (2) dùng {{ConcurrentHashMap}} (cũng có treeify), (3) WAF chặn request query string quá dài. Sau deploy: CPU < 10%, p99 < 10ms.
+
+### Trả lời mẫu khi phỏng vấn
+"String.hashCode() tính một lần theo công thức 31-based (hash = 31*hash + c) rồi cache trong field hash, lần sau trả ngay O(1). Vì là deterministic 32-bit, kẻ tấn công có thể tạo hàng chục nghìn chuỗi khác nhau nhưng cùng hashCode bằng meet-in-the-middle hoặc birthday paradox (~77k chuỗi cho 50% collision). Đưa vào HashMap, tất cả rơi vào một bucket, tra cứu xuống O(n), CPU 100% — đây là tấn công HashDoS. HashMap có hai lớp bảo vệ: hash spreading (xor bit cao vào bit thấp qua h ^ (h >>> 16)) để phân tán collision, và treeify — khi bucket dài ≥ 8 và table size ≥ 64, chuyển linked list sang red-black tree O(log n). Tôi từng gặp production sập vì API public không giới hạn số query param: attacker đẩy 50k key collision, p99 latency nhảy từ 5ms lên 12s, thread pool kẹt. Fix: giới hạn số param tối đa, dùng WAF, và nhớ rằng treeify chỉ bật khi table đủ lớn (≥ 64)."
+
+> Senior tip: Đừng tự viết hashCode phức tạp — dùng {{Objects.hash(fields...)}} hoặc record. Nếu key do user cung cấp (query param, header, JSON key), **luôn giới hạn số lượng** và cân nhắc {{ConcurrentHashMap}} hoặc keyed by hash của key ({{SHA-256}} cắt 64-bit) thay vì key trực tiếp. Với {{HashMap}} kích thước nhỏ (< 64), treeify không bật — attacker có thể khai thác, nên resize sớm hoặc set capacity ban đầu lớn.`,
   follow: [
     'Vì sao {{HashMap}} không treeify ngay khi bucket dài ≥ 8 mà còn yêu cầu table ≥ 64?',
     '{{ConcurrentHashMap}} bảo vệ HashDoS như thế nào? (hint: sync trên bin + treeify)',
@@ -20186,92 +20186,92 @@ Cluster cache 12 node, 200 vnode/node (2400 entry TreeMap), 500k key. Thêm node
   level: 'senior',
   q: 'Spring Boot 3 dùng {{ProblemDetail}} (RFC 7807) chuẩn hóa response lỗi như thế nào? Map domain exception sang HTTP status, type, title, detail, instance, extensions — ví dụ thực tế.',
   a: `**Tóm tắt:** Spring Boot 3 tích hợp {{ProblemDetail}} (RFC 7807) — format JSON chuẩn cho lỗi HTTP: {{type}} (URI định danh loại lỗi), {{title}} (ngắn gọn), {{status}} (HTTP code), {{detail}} (mô tả cho dev), {{instance}} (URI request cụ thể), {{extensions}} (map tùy chỉnh: errorCode, traceId, validationErrors). Dùng {{@RestControllerAdvice}} + {{ErrorResponse}} builder để map domain exception nhất quán, không lộ stack trace, có correlation ID cho tracing.
-7: ### Cái gì - RFC 7807 (ProblemDetail)
-8: - **type**: URI (tuỳ chọn) trỏ tài liệu mô tả loại lỗi, ví dụ {{"https://example.com/errors/insufficient-funds"}}. Client có thể dùng để tra cứu.
-9: - **title**: Mô tả ngắn, readable, **không thay đổi** giữa các occurrence cùng loại (ví dụ "Insufficient Funds", không phải "Số dư không đủ cho giao dịch 123").
-10: - **status**: HTTP status code (400, 404, 409, 422, 500...).
-11: - **detail**: Mô tả chi tiết cho developer debug, có thể thay đổi theo ngữ cảnh (ví dụ "Account 12345 has balance 100, needs 500").
-12: - **instance**: URI request cụ thể gây lỗi (ví dụ {{"/api/transfers/abc-123"}}), giúp correlation log.
-13: - **extensions**: Map<String, Object> mở rộng — đây là chỗ đặt {{errorCode}}, {{traceId}}, {{validationErrors}}, {{retryAfter}}...
-14: 
-15: ### Spring Boot 3 API
-15: - {{ProblemDetail}} là interface, implement mặc định {{DefaultProblemDetail}}. Tạo bằng {{ProblemDetail.forStatusAndDetail(status, detail)}} hoặc {{ProblemDetail.forStatus(status)}} rồi set field.
-16: - {{@ControllerAdvice}} bắt exception, build {{ProblemDetail}}, trả về — Spring tự serialize JSON với Content-Type {{application/problem+json}}.
-17: - {{ErrorResponseException}} (Spring 6+) cho phép throw sẵn {{ProblemDetail}} từ controller/service.
-18: 
-19: ### Map domain exception → ProblemDetail (pattern thực tế)
-20: ~~~java
-21: @RestControllerAdvice
-22: public class GlobalErrorHandler {
-23: 
-24:     @ExceptionHandler(BusinessException.class)
-25:     public ProblemDetail handleBusiness(BusinessException ex, HttpServletRequest req) {
-26:         var pd = ProblemDetail.forStatusAndDetail(mapStatus(ex.getCode()), ex.getMessage());
-27:         pd.setType(URI.create("https://api.example.com/errors/" + ex.getCode().toLowerCase()));
-28:         pd.setTitle(ex.getCode().replace('_', ' ')); // "INSUFFICIENT_FUNDS" -> title
-29:         pd.setInstance(URI.create(req.getRequestURI()));
-30:         pd.setProperty("errorCode", ex.getCode());
-31:         pd.setProperty("traceId", MDC.get("traceId")); // logback MDC
-32:         if (ex instanceof ValidationException ve) {
-33:             pd.setProperty("validationErrors", ve.getFieldErrors()); // List<FieldError>
-34:         }
-35:         return pd;
-36:     }
-37: 
-38:     @ExceptionHandler(DataAccessException.class)
-39:     public ProblemDetail handleDb(DataAccessException ex, HttpServletRequest req) {
-40:         log.error("DB error", ex);
-41:         var pd = ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR, "Database error");
-42:         pd.setType(URI.create("https://api.example.com/errors/database-error"));
-43:         pd.setTitle("Database Error");
-44:         pd.setInstance(URI.create(req.getRequestURI()));
-45:         pd.setProperty("traceId", MDC.get("traceId"));
-46:         return pd;
-47:     }
-48: 
-49:     private HttpStatus mapStatus(String code) {
-50:         return switch (code) {
-51:             case "NOT_FOUND" -> HttpStatus.NOT_FOUND;
-52:             case "CONFLICT", "DUPLICATE_KEY" -> HttpStatus.CONFLICT;
-53:             case "VALIDATION_FAILED" -> HttpStatus.UNPROCESSABLE_ENTITY; // 422
-54:             case "UNAUTHORIZED" -> HttpStatus.UNAUTHORIZED;
-55:             case "FORBIDDEN" -> HttpStatus.FORBIDDEN;
-56:             default -> HttpStatus.BAD_REQUEST;
-57:         };
-58:     }
-59: }
-60: ~~~
-61: 
-62: ### Hình dưới cho thấy: luồng exception từ domain đến ProblemDetail response.
-63: ~~~seq
-64: title: Exception → ProblemDetail flow
-65: actors: Controller | Service | Domain | GlobalErrorHandler | Client
-66: Controller -> Service: gọi business logic
-67: Service -> Domain: ném BusinessException("INSUFFICIENT_FUNDS", ...)
-68: Domain -> GlobalErrorHandler: exception ném ra
-69: GlobalErrorHandler -> GlobalErrorHandler: build ProblemDetail (type, title, status, detail, instance, extensions)
-70: GlobalErrorHandler -> Client: 422 application/problem+json
-71: ~~~
-72: 
-73: ### Pitfall production
-74: - **Lộ stack trace / thông tin nội bộ**: không set {{detail}} = {{ex.getMessage()}} nếu message chứa SQL, tên bảng, stack trace. Luôn sanitize.
-75: - **{{title}} thay đổi theo ngữ cảnh**: title phải ổn định để client/dashboard group được. Dùng errorCode làm title.
-76: - **Thiếu {{traceId}}**: không correlation được log ↔ response. Luôn set {{traceId}} từ MDC / {{RequestContextHolder}}.
-77: - **Validation error lặp**: {{MethodArgumentNotValidException}} → extract {{BindingResult}} thành danh sách {{field, message}} set vào {{extensions.validationErrors}}.
-78: - **Content-Type sai**: Spring Boot 3 tự set {{application/problem+json}}, nhưng nếu custom {{HttpMessageConverter}} có thể ghi đè — kiểm tra response header.
-79: 
-80: ### Ví dụ đời thực
-81: Hệ thống thanh toán microservice 12 service. Trước: mỗi service trả lỗi khác nhau — định dạng JSON tùy biến. Ví dụ hai format phổ biến:
-82: ~~~json
-83: { "code": "ERR_01", "msg": "Insufficient funds" }
-84: { "error": "Validation failed", "fields": [...] }
-85: ~~~
-86: Client mobile phải parse 12 format, dashboard không group được lỗi. Áp dụng ProblemDetail: định nghĩa enum {{ErrorCode}} chung, map sang HTTP status cố định, mọi service dùng {{GlobalErrorHandler}} base class chia sẻ qua library common. Kết quả: client chỉ parse 1 format, Grafana dashboard group by {{errorCode}}, MTTR giảm từ 45p xuống 12p. Một bug: service A quên set {{traceId}} → log không nối được response → thêm check CI.fail nếu {{ProblemDetail}} thiếu {{traceId}}.
-87: 
-88: ### Trả lời mẫu khi phỏng vấn
-89: "Spring Boot 3 áp dụng ProblemDetail theo RFC 7807 để chuẩn hóa JSON lỗi HTTP: type là URI định danh loại lỗi, title ngắn ổn định, status là mã HTTP, detail mô tả chi tiết cho dev, instance là URI request gây lỗi, extensions là map mở rộng chứa errorCode, traceId, validationErrors. Tôi dùng @RestControllerAdvice để bắt domain exception, map sang mã HTTP thích hợp (404 NOT_FOUND, 409 CONFLICT, 422 UNPROCESSABLE_ENTITY, 500), rồi build ProblemDetail: type=https://api.example.com/errors/{code}, title=errorCode, detail=lỗi người dùng hiểu được, instance=requestURI, extensions={errorCode, traceId, validationErrors}. Không bao giờ lộ stack trace hay SQL trong detail. Validation error tách BindingResult thành danh sách field/message vào extensions.validationErrors. Luôn gắn traceId từ MDC để client và server quan trắc log cùng quy vạch. Với lỗi 5xx, detail chỉ ghi "Internal server error", log đầy đủ kèm traceId ở server. Nếu dùng Spring Cloud Gateway, cấu hình ErrorAttributes để gateway cũng trả ProblemDetail thống nhất cho lỗi 502/504 từ downstream."
-90: 
-91: > Senior tip: Đặt {{errorCode}} trong enum constant, đừng hard-code string rải rác — CI check enum dùng hết. Với lỗi 5xx, detail chỉ ghi "Internal server error", log đầy đủ kèm traceId ở server. Nếu dùng Spring Cloud Gateway, config {{ErrorAttributes}} để gateway cũng trả ProblemDetail thống nhất cho lỗi timeout/502 từ downstream.`,
+### Cái gì - RFC 7807 (ProblemDetail)
+- **type**: URI (tuỳ chọn) trỏ tài liệu mô tả loại lỗi, ví dụ {{"https://example.com/errors/insufficient-funds"}}. Client có thể dùng để tra cứu.
+- **title**: Mô tả ngắn, readable, **không thay đổi** giữa các occurrence cùng loại (ví dụ "Insufficient Funds", không phải "Số dư không đủ cho giao dịch 123").
+- **status**: HTTP status code (400, 404, 409, 422, 500...).
+- **detail**: Mô tả chi tiết cho developer debug, có thể thay đổi theo ngữ cảnh (ví dụ "Account 12345 has balance 100, needs 500").
+- **instance**: URI request cụ thể gây lỗi (ví dụ {{"/api/transfers/abc-123"}}), giúp correlation log.
+- **extensions**: Map<String, Object> mở rộng — đây là chỗ đặt {{errorCode}}, {{traceId}}, {{validationErrors}}, {{retryAfter}}...
+
+### Spring Boot 3 API
+- {{ProblemDetail}} là interface, implement mặc định {{DefaultProblemDetail}}. Tạo bằng {{ProblemDetail.forStatusAndDetail(status, detail)}} hoặc {{ProblemDetail.forStatus(status)}} rồi set field.
+- {{@ControllerAdvice}} bắt exception, build {{ProblemDetail}}, trả về — Spring tự serialize JSON với Content-Type {{application/problem+json}}.
+- {{ErrorResponseException}} (Spring 6+) cho phép throw sẵn {{ProblemDetail}} từ controller/service.
+
+### Map domain exception → ProblemDetail (pattern thực tế)
+~~~java
+@RestControllerAdvice
+public class GlobalErrorHandler {
+
+@ExceptionHandler(BusinessException.class)
+public ProblemDetail handleBusiness(BusinessException ex, HttpServletRequest req) {
+var pd = ProblemDetail.forStatusAndDetail(mapStatus(ex.getCode()), ex.getMessage());
+pd.setType(URI.create("https://api.example.com/errors/" + ex.getCode().toLowerCase()));
+pd.setTitle(ex.getCode().replace('_', ' ')); // "INSUFFICIENT_FUNDS" -> title
+pd.setInstance(URI.create(req.getRequestURI()));
+pd.setProperty("errorCode", ex.getCode());
+pd.setProperty("traceId", MDC.get("traceId")); // logback MDC
+if (ex instanceof ValidationException ve) {
+pd.setProperty("validationErrors", ve.getFieldErrors()); // List<FieldError>
+}
+return pd;
+}
+
+@ExceptionHandler(DataAccessException.class)
+public ProblemDetail handleDb(DataAccessException ex, HttpServletRequest req) {
+log.error("DB error", ex);
+var pd = ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR, "Database error");
+pd.setType(URI.create("https://api.example.com/errors/database-error"));
+pd.setTitle("Database Error");
+pd.setInstance(URI.create(req.getRequestURI()));
+pd.setProperty("traceId", MDC.get("traceId"));
+return pd;
+}
+
+private HttpStatus mapStatus(String code) {
+return switch (code) {
+case "NOT_FOUND" -> HttpStatus.NOT_FOUND;
+case "CONFLICT", "DUPLICATE_KEY" -> HttpStatus.CONFLICT;
+case "VALIDATION_FAILED" -> HttpStatus.UNPROCESSABLE_ENTITY; // 422
+case "UNAUTHORIZED" -> HttpStatus.UNAUTHORIZED;
+case "FORBIDDEN" -> HttpStatus.FORBIDDEN;
+default -> HttpStatus.BAD_REQUEST;
+};
+}
+}
+~~~
+
+### Hình dưới cho thấy: luồng exception từ domain đến ProblemDetail response.
+~~~seq
+title: Exception → ProblemDetail flow
+actors: Controller | Service | Domain | GlobalErrorHandler | Client
+Controller -> Service: gọi business logic
+Service -> Domain: ném BusinessException("INSUFFICIENT_FUNDS", ...)
+Domain -> GlobalErrorHandler: exception ném ra
+GlobalErrorHandler -> GlobalErrorHandler: build ProblemDetail (type, title, status, detail, instance, extensions)
+GlobalErrorHandler -> Client: 422 application/problem+json
+~~~
+
+### Pitfall production
+- **Lộ stack trace / thông tin nội bộ**: không set {{detail}} = {{ex.getMessage()}} nếu message chứa SQL, tên bảng, stack trace. Luôn sanitize.
+- **{{title}} thay đổi theo ngữ cảnh**: title phải ổn định để client/dashboard group được. Dùng errorCode làm title.
+- **Thiếu {{traceId}}**: không correlation được log ↔ response. Luôn set {{traceId}} từ MDC / {{RequestContextHolder}}.
+- **Validation error lặp**: {{MethodArgumentNotValidException}} → extract {{BindingResult}} thành danh sách {{field, message}} set vào {{extensions.validationErrors}}.
+- **Content-Type sai**: Spring Boot 3 tự set {{application/problem+json}}, nhưng nếu custom {{HttpMessageConverter}} có thể ghi đè — kiểm tra response header.
+
+### Ví dụ đời thực
+Hệ thống thanh toán microservice 12 service. Trước: mỗi service trả lỗi khác nhau — định dạng JSON tùy biến. Ví dụ hai format phổ biến:
+~~~json
+{ "code": "ERR_01", "msg": "Insufficient funds" }
+{ "error": "Validation failed", "fields": [...] }
+~~~
+Client mobile phải parse 12 format, dashboard không group được lỗi. Áp dụng ProblemDetail: định nghĩa enum {{ErrorCode}} chung, map sang HTTP status cố định, mọi service dùng {{GlobalErrorHandler}} base class chia sẻ qua library common. Kết quả: client chỉ parse 1 format, Grafana dashboard group by {{errorCode}}, MTTR giảm từ 45p xuống 12p. Một bug: service A quên set {{traceId}} → log không nối được response → thêm check CI.fail nếu {{ProblemDetail}} thiếu {{traceId}}.
+
+### Trả lời mẫu khi phỏng vấn
+"Spring Boot 3 áp dụng ProblemDetail theo RFC 7807 để chuẩn hóa JSON lỗi HTTP: type là URI định danh loại lỗi, title ngắn ổn định, status là mã HTTP, detail mô tả chi tiết cho dev, instance là URI request gây lỗi, extensions là map mở rộng chứa errorCode, traceId, validationErrors. Tôi dùng @RestControllerAdvice để bắt domain exception, map sang mã HTTP thích hợp (404 NOT_FOUND, 409 CONFLICT, 422 UNPROCESSABLE_ENTITY, 500), rồi build ProblemDetail: type=https://api.example.com/errors/{code}, title=errorCode, detail=lỗi người dùng hiểu được, instance=requestURI, extensions={errorCode, traceId, validationErrors}. Không bao giờ lộ stack trace hay SQL trong detail. Validation error tách BindingResult thành danh sách field/message vào extensions.validationErrors. Luôn gắn traceId từ MDC để client và server quan trắc log cùng quy vạch. Với lỗi 5xx, detail chỉ ghi "Internal server error", log đầy đủ kèm traceId ở server. Nếu dùng Spring Cloud Gateway, cấu hình ErrorAttributes để gateway cũng trả ProblemDetail thống nhất cho lỗi 502/504 từ downstream."
+
+> Senior tip: Đặt {{errorCode}} trong enum constant, đừng hard-code string rải rác — CI check enum dùng hết. Với lỗi 5xx, detail chỉ ghi "Internal server error", log đầy đủ kèm traceId ở server. Nếu dùng Spring Cloud Gateway, config {{ErrorAttributes}} để gateway cũng trả ProblemDetail thống nhất cho lỗi timeout/502 từ downstream.`,
   follow: [
     'Vì sao RFC 7807 khuyến nghị {{type}} là URI thay vì string tùy ý?',
     'Làm sao để {{ProblemDetail}} hoạt động nhất quán qua Spring Cloud Gateway (lỗi 502, 504)?',
@@ -20285,21 +20285,21 @@ Cluster cache 12 node, 200 vnode/node (2400 entry TreeMap), 500k key. Thêm node
   level: 'lead',
   q: 'Thiết kế type {{Result<T, E>}} generic cho error handling functional: áp dụng PECS cho {{map}}, {{flatMap}}, {{fold}}, {{onFailure}} — tại sao dùng {{Function<? super T, ? extends U>}}, {{Consumer<? super E>}}?',
   a: `**Tóm tắt:** {{Result<T, E>}} mô phỏng sum type (Success<T> / Failure<E>). Để API fluent linh hoạt cho caller, dùng PECS trên functional interface: {{map(Function<? super T, ? extends U>)}} (consumer T, producer U), {{flatMap(Function<? super T, ? extends Result<? extends U, ? super E>>)}}, {{fold(Function<? super T, ? extends R>, Function<? super E, ? extends R>)}}, {{onFailure(Consumer<? super E>)}}. Wildcard cho phép caller truyền handler cho supertype (contravariance) và nhận subtype (covariance).
-7: ### Cái gì - Result type
-8: - **Success<T>**: chứa value {{T}}.
-9: - **Failure<E>**: chứa error {{E}} (domain error, không phải exception).
-10: - Không dùng {{Optional}} vì cần thông tin lỗi; không dùng {{Exception}} để tránh stack trace cost và checked exception noise.
-11: - Sealed interface (Java 17+) hoặc abstract class private constructor cho exhaustiveness checking.
-12: 
-13: ~~~java
-14: public sealed interface Result<T, E> permits Result.Success, Result.Failure {
-15:     record Success<T, E>(T value) implements Result<T, E> {}
-16:     record Failure<T, E>(E error) implements Result<T, E> {}
-17: 
-18:     // Factory
-19:     static <T, E> Result<T, E> success(T v) { return new Success<>(v); }
-20:    static <T, E> Result<T, E> failure(E e) { return new Failure<>(e); }
-21: 
+### Cái gì - Result type
+- **Success<T>**: chứa value {{T}}.
+- **Failure<E>**: chứa error {{E}} (domain error, không phải exception).
+- Không dùng {{Optional}} vì cần thông tin lỗi; không dùng {{Exception}} để tránh stack trace cost và checked exception noise.
+- Sealed interface (Java 17+) hoặc abstract class private constructor cho exhaustiveness checking.
+
+~~~java
+public sealed interface Result<T, E> permits Result.Success, Result.Failure {
+record Success<T, E>(T value) implements Result<T, E> {}
+record Failure<T, E>(E error) implements Result<T, E> {}
+
+// Factory
+static <T, E> Result<T, E> success(T v) { return new Success<>(v); }
+static <T, E> Result<T, E> failure(E e) { return new Failure<>(e); }
+
 22.    // PECS: map - consumer T (input), producer U (output)
 23.    <U> Result<U, E> map(Function<? super T, ? extends U> mapper);
 24. 
@@ -20317,71 +20317,71 @@ Cluster cache 12 node, 200 vnode/node (2400 entry TreeMap), 500k key. Thêm node
 36.    boolean isSuccess();
 37.    T getOrThrow(); // ném nếu failure
 38.    E getErrorOrNull();
-39: }
-40: ~~~
-41: 
-42: ### Tại sao PECS ở đây?
-43: - **{{map(Function<? super T, ? extends U>)}}**: caller có {{Result<Number, Err>}} muốn {{map(n -> n.intValue())}} -> {{Function<Number, Integer>}} OK vì {{Number}} super {{T}} (contravariance input), {{Integer}} extends {{U}} (covariance output). Không wildcard: {{Function<T, U>}} chỉ nhận đúng {{Function<Number, Integer>}}, từ chối {{Function<Object, Integer>}}.
+}
+~~~
+
+### Tại sao PECS ở đây?
+- **{{map(Function<? super T, ? extends U>)}}**: caller có {{Result<Number, Err>}} muốn {{map(n -> n.intValue())}} -> {{Function<Number, Integer>}} OK vì {{Number}} super {{T}} (contravariance input), {{Integer}} extends {{U}} (covariance output). Không wildcard: {{Function<T, U>}} chỉ nhận đúng {{Function<Number, Integer>}}, từ chối {{Function<Object, Integer>}}.
 44. - **{{flatMap}}**: mapper nhận {{T}} (contravariance) -> {{Function<? super T, ...>}}. Trả về {{Result<U, E2>}} với {{U}} covariance ({{? extends U}}), {{E2}} contravariance so với {{E}} ({{? super E}}) — cho phép lỗi "mở rộng" (subtype error).
 45. - **{{fold}}**: cả hai function đều **producer R** (covariance output) và **consumer T/E** (contravariance input). Caller truyền {{Function<Number, String>}} cho {{Result<Integer, Err>.fold}} được.
 46. - **{{onFailure(Consumer<? super E>)}}**: chỉ **consume error** -> contravariance. {{Result<RuntimeException, Err>.onFailure(e -> log.error(e.getMessage()))}} OK vì {{Consumer<RuntimeException>}} chấp nhận {{Err}} là subtype.
 47. 
-48: ### Hình dưới cho thấy: variance của functional interface trong Result API.
-49: ~~~seq
-50: title: PECS trong Result<T, E> API
-51: actors: Caller | Result | Function
-52: Caller -> Result: map(n -> n.intValue()) // Function<Number, Integer>
-53: Result -> Function: apply(Number) -> Integer
-54: Function -> Result: trả Result<Integer, Err>
-55: note Caller..Function: contravariance input (Number super T), covariance output (Integer extends U)
-56: ~~~
-57: 
-58: ### Implementation (success/failure delegate)
-59: ~~~java
-60: public final class Success<T, E> implements Result<T, E> {
-61:     private final T value;
-62:     public <U> Result<U, E> map(Function<? super T, ? extends U> m) {
-63:         return Result.success(m.apply(value));     // value là T, m nhận ? super T -> OK
-64:     }
-65:     public <U, E2> Result<U, E2> flatMap(Function<? super T, ? extends Result<? extends U, ? super E>> m) {
-66:         @SuppressWarnings("unchecked") Result<U, E2> r = (Result<U, E2>) m.apply(value);
-67:         return r;
-68:     }
-69:     public <R> R fold(Function<? super T, ? extends R> s, Function<? super E, ? extends R> f) {
-70:         return s.apply(value);
-71:     }
-72:     public Result<T, E> onFailure(Consumer<? super E> h) { return this; } // no-op
-73: }
+### Hình dưới cho thấy: variance của functional interface trong Result API.
+~~~seq
+title: PECS trong Result<T, E> API
+actors: Caller | Result | Function
+Caller -> Result: map(n -> n.intValue()) // Function<Number, Integer>
+Result -> Function: apply(Number) -> Integer
+Function -> Result: trả Result<Integer, Err>
+note Caller..Function: contravariance input (Number super T), covariance output (Integer extends U)
+~~~
+
+### Implementation (success/failure delegate)
+~~~java
+public final class Success<T, E> implements Result<T, E> {
+private final T value;
+public <U> Result<U, E> map(Function<? super T, ? extends U> m) {
+return Result.success(m.apply(value));     // value là T, m nhận ? super T -> OK
+}
+public <U, E2> Result<U, E2> flatMap(Function<? super T, ? extends Result<? extends U, ? super E>> m) {
+@SuppressWarnings("unchecked") Result<U, E2> r = (Result<U, E2>) m.apply(value);
+return r;
+}
+public <R> R fold(Function<? super T, ? extends R> s, Function<? super E, ? extends R> f) {
+return s.apply(value);
+}
+public Result<T, E> onFailure(Consumer<? super E> h) { return this; } // no-op
+}
 74. 
 75. public final class Failure<T, E> implements Result<T, E> {
-76:     private final E error;
-77:     public <U> Result<U, E> map(Function<? super T, ? extends U> m) {
-78:         return Result.failure(error); // error type E giữ nguyên
-79:     }
-79:     public <U, E2> Result<U, E2> flatMap(Function<? super T, ? extends Result<? extends U, ? super E>> m) {
-80:         @SuppressWarnings("unchecked") Result<U, E2> r = (Result<U, E2>) Result.failure(error);
-81:         return r;
-82:     }
-83:     public <R> R fold(Function<? super T, ? extends R> s, Function<? super E, ? extends R> f) {
-84:         return f.apply(error);
-85:     }
-86:     public Result<T, E> onFailure(Consumer<? super E> h) { h.accept(error); return this; }
-87: }
-88: ~~~
-89: 
-90: ### Pitfall production
-91: - **Quên @SuppressWarnings("unchecked")** ở flatMap failure path: cast {{Result<? extends U, ? super E>}} sang {{Result<U, E2>}} cần unchecked do wildcard capture.
+private final E error;
+public <U> Result<U, E> map(Function<? super T, ? extends U> m) {
+return Result.failure(error); // error type E giữ nguyên
+}
+public <U, E2> Result<U, E2> flatMap(Function<? super T, ? extends Result<? extends U, ? super E>> m) {
+@SuppressWarnings("unchecked") Result<U, E2> r = (Result<U, E2>) Result.failure(error);
+return r;
+}
+public <R> R fold(Function<? super T, ? extends R> s, Function<? super E, ? extends R> f) {
+return f.apply(error);
+}
+public Result<T, E> onFailure(Consumer<? super E> h) { h.accept(error); return this; }
+}
+~~~
+
+### Pitfall production
+- **Quên @SuppressWarnings("unchecked")** ở flatMap failure path: cast {{Result<? extends U, ? super E>}} sang {{Result<U, E2>}} cần unchecked do wildcard capture.
 92. - **Error type invariant mặc định**: nếu không dùng {{? super E}} trong flatMap, caller không thể map {{Result<T, ValidationError>}} sang {{Result<U, BusinessError>}} khi {{BusinessError}} super {{ValidationError}}.
 93. - **Lạm dụng wildcard ở return type**: đừng trả {{Result<? extends T, ? super E>}} — caller phải handle {{?}} vô ích. Return type cụ thể.
 94. - **Stack overflow fold đệ quy**: fold không tail-recursive trong Java; chuỗi flatMap dài dùng loop hoặc {{Trampoline}}.
 95. 
-96: ### Ví dụ đời thực
-97: Team xây library common cho 20 service. Trước: mỗi service tự xử lý try-catch, trả {{ResponseEntity}} khác nhau, error code rải rác. Thống nhất {{Result<T, AppError>}} với {{AppError}} sealed interface ({{ValidationError}}, {{NotFoundError}}, {{ConflictError}}, {{SystemError}}). Controller dùng {{result.fold(success -> ok(success), error -> mapError(error))}}. Service gọi nhau: {{userService.find(id).flatMap(user -> orderService.create(user, dto))}} — flatMap tự propagate error. Kết quả: code service gọn 40%, error handling nhất quán, mới onboard dev 1 tuần hiểu luồng. Một lần refactor: thêm {{onFailure}} cho side-effect (log, metric) không phá chain — {{result.onFailure(e -> metric.increment(e.code())).flatMap(...)}}.
-98: 
-99: ### Trả lời mẫu khi phỏng vấn
-100: "Result<T, E> là sum type Success/Failure, dùng để xử lý lỗi functional mà không ném exception và tránh chi phí stack trace. Khóa thiết kế API fluent là PECS trên functional interface: map nhận Function<? super T, ? extends U> — contravariance input (caller có thể truyền Function<Object, U> cho Result<Number>) và covariance output (Integer extends U). flatMap mở rộng error type bằng ? super E, cho phép map Result<T, ValidationError> sang Result<U, BusinessError> khi BusinessError là supertype của ValidationError. fold hai function đều là producer R và consumer T/E. onFailure dùng Consumer<? super E> chỉ consume error, trả this để chain. Implementation: Success delegate mapper, Failure bỏ qua mapper và giữ error. Pitfall: unchecked cast ở flatMap failure path do wildcard capture, đừng trả Result<? extends T, ? super E> vì caller phải xử lý ? vô ích. Thực tế: library common cho 20 service dùng Result<AppError> sealed interface, controller fold, service flatMap chain, onFailure cho metric — code gọn, error handling nhất quán."
-101: 
-102: > Senior tip: Nếu dùng Spring, {{Result}} có thể implement {{ResponseEntity<?> toResponse()}} map errorCode sang HTTP status. Với reactive (WebFlux), {{Mono<Result<T, E>>}} hoặc {{Result<T, E>}} wrapper cho {{Mono}} — nhưng hãy chọn một style, đừng trộn. Với JSON serialization, dùng {{@JsonIgnore}} trên sealed interface permit classes, custom serializer ghi {{"success": true, "value": ...}} / {{"success": false, "error": ...}}.`,
+### Ví dụ đời thực
+Team xây library common cho 20 service. Trước: mỗi service tự xử lý try-catch, trả {{ResponseEntity}} khác nhau, error code rải rác. Thống nhất {{Result<T, AppError>}} với {{AppError}} sealed interface ({{ValidationError}}, {{NotFoundError}}, {{ConflictError}}, {{SystemError}}). Controller dùng {{result.fold(success -> ok(success), error -> mapError(error))}}. Service gọi nhau: {{userService.find(id).flatMap(user -> orderService.create(user, dto))}} — flatMap tự propagate error. Kết quả: code service gọn 40%, error handling nhất quán, mới onboard dev 1 tuần hiểu luồng. Một lần refactor: thêm {{onFailure}} cho side-effect (log, metric) không phá chain — {{result.onFailure(e -> metric.increment(e.code())).flatMap(...)}}.
+
+### Trả lời mẫu khi phỏng vấn
+"Result<T, E> là sum type Success/Failure, dùng để xử lý lỗi functional mà không ném exception và tránh chi phí stack trace. Khóa thiết kế API fluent là PECS trên functional interface: map nhận Function<? super T, ? extends U> — contravariance input (caller có thể truyền Function<Object, U> cho Result<Number>) và covariance output (Integer extends U). flatMap mở rộng error type bằng ? super E, cho phép map Result<T, ValidationError> sang Result<U, BusinessError> khi BusinessError là supertype của ValidationError. fold hai function đều là producer R và consumer T/E. onFailure dùng Consumer<? super E> chỉ consume error, trả this để chain. Implementation: Success delegate mapper, Failure bỏ qua mapper và giữ error. Pitfall: unchecked cast ở flatMap failure path do wildcard capture, đừng trả Result<? extends T, ? super E> vì caller phải xử lý ? vô ích. Thực tế: library common cho 20 service dùng Result<AppError> sealed interface, controller fold, service flatMap chain, onFailure cho metric — code gọn, error handling nhất quán."
+
+> Senior tip: Nếu dùng Spring, {{Result}} có thể implement {{ResponseEntity<?> toResponse()}} map errorCode sang HTTP status. Với reactive (WebFlux), {{Mono<Result<T, E>>}} hoặc {{Result<T, E>}} wrapper cho {{Mono}} — nhưng hãy chọn một style, đừng trộn. Với JSON serialization, dùng {{@JsonIgnore}} trên sealed interface permit classes, custom serializer ghi {{"success": true, "value": ...}} / {{"success": false, "error": ...}}.`,
   follow: [
     'Vì sao {{flatMap}} cần {{? super E}} cho error type mới (E2) mà {{map}} giữ nguyên {{E}}?',
     'Làm sao serialize {{Result<T, E>}} JSON mà không lộ sealed permit class name?',
@@ -22024,5 +22024,581 @@ Service đếm lượt xem sản phẩm: mỗi lượt xem gọi {{counts.merge(
 `,
   follow: ['computeIfAbsent có cache kết quả giữa các lần gọi không?', 'Race condition check-then-act là gì và tránh thế nào?', 'merge vs compute: dùng case nào?'],
   tags: ['ConcurrentHashMap', 'compute', 'merge', 'computeIfAbsent', 'race condition', 'lock stripping']
+},
+{
+  id: 'modern-107',
+  topic: 'modern',
+  level: 'senior',
+  q: 'Record làm {{DTO}} và {{projection}} {{JPA}} trong Spring Boot 3: tại sao dùng record cho DTO/projection, tại sao KHÔNG dùng record làm {{JPA entity}}, và xử lý JSON từ đối tác như thế nào khi trường bắt buộc bị thiếu?',
+  a: `**Tóm tắt:** Record rất hợp làm DTO và projection chỉ đọc (bất biến, ít boilerplate, equals/hashCode/toString tự sinh), nhưng KHÔNG dùng làm JPA entity: Hibernate cần class non-final, constructor không tham số, setter/mutable state để dirty checking, proxy lazy-loading và gán id sau khi persist — record là final, component final, không có constructor không tham số và không có setter, nên dữ liệu thay đổi sẽ bị bỏ qua im lặng.
+
+### Record là gì (Java 16+)
+- Record là class **final**, component thành field {{private final}}, accessor có tên giống component (ví dụ {{amount()}} không phải {{getAmount()}}).
+- Compiler tự sinh constructor canonical (tất cả component), equals/hashCode/toString theo toàn bộ component.
+- Vì component là final, reference không thể gán lại; nhưng nếu component là {{List}}/{{Map}}, nội dung bên trong vẫn có thể bị sửa → cần defensive copy.
+
+### Record làm DTO nhận JSON từ API đối tác
+Jackson (từ 2.12, Spring Boot 3.x dùng mặc định) deserialize JSON thành record qua constructor canonical; tên component làm khóa JSON. Nếu hợp đồng cũ dùng snake_case thì đặt {{@JsonProperty("total_amount")}} trên component.
+Một trường thiếu trong JSON **không gây lỗi** mặc định: giá trị thành {{null}} (hoặc 0 với primitive). Chỉ bật {{FAIL_ON_MISSING_CREATOR_PROPERTIES}} thì Jackson mới ném lỗi. Do đó hãy dùng {{@NotNull}}, {{@Positive}} (Spring Boot 3.1+, Spring Framework 6.1+) trên component để bắt dữ liệu sai ngay khi binding.
+~~~java
+public record PaymentCallback(
+    String txnId,
+    @NotNull @Positive BigDecimal amount,
+    String status,
+    List<String> items
+) {
+    public PaymentCallback {
+        amount = amount == null ? BigDecimal.ZERO : amount;
+        items = items == null ? List.of() : List.copyOf(items); // defensive copy: snapshot bất biến
+    }
 }
+~~~
+{{List.copyOf}} ném {{NullPointerException}} nếu list là {{null}} hoặc chứa phần tử {{null}}; hãy kiểm tra null trước như ví dụ trên.
+
+### Record làm JPA projection (chỉ đọc)
+Spring Data JPA hỗ trợ projection record qua constructor expression: chỉ fetch cột cần thiết, không load toàn bộ entity vào persistence context, không dirty checking, thích hợp báo cáo.
+~~~java
+@Query("select new com.app.DailyReport(o.id, o.totalAmount, o.createdAt) from Payment o where o.createdAt >= :from")
+List<DailyReport> revenueByDay(@Param("from") LocalDate from);
+~~~
+Lưu ý alias trong native query phải khớp tên accessor của record; component từ cột nullable có thể {{null}} → validate trước khi dùng downstream. Projection record **không gọi {{save()}} được** (không được Hibernate theo dõi) → cần load entity rồi sửa.
+
+### Vì sao KHÔNG dùng record làm JPA entity
+1. Record là {{final}}: Hibernate tạo proxy subclass cho lazy-loading ({{@OneToMany}}, {{@ManyToOne}} fetch LAZY) → class final không subclass được.
+2. Không có constructor không tham số: Hibernate instantiate entity qua reflection rồi gán field; record chỉ có constructor canonical (bắt buộc tất cả component).
+3. Component {{final}} không có setter: Hibernate không thể gán lại state khi load/merge/refresh, dirty checking không theo dõi thay đổi → update bị bỏ qua.
+4. {{@GeneratedValue}} gán id sau khi persist, nhưng field {{final}} không thể gán lại.
+5. {{equals}}/{{hashCode}} theo toàn bộ component: hai entity cùng {{@Id}} nhưng field khác sẽ {{equals = false}}, phá hoại hành vi Set/Map trong persistence context.
+
+### Bảng trade-off
+| Cách dùng | Record? | Lý do |
+|---|---|---|
+| Entity gốc (@Entity) | Không | Thiếu constructor không tham số, setter, proxy; ghi dữ liệu bị bỏ qua im lặng |
+| DTO nhận/trả JSON | Có | Bất biến, ít boilerplate, Jackson ánh xạ qua component |
+| Projection báo cáo (SELECT new) | Có | Chỉ fetch cột cần, ít bộ nhớ, không dirty checking |
+| @Embeddable (tiền, địa chỉ) | Có (Hibernate 6.2+) | Bất biến, equals theo giá trị, ngăn nhầm đơn vị |
+
+### Ví dụ đời thực (production)
+Hệ thống nhận callback JSON từ cổng thanh toán đối tác, khoảng 80.000 giao dịch/ngày. Ban đầu record {{PaymentCallback}} không có validation và không bật {{FAIL_ON_MISSING_CREATOR_PROPERTIES}}: một Callback từ đối tác thiếu trường {{amount}} → Jackson gán {{amount = null}} im lặng → service ghi giao dịch số tiền 0 vào báo cáo đối soát → lệch khoảng 200 triệu VND trong một tuần trước khi đối soát phát hiện. Sửa: thêm {{@NotNull @Positive}} trên {{amount}}, bật {{FAIL_ON_MISSING_CREATOR_PROPERTIES}}, và {{List.copyOf(items)}} trong compact constructor để danh sách mục không bị chia sẻ tham chiếu. Kết quả: sai số về 0, p99 xử lý callback dưới 5ms, heap không tăng bất thường.
+
+### Trả lời mẫu khi phỏng vấn
+"Em dùng record cho DTO và projection chỉ đọc vì bất biến, equals/hashCode/toString tự sinh, và Jackson ánh xạ JSON qua constructor component của record; tên component làm khóa JSON, có thể đổi tên bằng @JsonProperty. Nhưng record KHÔNG dùng làm JPA entity: Hibernate cần class non-final để tạo proxy lazy-loading, constructor không tham số để instantiate qua reflection, setter/mutable state để dirty checking theo dõi thay đổi, và gán id sau khi persist — record là final, component final, không có constructor không tham số và không có setter, nên dữ liệu thay đổi sẽ bị bỏ qua im lặng. Với JSON từ đối tác, trường thiếu mặc định thành null không gây lỗi, nên em thêm validation @NotNull/@Positive (Spring Boot 3.1+) và bật FAIL_ON_MISSING_CREATOR_PROPERTIES; component List thì defensive copy bằng List.copyOf trong compact constructor. Projection record dùng constructor expression SELECT new chỉ fetch cột cần, chỉ đọc, không save được. Ranh giới rõ ràng: entity dùng class thường cho persistence, record dùng cho DTO/projection boundary."
+
+> Senior tip: record là "data carrier", không phải "domain entity". Ranh giới rõ ràng: persistence layer dùng class entity (mutable, được Hibernate theo dõi), application/API layer dùng record (immutable snapshot). Với Hibernate 6.2, record dùng tốt cho @Embeddable giá trị nhúng (tiền, địa chỉ), không dùng cho root entity.`,
+  follow: [
+    'Vì sao record không làm JPA entity được, và Hibernate cần cái gì mà record không cung cấp?',
+    'Trường thiếu trong JSON deserialize sang record xảy ra gì, và bắt lỗi như thế nào?',
+    'List.copyOf trong compact constructor giải quyết vấn đề gì, và lưu ý NullPointerException ra sao?'
+  ],
+  tags: ['record', 'DTO', 'JPA', 'projection', 'Hibernate', 'Jackson', 'Spring Boot 3']
+},
+{
+  id: 'modern-108',
+  topic: 'modern',
+  level: 'lead',
+  q: '{{Sealed interface}} + {{switch pattern matching}} (Java 21) xử lý kết quả thanh toán từ nhiều kênh (thẻ, ví, chuyển khoản): {{exhaustiveness}} đảm bảo gì, tại sao KHÔNG dùng nhánh default, và xử lý JSON từ đối tác có mã khác nhau như thế nào?',
+  a: `**Tóm tắt:** Sealed interface niêm phong tập các kết quả thanh toán (Approved, Declined, PendingOtp, Refunded), mỗi variante là record mang dữ liệu khác nhau; switch pattern matching (Java 21) xử lý exhaustive — compiler bắt buộc cover mọi variante, thêm variante mới là lỗi biên dịch. Không dùng nhánh default trong domain switch vì default nuốt variante mới, gây lỗi logic im lặng; default chỉ chấp nhận để ném exception fail-fast hoặc ở boundary có chiến lược fallback cố ý.
+
+### Sealed interface là gì
+- Interface khai báo {{sealed}} và danh sách {{permits}}: chỉ class/record trong danh sách này được implement; compiler biết toàn bộ subtype khả thi tại compile-time.
+- Mỗi variante là record: immutable, dữ liệu có cấu trúc, equals/hashCode/toString tự sinh.
+- {{permits}} hạn chế ai được extends (cùng module hoặc cùng package), ngăn code bên ngoài thêm variante vào hệ phân cấp.
+
+### Mô hình kết quả thanh toán
+~~~java
+public sealed interface PaymentResult
+        permits Approved, Declined, PendingOtp, Refunded {
+    String paymentId();
+    Instant timestamp();
+}
+
+public record Approved(String paymentId, Instant timestamp,
+                       String authorizationCode, BigDecimal amountCents)
+        implements PaymentResult {}
+public record Declined(String paymentId, Instant timestamp,
+                       String reasonCode, String reasonMessage, boolean retryable)
+        implements PaymentResult {}
+public record PendingOtp(String paymentId, Instant timestamp,
+                         String otpReferenceId, Duration expiresIn)
+        implements PaymentResult {}
+public record Refunded(String paymentId, Instant timestamp,
+                       String refundId, BigDecimal amountCents, String reason)
+        implements PaymentResult {}
+~~~
+Mỗi variante mang đúng dữ liệu cần thiết, không phải kiểm tra trường null tùy theo status như enum với field nullable.
+
+### Switch pattern xử lý exhaustive
+~~~java
+public void handle(PaymentResult result) {
+    switch (result) {
+        case Approved a -> {
+            orderService.confirm(a.paymentId(), a.authorizationCode());
+            notificationService.sendSuccessEmail(a.paymentId());
+            ledgerService.recordCredit(a.paymentId(), a.amountCents());
+        }
+        case Declined d when d.retryable() ->
+            scheduler.scheduleRetry(d.paymentId(), d.reasonCode());
+        case Declined d -> {
+            orderService.markFailed(d.paymentId(), d.reasonCode());
+            notificationService.sendFailedEmail(d.paymentId(), d.reasonMessage());
+        }
+        case PendingOtp p -> {
+            orderService.markAwaitingOtp(p.paymentId(), p.otpReferenceId());
+            notificationService.sendOtpSms(p.otpReferenceId());
+            scheduler.scheduleOtpExpiry(p.paymentId(), p.expiresIn());
+        }
+        case Refunded r -> {
+            orderService.recordRefund(r.paymentId(), r.refundId(), r.amountCents());
+            ledgerService.recordDebit(r.paymentId(), r.amountCents());
+        }
+        // KHÔNG có default — thiếu variante mới là lỗi biên dịch
+    }
+}
+~~~
+- {{case Approved a}} vừa nhận kiểu vừa gán biến, truy cập {{a.authorizationCode()}} type-safe, không cần cast.
+- {{guard when}} thêm điều kiện (chỉ retry lỗi tạm thời), guard phải null-safe (dùng {{Objects.equals}} nếu truy cập component nullable).
+- Exhaustiveness: thêm variante {{PartialRefunded}} vào {{permits}} → mọi {{switch}} thiếu case báo lỗi compile, buộc xử lý trước khi deploy.
+
+### Tại sao KHÔNG dùng default
+| Cách | Hệ quả khi thêm variante mới |
+|---|---|
+| {{default -> log.warn(...)}} | Compile OK, variante mới rơi vào default, xử lý sai im lặng (ghi sai ledger, gửi email nhầm) |
+| Không có default | **Lỗi biên dịch** tại mọi switch exhaustive, buộc dev quyết định logic trước khi deploy |
+
+Default chỉ dùng để ném {{IllegalStateException}} (fail-fast) hoặc ở boundary khi thật sự cần fallback an toàn.
+
+### JSON từ đối tác: dùng DTO trung gian
+Không deserialize trực tiếp giao diện sealed từ JSON webhook: mã kết quả từ bên ngoài có thể không khớp tên variante → lỗi runtime. Dùng DTO trung gian (ví dụ {{PartnerPaymentResult}} với {{partnerCode}}, {{partnerStatus}}) rồi map sang {{PaymentResult}} domain rõ ràng.
+
+### Ví dụ đời thực (production)
+Hệ thống hỗ trợ 3 kênh thanh toán (thẻ, ví, chuyển khoản), mỗi kênh trả mã khác nhau (ví dụ "00" = thành công, "SUCCESS"), khoảng 50.000 giao dịch/ngày. Ban đầu dùng enum + field nullable và if-else rải rác: khi đối tác thêm trạng thái hoàn tiền, quên cập nhật một nhánh → đơn hoàn tiền bị tính là thành công, khiếu nại tăng. Refactor sang sealed record variante + switch exhaustive: khi thêm {{PartialRefunded}}, compiler báo lỗi 3 chỗ {{switch}} (service, controller advice, báo cáo), đội sửa đủ trước khi deploy. Bug "quên nhánh mới" giảm từ 2-3 lần/năm xuống 0. Client nhận mã ổn định ({{PAYMENT_DECLINED}}, {{PAYMENT_PENDING_OTP}}) thay vì parse thông báo tiếng Việt.
+
+### Trả lời mẫu khi phỏng vấn
+"Em dùng sealed interface PaymentResult niêm phong tập các kết quả thanh toán: Approved, Declined, PendingOtp, Refunded; mỗi variante là record mang dữ liệu của nó, tránh kiểm tra field null tùy theo status. Xử lý bằng switch pattern matching Java 21: mỗi case nhận kiểu và truy cập dữ liệu qua accessor, không cần cast. Lợi ích lớn là exhaustiveness — compiler kiểm tra permits, thiếu variante là lỗi biên dịch, nên khi thêm kết quả mới mọi switch phải được cập nhật trước khi deploy. Em không dùng default trong domain switch vì default nuốt variante mới, làm mất kiểm tra exhaustiveness và gây lỗi logic im lặng; default chỉ chấp nhận để ném exception fail-fast. Guard when dùng để phân loại Declined theo cờ retryable, và phải null-safe. JSON từ đối tác có tên trường khác, nên em dùng DTO trung gian rồi map sang domain thay vì deserialize trực tiếp sealed. Thực tế, thêm variante hoàn tiền khiến compiler bắt lỗi 3 switch, đội sửa trước deploy, bug quên nhánh mới giảm xuống không."
+
+> Senior tip: sealed + switch exhaustive biến "quên xử lý variante mới" từ lỗi runtime thành lỗi biên dịch — hãy để compiler làm reviewer khi domain tiến hóa. Variant record mang dữ liệu, không có hành vi; hành vi nằm ở switch exhaustive.`,
+  follow: [
+    'Exhaustiveness check của switch sealed hoạt động thế nào khi thêm variante mới?',
+    'Vì sao không dùng nhánh default trong switch xử lý domain, và khi nào default là chấp nhận được?',
+    'Guard when trong switch pattern nên viết null-safe như thế nào?'
+  ],
+  tags: ['sealed', 'pattern matching', 'switch', 'Java 21', 'payment', 'domain model', 'exhaustiveness']
+},
+{
+  id: 'modern-109',
+  topic: 'modern',
+  level: 'senior',
+  q: '{{SequencedCollection}} và các API mới Java 21 hữu ích trong code nghiệp vụ: dùng cho lịch sử thao tác admin (khử trùng, lấy mới nhất/cũ nhất, archive cũ nhất), và khi nào nên nhận {{SequencedCollection}} thay vì {{List}} trong chữ ký API?',
+  a: `**Tóm tắt:** SequencedCollection (Java 21) chuẩn hoá API truy cập phần tử đầu/cuối (getFirst/getLast/addFirst/addLast/removeFirst/removeLast) và đảo thứ tự (reversed trả về view, không copy) cho mọi collection có thứ tự. Dùng LinkedHashSet để lưu lịch sử thao tác admin (khử trùng + giữ thứ tự chèn), ArrayDeque làm hàng đợi O(1) hai đầu, reversed().stream().limit(N) hiển thị mới nhất trước mà không cấp phát danh sách mới; HashSet/HashMap không có thứ tự nên không implement SequencedCollection.
+
+### SequencedCollection giải quyết vấn đề gì
+Trước Java 21, mỗi loại collection có cách riêng: ArrayList dùng {{get(0)}} / {{get(size()-1)}}, LinkedList dùng {{getFirst}}, ArrayDeque dùng {{peekFirst}}/{{pollFirst}}, LinkedHashSet phải duyệt iterator để lấy phần tử đầu/cuối. Java 21 đưa ra SequencedCollection (và SequencedSet, SequencedMap) với API thống nhất:
+- {{getFirst()}}/{{getLast()}}: lấy phần tử đầu/cuối, không xoá; ném {{NoSuchElementException}} nếu rỗng.
+- {{addFirst()}}/{{addLast()}}: chèn vào đầu/cuối.
+- {{removeFirst()}}/{{removeLast()}}: lấy và xoá.
+- {{reversed()}}: trả về **view** đảo ngược, không cấp phát danh sách mới.
+
+Implementation chính: ArrayList, LinkedList, ArrayDeque, LinkedHashSet, LinkedHashMap, TreeSet, TreeMap. Không implement: HashSet, HashMap, ConcurrentHashMap (thứ tự không ổn định).
+
+~~~java
+// Lịch sử thao tác admin: khử trùng actionId + giữ thứ tự chèn
+SequencedSet<String> history = new LinkedHashSet<>();
+history.addLast("action-101");   // thêm mới nhất ở cuối
+history.addLast("action-102");
+history.addLast("action-101");   // trùng, bị bỏ qua
+
+String oldest = history.isEmpty() ? null : history.getFirst(); // thao tác cũ nhất
+List<String> recent = history.reversed().stream().limit(10)      // 10 thao tác mới nhất
+        .toList();                                               // Java 16+, danh sách chỉ đọc
+
+// Archive: xoá thao tác cũ nhất khi vượt ngưỡng
+while (history.size() > 50_000) {
+    history.removeFirst();
+}
+~~~
+{{reversed()}} là view supported bởi collection gốc: sửa collection gốc trong khi duyệt view có kết quả không ổn định; nếu truyền view cho caller hoặc lưu lâu, hãy chụp snapshot bằng {{List.copyOf(...)}} hoặc {{new ArrayList<>(...)}}.
+
+### Các API Java mới hữu ích cùng lúc
+- {{List.of()}}/{{Set.of()}}/{{Map.of()}} (Java 9+): tạo collection bất biến nhanh.
+- {{Stream.toList()}} (Java 16+): trả về danh sách chỉ đọc, không add/sort sau này.
+- {{List.copyOf()}}: tạo bản sao bất biến của bất kỳ collection nào, an toàn chia sẻ.
+
+### Ví dụ đời thực (production)
+Dashboard quản trị lưu khoảng 200.000 thao tác admin/ngày (xem đơn, hủy đơn, hoàn tiền...). Ban đầu dùng {{ArrayList}} và {{remove(0)}} để lấy thao tác cũ nhất archive: mỗi remove O(n) vì dịch toàn bộ mảng, p99 khoảng 140ms, CPU cao. Chuyển sang {{LinkedHashSet}} (SequencedSet) lưu {{actionId}} — khử trùng và giữ thứ tự chèn — kết hợp {{removeFirst()}}/archive khi vượt 50.000: bộ nhớ ổn định khoảng 40MB, {{getFirst()}} O(1). Giao diện dùng {{reversed().stream().limit(10)}} hiển thị 10 thao tác mới nhất trước, view không cấp phát danh sách mới nên GC ổn định. Nếu cần worker lấy công việc ưu tiên cao, {{ArrayDeque}} (addFirst/addLast O(1), không chấp nhận null) hiệu quả hơn {{LinkedList}}.
+
+### Trả lời mẫu khi phỏng vấn
+"Em dùng SequencedCollection của Java 21 khi cần thao tác phần tử đầu và cuối của collection có thứ tự. Trước Java 21, ArrayList lấy phần tử cuối bằng get(size() - 1), LinkedList có getFirst, ArrayDeque có peekFirst/pollFirst, LinkedHashSet phải duyệt iterator — viết code chung rất khó. Java 21 thống nhất API này với getFirst/getLast/addFirst/addLast/removeFirst/removeLast và reversed() trả về view đảo ngược không copy. Em áp dụng cho lịch sử thao tác admin: LinkedHashSet lưu actionId, vừa khử trùng vừa giữ thứ tự chèn; getFirst() lấy thao tác cũ nhất để archive, removeFirst() xoá khi vượt 50.000 để kiểm soát bộ nhớ; reversed().stream().limit(10) hiển thị 10 thao tác mới nhất trước mà không cấp phát danh sách mới, nếu truyền ra ngoài caller thì chụp snapshot bằng List.copyOf(). Lưu ý getFirst()/getLast() ném NoSuchElementException nếu rỗng nên kiểm tra isEmpty(); HashSet/HashMap không có thứ tự nên không implement SequencedCollection; Stream.toList() (Java 16+) trả danh sách chỉ đọc, nếu cần sửa hãy collect vào ArrayList."
+
+> Senior tip: reversed() là view, không phải bản sao — nếu truyền cho caller hoặc lưu lâu, hãy bọc List.copyOf() để chụp snapshot bất biến. Ưu tiên nhận SequencedCollection làm tham số method khi chỉ cần thao tác đầu/cuối, chấp nhận nhiều loại collection hơn.`,
+  follow: [
+    'reversed() là view hay bản sao, và hệ quả khi collection gốc thay đổi?',
+    'Vì sao HashSet/HashMap không implement SequencedCollection, chọn collection nào để có getFirst/pollFirst?',
+    'getFirst() gọi trên collection rỗng sẽ xảy ra gì, phòng tránh thế nào?'
+  ],
+  tags: ['SequencedCollection', 'Java 21', 'LinkedHashSet', 'ArrayDeque', 'reversed', 'collections']
+},
+{
+  id: 'modern-110',
+  topic: 'modern',
+  level: 'senior',
+  q: 'Record làm DTO và JPA projection: compact constructor dùng để làm gì, record có bất biến sâu (deep immutable) không, và vì sao record KHÔNG nên làm JPA entity? Khi nhận JSON từ đối tác thiếu trường bắt buộc thì xử lý thế nào?',
+  a: `**Tóm tắt:** Record hợp cho DTO/projection vì ngắn, immutable shallow và tự sinh equals/hashCode/toString; compact constructor là chỗ đặt invariant cross-field. Record không deep immutable (field mutable vẫn mutable) và không hợp làm JPA entity vì cần no-arg constructor, setter/proxy, lazy loading. JSON thiếu trường: dùng compact constructor hoặc Bean Validation + fallback mặc định.
+
+### Record là gì và vì sao hợp DTO
+Record là lớp bất biến shallow: các component là final, tự sinh accessor (không có prefix get), equals/hashCode/toString. DTO chỉ cần mang dữ liệu qua boundary, không cần hành vi phong phú, nên record giảm boilerplate và tránh state bị sửa sau khi tạo.
+
+### Compact constructor làm invariant
+~~~java
+public record Money(String currency, BigDecimal amount) {
+    public Money { // compact constructor
+        if (currency == null || currency.isBlank()) throw new IllegalArgumentException("currency");
+        if (amount == null || amount.signum() < 0) throw new IllegalArgumentException("amount");
+        currency = currency.toUpperCase(Locale.ROOT); // chuẩn hoá
+    }
+}
+~~~
+Compact constructor chạy trước khi gán field; có thể validate cross-field (ví dụ endDate sau startDate) và chuẩn hoá. Đây là nơi đặt business invariant của DTO.
+
+### Bất biến shallow, không phải deep
+Record chỉ đảm bảo reference component là final, không đảm bảo object bên trong bất biến. {{List}} mutable trong record vẫn có thể {{add}}. Với DTO trả về client, nên dùng {{List.copyOf}} hoặc {{Collections.unmodifiableList}} trong compact constructor. Nếu DTO chứa entity JPA, entity vẫn mutable -> vi phạm nguyên tắc.
+
+### Vì sao record không nên làm JPA entity
+Hibernate 6/7 cần: no-arg constructor (protected) để instantiate proxy, setter hoặc field access để dirty checking, khả năng subclass proxy. Record không có no-arg constructor, field final, không cho proxy. Lazy loading, dirty checking, cascade không hoạt động. Spring Data JPA projection interface-based hoặc DTO constructor expression ({{new com...Dto(...)}}) mới là cách đúng.
+
+### Projection với record
+~~~java
+public record UserSummary(Long id, String email) {}
+// repository
+@Query("select new com.app.UserSummary(u.id, u.email) from User u where u.active = true")
+List<UserSummary> findActive();
+~~~
+Projection record immutable, an toàn khi truyền qua layer.
+
+### JSON từ đối tác thiếu trường
+Jackson mặc định gọi canonical constructor; thiếu trường -> MissingCreatorPropertyException. Giải pháp:
+- Đặt giá trị mặc định qua {{@JsonProperty}}? Record không có setter; dùng {{@JsonCreator}} với {{@JsonProperty(defaultValue=...)}} hoặc component optional ({{Optional}} không khuyến nghị cho DTO).
+- Dùng {{@JsonInclude}} và validation {{@NotNull}}; nếu thiếu -> 400.
+- Nếu đối tác có nhiều schema version, dùng DTO class thường với default value, hoặc adapter mapping.
+
+### Pitfall production
+- Record equality dựa trên toàn bộ component: DTO có timestamp/trace id sẽ không equals -> cache miss.
+- Serialisation Java (ObjectOutputStream) không khuyến nghị; dùng JSON.
+- Record không kế thừa được (final) -> không thể mock bằng subclass; dùng interface.
+
+### Ví dụ đời thực
+Service nhận webhook thanh toán từ đối tác; payload đôi khi thiếu {{transactionId}}. DTO record {{PaymentWebhook(String txnId, BigDecimal amount)}} với compact constructor throw khi thiếu -> controller trả 400 và log payload (đã mask) thay vì NPE sau đó. Trước đây dùng Map<String,Object> -> lỗi chỉ lộ ở production khi field null.
+
+### Trả lời mẫu khi phỏng vấn
+Record phù hợp DTO và projection vì ngắn gọn, immutable shallow và tự sinh equals/hashCode/toString, giúp truyền dữ liệu qua boundary an toàn. Compact constructor là chỗ đặt invariant cross-field và chuẩn hoá, ví dụ kiểm tra currency không rỗng và amount không âm. Tuy nhiên record chỉ immutable shallow: field mutable như List vẫn có thể sửa, nên cần copy hoặc unmodifiable trong constructor. Record không nên làm JPA entity vì Hibernate cần no-arg constructor, setter/proxy và dirty checking; record final và field final ngăn proxy và lazy loading. Với projection, dùng constructor expression trả record. Khi JSON thiếu trường, Jackson gọi canonical constructor và báo lỗi; nên validate với Bean Validation và trả 400, hoặc dùng DTO class thường nếu cần default value và versioning. Pitfall thường gặp là equality phụ thuộc toàn bộ component gây cache miss, và record final khó mock. Senior tip: record cho data carrier, entity cho persistence, không trộn vai trò.
+
+> Senior tip: record = data carrier; entity = persistence model; projection = query DTO. Đừng cố one-size-fits-all.
+`,
+  follow: [
+    'Compact constructor của record khác constructor thường ở điểm nào?',
+    'Làm sao implement deep immutability trong record chứa List/Map?',
+    'Khi nào dùng interface-based projection thay vì record projection?'
+  ],
+  tags: ['record', 'DTO', 'JPA', 'projection', 'compact constructor', 'immutability', 'Jackson']
+},
+{
+  id: 'modern-111',
+  topic: 'modern',
+  level: 'senior',
+  q: 'Sealed interface + pattern matching switch (Java 21) xử lý kết quả thanh toán: exhaustiveness đảm bảo gì, vì sao không dùng nhánh default, và khi thêm subtype mới thì compiler nhắc ở đâu? So sánh với enum + if/else và visitor pattern.',
+  a: `**Tóm tắt:** Sealed interface giới hạn tập subtype đóng; switch pattern matching kiểm tra exhaustiveness tại compile-time, không cần default. Thêm subtype mới làm mọi switch không exhaustive -> compiler báo lỗi, buộc xử lý. So với enum/if-else và visitor: sealed+switch an toàn hơn, ít boilerplate, nhưng không phải mọi trường hợp.
+
+### Sealed interface là gì
+Sealed interface khai báo permitting các subtype được phép, ví dụ:
+~~~java
+public sealed interface PaymentResult
+    permits Paid, Declined, Pending, Failed {}
+public record Paid(String txnId) implements PaymentResult {}
+public record Declined(String reason, int code) implements PaymentResult {}
+public record Pending(String txnId) implements PaymentResult {}
+public record Failed(Throwable cause) implements PaymentResult {}
+~~~
+Subtype phải final/sealed/non-sealed và cùng module/package. Điều này đóng tập hợp kết quả thanh toán.
+
+### Pattern matching switch
+~~~java
+String message = switch (result) {
+    case Paid p -> "OK " + p.txnId();
+    case Declined d -> "Declined " + d.code();
+    case Pending p -> "Pending " + p.txnId();
+    case Failed f -> "Failed " + f.cause().getMessage();
+};
+~~~
+Switch là expression, trả giá trị; compiler kiểm tra đã cover hết permit. Không cần default, nên không có "nhánh quên xử lý".
+
+### Exhaustiveness và thêm subtype mới
+Khi thêm {{Refunded}} vào permits, mọi switch trên PaymentResult không cover {{Refunded}} sẽ lỗi compile: "the switch expression does not cover all possible input values". Điều này buộc dev xử lý refund ở mọi nơi, tránh bug silently. Đây là lợi thế lớn so với enum + if/else (chỉ runtime) và switch cũ (default nuốt subtype mới).
+
+### Vì sao không dùng default
+Default trong switch sealed làm mất exhaustiveness check: subtype mới bị default xử lý chung, có thể trả sai. Chỉ dùng default cho input không sealed (ví dụ Object). Với sealed, không default.
+
+### So sánh với enum + if/else
+Enum cố định giá trị, nhưng logic thường nằm trong if/else hoặc method; thêm enum value không bắt buộc cập nhật if/else (runtime fallback). Sealed + switch bắt buộc tại compile-time. Enum phù hợp hằng số đơn giản; sealed phù hợp domain model có dữ liệu khác nhau (record).
+
+### So sánh với visitor pattern
+Visitor tách operation khỏi data, nhưng nhiều boilerplate (accept/visit), khó thêm subtype (phải sửa visitor interface). Sealed+switch thêm subtype dễ hơn (compiler nhắc), nhưng operation nằm gần data. Với nhiều operation, cân nhắc visitor; với domain nhỏ, sealed+switch.
+
+### Pitfall production
+- Dùng non-sealed subtype mở lại tập -> mất exhaustiveness.
+- Switch trên sealed nhưng subtype null: pattern matching không match null -> NullPointerException; kiểm tra null trước.
+- Guard {{when}} có thể làm exhaustiveness phức tạp; compiler chỉ kiểm tra type, không kiểm tra guard coverage.
+- Serialisation across service: thêm subtype mới làm client cũ không parse được -> versioning.
+
+### Ví dụ đời thực
+Payment gateway trả 4 kiểu kết quả. Trước đây dùng enum + if/else, thêm REFUNDED quên cập nhật 2 service -> webhook trả sai status. Chuyển sang sealed + switch, thêm Refunded làm compile fail ở 3 module, dev xử lý ngay. Code review dễ hơn vì compiler là safety net.
+
+### Trả lời mẫu khi phỏng vấn
+Sealed interface đóng tập subtype, pattern matching switch kiểm tra exhaustiveness tại compile-time, nên không cần default và subtype mới buộc cập nhật mọi switch. So với enum/if-else, sealed+switch an toàn hơn vì compiler nhắc; enum phù hợp hằng số đơn giản. So với visitor, sealed+switch ít boilerplate và thêm subtype dễ, visitor phù hợp nhiều operation. Pitfall: non-sealed mở tập, null gây NPE, guard khi không cover hết, và versioning khi thêm subtype. Senior tip: dùng sealed cho domain result có dữ liệu khác nhau, giữ default cho input không sealed.
+
+> Senior tip: sealed + switch = compiler-enforced exhaustiveness; default là escape hatch, dùng cẩn thận.
+`,
+  follow: [
+    'Non-sealed class trong sealed hierarchy dùng khi nào?',
+    'Guard (when) trong pattern matching switch ảnh hưởng exhaustiveness thế nào?',
+    'Khi nào visitor pattern vẫn tốt hơn sealed + switch?'
+  ],
+  tags: ['sealed', 'pattern matching', 'switch', 'exhaustiveness', 'Java 21', 'payment', 'visitor']
+},
+{
+  id: 'modern-112',
+  topic: 'modern',
+  level: 'lead',
+  q: 'SequencedCollection và SequencedMap (Java 21) trong code nghiệp vụ: first/last, reversed view, và khi nào API nên nhận SequencedCollection thay vì List? Pitfall với collection rỗng, mutability và thread-safety.',
+  a: `**Tóm tắt:** SequencedCollection thêm getFirst/getLast/reversed với semantics rõ ràng cho collection có thứ tự. SequencedMap thêm firstEntry/lastEntry/sequencedKeySet... Dùng khi API cần "đầu/cuối" rõ ràng; với rỗng ném NoSuchElementException. Mutability của reversed view phụ thuộc collection gốc; thread-safety không tự động.
+
+### Vấn đề trước Java 21
+List có get(0)/get(size-1) nhưng không rõ ý; Set không có thứ tự (trừ LinkedHashSet/TreeSet); Deque có getFirst/getLast nhưng interface khác. Code nghiệp vụ cần "mới nhất/cũ nhất" nhưng API không đồng nhất. SequencedCollection chuẩn hoá: getFirst, getLast, reversed.
+
+### SequencedCollection
+~~~java
+SequencedCollection<String> audit = new LinkedHashSet<>();
+audit.add("create"); audit.add("update"); audit.add("delete");
+String first = audit.getFirst(); // create
+String last = audit.getLast();   // delete
+SequencedCollection<String> rev = audit.reversed(); // view, delete,update,create
+~~~
+reversed() trả view, không copy; thay đổi view ảnh hưởng gốc (nếu mutable). Với immutable collection (List.of), reversed cũng immutable view.
+
+### SequencedMap
+~~~java
+SequencedMap<String, Integer> cache = new LinkedHashMap<>();
+cache.put("a",1); cache.put("b",2);
+Map.Entry<String,Integer> first = cache.firstEntry();
+Map.Entry<String,Integer> last = cache.lastEntry();
+SequencedSet<String> keys = cache.sequencedKeySet(); // giữ thứ tự
+~~~
+Hữu ích cho LRU cache, audit trail theo thời gian, pagination cursor.
+
+### Khi nào API nhận SequencedCollection thay vì List
+- Cần thao tác đầu/cuối thường xuyên và muốn intent rõ.
+- Muốn cho phép nhiều implementation (LinkedHashSet, ArrayDeque, LinkedList) nhưng vẫn có first/last.
+- Không nên: khi cần index ngẫu nhiên (get(i)) -> List. Khi cần sort -> SortedSet/SequencedSet.
+- Method trả về SequencedCollection cho phép caller reversed() mà không copy.
+
+### Pitfall production
+- getFirst/getLast trên collection rỗng ném NoSuchElementException (không phải IndexOutOfBounds). Cần isEmpty check hoặc Optional.
+- reversed() là view: concurrent modification -> ConcurrentModificationException. Với multi-thread, copy hoặc dùng collection thread-safe (CopyOnWriteArrayList implements SequencedCollection? Có, từ Java 21? CopyOnWriteArrayList implements List/SequencedCollection). Kiểm tra version.
+- Mutability: reversed view của unmodifiable collection vẫn unmodifiable; của mutable thì mutable. Đừng giả định.
+- SequencedCollection không đảm bảo uniqueness; LinkedHashSet đảm bảo. Chọn implementation theo yêu cầu.
+- JSON serialization: thứ tự insertion có thể quan trọng cho audit; document rõ.
+
+### Ví dụ đời thực
+Admin audit trail lưu thao tác theo thời gian trong LinkedHashSet (khử trùng). API {{GET /audit?limit=}} lấy mới nhất: dùng getLast + reversed(). Trước đây code dùng ArrayList và index size-1, khó đọc và dễ off-by-one. Sau migrate, test cover empty case trả 204 thay vì 500.
+
+### Trả lời mẫu khi phỏng vấn
+SequencedCollection chuẩn hoá first/last/reversed cho collection có thứ tự, giúp API nghiệp vụ rõ intent và cho phép nhiều implementation. SequencedMap thêm firstEntry/lastEntry và sequenced views, hữu ích cho LRU cache và audit trail. Nên nhận SequencedCollection khi cần đầu/cuối và không cần index; vẫn dùng List khi cần get(i). Pitfall chính là getFirst/getLast ném NoSuchElementException trên rỗng, reversed là view (không copy) nên concurrent modification và mutability phụ thuộc gốc, và thread-safety không tự động. Senior tip: document thứ tự (insertion vs sorted) và empty behavior trong contract API.
+
+> Senior tip: SequencedCollection làm rõ intent; contract phải ghi rõ empty behavior và ordering semantics.
+`,
+  follow: [
+    'reversed() là view hay copy? Ảnh hưởng performance thế nào?',
+    'SequencedSet khác SequencedCollection ở điểm uniqueness?',
+    'Trong Spring Data, trả về SequencedCollection có ảnh hưởng JSON order không?'
+  ],
+  tags: ['SequencedCollection', 'SequencedMap', 'Java 21', 'collections', 'LRU', 'audit', 'thread-safety']
+},
+{
+  id: 'modern-113',
+  topic: 'modern',
+  level: 'senior',
+  q: 'Record pattern (Java 21) trong switch/if: destructure record lồng nhau để xử lý payload thanh toán, và khi nào nên dùng record pattern thay vì accessor thủ công?',
+  a: `**Tóm tắt:** Record pattern (Java 21, JEP 440) cho phép destructure record ngay trong pattern matching (instanceof/switch), truy cập component như biến cục bộ mà không gọi accessor. Kết hợp với sealed interface cho phép xử lý payload thanh toán lồng nhau type-safe, compiler kiểm tra exhaustiveness; dùng khi cần trích xuất nhiều field và logic phụ thuộc cấu trúc, tránh accessor lặp.
+
+### Record pattern là gì
+- Trước Java 21, để lấy field từ record phải gọi accessor: {{var amt = r.amount();}}.
+- Record pattern cho phép: {{case Approved(var id, var ts, var code, var amount) -> ...}} trong switch, hoặc {{if (obj instanceof Approved(var id, var ts, var code, var amount))}}.
+- Pattern có thể lồng: {{case Approved(var id, var ts, new Money(var currency, var amt)) -> ...}} nếu component là record.
+
+### Ví dụ xử lý payment payload lồng nhau
+~~~java
+public sealed interface PaymentResult permits Approved, Declined, PendingOtp, Refunded {}
+public record Approved(String paymentId, Instant timestamp, String authCode, Money amount) implements PaymentResult {}
+public record Money(String currency, BigDecimal value) {}
+
+public String describe(PaymentResult r) {
+    return switch (r) {
+        case Approved(var id, var ts, var code, new Money(var cur, var val)) ->
+            "Approved " + id + " " + val + " " + cur + " at " + ts;
+        case Declined(var id, var ts, var reason, var msg, var retryable) ->
+            "Declined " + id + ": " + reason + (retryable ? " (retryable)" : "");
+        case PendingOtp(var id, var ts, var ref, var expiresIn) ->
+            "Pending OTP " + ref + " expires in " + expiresIn;
+        case Refunded(var id, var ts, var refundId, var amt, var reason) ->
+            "Refunded " + refundId + " " + amt;
+    };
+}
+~~~
+- Component được bind thành biến cục bộ, không cần accessor; tên biến có thể trùng tên component.
+- Lồng record pattern giúp destructure Money trong cùng một case, tránh code trung gian.
+
+### Khi nào dùng record pattern
+- Cần trích xuất nhiều component và logic phụ thuộc cấu trúc (≥3 field).
+- Kết hợp sealed: exhaustiveness check tại compile-time.
+- Khi chỉ cần 1-2 field, accessor thủ công rõ ràng hơn và ít "magic".
+
+### Pitfall production
+- Record pattern không match null: nếu r là null -> NullPointerException; kiểm tra null trước hoặc dùng Optional.
+- Guard {{when}} với pattern: {{case Approved(var id, var ts, var code, var amount) when amount.value().signum() > 0 -> ...}}; guard không ảnh hưởng exhaustiveness type-level.
+- Deconstruction quá sâu làm switch khó đọc; cân nhắc tách method.
+- Serialization/versioning: thêm component vào record làm pattern cũ không compile (tốt cho safety, nhưng cần migration).
+
+### Ví dụ đời thực
+Payment gateway trả payload lồng: Approved chứa Money (currency + value). Trước đây code gọi accessor 4 lần và kiểm tra null thủ công; sau refactor sang record pattern, switch gọn, compiler báo lỗi khi thêm Refunded. Bug "quên trích xuất field mới" giảm; code review dễ hơn.
+
+### Trả lời mẫu khi phỏng vấn
+Record pattern Java 21 cho phép destructure record trực tiếp trong switch/if, bind component thành biến cục bộ và lồng pattern cho record con. Em dùng khi cần trích xuất nhiều field và logic phụ thuộc cấu trúc, kết hợp sealed để có exhaustiveness. So với accessor thủ công, record pattern giảm boilerplate và an toàn hơn khi cấu trúc thay đổi. Pitfall: null gây NPE, guard when không cover exhaustiveness, deconstruction sâu khó đọc, và versioning khi thêm component. Senior tip: dùng record pattern cho domain result có cấu trúc lồng; giữ accessor cho trường hợp đơn giản.
+
+> Senior tip: record pattern làm "unpacking" an toàn tại compile-time; kết hợp sealed + switch = safety net cho domain evolution.
+`,
+  follow: [
+    'Record pattern có thể lồng bao sâu, và khi nào nên dừng?',
+    'Guard when với record pattern ảnh hưởng exhaustiveness thế nào?',
+    'So sánh record pattern với accessor thủ công về readability và safety?'
+  ],
+  tags: ['record pattern', 'Java 21', 'pattern matching', 'deconstruction', 'sealed', 'payment']
+},
+{
+  id: 'modern-114',
+  topic: 'modern',
+  level: 'lead',
+  q: 'Sealed interface cho domain event và versioning: thêm subtype mới ảnh hưởng client cũ thế nào, và chiến lược backward-compatible khi serialize/deserialize qua Kafka?',
+  a: `**Tóm tắt:** Sealed interface đóng tập subtype tại compile-time, nhưng khi serialize qua Kafka/network, client cũ không biết subtype mới -> deserialization fail. Chiến lược: versioning rõ (schema registry), fallback unknown event, và không deserialize trực tiếp sealed từ payload bên ngoài; dùng DTO + mapper.
+
+### Vấn đề
+- Sealed interface an toàn trong một module/JVM: compiler kiểm tra exhaustiveness.
+- Khi event được serialize (JSON/Avro) và gửi qua Kafka, producer thêm subtype mới (ví dụ PaymentRefunded) -> consumer cũ không có class đó -> ClassNotFoundException hoặc missing type.
+- Nếu consumer dùng switch exhaustive trên sealed, thêm subtype mới ở producer làm consumer cũ fail runtime, không phải compile-time (vì biên dịch khác JVM).
+
+### Chiến lược backward-compatible
+1. Schema versioning: mỗi event có {{schemaVersion}}; consumer xử lý theo version, fallback cho unknown.
+2. Không deserialize trực tiếp sealed: dùng DTO trung gian (PaymentEventDto với type string + payload map) rồi map sang domain sealed ở application layer. Nếu type unknown -> map sang {{UnknownEvent}} (subtype của sealed) để switch exhaustive vẫn compile, nhưng logic fallback an toàn.
+3. Schema Registry (Confluent/AWS Glue): enforce compatibility (BACKWARD/FORWARD/FULL); producer không được breaking change mà không bump version.
+4. Default/fallback subtype: thêm {{Unknown}} vào permits để consumer cũ có thể compile và xử lý gracefully khi gặp subtype mới. Nhưng {{Unknown}} làm mất exhaustiveness safety trong codebase hiện tại -> chỉ dùng ở boundary.
+
+### Ví dụ
+~~~java
+public sealed interface PaymentEvent permits Paid, Declined, Refunded, Unknown {}
+public record Paid(String txnId, BigDecimal amount) implements PaymentEvent {}
+public record Declined(String txnId, String reason) implements PaymentEvent {}
+public record Refunded(String txnId, BigDecimal amount) implements PaymentEvent {}
+public record Unknown(String rawType, Map<String,Object> payload) implements PaymentEvent {}
+
+public PaymentEvent toDomain(PaymentEventDto dto) {
+    return switch (dto.type()) {
+        case "PAID" -> new Paid(dto.txnId(), dto.amount());
+        case "DECLINED" -> new Declined(dto.txnId(), dto.reason());
+        case "REFUNDED" -> new Refunded(dto.txnId(), dto.amount());
+        default -> new Unknown(dto.type(), dto.payload());
+    };
+}
+~~~
+Consumer switch exhaustive trên PaymentEvent sẽ có case Unknown -> log + skip/DLQ, không crash.
+
+### Pitfall production
+- Thêm subtype mới mà không bump schema version -> consumer cũ parse sai.
+- Dùng default trong domain switch nuốt subtype mới -> lỗi logic im lặng (tránh; default chỉ ở boundary mapping).
+- Schema Registry compatibility mode: BACKWARD cho phép thêm field optional; FULL cho cả hai chiều.
+- Java serialization (ObjectOutputStream) không khuyến nghị cho event sourcing; dùng JSON/Avro + schema.
+
+### Ví dụ đời thực
+Payment service thêm Refunded event. Consumer reporting cũ không có class Refunded -> crash. Sửa: DTO + mapper + Unknown fallback + DLQ; bump schema version; consumer cũ log unknown và skip, không crash. Sau deploy consumer mới, xử lý Refunded đầy đủ. Zero downtime.
+
+### Trả lời mẫu khi phỏng vấn
+Sealed interface an toàn trong JVM, nhưng event serialize qua Kafka phải versioning. Em không deserialize trực tiếp sealed; dùng DTO + mapper, thêm Unknown subtype để fallback. Schema Registry enforce compatibility; bump version khi thêm subtype. Consumer cũ skip unknown qua DLQ. Pitfall: default nuốt subtype, serialization Java không dùng cho event. Senior tip: sealed cho domain in-process, DTO+versioning cho boundary.
+
+> Senior tip: sealed là compile-time safety net trong một module; qua network cần schema versioning + fallback, đừng để compiler safety net trở thành runtime crash.
+`,
+  follow: [
+    'Schema Registry compatibility mode (BACKWARD/FORWARD/FULL) khác nhau thế nào?',
+    'Khi nào thêm Unknown subtype là chấp nhận được, khi nào không?',
+    'Event sourcing với sealed interface có pitfalls gì về storage?'
+  ],
+  tags: ['sealed', 'event sourcing', 'Kafka', 'versioning', 'schema registry', 'backward compatibility', 'domain events']
+},
+{
+  id: 'modern-115',
+  topic: 'modern',
+  level: 'senior',
+  q: 'SequencedMap cho LRU cache trong code nghiệp vụ: eviction policy, thread-safety và pitfall khi dùng LinkedHashMap với accessOrder=true trong production.',
+  a: `**Tóm tắt:** SequencedMap (Java 21) chuẩn hoá firstEntry/lastEntry/sequencedKeySet cho map có thứ tự. LinkedHashMap với accessOrder=true là LRU cache tự nhiên: get() di chuyển entry sang cuối, removeEldestEntry() evict entry cũ nhất. Nhưng thread-unsafe, eviction callback phải cẩn thận, và memory bound phải rõ.
+
+### SequencedMap là gì
+- Interface mới Java 21 cho Map có thứ tự (insertion order hoặc sorted).
+- API: firstEntry(), lastEntry(), pollFirstEntry(), pollLastEntry(), sequencedKeySet(), sequencedValues(), sequencedEntrySet(), reversed().
+- Implementation: LinkedHashMap, TreeMap, ConcurrentSkipListMap? (kiểm tra version). LinkedHashMap implements SequencedMap.
+
+### LRU cache với LinkedHashMap
+~~~java
+public class LruCache<K,V> extends LinkedHashMap<K,V> {
+    private final int capacity;
+    public LruCache(int capacity) {
+        super(capacity, 0.75f, true); // accessOrder = true
+        this.capacity = capacity;
+    }
+    @Override
+    protected boolean removeEldestEntry(Map.Entry<K,V> eldest) {
+        if (size() > capacity) {
+            // eviction callback: log, metrics, cleanup
+            metrics.increment("cache.evict");
+            return true;
+        }
+        return false;
+    }
+}
+~~~
+- accessOrder=true: mỗi get/put di chuyển entry sang cuối (most recently used). removeEldestEntry kiểm tra khi put mới; entry cũ nhất (firstEntry) bị evict.
+- firstEntry() = LRU entry; lastEntry() = MRU entry.
+
+### SequencedMap API hữu ích
+- firstEntry() lấy entry cũ nhất (candidate eviction) mà không remove.
+- pollFirstEntry() lấy và remove (useful cho manual eviction).
+- sequencedKeySet() trả Set giữ thứ tự, dùng cho iteration predictable.
+- reversed() trả view đảo thứ tự (MRU -> LRU) cho reporting.
+
+### Pitfall production
+- Thread-safety: LinkedHashMap không thread-safe. Dùng Collections.synchronizedMap hoặc ConcurrentHashMap (nhưng ConcurrentHashMap không có thứ tự -> không SequencedMap). Cho concurrency cao, cân nhắc Caffeine/Guava Cache.
+- removeEldestEntry chỉ gọi khi put, không khi get; nếu chỉ get không put, size không vượt capacity -> không evict. Nhưng accessOrder đã reorder, nên khi put mới entry cũ nhất (firstEntry) bị evict đúng.
+- Eviction callback không nên block (I/O) vì chạy trong put thread; dùng async cleanup hoặc queue.
+- Memory bound: capacity là số entry, không phải byte; object lớn -> OOM. Dùng weigher (Caffeine) nếu cần bound theo size.
+- Serialization: thứ tự insertion/access có thể ảnh hưởng JSON; document rõ.
+
+### Ví dụ đời thực
+Service cache user profile (capacity 10.000) dùng LinkedHashMap accessOrder. Trước: thread-unsafe, under load race condition -> ConcurrentModificationException và cache corruption. Sau: bọc synchronizedMap + metrics eviction; p99 get 0.2ms, eviction rate 5%/phút. Khi cần weigher theo byte, migrate Caffeine.
+
+### Trả lời mẫu khi phỏng vấn
+SequencedMap chuẩn hoá first/last/reversed cho map có thứ tự; LinkedHashMap accessOrder=true là LRU cache tự nhiên với removeEldestEntry eviction. Em dùng firstEntry/pollFirstEntry để inspect/evict thủ công, sequencedKeySet cho iteration predictable. Pitfall: thread-unsafe (cần synchronized hoặc Caffeine), eviction callback không block, capacity theo count không theo byte, và accessOrder reorder khi get. Senior tip: cho concurrency cao và weigher, dùng Caffeine; LinkedHashMap LRU chỉ cho single-thread hoặc low concurrency.
+
+> Senior tip: LinkedHashMap LRU là "đủ dùng" cho single-thread; production concurrency cao nên Caffeine/Guava, và luôn bound theo weight (byte) không chỉ count.
+`,
+  follow: [
+    'accessOrder=true ảnh hưởng performance get/put thế nào (O(1) amortized)?',
+    'removeEldestEntry có được gọi khi get không? Vì sao?',
+    'Khi nào dùng Caffeine thay vì LinkedHashMap LRU?'
+  ],
+  tags: ['SequencedMap', 'LRU cache', 'LinkedHashMap', 'accessOrder', 'eviction', 'thread-safety', 'Java 21']
+},
 );
