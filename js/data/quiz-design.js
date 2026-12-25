@@ -6257,5 +6257,231 @@ Thuật ngữ:
 - Quên nhân với 86.400 giây/ngày hoặc nhầm MB/GB.
 
 > Senior tip: Luôn tính với overhead replication (×3) và compression ratio khi plan storage.`
-  }
+  },
+
+  {
+    id: 'qz-scenario-061',
+    topic: 'scenario',
+    level: 'senior',
+    q: 'API bỗng chậm toàn hệ thống sau khi deploy. Metric CPU và DB bình thường. Bước điều tra đầu tiên hợp lý nhất là gì?',
+    options: [
+      'Restart toàn bộ service',
+      'So sánh trace/span mới với baseline trước deploy, xem span nào tăng latency',
+      'Tăng thread pool size',
+      'Rollback ngay lập tức'
+    ],
+    answer: 1,
+    explain: `**Tóm tắt:** Khi CPU/DB bình thường nhưng latency tăng, nguyên nhân thường ở code path mới; trace cho thấy span tăng.
+
+### Vì sao
+- Trace phân rã latency theo span (DB, HTTP, serialization).
+- So sánh với baseline trước deploy chỉ ra regression.
+
+### Lỗi hay gặp
+- Tăng thread pool chỉ che triệu chứng, không tìm nguyên nhân.
+
+> Senior tip: Luôn giữ baseline trace để diff nhanh.`
+  },
+  {
+    id: 'qz-scenario-062',
+    topic: 'scenario',
+    level: 'senior',
+    multi: true,
+    q: 'HikariCP pool cạn (active connections = max). Chọn 2 hành động đầu tiên đúng nhất. (Chọn 2)',
+    options: [
+      'Tăng maxPoolSize ngay',
+      'Kiểm tra leak: connection không close (try-with-resources)',
+      'Xem thread dump để tìm thread đang giữ connection lâu',
+      'Restart database'
+    ],
+    answer: [1, 2],
+    explain: `**Tóm tắt:** Pool cạn thường do leak hoặc transaction dài; tăng size chỉ trì hoãn.
+
+### Vì sao
+- Leak: connection không trả về pool.
+- Thread dump cho thấy thread giữ connection và đang chờ gì.
+
+### Lỗi hay gặp
+- Tăng maxPoolSize làm DB quá tải hơn.
+
+> Senior tip: Đặt leakDetectionThreshold trong HikariCP để cảnh báo sớm.`
+  },
+  {
+    id: 'qz-scenario-063',
+    topic: 'scenario',
+    level: 'senior',
+    q: 'Kafka consumer lag tăng đột biến trong khi producer rate ổn định. Nguyên nhân khả dĩ nhất là gì?',
+    options: [
+      'Producer gửi quá nhanh',
+      'Consumer xử lý chậm hơn (DB write chậm, GC pause, retry)',
+      'Partition count quá ít',
+      'Broker disk đầy'
+    ],
+    answer: 1,
+    explain: `**Tóm tắt:** Lag = produce rate - consume rate; producer ổn định nên consumer chậm lại.
+
+### Vì sao
+- Consumer có thể bị block bởi DB, GC, hoặc retry storm.
+
+### Lỗi hay gặp
+- Tăng partition không giúp nếu consumer đơn lẻ chậm.
+
+> Senior tip: Theo dõi processing time per record, không chỉ lag.`
+  },
+  {
+    id: 'qz-scenario-064',
+    topic: 'scenario',
+    level: 'lead',
+    q: 'Sau deploy, heap tăng liên tục và OOM. GC log cho thấy Full GC thường xuyên nhưng không giải phóng. Bước đầu tiên nên làm là gì?',
+    options: [
+      'Tăng -Xmx',
+      'Chụp heap dump và phân tích retained objects',
+      'Restart service định kỳ',
+      'Tắt GC log'
+    ],
+    answer: 1,
+    explain: `**Tóm tắt:** Full GC không giải phóng heap → leak; heap dump chỉ ra retained objects.
+
+### Vì sao
+- Tăng -Xmx chỉ hoãn OOM, không sửa leak.
+
+### Lỗi hay gặp
+- Restart định kỳ che giấu leak.
+
+> Senior tip: Dùng jcmd GC.heap_dump hoặc -XX:+HeapDumpOnOutOfMemoryError.`
+  },
+  {
+    id: 'qz-scenario-065',
+    topic: 'scenario',
+    level: 'senior',
+    q: 'Cache expire đồng loạt gây DB spike (thundering herd). Giải pháp đúng đầu tiên là gì?',
+    options: [
+      'Tăng TTL',
+      'Dùng mutex/single-flight để chỉ 1 request rebuild cache',
+      'Tắt cache',
+      'Scale DB'
+    ],
+    answer: 1,
+    explain: `**Tóm tắt:** Single-flight đảm bảo chỉ một request rebuild, các request khác chờ/kết quả cũ.
+
+### Vì sao
+- Tránh nhiều request cùng query DB.
+
+### Lỗi hay gặp
+- Tăng TTL chỉ giảm tần suất, không giải quyết burst.
+
+> Senior tip: Kết hợp stale-while-revalidate để giảm latency.`
+  },
+  {
+    id: 'qz-scenario-066',
+    topic: 'scenario',
+    level: 'senior',
+    q: 'Retry storm làm downstream quá tải. Cách xử lý đúng đầu tiên là gì?',
+    options: [
+      'Tăng retry count',
+      'Thêm backoff + jitter và giới hạn concurrency (bulkhead)',
+      'Tắt retry',
+      'Scale downstream'
+    ],
+    answer: 1,
+    explain: `**Tóm tắt:** Backoff+jitter rải retry; bulkhead giới hạn concurrency.
+
+### Vì sao
+- Retry đồng thời gây synchronized load.
+
+### Lỗi hay gặp
+- Tăng retry làm tình huống tệ hơn.
+
+> Senior tip: Kết hợp circuit breaker để fail fast.`
+  },
+  {
+    id: 'qz-scenario-067',
+    topic: 'scenario',
+    level: 'mid',
+    q: 'Service trả 500 đột ngột sau deploy. Log cho thấy NullPointerException ở service mới. Bước đầu tiên nên làm là gì?',
+    options: [
+      'Scale up instance',
+      'Rollback deploy để khôi phục SLA, rồi điều tra root cause',
+      'Restart service',
+      'Tăng timeout'
+    ],
+    answer: 1,
+    explain: `**Tóm tắt:** Khi có regression rõ ràng sau deploy, rollback trước để khôi phục SLA, điều tra sau.
+
+### Vì sao
+- Ưu tiên availability.
+
+### Lỗi hay gặp
+- Scale/restart không sửa code bug.
+
+> Senior tip: Luôn có rollback plan và feature flag.`
+  },
+  {
+    id: 'qz-scenario-068',
+    topic: 'scenario',
+    level: 'senior',
+    multi: true,
+    q: 'Latency p99 tăng nhưng p50 ổn định. Chọn 2 nguyên nhân khả dĩ nhất. (Chọn 2)',
+    options: [
+      'GC pause dài',
+      'Lock contention trên hot path',
+      'Network bandwidth tổng thể',
+      'DB connection pool cạn'
+    ],
+    answer: [0, 1],
+    explain: `**Tóm tắt:** p99 tăng do tail latency: GC pause hoặc lock contention.
+
+### Vì sao
+- p50 ổn định loại trừ bottleneck trung bình.
+
+### Lỗi hay gặp
+- Quy hết cho network khi thực ra là lock.
+
+> Senior tip: Phân tích phân vị, không chỉ trung bình.`
+  },
+  {
+    id: 'qz-scenario-069',
+    topic: 'scenario',
+    level: 'senior',
+    q: 'Thread dump cho thấy nhiều thread BLOCKED trên cùng một monitor. Kết luận đúng nhất là gì?',
+    options: [
+      'CPU bị quá tải',
+      'Có lock contention / synchronized block quá dài',
+      'DB chậm',
+      'GC đang chạy'
+    ],
+    answer: 1,
+    explain: `**Tóm tắt:** BLOCKED trên cùng monitor = contention lock.
+
+### Vì sao
+- Thread chờ monitor release.
+
+### Lỗi hay gặp
+- Nhầm với WAITING do I/O.
+
+> Senior tip: Giảm scope synchronized hoặc dùng concurrent collections.`
+  },
+  {
+    id: 'qz-scenario-070',
+    topic: 'scenario',
+    level: 'lead',
+    q: 'Microservice A gọi B; B chậm khiến A thread pool cạn và cascade failure. Pattern đúng để ngăn cascade là gì?',
+    options: [
+      'Tăng thread pool A',
+      'Circuit breaker + timeout + bulkhead ở A',
+      'Retry liên tục',
+      'Cache response B'
+    ],
+    answer: 1,
+    explain: `**Tóm tắt:** Circuit breaker fail fast, timeout giới hạn wait, bulkhead cô lập.
+
+### Vì sao
+- Ngăn cascade failure.
+
+### Lỗi hay gặp
+- Tăng thread pool chỉ hoãn.
+
+> Senior tip: Kết hợp fallback để degrade gracefully.`
+  },
+
 );
