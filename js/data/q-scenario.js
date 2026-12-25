@@ -17931,19 +17931,27 @@ Hệ thống thanh toán: consumer {{payment-webhook}} 3 instance, {{max.poll.re
 ### 1. Phút 0-5: phát hiện và freeze
 - Xác nhận: query count fail, log DROP TABLE.
 - Bật maintenance mode, trả 503 cho write; read có thể giữ nếu replica còn.
-- VÌ SAO freeze trước: mỗi giây ghi thêm làm WAL tiến xa thời điểm drop, PITR khó hơn và mất giao dịch hợp lệ sau 15:00.
+- VÌ SAO freeze trước: PITR đưa cả cluster về trước 15:00, nên mọi ghi hợp lệ vào bảng khác sau thời điểm đó sẽ mất khi cutover; freeze càng sớm thì số giao dịch phải reconcile càng ít (ghi vào orders lúc này cũng đang lỗi vì bảng không còn).
 
 ### 2. Phút 5-20: đánh giá
 - Kiểm tra backup gần nhất và WAL archiving (archive_mode=on).
 - Ước tính RPO: có WAL đến 14:59:59 → RPO ~1s; chỉ base backup 02:00 → RPO 13h.
-- Nếu RPO chấp nhận → PITR; nếu không → failover replica standby và reconcile.
+- Có delayed replica (recovery_min_apply_delay) chưa apply DROP → gọi pg_wal_replay_pause() rồi lấy dữ liệu từ đó, nhanh nhất; không có → PITR. Failover sang streaming replica KHÔNG cứu được vì replica đã apply DROP qua WAL.
 
 ### 3. Khôi phục PITR (PostgreSQL)
 ~~~bash
-pg_basebackup -D /var/lib/pgsql/recovery -Fp -Xs -P -R
+# KHÔNG chạy pg_basebackup lúc này: bản mới đã mất bảng orders, và PITR chỉ lùi
+# được tới thời điểm SAU khi base backup kết thúc.
+# Dùng base backup có sẵn từ trước 15:00 (bản 02:00), restore vào thư mục mới:
+cp -a /backup/base-0200/. /var/lib/pgsql/recovery/
+# PG 12+: cấu hình recovery nằm trong postgresql.conf/postgresql.auto.conf (recovery.conf đã bị bỏ)
+cat >> /var/lib/pgsql/recovery/postgresql.auto.conf <<'CONF'
 restore_command = 'cp /wal_archive/%f %p'
-recovery_target_time = '2026-12-25 14:59:59'
+recovery_target_time = '2026-12-25 14:59:59+07'
 recovery_target_action = 'promote'
+CONF
+touch /var/lib/pgsql/recovery/recovery.signal   # targeted recovery, KHÔNG phải standby.signal
+pg_ctl -D /var/lib/pgsql/recovery -o "-p 5433" start
 ~~~
 - Start instance, replay WAL đến target time rồi promote.
 - PITR chỉ khôi phục đến trước DROP; giao dịch sau 15:00 bị mất → reconcile từ app log/queue/đối tác.
@@ -17964,20 +17972,20 @@ recovery_target_action = 'promote'
 | Phương án | RPO | RTO | Khi dùng |
 |---|---|---|---|
 | PITR backup+WAL | ~giây | 30-90m | Có WAL archiving |
-| Failover replica | ~giây | <5m | Có standby, nhưng replica cũng nhận DROP nếu replicate DDL |
+| Delayed replica | ~giây | phút | Có standby trễ (recovery_min_apply_delay) chưa apply DROP; streaming replica đã apply DROP gần như ngay nên failover vô dụng |
 | Restore base only | hàng giờ | giờ | Không có WAL |
 
 ### Pitfall production
 - Replica streaming cũng nhận DROP → không cứu được; cần delayed replica (recovery_min_apply_delay) hoặc logical backup.
 - Quên archive_mode → chỉ base backup, RPO lớn.
 - DNS TTL cao → client vẫn trỏ DB cũ; set TTL thấp trước.
-- Không freeze → PITR target bị trượt.
+- Không freeze → cửa sổ ghi sau DROP lớn dần: mọi ghi vào bảng khác sau 14:59:59 sẽ mất khi cutover sang bản PITR, phải reconcile nhiều hơn.
 
 ### Ví dụ đời thực
-15:00 DROP orders (40M dòng). Freeze write 15:02. WAL archiving bật, RPO 2s. Restore base 02:00 + replay WAL đến 14:59:59, promote 15:38. Verify count 39.8M vs snapshot. Cutover 15:45. Mất 12 giao dịch sau 15:00 → reconcile từ Kafka event log, hoàn tất 17:00. Status page cập nhật 4 lần. Post-mortem: bỏ quyền DROP cho role app, thêm review bắt buộc cho DDL.
+15:00 DROP orders (40M dòng). Freeze write 15:02. WAL archiving bật, RPO 2s. Restore base 02:00 + replay WAL đến 14:59:59, promote 15:38. Verify count 39.8M vs snapshot. Cutover 15:45. Mất 12 giao dịch sau 15:00 → reconcile từ Kafka event log, hoàn tất 17:00. Status page cập nhật 4 lần. Post-mortem: role app không còn là owner của bảng lẫn schema (PostgreSQL không có quyền DROP riêng để revoke; chỉ owner bảng, owner schema, role thành viên của các role owner đó hoặc superuser mới DROP được), thêm review bắt buộc cho DDL.
 
 ### Trả lời mẫu khi phỏng vấn
-Khi bảng production bị DROP nhầm, bước đầu tiên là freeze write traffic để không mất thêm dữ liệu và để PITR target không bị trượt. Sau đó đánh giá RPO/RTO dựa trên backup và WAL archiving. Nếu có WAL, khôi phục base backup + replay WAL đến thời điểm ngay trước DROP vào instance mới, verify count và checksum, rồi cutover. Song song thông báo status page và reconcile các giao dịch sau thời điểm drop từ event log. Pitfall lớn là replica streaming cũng nhận DROP, nên cần delayed replica hoặc logical backup. Quan trọng nhất là freeze sớm và test restore định kỳ.
+Việc đầu tiên tôi làm là chặn ghi: bật maintenance mode cho các API ghi, giữ read nếu được. Lý do là PITR đưa cả cluster về trước 15:00, nên mọi giao dịch ghi vào bảng khác sau thời điểm đó sẽ phải reconcile; chặn càng sớm thì cửa sổ ấy càng nhỏ. Tiếp theo tôi kiểm tra base backup gần nhất có từ trước 15:00 không, và WAL archive có liên tục tới 14:59:59 không. Tôi không failover sang streaming replica, vì replica đã apply lệnh DROP qua WAL. Nếu đủ WAL, tôi restore base backup 02:00 vào instance mới, đặt recovery_target_time 14:59:59, tạo recovery.signal rồi để Postgres replay và promote. Trước cutover tôi verify count, checksum và smoke test API, sau đó mới đổi connection string. Về giao tiếp, ngay phút đầu tôi mở incident channel và status page, rồi cứ 15 phút cập nhật impact, ETA và RPO bằng ngôn ngữ nghiệp vụ, kể cả số giao dịch cần đối soát. Cuối cùng là reconcile từ Kafka event log và post-mortem trong 48 giờ: role app không được là owner bảng hay schema, DDL phải qua review, diễn tập restore định kỳ.
 
 > Senior tip: PITR chỉ cứu được nếu bạn đã bật archive_mode và test restore; không test restore thì backup chỉ là niềm tin.`,
   follow: ['Làm sao reconcile giao dịch sau thời điểm drop?', 'Khác biệt PITR và failover replica?', 'Làm sao ngăn chặn DROP nhầm ở production?'],
@@ -17995,7 +18003,7 @@ Khi bảng production bị DROP nhầm, bước đầu tiên là freeze write tr
 - Lấy JFR recording trên pod mới (60-120s) và pod cũ cùng tải.
 ~~~bash
 jcmd <pid> JFR.start name=cpu settings=profile duration=120s filename=/tmp/app.jfr
-./profiler.sh -d 60 -f /tmp/flame.html <pid>
+asprof -d 60 -f /tmp/flame.html <pid>   # async-profiler 3.x+; bản 2.x cũ dùng profiler.sh
 ~~~
 
 ### 2. Phân tích JFR
@@ -18006,13 +18014,13 @@ jcmd <pid> JFR.start name=cpu settings=profile duration=120s filename=/tmp/app.j
 
 ### 3. async-profiler flame graph
 - Flame graph: width = % CPU; tìm plateau (method rộng) ở top.
-- Phân biệt CPU-bound (method Java) vs I/O wait (native/socket).
+- Chế độ mặc định {{-e cpu}} chỉ lấy mẫu khi thread đang chạy trên CPU (thấy cả frame Java, native, JVM, kernel); thời gian chờ I/O hay lock không hiện ra, muốn thấy phải dùng {{-e wall}}.
 - So sánh flame graph trước/sau deploy bằng diff.
 
 ### 4. Nguyên nhân thường gặp
 | Triệu chứng | Nguyên nhân | Cách xác nhận |
 |---|---|---|
-| Regex CPU cao | Catastrophic backtracking | Stack chứa Pattern.matcher |
+| Regex CPU cao | Catastrophic backtracking | Stack sâu trong Matcher.matches/find, frame Pattern$Loop.match lặp lại |
 | JSON serialization | ObjectMapper object lớn | Allocation flame graph |
 | N+1 query | Hibernate lazy load trong loop | DB QPS tăng, stack chứa HibernateProxy |
 | Cache miss | TTL hết/key đổi | Redis hit rate giảm |
@@ -18033,7 +18041,7 @@ jcmd <pid> JFR.start name=cpu settings=profile duration=120s filename=/tmp/app.j
 Deploy 10:00 thêm endpoint trả JSON lớn. CPU 30->90%, p99 200->800ms. JFR 90s cho thấy ObjectMapper.writeValueAsString chiếm 42% CPU và allocation 1.2GB/s. async-profiler flame graph xác nhận. Fix: dùng JsonView projection + cache response 30s. Deploy 11:30: CPU 32%, p99 210ms. Post-mortem: thêm performance test trong CI.
 
 ### Trả lời mẫu khi phỏng vấn
-Khi CPU tăng sau deploy mà traffic không đổi, tôi thu JFR recording và async-profiler flame graph trên pod mới, so sánh với baseline. JFR cho thấy method hot và allocation rate; flame graph cho thấy width = % CPU. Thường nguyên nhân là regex backtracking, JSON serialization object lớn, N+1 query, cache miss. Mitigate nhanh bằng rollback nếu cần; fix method hot, thêm cache/batch, rồi verify bằng profile lại. Pitfall là profile phải đủ dài và cùng tải để kết luận đúng.
+Traffic không đổi mà CPU từ 30 lên 90% thì gần như chắc chắn do code hoặc cấu hình mới, nên tôi đi theo dữ liệu chứ không đoán. Đầu tiên tôi xem CPU user so với system, GC time, allocation rate và DB QPS để khoanh vùng. Nếu p99 đang ảnh hưởng khách hàng, tôi rollback để cầm máu và giữ một pod bản mới nhận ít traffic để điều tra. Sau đó tôi bật JFR 120 giây với settings=profile và chạy async-profiler 60 giây lấy flame graph, kèm một profile bản cũ cùng tải làm baseline. Trên flame graph, frame rộng ở đỉnh stack là nơi trực tiếp đốt CPU; JFR bổ sung allocation theo class và lock contention. Thủ phạm hay gặp là regex backtracking, serialize JSON object lớn, log DEBUG hoặc N+1 query. Tôi từng gặp ObjectMapper.writeValueAsString chiếm 42% CPU; sửa bằng JsonView projection và cache response 30 giây, CPU về 32%, p99 về 210ms. Pitfall là profile quá ngắn hoặc khác tải, và quên rằng chế độ cpu không thấy thời gian chờ I/O. Cuối cùng tôi thêm performance test vào CI.
 
 > Senior tip: Luôn giữ một pod baseline trước deploy để diff profile; không có baseline thì profile không nói được gì thay đổi.`,
   follow: ['JFR và async-profiler khác nhau thế nào?', 'Làm sao profile production không ảnh hưởng user?', 'Metric nào xem đầu tiên khi CPU tăng?'],
@@ -18067,14 +18075,21 @@ public void createOrder(Order o) {
 }
 @Scheduled(fixedDelay = 1000)
 public void publish() {
+    // nhiều instance: chỉ 1 instance chạy job (ShedLock) hoặc claim lô bằng
+    // UPDATE ... WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED) để không gửi trùng
     for (OutboxEvent e : outboxRepo.findUnsent()) {
-        if (deliveryLog.exists(e.getId())) continue;
         try {
-            http.post(webhookUrl, e.getPayload(), headers with Idempotency-Key);
+            restClient.post().uri(webhookUrl)            // RestClient: Spring 6.1+ / Boot 3.2+
+                .header("Idempotency-Key", e.getId().toString()) // GIỮ NGUYÊN qua mọi lần retry
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(e.getPayload())
+                .retrieve()
+                .toBodilessEntity();            // 4xx/5xx → ném RestClientException
             e.markSent();
-        } catch (TimeoutException ex) {
-            e.incrementRetry();
+        } catch (RestClientException ex) {      // timeout (ResourceAccessException) hoặc 4xx/5xx
+            e.incrementRetry();                 // lần sau gửi lại với CÙNG key, có backoff
         }
+        outboxRepo.save(e);                     // publish() không có transaction: phải save
     }
 }
 ~~~
@@ -18097,10 +18112,10 @@ public void publish() {
 - Không log delivery → không điều tra được; lưu attempt, code, latency.
 
 ### Ví dụ đời thực
-Đối tác nhận webhook OrderPaid 3 lần (15:00:05, 15:00:07, 15:00:12) vì timeout 3s và publisher retry. Delivery log cho thấy response 504 từ đối tác. Fix: tăng timeout 15s, thêm Idempotency-Key, đối tác lưu processed keys Redis TTL 24h. Sau fix: 1 lần delivery, retry chỉ khi fail thật. Post-mortem: chuẩn hoá contract webhook (ack SLA, idempotency).
+Đối tác nhận webhook OrderPaid 3 lần (15:00:05, 15:00:07, 15:00:12): gateway của họ trả 504 sau khoảng 2s trong khi backend vẫn xử lý xong request, còn publisher coi 504 là lỗi và retry (chưa có Idempotency-Key). Delivery log cho thấy 2 lần 504 rồi 1 lần 200. Fix: đối tác ack 202 ngay rồi xử lý async nên gateway hết trả 504, thêm Idempotency-Key, đối tác lưu processed keys Redis TTL 24h; timeout client 3s không gây ra lần trùng này (504 về sau 2s) nhưng vẫn quá ngắn nên nâng lên 15s. Sau fix: 1 lần delivery, retry chỉ khi fail thật. Post-mortem: chuẩn hoá contract webhook (ack SLA, idempotency).
 
 ### Trả lời mẫu khi phỏng vấn
-Webhook bị trùng vì delivery at-least-once và retry khi timeout/5xx. Tôi điều tra qua event_id và delivery log, kiểm tra outbox status và consumer offset. Sửa bằng outbox pattern + delivery log + idempotency key phía đối tác, ack nhanh và xử lý async. Exactly-once end-to-end không khả thi; idempotency là giải pháp thực tế. Pitfall là timeout quá ngắn và retry không backoff.
+Với webhook trùng, tôi coi đó là hệ quả tất yếu của at-least-once chứ không phải lỗi hiếm, nên làm song song hai việc: tìm nguyên nhân cụ thể và sửa thiết kế. Đầu tiên tôi xin đối tác event_id và thời điểm ba lần nhận, rồi đối chiếu delivery log phía mình: mỗi attempt trả status code gì, latency bao nhiêu. Trong case tôi gặp, gateway của đối tác trả 504 sau khoảng hai giây trong khi backend của họ vẫn xử lý xong, publisher coi 504 là lỗi và retry, nên họ nhận ba lần. Tôi cũng kiểm tra outbox, vì poller chạy nhiều pod mà không claim bằng SKIP LOCKED hay ShedLock thì hai instance có thể gửi cùng một event. Về sửa, phía mình dùng outbox ghi cùng transaction với nghiệp vụ, gửi Idempotency-Key cố định qua mọi lần retry, kèm exponential backoff có jitter. Phía đối tác dedup theo key bằng thao tác nguyên tử như unique constraint, ack 202 ngay rồi xử lý async. Exactly-once end-to-end qua HTTP không tồn tại; idempotency mới là lời giải, và ở vai trò lead tôi đưa nó vào webhook contract chuẩn.
 
 > Senior tip: Thiết kế webhook contract ngay từ đầu với idempotency key và ack SLA; sửa sau khi đối tác đã integrate sẽ rất tốn kém.`,
   follow: ['Outbox pattern là gì và vì sao cần?', 'Làm sao đảm bảo idempotency ở consumer?', 'Khác biệt at-least-once vs exactly-once?'],
@@ -18119,11 +18134,13 @@ Webhook bị trùng vì delivery at-least-once và retry khi timeout/5xx. Tôi �
 
 ### Bước 2 — restore vào instance mới (không ghi đè prod)
 ~~~bash
-pg_basebackup -h prod -D /restore/data -Fp -Xs -P
+# KHÔNG chạy pg_basebackup từ prod lúc này: bản mới đã mất bảng, và PITR chỉ lùi
+# được tới thời điểm SAU khi base backup kết thúc → dùng base backup 14:00 có sẵn
+cp -a /backup/base-1400/. /restore/data/
 ~~~
 Sau đó replay WAL:
 ~~~bash
-# postgresql.auto.conf (PG 12+: recovery.conf đã bị xoá) + tạo file standby.signal
+# postgresql.auto.conf (PG 12+: recovery.conf đã bị bỏ) + tạo file recovery.signal (KHÔNG phải standby.signal)
 restore_command = 'cp /wal/%f %p'
 recovery_target_time = '2026-12-25 14:59:59'
 recovery_target_action = 'promote'
@@ -18139,7 +18156,7 @@ recovery_target_action = 'promote'
 
 ### Giao tiếp
 - Incident channel: status mỗi 15 phút: impact, ETA, next update.
-- Stakeholders: affected customers, data loss window (14:59:59 -> 15:00), compensation plan.
+- Stakeholders: affected customers, data loss window (từ 14:59:59 tới lúc chặn ghi, vì cutover sang bản PITR làm mất cả ghi vào bảng khác sau DROP), compensation plan.
 - Post-mortem trong 48h: RCA, action items.
 
 ### Pitfall
@@ -18148,10 +18165,10 @@ recovery_target_action = 'promote'
 - Bỏ qua cache warm-up → thundering herd sau cutover.
 
 ### Ví dụ đời thực
-DROP lúc 15:00, WAL bật. Restore base backup 14:00 + WAL replay đến 14:59:59 vào instance mới mất 12 phút. Verify row count khớp. Cutover DNS mất 2 phút. Data loss 1 phút giao dịch; compensate 3 đơn hàng thủ công. Post-mortem: revoke DROP privilege, thêm approval.
+DROP lúc 15:00, chặn ghi lúc 15:01, WAL bật. Restore base backup 14:00 + WAL replay đến 14:59:59 vào instance mới mất 12 phút. Verify row count khớp. Cutover DNS mất 2 phút. Data loss 1 phút giao dịch; compensate 3 đơn hàng thủ công. Post-mortem: app và người vận hành không dùng role owner của bảng hay schema (PostgreSQL không có quyền DROP riêng để revoke; chỉ owner bảng, owner schema, role thành viên của các role owner đó hoặc superuser mới DROP được), thêm approval.
 
 ### Trả lời mẫu khi phỏng vấn
-Khi bảng bị DROP lúc 15:00, tôi bật read-only, restore base backup cộng replay WAL tới 14:59:59 vào instance mới, verify row count và checksum, rồi cutover DNS. Giao tiếp status mỗi 15 phút, báo data loss window và compensation. Pitfall lớn nhất là restore trực tiếp vào prod và không verify. WAL archiving là điều kiện tiên quyết; nếu không có thì chỉ restore base backup và mất nhiều dữ liệu hơn.
+Khi bảng bị DROP lúc 15:00 và WAL archiving đang bật, tôi chia làm bốn bước. Một là containment: chuyển app sang read-only hoặc maintenance mode, ghi lại thời điểm DROP chính xác từ DB log. Hai là restore vào instance mới, không ghi đè production: tôi lấy base backup có sẵn từ trước 15:00, ở đây là bản 14:00, vì PITR chỉ lùi được tới thời điểm sau khi base backup kết thúc, chạy pg_basebackup mới lúc này là vô ích. Tôi đặt recovery_target_time 14:59:59, tạo recovery.signal chứ không phải standby.signal, rồi để Postgres replay WAL. Ba là verify: row count, checksum, foreign key và vài truy vấn nghiệp vụ mẫu. Bốn là cutover connection string hoặc DNS, warm cache rồi mới mở ghi. Về giao tiếp, cứ 15 phút tôi cập nhật impact, ETA và mốc cập nhật tiếp theo; với stakeholder, tôi nói rõ cửa sổ mất dữ liệu là từ 14:59:59 tới lúc chặn ghi, kèm kế hoạch bù cho khách hàng. Trong case thực tế, restore mất 12 phút và chúng tôi bù thủ công ba đơn hàng.
 
 > Senior tip: Luôn restore vào instance mới và verify trước cutover; giao tiếp đều đặn quan trọng không kém kỹ thuật.`,
   follow: ['Khi nào dùng PITR thay vì replica promotion?', 'Làm sao verify restore đúng?', 'Data loss window là gì?'],
@@ -18176,7 +18193,7 @@ Phân tích bằng JDK Mission Control: hot methods, allocation, lock.
 
 ### Bước 3 — async-profiler
 ~~~bash
-./profiler.sh -d 60 -f flame.html <pid>
+asprof -d 60 -f flame.html <pid>   # async-profiler 3.x+; bản 2.x cũ dùng profiler.sh
 ~~~
 Flame graph: chiều rộng = CPU time. Tìm frame chiếm nhiều.
 
@@ -18192,15 +18209,15 @@ Flame graph: chiều rộng = CPU time. Tìm frame chiếm nhiều.
 - Thêm regression test / benchmark (JMH) nếu cần.
 
 ### Pitfall
-- Profile trên pod đang bị probe → kết quả sai; dùng canary với traffic thật.
-- GC pause bị nhầm là CPU; tách GC time riêng.
-- async-profiler cần kernel perf_event; container phải có permission.
+- Profile pod không nhận traffic thật (readiness fail, đã bị rút khỏi Service) → kết quả không đại diện; chọn pod đang phục vụ traffic thật.
+- CPU của GC thread (do allocation rate cao) bị nhầm là CPU của code nghiệp vụ; xem GC time và allocation rate riêng.
+- Chế độ cpu của async-profiler dùng perf_events; container thường bị seccomp hoặc perf_event_paranoid chặn → cấp quyền (sửa seccomp profile, --fdtransfer) hoặc dùng {{-e ctimer}}: không cần perf_events nhưng mất kernel stack.
 
 ### Ví dụ đời thực
 Deploy v2.3 CPU 30→90%, p99 200→800ms. JFR cho thấy 40% CPU ở Jackson writeValueAsString cho DTO lớn. Fix: thêm @JsonInclude(NON_NULL), reuse ObjectMapper, projection DTO. CPU về 35%, p99 220ms. Post-mortem: thêm performance gate trong CI.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi không đoán; tôi profile. Bật JFR 2 phút trên pod canary, export flame graph async-profiler, so sánh với baseline. Hot method thường là serialization hoặc regex. Fix nhỏ và verify bằng metric. Pitfall là profile trên pod không đại diện hoặc nhầm GC pause. Luôn có baseline profile để so sánh.
+Tôi không đoán mà profile. Bước một là xác nhận: traffic không đổi, nên tôi tách CPU user với system và GC time để biết CPU đang đốt ở code nghiệp vụ hay ở GC. Bước hai, tôi chọn một pod đang nhận traffic thật, không restart nó, bật JFR khoảng hai phút với settings=profile rồi mở bằng JDK Mission Control để xem hot method, allocation và lock. Song song tôi chạy asprof 60 giây để lấy flame graph; frame nào rộng thì chiếm nhiều CPU. Nếu container chặn perf_events, tôi chuyển sang chế độ ctimer và chấp nhận mất kernel stack. Nguyên nhân hay gặp sau deploy là tạo ObjectMapper mới mỗi request, compile regex mỗi lần gọi, log đồng bộ kèm toString nặng, hoặc cache miss kéo theo N+1 query. Ở bản v2.3, JFR cho thấy 40% CPU nằm ở Jackson writeValueAsString cho DTO lớn; chúng tôi reuse ObjectMapper, thêm projection DTO, CPU về 35% và p99 về 220ms. Cuối cùng tôi giữ một JFR baseline của bản ổn định và thêm performance gate vào CI, để lần sau chỉ cần diff profile.
 
 > Senior tip: Giữ một JFR baseline của version ổn định; diff profile nhanh hơn đoán nguyên nhân.`,
   follow: ['JFR và async-profiler khác nhau thế nào?', 'Làm sao profile trong container Kubernetes?', 'CPU user vs system ý nghĩa gì?'],
@@ -18222,7 +18239,7 @@ Tôi không đoán; tôi profile. Bật JFR 2 phút trên pod canary, export fla
 1. Timeout phía publisher quá ngắn (3s) → retry dù consumer đang xử lý.
 2. Consumer trả 5xx/timeout → publisher retry.
 3. Outbox poller đọc cùng event nhiều lần (không mark sent).
-4. CDC phát event nhiều lần do replication slot reset.
+4. CDC (Debezium) là at-least-once: connector restart/crash trước khi kịp lưu offset → phát lại các event từ offset đã lưu gần nhất.
 
 ### Sửa
 - Outbox pattern: event ghi cùng transaction với business data; poller gửi và mark sent (status, sent_at).
@@ -18240,10 +18257,10 @@ End-to-end exactly-once không khả thi qua HTTP. Idempotency + at-least-once l
 - Không log delivery → không điều tra.
 
 ### Ví dụ đời thực
-Đối tác nhận OrderPaid 3 lần (15:00:05, 15:00:07, 15:00:12) vì timeout 3s. Delivery log cho thấy 504. Fix: timeout 15s, Idempotency-Key, consumer Redis processed keys TTL 24h. Sau fix: 1 delivery, retry chỉ khi fail thật.
+Đối tác nhận OrderPaid 3 lần (15:00:05, 15:00:07, 15:00:12): gateway của họ trả 504 sau khoảng 2s trong khi backend vẫn xử lý xong, publisher coi 504 là lỗi và retry (chưa có Idempotency-Key). Delivery log cho thấy 2 lần 504 rồi 1 lần 200. Fix: đối tác ack 202 ngay rồi xử lý async nên gateway hết trả 504, Idempotency-Key, consumer Redis processed keys TTL 24h; timeout client 3s không gây ra lần trùng này (504 về sau 2s) nhưng vẫn quá ngắn nên nâng lên 15s. Sau fix: 1 delivery, retry chỉ khi fail thật.
 
 ### Trả lời mẫu khi phỏng vấn
-Webhook trùng vì at-least-once và retry khi timeout/5xx. Tôi điều tra qua event_id và delivery log, kiểm tra outbox status và publisher. Sửa bằng outbox + delivery log + idempotency key phía consumer, ack nhanh và xử lý async. Exactly-once end-to-end không khả thi; idempotency là giải pháp thực tế. Pitfall là timeout quá ngắn và retry không backoff.
+Webhook trùng ba lần cho tôi biết hệ thống đang giao at-least-once nhưng contract với đối tác chưa có idempotency. Tôi bắt đầu từ event_id đối tác gửi, tra outbox và delivery log để xem có bao nhiêu attempt, status code và latency từng lần. Tôi kiểm tra bốn nguồn trùng: timeout phía publisher quá ngắn, đối tác trả 5xx hoặc timeout, outbox poller gửi xong mà không mark sent, và Debezium phát lại event khi connector restart trước khi kịp lưu offset. Case tôi gặp là gateway đối tác trả 504 sau khoảng hai giây trong khi backend vẫn xử lý xong, nên mỗi lần retry thành một lần trùng. Cách sửa gồm ba lớp. Phía mình: outbox ghi cùng transaction, mark sent rõ ràng, delivery log đầy đủ, retry có backoff, jitter, giới hạn số lần và DLQ. Trên đường truyền: Idempotency-Key giữ nguyên qua mọi lần retry. Phía đối tác: lưu processed key 24 đến 72 giờ, ack 202 ngay rồi xử lý async. Tôi nói rõ với đối tác rằng exactly-once qua HTTP không tồn tại, idempotency là trách nhiệm của cả hai bên.
 
 > Senior tip: Thiết kế webhook contract ngay từ đầu với idempotency key và ack SLA; sửa sau khi đối tác đã integrate rất tốn kém.`,
   follow: ['Outbox pattern là gì và vì sao cần?', 'Làm sao đảm bảo idempotency ở consumer?', 'Khác biệt at-least-once vs exactly-once?'],
