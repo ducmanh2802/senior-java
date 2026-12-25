@@ -6494,8 +6494,9 @@ t=10s   preStop xong → kubelet gửi SIGTERM cho PID 1 của container
           1. readiness = REFUSING_TRAFFIC (Pod ngừng vào danh sách nhận traffic)
           2. web server ngừng nhận kết nối mới, chờ request đang chạy  (≤ timeout-per-shutdown-phase)
           3. các SmartLifecycle khác dừng: Kafka listener, scheduler…
-          4. destroy bean: executor chờ task, HikariCP đóng connection pool
-t≈25s   JVM thoát (exit code 143 = 128 + 15, thoát do SIGTERM) → Pod biến mất
+          4. destroy bean: executor gọi shutdownNow() (mặc định), HikariCP đóng pool
+t≈25s   mọi shutdown hook xong → JVM halt ngay, không chờ thread non-daemon
+        (exit code 143 = 128 + 15, thoát do SIGTERM) → Pod biến mất
 t=60s   hết terminationGracePeriodSeconds: còn sống thì SIGKILL (exit 137)
 ~~~
 
@@ -6506,7 +6507,7 @@ t=60s   hết terminationGracePeriodSeconds: còn sống thì SIGKILL (exit 137)
 |---|---|---|
 | Kubernetes | gỡ Pod khỏi Service, chạy preStop, gửi SIGTERM, hạn chót SIGKILL | preStop, terminationGracePeriodSeconds |
 | Container (PID 1) | chuyển SIGTERM tới JVM | ENTRYPOINT dạng exec, không phải shell |
-| Spring Boot / JVM | ngừng nhận việc mới, chờ việc đang chạy, đóng tài nguyên theo thứ tự | server.shutdown=graceful, spring.lifecycle.timeout-per-shutdown-phase, task.execution.shutdown.await-termination |
+| Spring Boot / JVM | ngừng nhận việc mới, chờ việc đang chạy, đóng tài nguyên theo thứ tự | server.shutdown=graceful (mặc định từ Boot 3.4), spring.lifecycle.timeout-per-shutdown-phase, spring.task.execution.shutdown.await-termination |
 
 **ENTRYPOINT dạng shell** ({{ENTRYPOINT sh -c "java -jar app.jar"}}) khiến {{/bin/sh}} là PID 1; shell không chuyển SIGTERM cho tiến trình Java con → log không có dòng "Commencing graceful shutdown", Pod luôn chờ hết grace rồi bị SIGKILL (exit 137). Sửa bằng exec form {{ENTRYPOINT ["java", "-jar", "app.jar"]}}, hoặc {{exec java …}} trong script, hoặc dùng init nhỏ như tini.
 
@@ -6522,15 +6523,15 @@ cl -> ref[Readiness chuyển REFUSING_TRAFFIC trước]
 ref -> web[Web server dừng nhận kết nối mới]
 web -> ph[SmartLifecycle theo phase]
 ph -> ex[Destroy singleton bean]
-ex -> ex2[ExecutorService drain, HikariCP đóng]
-ex2 -> done((JVM thoát sau mọi phase))
+ex -> ex2[Executor tắt, HikariCP đóng pool]
+ex2 -> done((Hook xong thì JVM halt ngay))
 ~~~
-Thứ tự dừng: SIGTERM, shutdown hook, context.close(), readiness REFUSING_TRAFFIC, các phase, destroy bean, rồi JVM thoát.
+Thứ tự dừng: SIGTERM, shutdown hook, context.close(), readiness REFUSING_TRAFFIC, các phase, destroy bean; hook chạy xong thì JVM halt ngay, không chờ thread non-daemon.
 
 2. Readiness chuyển {{REFUSING_TRAFFIC}} **trước** khi dừng bean → {{/actuator/health/readiness}} trả 503.
 3. Dừng các bean SmartLifecycle theo phase (phase cao dừng trước). Web server là một phase: Tomcat/Jetty ngừng nhận kết nối mới và chờ request đang chạy. Mỗi phase chờ tối đa {{timeout-per-shutdown-phase}}; quá hạn Spring ghi log và **đi tiếp**, không chờ mãi.
-4. Destroy singleton bean: {{@PreDestroy}}, {{DisposableBean}}. {{ThreadPoolTaskExecutor}} mặc định **không chờ** ({{shutdownNow()}} — task đang chạy bị interrupt, task trong hàng đợi bị bỏ). Muốn chờ phải bật {{await-termination}} (tương ứng {{setWaitForTasksToCompleteOnShutdown(true)}} + {{setAwaitTerminationSeconds}}). HikariCP đóng pool sau; task vẫn chạy sẽ gặp lỗi "HikariDataSource has been closed".
-5. Mọi thread non-daemon kết thúc → JVM thoát.
+4. Destroy singleton bean: {{@PreDestroy}}, {{DisposableBean}}. {{ThreadPoolTaskExecutor}} với mặc định {{waitForTasksToCompleteOnShutdown=false}} gọi {{shutdownNow()}} ở bước này: task đang chạy bị interrupt, task trong hàng đợi bị bỏ. Trước lời gọi đó executor có chờ hay không là tuỳ phiên bản: tới Spring Framework 6.0 (Boot ≤ 3.1) executor **không chờ** gì; từ 6.1 (Boot 3.2+) executor là một bean SmartLifecycle nên ở bước 3 nó chờ các task **đang chạy** xong, tối đa {{timeout-per-shutdown-phase}}. Muốn chạy hết cả task trong hàng đợi thì đặt {{spring.task.execution.shutdown.await-termination=true}} **kèm** {{spring.task.execution.shutdown.await-termination-period}} (tương ứng {{setWaitForTasksToCompleteOnShutdown(true)}} + {{setAwaitTerminationSeconds}}): executor gọi {{shutdown()}} thay cho {{shutdownNow()}} rồi chặn chờ tối đa khoảng thời gian đó. Chỉ bật {{await-termination}} mà thiếu period thì executor gọi {{shutdown()}} nhưng không chặn chờ (từ 6.1 còn bỏ luôn bước chờ ở bước 3): context đóng tiếp, task chưa xong vẫn bị cắt khi JVM halt ở bước 5. HikariCP đóng pool sau; task vẫn chạy sẽ gặp lỗi "HikariDataSource has been closed".
+5. **Hook cuối cùng xong → JVM halt ngay, không chờ thread non-daemon.** Bước 2–4 đều chạy **bên trong** shutdown hook {{SpringApplicationShutdownHook}} của Spring Boot. Khi hook này và mọi hook khác chạy xong, JVM dừng hẳn với exit code 143. Thread nào còn sống lúc đó, daemon hay non-daemon, đều bị cắt ngang tại chỗ: việc dở dang mất, khối {{finally}} không chạy. Vì vậy pool tự quản lý phải được drain **ngay trong lúc context đóng** ({{@PreDestroy}} hoặc {{stop()}} của một bean {{SmartLifecycle}}) theo mẫu ở mục dưới. JVM chỉ chờ thread non-daemon khi thoát **bình thường**: {{main}} trả về và không ai gọi {{System.exit}}.
 
 ### Mẫu drain chuẩn cho ExecutorService (phần lõi bạn tự viết khi quản lý pool riêng)
 
@@ -6559,7 +6560,7 @@ HikariCP {{pool.close()}}: ngừng cho mượn kết nối mới, đợi kết n
 - Kết nối sống lâu (WebSocket, gRPC stream): server ngừng nhận kết nối **mới** nhưng kết nối cũ còn mở. Chủ động gửi tín hiệu đóng (close frame, gRPC GOAWAY) để client kết nối lại Pod khác.
 
 ### Ví dụ đời thực
-Deployment 10 Pod, terminationGracePeriodSeconds 60, preStop 10s, 3 phase Spring mỗi phase 20s, đóng pool 5s, dự phòng 5s: 10 + 60 = 70s > 60s → hơi chật; cấu hình an toàn là grace 90s. p99.9 thời gian xử lý request (ví dụ 40s cho một số endpoint "đuôi dài") là căn cứ để chọn {{timeout-per-shutdown-phase}} (cộng thêm 50%), rồi tính ngược ra grace period.
+Deployment 10 Pod, terminationGracePeriodSeconds 60, preStop 10s, 3 phase Spring mỗi phase tối đa 20s, đóng pool 5s, dự phòng 5s: tổng xấu nhất 10 + 3 × 20 + 5 + 5 = 80s > 60s → SIGKILL có thể tới trước khi đóng pool xong; cấu hình an toàn là grace 90s. p99.9 thời gian xử lý request (ví dụ 40s cho một số endpoint "đuôi dài") là căn cứ để chọn {{timeout-per-shutdown-phase}} (cộng thêm 50%), rồi tính ngược ra grace period.
 
 ### Liên hệ phỏng vấn
 Câu hay: "Bật server.shutdown=graceful rồi mà mỗi deploy vẫn có Pod bị SIGKILL (exit 137) và mất request, bạn điều tra thế nào?" Đủ bộ: (1) SIGTERM có tới JVM không (ENTRYPOINT exec, log "Commencing graceful shutdown", exit 143 hay 137); (2) preStop có cho load balancer kịp gỡ Pod không; (3) phép cộng grace ≥ preStop + tổng timeout các phase + đóng pool + dự phòng; (4) executor và consumer riêng có drain với timeout, đếm số task bị huỷ; (5) rolling update maxUnavailable=0 + readiness thật + minReadySeconds.
@@ -6570,7 +6571,7 @@ Câu hay: "Bật server.shutdown=graceful rồi mà mỗi deploy vẫn có Pod b
       title: 'GracefulServer: ngừng nhận request, drain có hạn, đóng pool và đếm việc bị huỷ',
       prompt: `Mô phỏng một server nhận request trên worker thread pool, mỗi request cần mượn **một kết nối** từ connection pool cố định. Hoàn thiện {{GracefulServer}}:
 
-- {{GracefulServer(int workers, int maxConnections)}}: tạo pool {{workers}} luồng (đã đánh daemon) và {{maxConnections}} kết nối sẵn sẵn ("conn-1", "conn-2", …).
+- {{GracefulServer(int workers, int maxConnections)}}: tạo pool {{workers}} luồng (đã đánh daemon) và {{maxConnections}} kết nối có sẵn ("conn-1", "conn-2", …).
 - {{boolean submit(Runnable request)}}: nếu server đang tắt ({{accepting}} là false) **hoặc** hết kết nối → trả **false**, không chạy request. Ngược lại mượn một kết nối, gửi pool một wrapper: tăng {{running}} và {{borrowed}} khi bắt đầu, chạy request, thành công thì tăng {{completed}}, **luôn** trong {{finally}} giảm {{running}}, giảm {{borrowed}} và trả kết nối về pool. Request ném {{RuntimeException}} không được làm chết worker. Trả **true**. Nếu pool đã đóng ({{RejectedExecutionException}}) thì trả false.
 - {{boolean isAccepting()}}, {{int completed()}}, {{int connectionsAvailable()}}, {{int connectionsInUse()}}.
 - {{void beginShutdown()}}: bước 1 khi nhận tín hiệu dừng — ngừng nhận request mới ({{isAccepting()}} trả false) và gọi {{pool.shutdown()}}. **Không được chặn** và **không được huỷ** request đang chạy hay đang xếp hàng.
@@ -6835,7 +6836,7 @@ Gợi ý thứ tự: đọc số request đang chạy **trước** khi interrupt
         '{{awaitDrain}}: {{awaitTermination}} trả true thì trả 0. Ngược lại đọc {{running.get()}} rồi mới gọi {{shutdownNow()}}; kết quả = đang chạy + kích thước danh sách trả về.',
         '{{closeConnections()}} lấy và xóa bộ đếm {{borrowed}} — đó chính là số kết nối force-close sau khi drain.',
       ],
-      explain: `**Ý tưởng**: tách shutdown thành hai bước giống Spring và Kubernetes. {{beginShutdown()}} là lúc nhận tín hiệu dừng: ngừng nhận việc mới nhưng **không đụng** vào việc đã nhận. {{awaitDrain()}} là thời gian chờ có hạn; hết hạn thì huỷ cưỡng bức để JVM thoát kịp trước SIGKILL, và **báo cáo** số việc bị huỷ để làm metric. Mỗi request nắm một kết nối từ pool, nên việc từ chối khi hết kết nối ("backpressure tại cửa vào") tránh chồng'effet lên worker khi pool cạn.
+      explain: `**Ý tưởng**: tách shutdown thành hai bước giống Spring và Kubernetes. {{beginShutdown()}} là lúc nhận tín hiệu dừng: ngừng nhận việc mới nhưng **không đụng** vào việc đã nhận. {{awaitDrain()}} là thời gian chờ có hạn, để shutdown hook kịp xong trước SIGKILL; hết hạn thì huỷ cưỡng bức (interrupt) để task còn cơ hội dọn dẹp thay vì bị cắt ngang khi JVM halt, và **báo cáo** số việc bị huỷ để làm metric. Mỗi request nắm một kết nối từ pool, nên việc từ chối khi hết kết nối ("backpressure tại cửa vào") tránh dồn ứ việc lên worker khi pool kết nối cạn.
 
 **Các điểm tinh tế:**
 - Đọc {{running}} **trước** {{shutdownNow()}}: sau khi bị interrupt, request thoát nhanh và giảm bộ đếm trong {{finally}}; đọc sau có thể sai lệch do race.
@@ -6853,10 +6854,10 @@ Lỗi hay gặp:
   ],
   check: [
     {
-      q: 'Pod nhận SIGTERM lúc t=10s, terminationGracePeriodSeconds là 60s, preStop đã chạy 10s trước SIGTERM. Request đang chạy mất 55s sau SIGTERM. Điều gì xảy ra?',
+      q: 'Pod nhận SIGTERM lúc t=10s, terminationGracePeriodSeconds là 60s, preStop đã chạy 10s trước SIGTERM, {{spring.lifecycle.timeout-per-shutdown-phase}} đặt 60s. Request đang chạy mất 55s sau SIGTERM. Điều gì xảy ra?',
       options: ['Request xong bình thường vì Spring chờ 55s < 60s', 'Request bị SIGKILL cắt ngang vì grace period tính từ t=0, đã trừ 10s preStop', 'Kubernetes tự gia hạn grace period theo thời gian xử lý request', 'preStop không được tính vào grace period nên còn đầy 60s sau SIGTERM'],
       answer: 1,
-      explain: `Grace period 60s bắt đầu khi Pod chuyển Terminating (t=0), preStop đã dùng 10s, nên sau SIGTERM chỉ còn khoảng 50s — không đủ cho request 55s, SIGKILL đến trước (exit 137). Kubernetes không biết và không gia hạn theo app; ngoại lệ duy nhất là thêm một lần 2s khi preStop còn chạy lúc hết hạn. preStop được tính trong grace period, không được tính riêng sau.`
+      explain: `Grace period 60s bắt đầu khi Pod chuyển Terminating (t=0), preStop đã dùng 10s, nên sau SIGTERM chỉ còn khoảng 50s. Spring sẵn sàng chờ tới 60s nhưng request cần 55s, nên SIGKILL đến trước ở t=60s (exit 137). Nếu để {{timeout-per-shutdown-phase}} mặc định 30s thì request còn bị cắt sớm hơn: khoảng t=40s Spring thôi chờ, shutdown hook chạy xong và JVM halt (exit 143), không đợi tới SIGKILL. Kubernetes không biết và không gia hạn theo app; ngoại lệ duy nhất là thêm một lần 2s khi preStop còn chạy lúc hết hạn. preStop được tính trong grace period, không được tính riêng sau.`
     },
     {
       q: 'Khác biệt giữa {{shutdown()}} và {{shutdownNow()}} của {{ExecutorService}} khi drain request là gì?',
@@ -7238,45 +7239,47 @@ Lỗi hay gặp:
   level: 'lead',
   minutes: 40,
   goals: [
-    'Giải thích được vì sao SIGTERM tới PID 1 nhưng thread pool riêng và scheduler không tự dừng nếu không bật chờ task',
+    'Giải thích được vì sao sau SIGTERM, task trong thread pool tự tạo bị cắt ngang khi JVM halt (JVM không chờ thread non-daemon), và {{ThreadPoolTaskExecutor}} chờ tới đâu tuỳ phiên bản Spring (6.0 hay 6.1+) và {{await-termination}}',
     'Viết được coordinator ngừng nhận việc mới, chờ việc đang chạy trong hạn chót, hết hạn thì huỷ cưỡng bức và báo cáo số việc bị cắt',
     'Nhận ra bẫy production: task dài hơn grace period, shutdown hook chạy song song gây race, pool không shutdownNow',
   ],
   body: `### Tắt gracefully không chỉ là web server
-Bài trước đã có dòng thời gian tắt Pod. Bài này đi vào phần thường bị bỏ: ngoài web server, process còn có **thread pool riêng** (gửi email, xử lý ảnh), **scheduler** (cron job), **consumer Kafka**. Spring đóng ApplicationContext theo thứ tự, nhưng nếu bạn tự tạo {{ExecutorService}} mà không đăng ký làm bean, nó **không tự dừng**: JVM chờ thread không-daemon mãi, Pod bị SIGKILL ở t=60s.
+Bài trước đã có dòng thời gian tắt Pod. Bài này đi vào phần thường bị bỏ: ngoài web server, process còn có **thread pool riêng** (gửi email, xử lý ảnh), **scheduler** (cron job), **consumer Kafka**. Spring đóng ApplicationContext theo thứ tự, nhưng nếu bạn tự tạo {{ExecutorService}} mà không đăng ký làm bean, Spring không biết nó tồn tại nên **không dừng và cũng không chờ** nó. JVM cũng không chờ: sau SIGTERM, khi shutdown hook của Spring Boot (và mọi hook khác) chạy xong, JVM halt ngay với exit code 143 dù thread non-daemon của pool còn đang chạy. Task dở dang bị cắt ngang tại chỗ (khối {{finally}} không chạy, không có dòng log nào), task còn trong hàng đợi biến mất. Pod không bị treo tới SIGKILL; hậu quả thật là **mất việc một cách im lặng**. JVM chỉ chờ thread non-daemon khi thoát bình thường: {{main}} trả về và không ai gọi {{System.exit}}.
+
+Executor do Spring quản lý thì khác. {{ThreadPoolTaskExecutor}} (ví dụ bean {{applicationTaskExecutor}} mà Spring Boot tự cấu hình cho {{@Async}} khi chưa bật virtual thread) mặc định gọi {{shutdownNow()}} khi bị destroy: task đang chạy bị interrupt, task trong hàng đợi bị bỏ. Tới Spring Framework 6.0 (Boot ≤ 3.1) nó không chờ gì trước lời gọi đó; từ 6.1 (Boot 3.2+) nó là bean SmartLifecycle nên chờ các task **đang chạy** xong ở phase stop, tối đa {{spring.lifecycle.timeout-per-shutdown-phase}}. Muốn chạy hết cả hàng đợi thì bật {{spring.task.execution.shutdown.await-termination=true}} kèm {{spring.task.execution.shutdown.await-termination-period}}: executor gọi {{shutdown()}} rồi chặn chờ tối đa khoảng đó. Pool bạn tự new không được hưởng cơ chế nào ở trên, nên phải tự drain theo ba bước dưới đây.
 
 ### Nguyên tắc ba bước
 1. **Ngừng nhận việc mới**: đặt cờ {{accepting = false}}; mọi {{submit}} sau đó trả về false để caller biết từ chối (ví dụ trả 503).
 2. **Chờ việc đang chạy** với hạn chót: {{executor.shutdown()}} rồi {{awaitTermination(timeout)}}. Nếu xong trước hạn → thoát sạch.
-3. **Huỷ cưỡng bức** phần còn lại: {{shutdownNow()}} gửi interrupt cho thread đang chạy; đếm số task bị huỷ để log/metric. Task phải kiểm tra {{Thread.interrupted()}} hoặc bắt {{InterruptedException}} để dừng sớm; nếu không, interrupt bị bỏ qua và Pod vẫn bị SIGKILL.
+3. **Huỷ cưỡng bức** phần còn lại: {{shutdownNow()}} gửi interrupt cho thread đang chạy; đếm số task bị huỷ để log/metric. Task phải kiểm tra {{Thread.interrupted()}} hoặc bắt {{InterruptedException}} để dừng sớm và dọn dẹp (rollback, ghi checkpoint); nếu không, interrupt bị bỏ qua, task chạy tiếp tới khi hook xong và JVM halt, rồi bị cắt ngang mà không kịp dọn dẹp.
 
 ~~~flow
-title: Coordinator graceful shutdown ba buoc
+title: Coordinator graceful shutdown ba bước
 dir: TB
-start[Nhan SIGTERM] -> stopaccept[Dat accepting = false]
+start[Nhận SIGTERM] -> stopaccept[Đặt accepting = false]
 stopaccept -> shutdown[executor.shutdown()]
 shutdown -> wait[awaitTermination(timeout)]
-wait --> done[Thoat sach: cancelled = 0]
+wait --> done[Thoát sạch: cancelled = 0]
 wait --> shutdownnow[executor.shutdownNow()]
-shutdownnow -> count[Dem task bi huy: running + queue]
+shutdownnow -> count[Đếm task bị huỷ: running + queue]
 count --> report[Log/metric: cancelled = N]
-report --> exit[Process thoat]
+report --> exit[Hook xong, JVM halt]
 ~~~
 
 ### Vì sao task dài hơn grace period là thảm hoạ
-Nếu một job xử lý ảnh mất 90s mà grace period 60s, thì dù code đúng, job vẫn bị SIGKILL giữa chừng. Hai cách xử lý: (a) tăng grace period và timeout-per-shutdown-phase; (b) làm job **idempotent** và để consumer khác xử lý lại (Kafka commit offset sau khi xong). Cách (b) robust hơn vì Pod có thể chết bất cứ lúc nào (OOM, node failure), không chỉ lúc tắt.
+Nếu một job xử lý ảnh mất 90s mà grace period 60s, thì dù code drain đúng, job vẫn bị cắt giữa chừng: coordinator hết hạn chờ thì hook kết thúc và JVM halt, còn nếu cố chờ quá grace period thì SIGKILL tới trước. Hai cách xử lý: (a) tăng grace period và timeout-per-shutdown-phase; (b) làm job **idempotent** và để consumer khác xử lý lại (Kafka commit offset sau khi xong). Cách (b) robust hơn vì Pod có thể chết bất cứ lúc nào (OOM, node failure), không chỉ lúc tắt.
 
 ### Bẫy hay gặp
-- Dùng thread không-daemon cho pool riêng → JVM không thoát.
+- Tưởng thread non-daemon của pool riêng sẽ giữ JVM sống cho tới khi task xong: sau SIGTERM, JVM không chờ chúng, hook xong là halt và task bị cắt ngang. Đổi sang thread daemon cũng không cứu được task nào. Chỉ khi {{main}} trả về bình thường (batch job, công cụ CLI) mà quên {{shutdown()}} thì pool non-daemon mới giữ JVM sống mãi.
 - Gọi {{shutdownNow()}} ngay lập tức → không có grace period, request đang chạy bị cắt.
 - Shutdown hook chạy đồng thời với Spring → race condition; nên để Spring quản lý lifecycle (bean implements DisposableBean hoặc @PreDestroy).
 - Không log số task bị cắt → không biết shutdown có sạch không.
 
 ### Ví dụ đời thực
-Service xử lý ảnh: pool 8 thread, mỗi job 30s. Rolling update lúc traffic cao: 5 job đang chạy. Grace period 60s. Coordinator chờ 30s: 3 job xong, 2 còn chạy. shutdownNow interrupt 2 job; chúng ghi log "cancelled 2 jobs" và commit offset chưa xong → consumer khác xử lý lại (idempotent nhờ idempotency key). Metric {{shutdown_cancelled_jobs}} tăng → alert nếu > 0 thường xuyên → tăng grace period hoặc làm job nhanh hơn.
+Service xử lý ảnh: pool 8 thread, mỗi job 30s. Rolling update lúc traffic cao: 5 job đang chạy. Grace period 60s. Coordinator chờ 20s: 3 job xong, 2 job mới bắt đầu nên còn chạy. shutdownNow interrupt 2 job; coordinator ghi log "cancelled 2 jobs", offset của 2 job này chưa commit → consumer khác xử lý lại (idempotent nhờ idempotency key). Metric {{shutdown_cancelled_jobs}} tăng → alert nếu > 0 thường xuyên → tăng grace period hoặc làm job nhanh hơn.
 
 ### Trả lời mẫu khi phỏng vấn
-Graceful shutdown em làm ba bước: ngừng nhận việc mới bằng cờ accepting, chờ task đang chạy trong timeout bằng awaitTermination, hết hạn thì shutdownNow và đếm số task bị cắt. Thread pool riêng phải là bean để Spring quản lý, hoặc đăng ký shutdown hook. Task phải kiểm tra interrupt để dừng sớm. Job dài hơn grace period thì không thể tắt gracefully — nên làm idempotent và để consumer khác xử lý lại. Em đo metric số task bị cắt; nếu > 0 thường xuyên thì tăng grace period hoặc tối ưu job.
+Graceful shutdown em làm ba bước: ngừng nhận việc mới bằng cờ accepting, chờ task đang chạy trong timeout bằng awaitTermination, hết hạn thì shutdownNow và đếm số task bị cắt. Thread pool riêng em đăng ký làm bean và drain trong @PreDestroy, vì sau SIGTERM JVM không chờ thread non-daemon: hook của Spring Boot chạy xong là JVM halt, task dở dang bị cắt ngang. Task phải kiểm tra interrupt để dừng sớm. Job dài hơn grace period thì không thể tắt gracefully — nên làm idempotent và để consumer khác xử lý lại. Em đo metric số task bị cắt; nếu > 0 thường xuyên thì tăng grace period hoặc tối ưu job.
 
 > Senior tip: Pod có thể chết bất cứ lúc nào (OOM, node failure), không chỉ lúc rolling update. Vì vậy "graceful shutdown đúng" chỉ là trường hợp tốt; production thật cần idempotency + retry + checkpoint offset, không phụ thuộc vào việc tắt gracefully.`,
   exercises: [
@@ -7287,21 +7290,21 @@ Graceful shutdown em làm ba bước: ngừng nhận việc mới bằng cờ ac
       tests: 'public class Main {\n    static int passed = 0, total = 0;\n    static void check(String name, boolean ok, String detail) {\n        total++;\n        if (ok) { passed++; System.out.println("PASS " + name); }\n        else System.out.println("FAIL " + name + ": " + detail);\n    }\n    public static void main(String[] args) throws Exception {\n        ShutdownCoordinator c = new ShutdownCoordinator(2);\n        check("submit accepted before shutdown", c.submit(() -> {}), "phải true");\n        // task dài\n        c.submit(() -> { try { Thread.sleep(5000); } catch (InterruptedException e) { } });\n        ShutdownReport r = c.shutdown(100);\n        check("not finished within timeout", !r.finished(), "finished=" + r.finished());\n        check("cancelled at least one", r.cancelled() >= 1, "cancelled=" + r.cancelled());\n        check("submit rejected after shutdown", !c.submit(() -> {}), "phải false");\n        // clean fast case\n        ShutdownCoordinator c2 = new ShutdownCoordinator(2);\n        c2.submit(() -> {});\n        ShutdownReport r2 = c2.shutdown(1000);\n        check("finished when fast", r2.finished(), "finished=" + r2.finished());\n        check("cancelled zero when fast", r2.cancelled() == 0, "cancelled=" + r2.cancelled());\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
       reference: 'import java.util.concurrent.*;\nimport java.util.concurrent.atomic.AtomicInteger;\nclass ShutdownCoordinator {\n    private final ExecutorService pool;\n    private volatile boolean accepting = true;\n    private final AtomicInteger running = new AtomicInteger();\n    ShutdownCoordinator(int threads) { this.pool = Executors.newFixedThreadPool(threads); }\n    boolean submit(Runnable task) {\n        if (!accepting) return false;\n        running.incrementAndGet();\n        try {\n            pool.submit(() -> { try { task.run(); } finally { running.decrementAndGet(); } });\n            return true;\n        } catch (RejectedExecutionException e) {\n            running.decrementAndGet();\n            return false;\n        }\n    }\n    ShutdownReport shutdown(long timeoutMs) {\n        accepting = false;\n        pool.shutdown();\n        try {\n            if (pool.awaitTermination(timeoutMs, TimeUnit.MILLISECONDS)) {\n                return new ShutdownReport(true, 0);\n            }\n        } catch (InterruptedException e) { Thread.currentThread().interrupt(); }\n        int runningNow = running.get();\n        int cancelled = pool.shutdownNow().size() + runningNow;\n        return new ShutdownReport(false, cancelled);\n    }\n    int running() { return running.get(); }\n}\nrecord ShutdownReport(boolean finished, int cancelled) {}',
       hints: ['Dùng cờ volatile accepting; ExecutorService.shutdown() rồi awaitTermination.', 'shutdownNow() trả List<Runnable> các task chưa chạy; cộng với running.get() cho số đang chạy.'],
-      explain: 'Lỗi hay gặp: gọi shutdownNow ngay không chờ; không đếm số bị cắt; thread không-daemon làm JVM không thoát. Phải kiểm tra interrupt trong task dài.',
+      explain: 'Lỗi hay gặp: gọi shutdownNow ngay không chờ; không đếm số bị cắt; quên shutdown pool: {{newFixedThreadPool}} dùng thread non-daemon nên chương trình kết thúc bằng {{main}} trả về (như bài test này) sẽ treo mãi, còn trong app thật thì sau SIGTERM JVM không chờ mà cắt ngang task khi shutdown hook xong. Phải kiểm tra interrupt trong task dài.',
     },
   ],
   check: [
     {
-      q: 'Thread pool tự tạo (newFixedThreadPool) trong @Service mà không đăng ký bean: khi Spring shutdown, pool có tự dừng không?',
-      options: ['Có, Spring tự quét mọi ExecutorService', 'Không, phải shutdown thủ công hoặc đăng ký làm bean DisposableBean', 'Có, JVM tự dừng thread khi context đóng', 'Chỉ dừng nếu pool dùng daemon thread'],
-      answer: 1,
-      explain: 'Spring chỉ quản lý bean. ExecutorService tự tạo không phải bean → không tự shutdown → thread không-daemon giữ JVM sống → Pod bị SIGKILL. Đăng ký bean hoặc @PreDestroy gọi shutdown.',
+      q: 'Một {{@Service}} tự tạo pool bằng {{Executors.newFixedThreadPool(4)}}, không đăng ký bean, không có {{@PreDestroy}}. Pod nhận SIGTERM khi pool còn 3 task đang chạy, mỗi task cần thêm khoảng 20s; Spring đóng context mất khoảng 2s, grace period 60s. Điều gì xảy ra với 3 task đó?',
+      options: ['Spring tự tìm mọi {{ExecutorService}}, gọi {{shutdown()}} và chờ 3 task xong', 'JVM chờ thread non-daemon của pool, kể cả thread rảnh, nên Pod bị SIGKILL khi hết 60s', 'Shutdown hook đóng context xong là JVM halt: 3 task bị cắt ngang, khối {{finally}} không chạy', 'JVM interrupt 3 thread rồi chờ khối {{finally}} của chúng chạy xong mới thoát'],
+      answer: 2,
+      explain: 'C đúng. Spring Boot đóng context bên trong shutdown hook {{SpringApplicationShutdownHook}}; khi hook này và mọi hook khác chạy xong (khoảng 2s sau SIGTERM), JVM halt ngay với exit code 143, không chờ thread non-daemon. Pool không phải bean nên không ai drain nó: 3 task bị cắt ngang tại chỗ, việc dở dang mất mà không có log. A sai: Spring chỉ quản lý bean, không quét {{ExecutorService}} bạn tự new. B sai: JVM chỉ chờ thread non-daemon khi thoát bình thường ({{main}} trả về, không ai gọi {{System.exit}}); sau SIGTERM, các thread này chỉ chạy tiếp trong lúc hook còn chạy, nên Pod không bị treo tới SIGKILL. D sai: halt không interrupt thread nào và không chạy {{finally}}. Cách đúng: đăng ký pool làm bean, trong {{@PreDestroy}} gọi {{shutdown()}} + {{awaitTermination(timeout)}}, hết hạn thì {{shutdownNow()}} và đếm số task bị huỷ. Chỉ gọi {{shutdown()}} là chưa đủ vì hàm này không chặn: hook đi tiếp và JVM vẫn halt.',
     },
     {
       q: 'Job xử lý ảnh mất 90s, grace period 60s: cách robust nhất?',
       options: ['Tăng grace period lên 120s', 'Làm job idempotent, commit offset/checkpoint sau khi xong, để consumer khác xử lý lại nếu bị cắt', 'Dùng SIGKILL để nhanh', 'Chạy job trên thread daemon'],
       answer: 1,
-      explain: 'Pod có thể chết bất cứ lúc nào (OOM, node failure), không chỉ rolling update. Idempotency + retry robust hơn phụ thuộc grace period.',
+      explain: 'Pod có thể chết bất cứ lúc nào (OOM, node failure), không chỉ lúc rolling update, nên job phải chịu được việc bị cắt: idempotent, commit offset/checkpoint sau khi xong để consumer khác làm lại. Tăng grace period lên 120s chỉ giúp lúc deploy, không cứu được lúc OOM hay node chết, lại làm rollout chậm. SIGKILL cắt ngang mọi thứ ngay lập tức, ngược hẳn mục tiêu. Thread daemon không giúp gì: sau SIGTERM, JVM không chờ thread nào, daemon hay non-daemon, nên job vẫn bị cắt khi hook xong.',
     },
   ],
   related: ['devops-023'],
@@ -8245,10 +8248,10 @@ Loi hay gap:
   minutes: 35,
   goals: [
     'Viết một server Java đơn giản nhận tín hiệu dừng: ngừng nhận kết nối mới, chờ request đang chạy hoàn tất trong thời gian chờ, rồi đóng tài nguyên.',
-    'Phân biệt graceful shutdown (chờ xong rồi mới tắt) với đóng cột ngang (SIGKILL / close ngay): request đang xử lý bị cắt hay hoàn tất.',
+    'Phân biệt graceful shutdown (chờ xong rồi mới tắt) với tắt đột ngột (SIGKILL / close ngay): request đang xử lý bị cắt hay hoàn tất.',
     'Áp dụng vào production: preStop, terminationGracePeriodSeconds, server.shutdown=graceful, và code Java thuần tự đóng tài nguyên khi JVM nhận SIGTERM.',
   ],
-  body: `**Tóm tắt:** Graceful shutdown là việc ứng dụng nhận tín hiệu dừng (SIGTERM), ngừng nhận request mới, chờ các request đang xử lý hoàn tất trong một thời gian chờ (timeout), rồi mới đóng server socket, connection pool và các executor. Nếu đóng cột ngang, request đang chạy bị cắt giữa chừng → lỗi 5xx cho người dùng, có khi mất dữ liệu. Trên Kubernetes, grace period phải lớn hơn preStop cộng thời gian shutdown của ứng dụng, không thì Pod bị SIGKILL trước khi kịp dọn dẹp.
+  body: `**Tóm tắt:** Graceful shutdown là việc ứng dụng nhận tín hiệu dừng (SIGTERM), ngừng nhận request mới, chờ các request đang xử lý hoàn tất trong một thời gian chờ (timeout), rồi mới đóng server socket, connection pool và các executor. Nếu tắt đột ngột, request đang chạy bị cắt giữa chừng → lỗi 5xx cho người dùng, có khi mất dữ liệu. Trên Kubernetes, grace period phải lớn hơn preStop cộng thời gian shutdown của ứng dụng, không thì Pod bị SIGKILL trước khi kịp dọn dẹp.
 
 ### Graceful shutdown hoạt động như thế nào
 Khi Pod bị xóa trên K8s, có hai nhánh chạy **song song**, không chờ nhau:
@@ -8258,12 +8261,12 @@ Khi Pod bị xóa trên K8s, có hai nhánh chạy **song song**, không chờ n
 Vì hai nhánh không đồng bộ, nếu ứng dụng nhận SIGTERM và đóng cổng ngay, Ingress có thể vẫn gửi request mới tới Pod đang tắt → connection refused hoặc 502. Vì vậy cần preStop sleep vài giây để các proxy "quên" Pod, trước khi ứng dụng bắt đầu shutdown.
 
 ### Graceful shutdown ở phía ứng dụng (Spring Boot)
-{{server.shutdown=graceful}} là mặc định (nhưng nên khai báo rõ). Khi nhận SIGTERM:
-- Tomcat/Jetty/Undertow ngừng nhận kết nối mới, đóng keep-alive, chờ request đang xử lý tối đa {{spring.lifecycle.timeout-per-shutdown-phase}} (mặc định 30 giây).
+{{server.shutdown=graceful}} là mặc định từ Spring Boot 3.4 (tới 3.3 mặc định là {{immediate}}), nên vẫn khai báo rõ để không phụ thuộc phiên bản. Khi nhận SIGTERM:
+- Tomcat, Jetty và Reactor Netty ngừng nhận request mới ở tầng mạng; Undertow (chỉ có tới Boot 3.x, Boot 4 đã bỏ) vẫn nhận kết nối nhưng trả 503 ngay. Request đang xử lý được chờ tối đa {{spring.lifecycle.timeout-per-shutdown-phase}} (mặc định 30 giây).
 - Các bean implements SmartLifecycle dừng theo thứ tự phase.
-- Có thể chờ ExecutorService tự tạo bằng {{spring.task.execution.shutdown.await-termination=true}} + {{await-termination-period}}.
+- {{ThreadPoolTaskExecutor}} do Spring Boot tự cấu hình (bean {{applicationTaskExecutor}}, chạy {{@Async}} khi bạn không khai báo executor riêng) mặc định gọi {{shutdownNow()}} khi bị destroy: tới Spring Framework 6.0 (Boot ≤ 3.1) không chờ gì trước đó; từ 6.1 (Boot 3.2+) nó chờ task đang chạy xong ở phase stop, tối đa {{timeout-per-shutdown-phase}}. Muốn chạy hết cả hàng đợi thì đặt {{spring.task.execution.shutdown.await-termination=true}} kèm {{spring.task.execution.shutdown.await-termination-period}}. Các property này **không** áp dụng cho {{ExecutorService}} bạn tự new.
 
-Nhưng graceful shutdown của Spring chỉ lo phần HTTP. Nó **không tự chờ** executor tự tạo, task @Scheduled, thread non-daemon, và consumer Kafka phải commit offset trước khi đóng. Bạn phải tự đăng ký @PreDestroy hoặc ApplicationListener<ContextClosedEvent> để đóng pool và flush dữ liệu.
+Nhưng {{server.shutdown=graceful}} chỉ lo phần HTTP. Executor bạn tự new, thread bạn tự tạo và consumer Kafka tự viết vòng {{poll()}} thì không ai chờ: Spring không biết chúng tồn tại, còn JVM sau SIGTERM không chờ thread non-daemon. Shutdown hook của Spring Boot chạy xong là JVM halt, việc dở dang bị cắt ngang và offset chưa commit. Bạn phải tự đăng ký @PreDestroy hoặc ApplicationListener<ContextClosedEvent> để drain pool có hạn chót, commit offset và flush dữ liệu.
 
 ### Mô phỏng bằng Java thuần
 Dưới đây là mô phỏng một server nhận request, xử lý trong executor, rồi shutdown lịch sự khi nhận tín hiệu dừng:
@@ -8307,11 +8310,11 @@ class GracefulServer {
     }
 
     ShutdownReport shutdown() {
-        accepting = false;                       // 1. Ngung nhan yeu cau moi
-        executor.shutdown();                     // 2. Tu chap nhan task moi, cho task chay hoan tat
+        accepting = false;                       // 1. Ngừng nhận yêu cầu mới
+        executor.shutdown();                     // 2. Từ chối task mới, task đã nhận vẫn chạy tiếp
         try {
-            boolean ok = executor.awaitTermination(shutdownTimeoutMs, TimeUnit.MILLISECONDS); // 3. Doi trong timeout
-            if (!ok) executor.shutdownNow();     // 4. Qua timeout: can can viec con lai
+            boolean ok = executor.awaitTermination(shutdownTimeoutMs, TimeUnit.MILLISECONDS); // 3. Đợi trong timeout
+            if (!ok) executor.shutdownNow();     // 4. Quá timeout: interrupt các task còn lại
             return new ShutdownReport(ok, completed.size());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -8335,8 +8338,8 @@ Luồng chạy:
 ### Các bẫy hay gặp
 - Close cổng ngay khi nhận SIGTERM: request mới vẫn đến (proxy chưa kịp gỡ endpoint) → 502/connection refused. Luôn cần preStop sleep trước khi ứng dụng đóng cổng.
 - Grace period ngắn hơn preStop + timeout shutdown: Pod bị SIGKILL, Graceful shutdown complete không xuất hiện trong log, request dở dang bị cắt.
-- Thread non-daemon giữ JVM sống: dù main thread kết thúc, JVM không thoát cho đến khi mọi thread non-daemon kết thúc. Grace period hết trước đó → SIGKILL.
-- Executor không gọi shutdown()/awaitTermination(): task đang chạy bị getötet khi container tắt, mất dữ liệu đang xử lý.
+- Tưởng thread non-daemon sẽ giữ JVM sống tới khi việc xong: điều này chỉ đúng khi thoát bình thường ({{main}} trả về, không ai gọi {{System.exit}}). Sau SIGTERM, JVM chạy các shutdown hook rồi halt ngay, không chờ thread non-daemon: việc dở dang bị cắt ngang tại chỗ, khối {{finally}} không chạy, process thoát với exit code 143 chứ không treo tới SIGKILL. Việc nào cần xong phải được chờ trong {{@PreDestroy}}, tức ngay trong lúc context đóng.
+- Executor không gọi shutdown()/awaitTermination(): task đang chạy bị cắt ngang khi shutdown hook xong và JVM halt, mất dữ liệu đang xử lý.
 - ENTRYPOINT dạng shell: sh -c không chuyển SIGTERM tới Java, graceful shutdown không chạy, Pod luôn bị SIGKILL.
 
 ### Ví dụ đời thực
@@ -8351,24 +8354,24 @@ Cách xử lý: đặt terminationGracePeriodSeconds: 60, preStop sleep 10 giây
 Kết quả đo được: chạy k6 200 RPS liên tục trong 10 lần rolling update: 0 lỗi 5xx, 0 message trùng/mất, log đầy đủ Commencing graceful shutdown → Graceful shutdown complete.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi phân biệt graceful shutdown với đóng cột ngang: graceful là ngừng nhận request mới, chờ request đang chạy hoàn tất trong timeout, rồi mới đóng socket và pool. Trên K8s, hai nhánh gỡ endpoint và gửi SIGTERM chạy song song, nên tôi luôn thêm preStop sleep để proxy kịp quên Pod, đặt terminationGracePeriodSeconds lớn hơn preStop cộng timeout của ứng dụng, và dùng ENTRYPOINT dạng exec để Java là PID 1 nhận trực tiếp SIGTERM. Ở phía ứng dụng, tôi bật server.shutdown=graceful, đăng ký @PreDestroy để đóng ExecutorService và connection pool, commit offset Kafka trước khi đóng consumer. Trade-off là rollout chậm hơn vài giây, nhưng tránh rơi request và mất dữ liệu. Đây là câu trả lời khoảng 170 từ.
+Tôi phân biệt graceful shutdown với tắt đột ngột: graceful là ngừng nhận request mới, chờ request đang chạy hoàn tất trong timeout, rồi mới đóng socket và pool. Trên K8s, hai nhánh gỡ endpoint và gửi SIGTERM chạy song song, nên tôi luôn thêm preStop sleep để proxy kịp quên Pod, đặt terminationGracePeriodSeconds lớn hơn preStop cộng timeout của ứng dụng, và dùng ENTRYPOINT dạng exec để Java là PID 1 nhận trực tiếp SIGTERM. Ở phía ứng dụng, tôi bật server.shutdown=graceful, đăng ký @PreDestroy để đóng ExecutorService và connection pool, commit offset Kafka trước khi đóng consumer. Trade-off là rollout chậm hơn vài giây, nhưng tránh rơi request và mất dữ liệu.
 
 > Senior tip: Luôn kiểm tra log có đầy đủ dòng Graceful shutdown complete; chỉ thấy Commencing graceful shutdown rồi Pod biến mất là dấu hiệu Pod bị SIGKILL trước khi kịp dọn dẹp. Với service thanh toán, tôi thường đặt grace 60 giây, preStop 10 giây, Spring timeout 20 giây, và theo dõi SIGKILL trong 24 giờ sau mỗi release.
 
 ### Liên hệ phỏng vấn
-Câu hỏi liên quan trong ngân hàng: {{devops-016}} (rolling update, preStop, graceful shutdown), {{devops-017}} (graceful shutdown với Kafka, không mất message). Khi được hỏi deploy zero-downtime, hãy nối chuỗi readiness probe → maxUnavailable 0 → preStop → graceful shutdown → terminationGracePeriodSeconds đủ lớn, không đề cập một linh tinh riêng lẽ.
+Câu hỏi liên quan trong ngân hàng: {{devops-016}} (rolling update, preStop, graceful shutdown), {{devops-017}} (graceful shutdown với Kafka, không mất message). Khi được hỏi deploy zero-downtime, hãy nối chuỗi readiness probe → maxUnavailable 0 → preStop → graceful shutdown → terminationGracePeriodSeconds đủ lớn, đừng kể từng ý rời rạc.
 `,
   exercises: [
     {
       title: 'GracefulServer: server Java dừng lịch sự khi nhận tín hiệu dừng',
-      prompt: `Hoan thien {{GracefulServer}} mo phong mot server nhan request va xu ly trong mot ExecutorService:
+      prompt: `Hoàn thiện {{GracefulServer}} mô phỏng một server nhận request và xử lý trong một ExecutorService:
 
-- Constructor {{GracefulServer(int threads, long shutdownTimeoutMs)}}: tao executor co {{threads}} luong, luu thoi gian chờ khi shutdown (miligiay).
-- {{boolean submit(long durationMs)}}: neu server dang chap nhan yeu cau (accepting == true) -> them mot task ngu {{durationMs}} miligiay vao executor, tra true. Neu da dang o trang thai ngung nhan (accepting == false) -> tra false, khong them task.
-- {{ShutdownReport shutdown()}}: (1) dat accepting = false de ngung nhan yeu cau moi, (2) goi executor.shutdown() (khong nhan task moi, cho task chay xong), (3) goi executor.awaitTermination(shutdownTimeoutMs, TimeUnit.MILLISECONDS) de cho request dang chay hoan tat trong thoi gian cho phep, (4) neu het thoi gian chua xong (awaitTermination tra false) -> goi executor.shutdownNow() de ngat task con lai. Tra bao cao gom co hay khong hoan tat trong thoi gian cho phep va so luong request da hoan tat.
-- {{boolean isAccepting()}}, {{boolean isTerminated()}}, {{List<Long> completed()}}: tra trang thai va danh sach thoi gian xu ly cua cac request da xong.
+- Constructor {{GracefulServer(int threads, long shutdownTimeoutMs)}}: tạo executor có {{threads}} luồng, lưu thời gian chờ khi shutdown (mili giây).
+- {{boolean submit(long durationMs)}}: nếu server đang chấp nhận yêu cầu (accepting == true) -> thêm một task ngủ {{durationMs}} mili giây vào executor, trả true. Nếu đã ở trạng thái ngừng nhận (accepting == false) -> trả false, không thêm task.
+- {{ShutdownReport shutdown()}}: (1) đặt accepting = false để ngừng nhận yêu cầu mới, (2) gọi executor.shutdown() (không nhận task mới, task đã nhận vẫn chạy xong), (3) gọi executor.awaitTermination(shutdownTimeoutMs, TimeUnit.MILLISECONDS) để chờ request đang chạy hoàn tất trong thời gian cho phép, (4) nếu hết thời gian mà chưa xong (awaitTermination trả false) -> gọi executor.shutdownNow() để ngắt task còn lại. Trả báo cáo gồm: có hoàn tất trong thời gian cho phép hay không, và số lượng request đã hoàn tất.
+- {{boolean isAccepting()}}, {{boolean isTerminated()}}, {{List<Long> completed()}}: trả trạng thái và danh sách thời gian xử lý của các request đã xong.
 
-ShutdownReport co hai truong: boolean completedWithinTimeout va int completedRequests.`,
+ShutdownReport có hai trường: boolean completedWithinTimeout và int completedRequests.`,
       starter: `import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -8526,7 +8529,7 @@ Lỗi hay gặp:
     },
     {
       q: 'terminationGracePeriodSeconds quá ngắn so với preStop + thời gian shutdown ứng dụng sẽ bị gì?',
-      options: ['Pod bị SIGKILL trước khi kịp dọn dẹp', 'Pod không bao giờ tắt', 'Readiness probe tự động pass', 'Liveness proxy restart ứng dụng'],
+      options: ['Pod bị SIGKILL trước khi kịp dọn dẹp', 'Pod không bao giờ tắt', 'Readiness probe tự động pass', 'Liveness probe restart ứng dụng'],
       answer: 0,
       explain: 'Hết grace period mà JVM còn sống → kubelet gửi SIGKILL, request đang xử lý bị cắt, log không có dòng Graceful shutdown complete.',
     },
