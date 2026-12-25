@@ -1,6 +1,11 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "cleanUrls": true,
+  "git": {
+    "deploymentEnabled": {
+      "content": false
+    }
+  },
   "rewrites": [
     { "source": "/api/pay-reconcile", "destination": "/api/pay?job=reconcile" }
   ],
