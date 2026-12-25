@@ -55,6 +55,16 @@ open_owner() {   # $1 = task file, $2 = task id; its own review task <id>R does 
     done
   done; return 1
 }
+# live twin of open_owner: an unfinished task holding a claim (logs/claim/<id>) on one of the files. OPEN is built at the
+# start of the round, so a task claimed after that (pick.sh, kilo) was not in it; claim dirs are few, so this is cheap.
+claimed_owner() {   # $1 = task file, $2 = task id
+  local d tid t o; for d in logs/claim/*/; do
+    tid=$(basename "$d"); { [ "$tid" = "$2" ] || [ "$tid" = "${2}R" ]; } && continue
+    t=$(ls tasks/"$tid"-*.md 2>/dev/null | head -1); [ -n "$t" ] || continue
+    grep -q -E '^Status: (DONE|CANCELLED)' "$t" && continue
+    for o in $(owns "$1"); do owns "$t" | grep -qxF "$o" && { echo "$tid"; return 0; }; done
+  done; return 1
+}
 # $PARALLEL reviews at once, one lock per slot (holds the task id; removed when the reviewer exits, stale after 2 h).
 # Slot n uses the n-th model of $REVIEW_MODELS (opencode runner) so parallel reviews don't share one free quota.
 PARALLEL=${PARALLEL:-3}
@@ -191,6 +201,11 @@ while true; do
       continue
     fi
     open_owner "$f" "$id" >/dev/null && continue
+    # live re-checks: COMMITTED and OPEN are snapshots from the start of the round, and a round can last 30+ min.
+    # T4672, committed by integrator-commit at 01:01, was auto-committed again at 01:24 with the half-done edits of
+    # T4683 (claimed at 01:04 on the same q-aws.js): unreviewed content reached main (2026-12-26)
+    git show "HEAD:$f" 2>/dev/null | grep -q '^Status: DONE' && { COMMITTED[$f]=1; continue; }
+    claimed_owner "$f" "$id" >/dev/null && continue
     if grep -q '^Reviewed-by:' "$f"; then
       commit_task "$f" "$id"
     elif basename "$f" | grep -qE '^T[0-9]+-(review|factcheck)-'; then
