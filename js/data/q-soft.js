@@ -4879,7 +4879,8 @@ Thêm test seed **dữ liệu khó** (NULL, chuỗi dài, trùng) trước migra
 Khi rolling deploy, pod cũ và mới chạy cùng lúc trên **cùng schema**. Đổi tên cột {{name}} → {{full_name}}:
 1. Release 1 (expand): thêm cột {{full_name}}, ứng dụng ghi cả hai, đọc cột cũ; backfill.
 2. Release 2: đọc cột mới.
-3. Release 3 (contract): ngừng ghi cột cũ, xoá cột cũ.
+3. Release 3: ngừng ghi cột cũ (bỏ khỏi mapping).
+4. Release 4 (contract): migration xoá cột cũ, khi không còn pod nào dùng nó. Xoá ngay trong release 3 thì pod release 2 còn chạy trong lúc rolling deploy sẽ lỗi.
 Test: chạy bộ integration test của **phiên bản ứng dụng đang ở production** trên schema sau migration mới — fail là migration phá vỡ tương thích.
 
 ### Quy tắc Flyway/Liquibase
@@ -4985,7 +4986,7 @@ Một class tính hoá đơn 3.200 dòng, 0 test, mỗi thay đổi đều gây 
 |---|---|---|
 | Cache | Cache ~/.m2 hoặc Gradle cache, Docker layer cache, build cache | 3–8 phút |
 | Song song | Chia suite thành 4–8 shard theo thời gian chạy; Surefire {{forkCount}}; JUnit 5 parallel cho unit test | 2–4 lần |
-| Context Spring | Gom cấu hình test, bỏ {{@MockBean}} lẻ tẻ làm context mới, bỏ {{@DirtiesContext}} thừa | 5–15 phút |
+| Context Spring | Gom cấu hình test, bỏ {{@MockBean}} lẻ tẻ làm context mới (Boot 3.4+ dùng {{@MockitoBean}} thay thế, Boot 4 đã bỏ {{@MockBean}}; mỗi tổ hợp mock khác nhau vẫn tạo context mới), bỏ {{@DirtiesContext}} thừa | 5–15 phút |
 | Container | Một Testcontainers dùng chung cho cả suite | vài phút |
 | Bỏ sleep | Awaitility thay {{Thread.sleep}} | tuỳ |
 | Phân tầng | PR: build + unit + integration nhanh; merge: đầy đủ; đêm: E2E, mutation, load | 30–50% trên PR |
@@ -5024,7 +5025,7 @@ Monorepo 14 module, CI PR 41 phút. Đo cho thấy: 9 phút tải dependency (kh
 - Thêm runner lớn hơn mà không sửa nguyên nhân (context, sleep) → tốn tiền, giảm ít.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi bắt đầu bằng đo: thời gian từng step, từng lớp test, và đếm số lần Spring context được tạo, vì thường 20% test chiếm 80% thời gian. Sau đó đến các đòn bẩy theo thứ tự hiệu quả. Cache dependency và build. Gom cấu hình test để Spring cache context, vì mỗi bộ @MockBean khác nhau là một context mới tốn mười giây. Dùng một Testcontainers chung cho cả suite và thay Thread.sleep bằng Awaitility. Chia test thành nhiều shard chạy song song theo thời gian chạy. Phân tầng: PR chạy build, unit, integration của module bị ảnh hưởng; E2E, mutation và load test chạy sau merge hoặc hằng đêm. Những gì chặn merge thì không bớt, và test impact analysis phải an toàn mặc định. Ở monorepo gần nhất, CI PR từ 41 phút xuống khoảng 9 phút, riêng việc gom 46 context Spring xuống 5 đã tiết kiệm hơn 8 phút."
+"Tôi bắt đầu bằng đo: thời gian từng step, từng lớp test, và đếm số lần Spring context được tạo, vì thường 20% test chiếm 80% thời gian. Sau đó đến các đòn bẩy theo thứ tự hiệu quả. Cache dependency và build. Gom cấu hình test để Spring cache context, vì mỗi bộ @MockBean khác nhau là một context mới tốn mười giây. Dùng một Testcontainers chung cho cả suite và thay Thread.sleep bằng Awaitility. Chia test thành nhiều shard chạy song song theo thời gian chạy. Phân tầng: PR chạy build, unit, integration của module bị ảnh hưởng; E2E, mutation và load test chạy sau merge hoặc hằng đêm. Những gì chặn merge thì không bớt, và test impact analysis phải an toàn mặc định. Ở monorepo gần nhất, CI PR từ 41 phút xuống khoảng 9 phút, riêng việc gom 46 context Spring xuống 5 đã tiết kiệm khoảng bảy phút rưỡi."
 
 > Senior tip: in ra số lần Spring context khởi động ở cuối mỗi lần chạy test và đặt ngưỡng trong CI. Không ai cố ý tạo thêm context, nhưng mỗi {{@MockBean}} mới đều lặng lẽ thêm 10 giây — ngưỡng tự động giữ cho suite không chậm dần trở lại.`,
   follow: ['Test impact analysis hoạt động thế nào?', 'Cân bằng tốc độ và độ tin cậy khi skip test?', 'Cost optimization cho CI runner?'],
@@ -5083,76 +5084,76 @@ Một team có 1.900 unit test với Mockito (coverage 85%), 12 integration test
   a: `**Tóm tắt:** Testcontainers là thư viện Java tự kết nối Docker, khởi động một container thật (Postgres, Redis, Kafka…), cấp port động, rồi đóng vai trò như một database khác chạy riêng. Ryuk là container nhỏ đi kèm để dọn dẹp container chính khi JVM tắt. Reuse giữ container sống giữa các lần chạy local để tránh khởi động lại; singleton container dùng chung một container cho toàn bộ suite. Trên CI, nhiều job chạy song song phải tránh tranh chấp port và container rác làm đầy ổ.
 
 ### Testcontainers hoạt động bên trong như thế nào
-Khi code gọi new PostgreSQLContainer<>("postgres:16-alpine"):
+Tạo object new PostgreSQLContainer<>("postgres:16-alpine") chưa tạo container nào; mọi việc xảy ra khi container được start() (extension JUnit gọi giúp nếu field có @Container, hoặc bạn tự gọi):
 
 1. Testcontainers kết nối tới Docker socket (/var/run/docker.sock trên Linux) và hỏi Docker có image postgres:16-alpine chưa; nếu chưa thì pull về.
 2. Docker tạo container, Testcontainers yêu cầu Docker cấp một port ngẫu nhiên trên máy host, gán sang port 5432 bên trong container. Test không biết port trước, phải lấy từ pg.getJdbcUrl() sau khi container sẵn sàng.
-3. Testcontainers đợi container báo sẵn sàng: quét log container tìm dòng "database system is ready to accept connections", hoặc chạy lệnh pg_isready bên trong container.
-4. Sau khi sẵn sàng, Testcontainers trả URL kết nối (JDBC URL) cho Spring, test viết như bình thường với spring.datasource.url.
+3. Testcontainers đợi container báo sẵn sàng theo wait strategy. Với PostgreSQLContainer, mặc định là quét log tìm dòng "database system is ready to accept connections" và phải thấy dòng này 2 lần, vì image Postgres chạy một server tạm để thực thi script khởi tạo rồi mới khởi động server thật. Muốn kiểu khác thì tự đặt waitingFor(...), ví dụ chạy pg_isready bên trong container.
+4. Sau khi sẵn sàng, pg.getJdbcUrl() trả URL kết nối (JDBC URL); bạn đưa URL đó cho Spring qua @DynamicPropertySource hoặc @ServiceConnection (xem bên dưới), còn test viết như bình thường.
 
 Container sống cho đến khi test xong hoặc JVM tắt.
 
-### Ryuk: công dọn rác, không phải là tuỳ chọn
-Ryuk là container Go nhỏ chạy cùng mạng với container chính. Mỗi container chính đăng ký mình với Ryuk; khi JVM tắt, Testcontainers gọi API HTTP của Ryuk để Ryuk dọn container chính. Nếu bạn tắt Ryuk (disableRyuk()), container chính không được dọn tự động và bạn phải xoá bằng tay. Nếu JVM bị kill -9 hoặc máy mất điện, Ryuk không nhận lệnh dọn -> container rác còn lại, ổ Docker đầy trên runner self-hosted, các chạy sau thất bại vì hết dung lượng.
+### Ryuk: người dọn rác, đừng tắt nếu không bắt buộc
+Ryuk là container nhỏ viết bằng Go, được khởi động trước container đầu tiên của phiên test và mount Docker socket để có quyền xoá tài nguyên. Testcontainers mở một kết nối TCP tới Ryuk, gửi bộ lọc label của phiên (mọi container, network, volume của phiên đều mang label session id này) rồi giữ kết nối suốt phiên. Khi kết nối đứt, dù JVM thoát bình thường, crash hay bị kill -9 (hệ điều hành tự đóng socket), Ryuk đợi một khoảng ngắn (mặc định 10 giây) rồi xoá mọi tài nguyên khớp bộ lọc. Đó là lý do Ryuk đáng tin hơn shutdown hook: hook không chạy khi JVM bị kill -9.
+Tắt Ryuk bằng biến môi trường TESTCONTAINERS_RYUK_DISABLED=true (chỉ khi môi trường CI không cho chạy Ryuk): Testcontainers chuyển sang dọn bằng JVM shutdown hook, nên JVM bị kill -9 hay job CI bị huỷ giữa chừng sẽ để lại container rác; trên runner self-hosted chúng tích luỹ tới khi đầy ổ Docker và các lần chạy sau thất bại. Máy mất điện thì Ryuk cũng chết theo, container đã dừng còn nằm lại tới khi bạn tự dọn.
 
 ### Reuse container: giữ container giữa các lần chạy local
-Mặc định, mỗi lần chạy mvn test Testcontainers tạo mới rồi dọn container => mỗi suite chờ pull image và khởi động container (hàng một giây đến nhúc giây). Bật reuse bằng:
+Mặc định, mỗi lần chạy mvn test Testcontainers tạo mới rồi dọn container => mỗi suite lại chờ khởi động container (vài giây đến vài chục giây; image chỉ pull lần đầu, sau đó nằm sẵn trong cache Docker). Bật reuse bằng:
 - withReuse(true) trên container, và
 - dòng testcontainers.reuse.enable=true trong file ~/.testcontainers.properties.
 
-Testcontainers sẽ đặt tên cố định cho container; lần chạy sau nó kiểm tra container đã tồn tại và đang chạy thì dùng lại, không khởi động lại. Chỉ nên bật trên máy dev. Trên CI tắt reuse: mỗi job là môi trường sạch, container tái dùng sẽ mang dữ liệu cũ của lần chạy trước vào và làm test fail lung tung.
+Testcontainers tính hash từ cấu hình container (image, biến môi trường, command, port…) và gắn label org.testcontainers.hash; lần chạy sau nếu tìm thấy container đang chạy có cùng hash thì dùng lại, không khởi động lại. Container reuse không đăng ký với Ryuk nên vẫn chạy sau khi test xong, tới khi bạn tự xoá. Chỉ nên bật trên máy dev. Trên CI tắt reuse: mỗi job là môi trường sạch, container tái dùng sẽ mang dữ liệu cũ của lần chạy trước vào và làm test fail lung tung.
 
 ### Singleton container: một container cho cả suite
-Đánh dấu container static final để JUnit khởi động một lần cho toàn bộ class test, hoặc để container trong class cha trừu tượng abstract để nhiều class con chia chung:
+Field static gắn @Container được khởi động một lần cho mọi test method của **một** class, nhưng extension JUnit dừng nó sau mỗi class. Để field đó trong class cha thì mỗi class con lại khởi động một container mới (port khác), và Spring context đã cache có thể vẫn trỏ vào port của container cũ. Muốn nhiều class con dùng chung một container, bỏ @Testcontainers/@Container và start thủ công trong khối static của class cha trừu tượng; Ryuk dọn container khi JVM thoát:
 ~~~java
-@Testcontainers
 abstract class PgIT {
-    @Container
     @ServiceConnection                       // Spring Boot 3.1+: tự nạp url/username/password
     static final PostgreSQLContainer<?> PG =
         new PostgreSQLContainer<>("postgres:16-alpine");
+    static { PG.start(); }                   // start 1 lần khi class được nạp, không gắn @Container
 }
 
 class OrderRepositoryIT extends PgIT {
-    // 60 test, khởi động thêm container nào
+    // 60 test, không khởi động thêm container nào
 }
 ~~~
-@ServiceConnection (Spring Boot 3.1+) tự gán spring.datasource.* vào ứng dụng test, không cần khai báo @DynamicPropertySource bằng tay.
+@ServiceConnection (Spring Boot 3.1+) tạo bean JdbcConnectionDetails từ container, được ưu tiên hơn spring.datasource.*, nên không cần khai báo @DynamicPropertySource bằng tay.
 
 ### Chạy nhiều test song song trên CI
 - Luôn để Docker cấp port động; không hardcode cổng 5432, nếu không hai job chạy cùng lúc trên cùng runner sẽ gặp Address already in use.
-- Runner CI phải có Docker daemon. GitHub Actions có thể dùng service containers; nếu runner không có Docker, dùng Testcontainers Cloud hoặc chấp nhận chạy test trên database embed với ghi rõ hạn chế.
-- Giới hạn bộ nhớ runner: mỗi container Postgres tốn ít nhất trăm trăm MB; chạy quá nhiều job song song trên runner nhỏ gây OOM.
+- Runner CI phải có Docker daemon: runner ubuntu-latest do GitHub host đã cài sẵn Docker nên Testcontainers chạy được ngay (service containers của GitHub Actions là cách khác để có DB và cũng cần Docker trên runner). Nếu runner không có Docker, dùng Testcontainers Cloud hoặc chấp nhận chạy test trên database embed với ghi rõ hạn chế.
+- Giới hạn bộ nhớ runner: mỗi container Postgres có thể chiếm vài trăm MB RAM khi chạy test; chạy quá nhiều job song song trên runner nhỏ gây OOM.
 - Có Docker không nghĩa chạy được Testcontainers: runner phải mount Docker socket hoặc có quyền privileged.
 
 ### Số liệu chi phí thực tế
 | Thành phần | Thời gian |
 |---|---|
 | Pull image postgres:16-alpine (>100 MB) | lần đầu 15-40 giây, có layer cache gần 0 |
-| Khởi động container tới khi pg_isready OK | 3-6 giây |
+| Khởi động container tới khi Postgres sẵn sàng nhận kết nối | 3-6 giây |
 | Ryuk container | 1-2 giây, khởi động một lần |
 | Chạy migration trên schema rỗng | 1-5 giây |
 
-Một module 300 test repository dùng chung một container chậm hơn H2 khoảng 8-15 giây tổng cộng, không phải chậm 300 lần.
+Một module 300 test repository dùng chung một container chỉ trả chi phí khởi động container một lần (vài giây), không phải 300 lần; phần chậm hơn H2 còn lại phụ thuộc số query và lượng dữ liệu mỗi test chạy trên Postgres thật (ví dụ bên dưới: 350 test từ 1 phút lên 4 phút 20 giây).
 
 ### Trên production
 Không bao giờ đưa Testcontainers vào ứng dụng production chạy trên Kubernetes hay server thực - nó là công cụ test. Lúc lỗi trên CI, hãy xem:
-- Cannot connect to the Docker daemon -> runner không có Docker hoặc không mount socket.
-- Container không dọn sau test fail -> Ryuk bị tắt hoặc JVM crash; kiểm tra docker ps và dọn container rác.
+- Could not find a valid Docker environment (lỗi của Testcontainers; Docker CLI báo Cannot connect to the Docker daemon) -> runner không có Docker hoặc không mount socket.
+- Container không dọn sau test fail -> Ryuk bị tắt (khi đó JVM crash hay bị kill sẽ bỏ sót container) hoặc container đang bật reuse; kiểm tra docker ps -a và dọn container rác.
 - Đầy ổ /var/lib/docker trên runner self-hosted -> do container rác tích luỹ.
 
 ### Bẫy hay gặp
 - Dùng image tag latest: image đổi liên tục, Docker layer cache vô dụng, build không tái lập. Luôn pin phiên bản (postgres:16-alpine).
-- Container không khai báo static hoặc mỗi test class một container: CI khởi động hàng trăm container, đầy ổ.
+- Container không khai báo static hoặc mỗi test class một container: CI khởi động hàng trăm container, suite chậm đi nhiều lần.
 - Bật reuse.enable=true trên CI: dữ liệu cũ lọt giữa các job.
-- Bỏ Ryuk để cho nhanh: container rác tích luỹ, runner chết vì hết ổ.
-- Các lớp test ghi vào cùng schema và chạy đồng bộ: fail ngẫu nhiên, mất hàng ngày debug.
+- Bỏ Ryuk để cho nhanh: mỗi lần JVM bị kill hay job CI bị huỷ lại sót container, rác tích luỹ tới khi runner hết ổ.
+- Các lớp test ghi vào cùng schema và chạy song song: fail ngẫu nhiên, mất hàng ngày debug.
 
 ### Ví dụ đời thực
-Team 5 dev maintain monolith Spring Boot 3.2, 350 test repository dùng H2. CI GitHub Actions mất 6 phút, nhưng 3 tháng liên tiếp có 5 sự cố "test xanh CI, deploy production lỗi SQL": ON CONFLICT DO UPDATE sai cú pháp, jsonb index GIN không chạy trên H2, timestamptz lệch múi giờ, unique constraint case-insensitive khác Postgres, deadlock chỉ xuất hiện dưới load thật. Triệu chứng: dev mất niềm tin vào CI, bắt đầu skip test để merge nhanh. Điều tra: đo thời gian — H2 suite 1 phút, Testcontainers Postgres singleton 4 phút 20 giây. Nguyên nhân gốc: H2 không bắt chước được hành vi Postgres production. Cách xử lý: chuyển sang Testcontainers PostgreSQL 16 singleton chung cho cả module, bật reuse=true trên máy dev, tắt reuse trên CI, dùng @ServiceConnection Boot 3.1+. Kết quả đo được: bộ test repository chạy 4 phút 20 giây (chấp nhận được), 0 lỗi SQL lọt production trong 6 tháng sau; dev tin tưởng CI trở lại, không còn skip test. Chi phí: runner GitHub Actions tiêu tốn thêm ~$15/tháng do container Postgres.
+Team 5 dev bảo trì monolith Spring Boot 3.2, 350 test repository dùng H2. CI GitHub Actions mất 6 phút, nhưng 3 tháng liên tiếp có 4 sự cố "test xanh CI, deploy production lỗi SQL": ON CONFLICT DO UPDATE sai cú pháp, jsonb index GIN không chạy trên H2, timestamptz lệch múi giờ, unique constraint case-insensitive khác Postgres. Triệu chứng: dev mất niềm tin vào CI, bắt đầu skip test để merge nhanh. Điều tra: đo thời gian — H2 suite 1 phút, Testcontainers Postgres singleton 4 phút 20 giây. Nguyên nhân gốc: H2 không bắt chước được hành vi Postgres production. Cách xử lý: chuyển sang Testcontainers PostgreSQL 16 singleton chung cho cả module, bật reuse=true trên máy dev, tắt reuse trên CI, dùng @ServiceConnection Boot 3.1+. Kết quả đo được: bộ test repository chạy 4 phút 20 giây (chấp nhận được), 0 lỗi SQL lọt production trong 6 tháng sau; dev tin tưởng CI trở lại, không còn skip test. Chi phí: runner GitHub Actions tiêu tốn thêm ~$15/tháng do container Postgres.
 
 ### Trả lời mẫu khi phỏng vấn
-"Testcontainers khởi động container Docker thật (Postgres, Redis, Kafka) từ trong test Java. Ryuk là container nhỏ đi kèm để dọn container chính khi JVM tắt — bắt buộc, không tắt được trừ khi tự dọn thủ công. Reuse (withReuse + testcontainers.reuse.enable=true) giữ container sống giữa các lần mvn test trên máy dev, tránh pull/khởi động lại; chỉ bật local, CI phải tắt để môi trường sạch. Singleton container (static final trong abstract class cha) dùng chung 1 container cho cả suite, khởi động 1 lần ~4 giây thay vì hàng trăm lần. Trên CI chạy song song: phải để Docker cấp port động, runner cần Docker daemon + mount socket, giới hạn bộ nhớ vì mỗi Postgres tốn vài trăm MB. Bộ test repository 350 test: H2 chạy 1 phút, Postgres singleton 4 phút 20 giây, chênh lệch chấp nhận được để bắt được 4 lỗi SQL chỉ lỗi trên Postgres trong 6 tháng."
+"Testcontainers khởi động container Docker thật (Postgres, Redis, Kafka) từ trong test Java. Ryuk là container nhỏ đi kèm, giữ một kết nối TCP với JVM; kết nối đứt, kể cả khi JVM bị kill -9, là nó dọn mọi container của phiên test. Tắt được bằng TESTCONTAINERS_RYUK_DISABLED, nhưng khi đó chỉ còn shutdown hook nên dễ sót container rác. Reuse (withReuse + testcontainers.reuse.enable=true) giữ container sống giữa các lần mvn test trên máy dev, khỏi phải khởi động lại; chỉ bật local, CI phải tắt để môi trường sạch. Singleton container (static final trong abstract class cha, start trong khối static chứ không gắn @Container) dùng chung 1 container cho cả suite, khởi động 1 lần ~4 giây thay vì hàng trăm lần. Trên CI chạy song song: phải để Docker cấp port động, runner cần Docker daemon + mount socket, giới hạn bộ nhớ vì mỗi Postgres tốn vài trăm MB. Bộ test repository 350 test: H2 chạy 1 phút, Postgres singleton 4 phút 20 giây, chênh lệch chấp nhận được để bắt được 4 lỗi SQL chỉ lỗi trên Postgres trong 6 tháng."
 
 > Senior tip: trình bày quyết định này với lead bằng số của chính team: suite repository 350 test chạy 4 phút 20 giây với Postgres container dùng chung so với 1 phút với H2; trong 6 tháng qua chúng ta bắt được 4 lỗi SQL chỉ lỗi trên Postgres, mỗi lần sửa production mất khoảng một ngày. Đó là lập luận của kỹ sư có kinh nghiệm.`,
   follow: ['Ryuk bị tắt (ví dụ trên runner self-hosted hạn chế quyền), bạn dọn container rác như thế nào?', 'Làm sao chạy Testcontainers trên CI không có Docker daemon cục bộ (Docker-in-Docker, Testcontainers Cloud)?', 'Cân bằng giữa test nhanh và test chạy trên DB thật trong cùng một module thế nào?'],
@@ -5212,7 +5213,7 @@ Ví điện tử có test idempotency gọi tuần tự, luôn xanh. Production 
 - Đặt {{@Transactional}} trên class test: các thread khác không thấy dữ liệu chưa commit, kết quả sai lệch.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi test idempotency theo đúng điều kiện gây lỗi thật trên production, tức nhiều request cùng key đến gần như cùng lúc, vì test gọi tuần tự chỉ kiểm tra nhánh đã có bản ghi. Tôi dùng Testcontainers với đúng PostgreSQL như production, vì cơ chế chống trùng nằm ở unique constraint và transaction. Trong test, hai mươi thread chờ một CountDownLatch rồi được thả cùng lúc, gọi API với cùng key; executor có timeout để không treo CI. Sau đó tôi không chỉ kiểm tra status mà kiểm tra trạng thái cuối trong DB: đúng một bút toán, số dư chỉ trừ một lần. Tôi thêm các tình huống cùng key khác body, request đầu lỗi giữa chừng, và chạy lặp nhiều lần để code sai lộ lỗi ổn định. Tôi tránh đặt Transactional trên class test vì các thread khác không thấy dữ liệu chưa commit."
+"Tôi test idempotency theo đúng điều kiện gây lỗi thật trên production, tức nhiều request cùng key đến gần như cùng lúc, vì test gọi tuần tự chỉ kiểm tra nhánh đã có bản ghi. Tôi dùng Testcontainers với đúng PostgreSQL như production, vì cơ chế chống trùng nằm ở unique constraint và transaction. Trong test, hai mươi thread chờ một CountDownLatch rồi được thả cùng lúc, gọi API với cùng key; executor có timeout để không treo CI. Sau đó tôi không chỉ kiểm tra status mà kiểm tra trạng thái cuối trong DB: đúng một bút toán, số dư chỉ trừ một lần. Tôi thêm các tình huống cùng key khác body, request đầu lỗi giữa chừng, và chạy lặp nhiều lần để code sai lộ lỗi ổn định. Tôi tránh đặt Transactional trên class test vì các thread khác không thấy dữ liệu chưa commit. Ở ví điện tử trước, test này làm code cũ fail cả hai mươi lần chạy; sau khi thêm unique constraint và bản ghi PROCESSING thì xanh hai trăm trên hai trăm lần."
 
 > Senior tip: hãy chạy test đồng thời này trên **code cũ trước khi sửa** và giữ ảnh chụp kết quả fail. Một test chưa bao giờ đỏ trên code lỗi thì chưa chứng minh được gì; với tiền, bằng chứng đó còn giúp thuyết phục ưu tiên sửa.`,
   follow: ['Vì sao test này phải chạy trên PostgreSQL thật thay vì H2 hoặc mock repository?', 'Nếu request đầu tiên lỗi giữa chừng, request gọi lại cùng key phải xử lý ra sao và test thế nào?', 'Bạn test consumer Kafka nhận trùng message theo cách tương tự như thế nào?'],
@@ -5223,7 +5224,7 @@ Ví điện tử có test idempotency gọi tuần tự, luôn xanh. Production 
   topic: 'testing',
   level: 'senior',
   q: 'Làm sao phát hiện thay đổi phá vỡ hợp đồng API (đổi tên trường, đổi định dạng ngày) trước khi app mobile cũ bị hỏng? Snapshot/approval test cho JSON response hoạt động thế nào?',
-  a: `**Tóm tắt:** Snapshot (approval) test lưu response JSON đã được duyệt vào file, mỗi lần chạy so sánh response mới với file đó. Nó bắt **thay đổi ngoài ý muốn** của API: đổi tên trường, đổi kiểu, mất trường, đổi định dạng ngày. Để kiểm tra **tương thích ngược**, so sánh ở chế độ **lenient** (cho phép thêm trường, không cho mất/đổi trường), loại trừ trường động như thời gian và id, và kết hợp với so sánh OpenAPI spec trong CI.
+  a: `**Tóm tắt:** Snapshot (approval) test lưu response JSON đã được duyệt vào file, mỗi lần chạy so sánh response mới với file đó. Nó bắt **thay đổi ngoài ý muốn** của API: đổi tên trường, đổi kiểu, mất trường, đổi định dạng ngày. Để kiểm tra **tương thích ngược**, so sánh ở chế độ **lenient** (cho phép thêm trường, không cho mất/đổi trường), bỏ qua giá trị của trường động như thời gian và id (trường thời gian vẫn kiểm định dạng), và kết hợp với so sánh OpenAPI spec trong CI.
 
 ### Vấn đề nó giải quyết
 Unit test thường assert vài trường quan trọng; không ai assert đủ 40 trường của một response. Khi dev refactor DTO, đổi {{@JsonProperty}}, nâng Jackson hay đổi cấu hình {{ObjectMapper}} (ví dụ ngày thành số thay vì chuỗi ISO), các client mobile cũ có thể hỏng mà test vẫn xanh. Snapshot test phủ **toàn bộ hình dạng** response với chi phí viết rất thấp.
@@ -5238,13 +5239,16 @@ void orderDetailResponseIsBackwardCompatible() throws Exception {
         .andExpect(status().isOk())
         .andReturn().getResponse().getContentAsString();
     String approved = Files.readString(Path.of("src/test/resources/approved/order-detail.json"));
-    // Bỏ qua trường động; LENIENT: cho phép thêm trường mới, cấm mất/đổi trường cũ
+    // LENIENT: cho phép thêm trường mới, cấm mất/đổi trường cũ
     var comparator = new CustomComparator(JSONCompareMode.LENIENT,
-        new Customization("createdAt", (a, b) -> true),
-        new Customization("traceId", (a, b) -> true));
+        // createdAt: bỏ qua giá trị nhưng vẫn kiểm định dạng ISO-8601 có offset
+        new Customization("createdAt", new RegularExpressionValueMatcher<>(
+            "\\\\d{4}-\\\\d{2}-\\\\d{2}T\\\\d{2}:\\\\d{2}:\\\\d{2}(\\\\.\\\\d+)?(Z|[+-]\\\\d{2}:\\\\d{2})")),
+        new Customization("traceId", (a, b) -> true));   // giá trị ngẫu nhiên: bỏ qua hẳn
     JSONAssert.assertEquals(approved, actual, comparator);
 }
 ~~~
+Trường thời gian chỉ bỏ qua **giá trị**: regex vẫn làm test đỏ khi ngày bị đổi thành số epoch, mất offset hay chuyển sang dạng dd/MM/yyyy. Nếu bỏ qua hẳn bằng {{(a, b) -> true}}, thay đổi định dạng ngày ở trường đó sẽ lọt qua.
 
 ### Quy trình cập nhật snapshot
 - Thay đổi **có chủ đích** (thêm trường): cập nhật file approved trong cùng PR, reviewer thấy diff JSON rõ ràng.
@@ -5262,7 +5266,7 @@ Team nâng Spring Boot, cấu hình mặc định của Jackson cho {{OffsetDate
 - Snapshot quá lớn (cả danh sách 500 phần tử): diff không ai đọc nổi; chỉ cần 2–3 phần tử đại diện.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi dùng snapshot test để khoá hình dạng của response API mà client đang phụ thuộc. Response được so với file JSON đã duyệt nằm trong repo; thay đổi có chủ đích thì cập nhật file trong cùng PR để reviewer thấy diff. Để kiểm tra tương thích ngược, tôi so ở chế độ lenient của JSONAssert: thêm trường mới vẫn qua, còn xoá, đổi tên hay đổi kiểu một trường thì fail, đúng với định nghĩa không phá client cũ. Các trường động như thời gian hay trace id được loại khỏi so sánh, và dữ liệu test dùng Clock và id cố định để snapshot ổn định. Ở tầng hợp đồng, tôi so sánh OpenAPI spec giữa PR và nhánh chính để chặn breaking change. Nếu thật sự cần phá vỡ, tôi tạo version mới hoặc giữ trường cũ có deprecation thay vì sửa snapshot."
+"Tôi dùng snapshot test để khoá hình dạng của response API mà client đang phụ thuộc. Response được so với file JSON đã duyệt nằm trong repo; thay đổi có chủ đích thì cập nhật file trong cùng PR để reviewer thấy diff. Để kiểm tra tương thích ngược, tôi so ở chế độ lenient của JSONAssert: thêm trường mới vẫn qua, còn xoá, đổi tên hay đổi kiểu một trường thì fail, đúng với định nghĩa không phá client cũ. Trace id được loại khỏi so sánh, trường thời gian chỉ bỏ qua giá trị nhưng vẫn kiểm định dạng bằng regex, và dữ liệu test dùng Clock và id cố định để snapshot ổn định. Ở tầng hợp đồng, tôi so sánh OpenAPI spec giữa PR và nhánh chính để chặn breaking change. Nếu thật sự cần phá vỡ, tôi tạo version mới hoặc giữ trường cũ có deprecation thay vì sửa snapshot. Ở dự án trước, snapshot cộng OpenAPI diff cho 25 endpoint mobile đã chặn bốn thay đổi phá vỡ trong sáu tháng, ba trong số đó dev không hề biết mình đã đổi hợp đồng."
 
 > Senior tip: ưu tiên snapshot cho các endpoint **mobile** dùng, vì bạn không thể ép người dùng cập nhật app. Web frontend deploy cùng lúc với backend thì sửa được nhanh; app trên điện thoại khách thì phải sống chung với hợp đồng cũ nhiều tháng.`,
   follow: ['Chế độ LENIENT và STRICT của JSONAssert khác nhau thế nào, và vì sao LENIENT khớp với định nghĩa tương thích ngược?', 'Bạn xử lý trường động (thời gian, UUID) trong snapshot ra sao?', 'Khi bắt buộc phải thay đổi phá vỡ, bạn làm gì thay vì cập nhật snapshot?'],
@@ -5323,7 +5327,7 @@ Service đặt vé gọi hãng bay qua HTTP. Cấu hình retry 3 lần cho mọi
 - Test circuit breaker phụ thuộc thời gian thật: cấu hình cửa sổ nhỏ trong profile test và reset breaker giữa các test.
 
 ### Trả lời mẫu khi phỏng vấn
-"Với code gọi đối tác, tôi không mock interface client mà dùng WireMock làm server HTTP giả, để code đi qua đúng stack thật: timeout của HTTP client, retry, circuit breaker và parse JSON. Tôi viết test cho từng loại lỗi: đối tác chậm hơn timeout, ngắt kết nối, 503 rồi thành công, 400 nghiệp vụ, 429 có Retry-After, và response sai định dạng. Với mỗi loại tôi kiểm tra client phản ứng đúng: timeout có hiệu lực, chỉ retry lỗi tạm thời, không retry lỗi 400, và quan trọng với POST là idempotency key giữ nguyên giữa các lần retry, kiểm tra bằng verify số request và header. Circuit breaker được test với cửa sổ nhỏ trong profile test. WireMock dùng port động để chạy song song an toàn. Ngoài ra tôi có contract test hoặc sandbox chạy định kỳ để biết khi đối tác đổi API."
+"Với code gọi đối tác, tôi không mock interface client mà dùng WireMock làm server HTTP giả, để code đi qua đúng stack thật: timeout của HTTP client, retry, circuit breaker và parse JSON. Tôi viết test cho từng loại lỗi: đối tác chậm hơn timeout, ngắt kết nối, 503 rồi thành công, 400 nghiệp vụ, 429 có Retry-After, và response sai định dạng. Với mỗi loại tôi kiểm tra client phản ứng đúng: timeout có hiệu lực, chỉ retry lỗi tạm thời, không retry lỗi 400, và quan trọng với POST là idempotency key giữ nguyên giữa các lần retry, kiểm tra bằng verify số request và header. Circuit breaker được test với cửa sổ nhỏ trong profile test. WireMock dùng port động để chạy song song an toàn. Ngoài ra tôi có contract test hoặc sandbox chạy định kỳ để biết khi đối tác đổi API. Ở hệ thống đặt vé trước đây, chính bộ test này lộ ra hai lỗi: timeout đọc chưa được cấu hình và retry POST không có idempotency key."
 
 > Senior tip: mỗi lần có sự cố với đối tác, hãy thêm đúng tình huống đó thành một stub WireMock. Sau một năm bạn có bộ "bảo tàng sự cố" chạy mỗi PR, và mọi thay đổi cấu hình timeout hay retry đều được kiểm chứng trước khi lên production.`,
   follow: ['Vì sao dùng WireMock tốt hơn mock interface client bằng Mockito trong trường hợp này?', 'Retry một request POST có rủi ro gì, và test nào chứng minh bạn đã xử lý đúng?', 'Bạn test circuit breaker mà không phụ thuộc thời gian thật như thế nào?'],
@@ -5357,7 +5361,7 @@ class ProductCacheTest {
 
         service.updatePrice(42L, new BigDecimal("199000"));   // có @CacheEvict
         assertThat(service.getProduct(42L).price()).isEqualByComparingTo("199000");
-        verify(repo, times(2)).findById(42L);   // sau evict phải đọc lại DB
+        verify(repo, times(2)).findById(42L);   // sau evict phải đọc lại DB (nếu updatePrice cũng gọi findById thì là 3)
     }
 }
 ~~~
@@ -5419,7 +5423,7 @@ class ArchitectureTest {
 ~~~
 
 ### Áp dụng cho codebase cũ: freeze
-Bật quy tắc mới trên code 5 năm tuổi có thể ra 300 vi phạm. Bọc quy tắc bằng {{FreezingArchRule.freeze(rule)}}: lần chạy đầu ghi các vi phạm hiện có vào một "violation store" (file trong repo), các lần sau chỉ fail với **vi phạm mới**; vi phạm cũ được sửa sẽ tự biến khỏi store. Team giảm dần nợ mà không phải dừng mọi việc để sửa 300 chỗ.
+Bật quy tắc mới trên code 5 năm tuổi có thể ra 300 vi phạm. Bọc quy tắc bằng {{FreezingArchRule.freeze(rule)}}: lần chạy đầu ghi các vi phạm hiện có vào một "violation store" (file trong repo; store mới chỉ được tạo khi bật {{freeze.store.default.allowStoreCreation=true}} trong {{archunit.properties}}, mặc định là false), các lần sau chỉ fail với **vi phạm mới**; vi phạm cũ được sửa sẽ tự biến khỏi store. Team giảm dần nợ mà không phải dừng mọi việc để sửa 300 chỗ.
 
 ### Quy tắc nào đáng viết
 | Quy tắc | Lý do |
