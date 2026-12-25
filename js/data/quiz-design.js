@@ -6484,4 +6484,242 @@ Thuật ngữ:
 > Senior tip: Kết hợp fallback để degrade gracefully.`
   },
 
+  {
+    id: 'qz-architecture-061',
+    topic: 'architecture', level: 'senior',
+    q: 'Trong Clean Architecture (Hexagonal), domain layer cần gọi service gửi email. Cách đúng để domain không phụ thuộc framework là gì?',
+    options: [
+      'Domain import trực tiếp Jakarta Mail',
+      'Domain định nghĩa interface {{EmailSender}}, adapter implement',
+      'Domain gọi REST endpoint email service',
+      'Domain dùng Spring {{@Service}}'
+    ],
+    answer: 1,
+    explain: `**Tóm tắt:** Domain chỉ biết interface (port); adapter (infrastructure) implement chi tiết.
+
+### Vì sao đúng
+- Dependency Rule: dependency chỉ hướng vào trong, domain không biết framework/IO.
+- Port interface trong domain, adapter ở ngoài inject.
+
+### Vì sao khác sai
+- Import Mail trực tiếp làm domain phụ thuộc library.
+- Gọi REST làm domain biết network.
+- @Service là Spring concern.
+
+> Senior tip: Giữ domain thuần Java, test không cần Spring context.`
+  },
+
+  {
+    id: 'qz-architecture-062',
+    topic: 'architecture', level: 'mid',
+    multi: true,
+    q: 'Modular monolith phù hợp khi nào? (Chọn 2)',
+    options: [
+      'Team nhỏ, domain chưa rõ ràng',
+      'Cần deploy độc lập từng service ngay',
+      'Muốn tránh distributed transaction phức tạp',
+      'Yêu cầu scale độc lập từng phần cực lớn'
+    ],
+    answer: [0, 2],
+    explain: `**Tóm tắt:** Modular monolith hợp team nhỏ và giữ transaction đơn giản.
+
+### Vì sao đúng
+- Domain chưa rõ, modular monolith cho phép refactor module boundaries.
+- Transaction cục bộ đơn giản.
+
+### Vì sao khác sai
+- Deploy độc lập từng service là microservices.
+- Scale độc lập cực lớn cần microservices.
+
+> Senior tip: Bắt đầu modular monolith, tách microservice khi có pain rõ.`
+  },
+
+  {
+    id: 'qz-architecture-063',
+    topic: 'architecture', level: 'senior',
+    q: 'Strangler fig pattern dùng để làm gì?',
+    options: [
+      'Thay thế legacy bằng rewrite lớn',
+      'Dần dần migrate chức năng sang hệ mới qua proxy',
+      'Cache legacy response',
+      'Scale legacy horizontal'
+    ],
+    answer: 1,
+    explain: `**Tóm tắt:** Strangler fig đặt proxy/router trước legacy, migrate từng route.
+
+### Vì sao đúng
+- Giảm rủi ro big-bang rewrite, rollback dễ.
+
+### Vì sao khác sai
+- Rewrite lớn rủi ro cao.
+- Cache/scale không migrate.
+
+> Senior tip: Feature toggle + contract test để migrate an toàn.`
+  },
+
+  {
+    id: 'qz-architecture-064',
+    topic: 'architecture', level: 'senior',
+    q: 'CQRS đáng áp dụng khi nào?',
+    options: [
+      'Mọi CRUD app',
+      'Read và write có model/query khác biệt lớn, scale khác nhau',
+      'Khi muốn giảm số bảng DB',
+      'Khi không cần consistency'
+    ],
+    answer: 1,
+    explain: `**Tóm tắt:** CQRS tách read model và write model khi nhu cầu khác biệt.
+
+### Vì sao đúng
+- Read heavy, projection khác aggregate.
+- Scale độc lập.
+
+### Vì sao khác sai
+- CRUD đơn giản không cần.
+- Không giảm số bảng, vẫn cần consistency.
+
+> Senior tip: Bắt đầu với một DB, projection sau.`
+  },
+
+  {
+    id: 'qz-architecture-065',
+    topic: 'architecture', level: 'lead',
+    q: 'Event sourcing trade-off chính là gì?',
+    options: [
+      'Không cần DB',
+      'Audit tốt nhưng query phức tạp, eventual consistency',
+      'Không có concurrency issue',
+      'Luôn nhanh hơn CRUD'
+    ],
+    answer: 1,
+    explain: `**Tóm tắt:** Event sourcing lưu sự kiện, audit tốt nhưng query/projection phức tạp.
+
+### Vì sao đúng
+- Rebuild state từ events, audit trail.
+- Cần projection và eventual consistency.
+
+### Vì sao khác sai
+- Vẫn cần store.
+- Concurrency vẫn cần optimistic locking.
+- Không luôn nhanh.
+
+> Senior tip: Chỉ dùng khi audit/compliance cần.`
+  },
+
+  {
+    id: 'qz-architecture-066',
+    topic: 'architecture', level: 'senior',
+    q: 'Saga orchestration vs choreography: orchestration ưu điểm gì?',
+    options: [
+      'Không cần central coordinator',
+      'Luồng rõ ràng, dễ debug, state centralized',
+      'Không có single point of failure',
+      'Tự động scale tốt hơn'
+    ],
+    answer: 1,
+    explain: `**Tóm tắt:** Orchestration có coordinator điều phối, luồng rõ.
+
+### Vì sao đúng
+- Central state, dễ theo dõi và debug.
+
+### Vì sao khác sai
+- Choreography không coordinator.
+- Orchestration có SPOF nếu không HA.
+
+> Senior tip: Domain phức tạp dùng orchestration.`
+  },
+
+  {
+    id: 'qz-architecture-067',
+    topic: 'architecture', level: 'senior',
+    q: 'ADR (Architecture Decision Record) nên chứa gì?',
+    options: [
+      'Chỉ kết luận',
+      'Context, decision, consequences',
+      'Code đầy đủ',
+      'Kế hoạch sprint'
+    ],
+    answer: 1,
+    explain: `**Tóm tắt:** ADR ghi context, quyết định, hậu quả.
+
+### Vì sao đúng
+- Giúp hiểu vì sao quyết định.
+
+### Vì sao khác sai
+- Chỉ kết luận thiếu lý do.
+- Code/sprint không phải ADR.
+
+> Senior tip: ADR ngắn, immutable, đánh số.`
+  },
+
+  {
+    id: 'qz-architecture-068',
+    topic: 'architecture', level: 'senior',
+    multi: true,
+    q: 'Khi tách microservice, boundary đúng nên dựa vào điều gì? (Chọn 2)',
+    options: [
+      'Database table',
+      'Bounded context/domain capability',
+      'Team ownership',
+      'Framework module'
+    ],
+    answer: [1, 2],
+    explain: `**Tóm tắt:** Boundary theo domain capability và team ownership.
+
+### Vì sao đúng
+- Bounded context encapsulate domain.
+- Team ownership (Conway) align.
+
+### Vì sao khác sai
+- Table/framework không phải boundary.
+
+> Senior tip: Tránh tách theo technical layer.`
+  },
+
+  {
+    id: 'qz-architecture-069',
+    topic: 'architecture', level: 'mid',
+    q: 'Shared database giữa microservices gây vấn đề gì?',
+    options: [
+      'Không có vấn đề',
+      'Coupling cao, schema change ảnh hưởng nhiều service',
+      'Tăng performance',
+      'Đơn giản transaction'
+    ],
+    answer: 1,
+    explain: `**Tóm tắt:** Shared DB làm services coupling qua schema.
+
+### Vì sao đúng
+- Thay đổi schema ảnh hưởng nhiều service.
+- Khó scale độc lập.
+
+### Vì sao khác sai
+- Transaction dễ nhưng coupling cao.
+- Performance không phải lợi.
+
+> Senior tip: Mỗi service own DB.`
+  },
+
+  {
+    id: 'qz-architecture-070',
+    topic: 'architecture', level: 'senior',
+    q: 'Anti-corruption layer (ACL) dùng để làm gì?',
+    options: [
+      'Tăng bảo mật',
+      'Dịch model giữa legacy và new system',
+      'Cache dữ liệu',
+      'Scale load'
+    ],
+    answer: 1,
+    explain: `**Tóm tắt:** ACL chuyển đổi model để new system không bị nhiễm legacy model.
+
+### Vì sao đúng
+- Bảo vệ domain mới khỏi model cũ.
+
+### Vì sao khác sai
+- Không phải security/cache/scale.
+
+> Senior tip: ACL quan trọng khi integrate legacy.`
+  }
+
 );
