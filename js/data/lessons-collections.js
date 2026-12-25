@@ -8122,5 +8122,163 @@ class Solution {
     'modCount',
     'audit'
   ]
+},
+{
+  id: 'lesson-collections-032',
+  track: 'collections', order: 32,
+  title: 'TreeMap và NavigableMap: thứ tự, null key và Comparator nhất quán',
+  level: 'senior',
+  minutes: 25,
+  goals: ['Hiểu TreeMap sắp xếp theo key và yêu cầu Comparator nhất quán với equals', 'Biết vì sao null key không được phép và cách xử lý key null', 'Áp dụng descendingMap và subMap view đúng cách'],
+  body: `**Tóm tắt:** TreeMap giữ key theo thứ tự tự nhiên hoặc Comparator; mọi thao tác O(log n); null key không cho phép.
+
+### TreeMap giữ thứ tự như thế nào
+
+TreeMap là cây đỏ-đen (red-black tree). Mỗi node lưu key, value, màu. Khi put, nó so sánh key bằng Comparable (thứ tự tự nhiên) hoặc Comparator do bạn cung cấp, rồi chèn vào vị trí đúng. Kết quả: keySet() trả về theo thứ tự tăng dần. Vì vậy TreeMap không phải HashMap: HashMap O(1) trung bình nhưng không có thứ tự; TreeMap O(log n) nhưng có thứ tự. Cây đỏ-đen tự cân bằng nên chiều cao O(log n), mọi thao tác put/get/remove đều O(log n). Khi cần duyệt theo thứ tự, TreeMap hiệu quả hơn HashMap + sort vì sort lại O(n log n) mỗi lần.
+
+### Comparator nhất quán với equals
+
+TreeMap coi hai key là "bằng nhau" nếu compareTo trả 0, chứ không dùng equals. Nếu Comparator không nhất quán với equals (tức a.equals(b) true nhưng compareTo 0 false, hoặc ngược lại), collection sẽ chứa các key mà equals coi là trùng — vi phạm contract của Set/Map. Quy tắc: nếu compareTo trả 0 thì equals phải trả true (hoặc ít nhất không được mâu thuẫn) để Map hoạt động đúng.
+
+### null key
+
+TreeMap không cho phép null key khi dùng thứ tự tự nhiên (vì compareTo null ném NPE). Nếu dùng Comparator xử lý null (Comparator.nullsFirst/naturalOrder()), bạn có thể put null. Nhưng khi đó các phép so sánh khác (floorEntry, ceilingEntry) phải xử lý null cẩn thận. Thực tế: tránh null key, dùng Optional hoặc sentinel value.
+
+### descendingMap và subMap view
+
+descendingMap() trả view ngược thứ tự, chia sẻ cùng backing store — sửa qua view sẽ sửa gốc. subMap(from, to) trả view trong khoảng. Vì là view, iterator có thể throw CME nếu gốc thay đổi cấu trúc. Luôn nhớ: view không phải bản sao.
+
+### Ví dụ đời thực
+
+Catalog sản phẩm sắp xếp theo mã SKU. Dùng TreeMap<String, Product> để in danh sách theo mã. Khi cần "sản phẩm có mã lớn nhất nhỏ hơn X", dùng floorEntry. Nếu vô tình dùng HashMap, không thể làm được mà không sort lại.
+
+### Trả lời mẫu khi phỏng vấn
+
+TreeMap là Map có thứ tự dựa trên key, cài đặt bằng cây đỏ-đen, mọi thao tác O(log n). Nó không cho null key với thứ tự tự nhiên. Comparator phải nhất quán với equals để tránh key trùng lặp sai. descendingMap và subMap là view chia sẻ backing store, không phải bản sao.
+
+> Senior tip: Nếu chỉ cần thứ tự chèn, dùng LinkedHashMap O(1); nếu cần thứ tự key, TreeMap O(log n); nếu cần thread-safe có thứ tự, ConcurrentSkipListMap.
+
+### Liên hệ phỏng vấn
+
+TreeMap và NavigableMap là công cụ tra cứu theo thứ tự; hiểu rõ Comparator và view giúp tránh bug tinh vi.`,
+  exercises: [{
+    title: 'Kiểm tra thứ tự và null key',
+    prompt: `Viết chương trình kiểm tra TreeMap sắp xếp key theo thứ tự tự nhiên và từ chối null key.`,
+    starter: `import java.util.*;
+
+public class Main {
+    public static void main(String[] args) {
+        // TODO: tạo TreeMap<Integer,String>, put 3,1,2; in keySet; thử put null và bắt NPE
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+    tests: `public class Main {
+    public static void main(String[] args) {
+        TreeMap<Integer,String> m = new TreeMap<>();
+        m.put(3,"c"); m.put(1,"a"); m.put(2,"b");
+        System.out.println("PASS order:" + m.keySet());
+        try { m.put(null,"x"); System.out.println("FAIL no-npe"); }
+        catch (NullPointerException e) { System.out.println("PASS npe"); }
+        System.out.println("PASS descending:" + m.descendingMap().keySet());
+        System.out.println("RESULT 3/3");
+    }
+}`,
+    reference: `import java.util.*;
+
+public class Main {
+    public static void main(String[] args) {
+        TreeMap<Integer,String> m = new TreeMap<>();
+        m.put(3,"c"); m.put(1,"a"); m.put(2,"b");
+        System.out.println("PASS order:" + m.keySet());
+        try { m.put(null,"x"); System.out.println("FAIL no-npe"); }
+        catch (NullPointerException e) { System.out.println("PASS npe"); }
+        System.out.println("PASS descending:" + m.descendingMap().keySet());
+        System.out.println("RESULT 3/3");
+    }
+}`,
+    hints: ['TreeMap với thứ tự tự nhiên không cho null key'],
+    explain: `TreeMap sắp xếp key tự động; null key ném NPE.`
+  }],
+  check: [{ q: 'TreeMap có cho null key với thứ tự tự nhiên không?', options: ['Có', 'Không', 'Tùy phiên bản', 'Chỉ khi size nhỏ'], answer: 1, explain: 'Không, ném NPE.' }, { q: 'TreeMap.get có độ phức tạp bao nhiêu?', options: ['O(1)', 'O(log n)', 'O(n)', 'O(n log n)'], answer: 1, explain: 'O(log n) do cây đỏ-đen.' }, { q: 'descendingMap() trả về gì?', options: ['Bản sao', 'View chia sẻ backing store', 'Iterator', 'Set'], answer: 1, explain: 'View chia sẻ cùng backing store.' }],
+  related: [],
+  tags: ['treemap', 'navigablemap', 'comparator']
+},
+{
+  id: 'lesson-collections-033',
+  track: 'collections', order: 33,
+  title: 'Iterator an toàn: removeIf, iterator.remove và ConcurrentModificationException',
+  level: 'mid',
+  minutes: 20,
+  goals: ['Phân biệt iterator.remove và removeIf', 'Hiểu CME và modCount', 'Biết khi nào dùng collection concurrent'],
+  body: `**Tóm tắt:** Khi duyệt collection và cần xoá, dùng iterator.remove() hoặc removeIf(); không gọi collection.remove() trong for-each.
+
+### Vấn đề
+
+for-each dùng Iterator ngầm. Gọi list.remove() trong vòng lặp làm modCount tăng, Iterator phát hiện và ném CME. Đây là best-effort, không đảm bảo thread-safety. modCount là counter số lần sửa cấu trúc. Iterator lưu expectedModCount lúc tạo. Mỗi next() kiểm tra modCount == expectedModCount; nếu khác ném CME. Cơ chế này chỉ phát hiện best-effort, không đồng bộ thread.
+
+### iterator.remove()
+
+Xoá phần tử vừa trả về từ next() và cập nhật expectedModCount. An toàn trong một thread. Phải gọi next() trước remove(), nếu không IllegalStateException. remove() chỉ xoá phần tử cuối cùng trả về, không xoá phần tử khác. Đây là cách duy nhất xoá an toàn khi cần xử lý từng phần tử trong vòng lặp.
+
+### removeIf
+
+Java 8+ cung cấp removeIf(Predicate). Nó duyệt một lần, xoá nhiều phần tử, O(n) tổng. Phù hợp khi không cần audit từng phần tử. removeIf trên ArrayList compact mảng một lần; iterator.remove compact mỗi lần -> O(n^2) nếu xoá nhiều. removeIf nhận Predicate và trả về boolean cho biết có phần tử bị xoá. Nó dùng Iterator ngầm và gọi remove() an toàn. removeIf cũng ném CME nếu danh sách bị sửa cấu trúc trong khi removeIf đang chạy.
+
+### Khi nào dùng concurrent collection
+
+CME không phải cơ chế đồng bộ đa luồng. Nếu nhiều thread cùng sửa, dùng CopyOnWriteArrayList hoặc ConcurrentHashMap, hoặc synchronize bên ngoài. CopyOnWriteArrayList copy toàn bộ mảng khi sửa, đọc không lock. ConcurrentHashMap dùng lock striping. CME chỉ phát hiện sửa cấu trúc trong cùng thread; không bảo vệ đa luồng.
+
+### Ví dụ đời thực
+
+Batch job xoá đơn hàng đã xử lý. Nếu chỉ xoá, dùng removeIf. Nếu cần ghi log mã đơn trước khi xoá, dùng iterator.remove() để capture giá trị. Trong service batch, load list đơn hàng, removeIf theo status DONE; nếu cần audit từng đơn, iterator.remove với log.
+
+### Trả lời mẫu khi phỏng vấn
+
+Khi duyệt và xoá, không gọi collection.remove trong for-each vì CME. Dùng iterator.remove cho từng phần tử cần audit, removeIf cho xoá hàng loạt. CME là best-effort detection, không thay thế đồng bộ đa luồng. Hiểu modCount và expectedModCount giúp debug lỗi CME.
+
+> Senior tip: removeIf trên ArrayList compact mảng một lần; iterator.remove compact mỗi lần -> O(n^2) nếu xoá nhiều. Chọn đúng API để hiệu năng.
+
+### Liên hệ phỏng vấn
+
+Xoá an toàn khi duyệt là kỹ năng cơ bản; chọn đúng API giúp hiệu năng và tránh CME. Phỏng vấn hay hỏi sự khác biệt và độ phức tạp.`,
+  exercises: [{
+    title: 'Xoá an toàn',
+    prompt: `Tạo list số, xoá số chẵn bằng removeIf và in kết quả.`,
+    starter: `import java.util.*;
+
+public class Main {
+    public static void main(String[] args) {
+        // TODO: list 1..6, removeIf số chẵn, in list
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+    tests: `public class Main {
+    public static void main(String[] args) {
+        List<Integer> l = new ArrayList<>(List.of(1,2,3,4,5,6));
+        l.removeIf(x -> x % 2 == 0);
+        System.out.println("PASS " + l);
+        System.out.println("PASS size:" + l.size());
+        System.out.println("PASS contains3:" + l.contains(3));
+        System.out.println("RESULT 3/3");
+    }
+}`,
+    reference: `import java.util.*;
+
+public class Main {
+    public static void main(String[] args) {
+        List<Integer> l = new ArrayList<>(List.of(1,2,3,4,5,6));
+        l.removeIf(x -> x % 2 == 0);
+        System.out.println("PASS " + l);
+        System.out.println("PASS size:" + l.size());
+        System.out.println("PASS contains3:" + l.contains(3));
+        System.out.println("RESULT 3/3");
+    }
+}`,
+    hints: ['removeIf nhận Predicate'],
+    explain: `removeIf xoá phần tử thoả điều kiện.`
+  }],
+  check: [{ q: 'Gọi list.remove trong for-each có an toàn không?', options: ['Có', 'Không, có thể CME', 'Chỉ với ArrayList', 'Chỉ single thread'], answer: 1, explain: 'Không, có thể ném CME.' }, { q: 'removeIf có độ phức tạp tổng là?', options: ['O(n^2)', 'O(n)', 'O(log n)', 'O(1)'], answer: 1, explain: 'O(n) tổng, compact một lần.' }, { q: 'iterator.remove() yêu cầu gì trước?', options: ['Không yêu cầu', 'Phải gọi next() trước', 'Phải lock', 'Phải synchronize'], answer: 1, explain: 'Phải gọi next() trước, nếu không IllegalStateException.' }],
+  related: [],
+  tags: ['iterator', 'failfast', 'removeif']
 }
 );
