@@ -17769,4 +17769,146 @@ He thong ban le chuoi 50 phong kham phat khoang 1.200 hoa don moi thang. Mot nga
   ],
   tags: ['invoice', 'tax', 'e-invoice', 'digital-signature', 'reconciliation']
 },
+{
+  id: 'architecture-112',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'Team 8 người, monolith 200.000 dòng Java. Làm sao quyết định nên giữ modular monolith hay tách microservices dựa trên số liệu thực thay vì cảm tính?',
+  a: `**Tóm tắt:** Đừng tách vì "microservices là tương lai"; hãy đo 4 chỉ số (tần suất deploy, thời gian lead time, tỷ lệ change failure, coupling) và chỉ tách khi modular monolith thực sự là bottleneck. Với team 8 người, modular monolith thường thắng đến ~50 dev.
+
+### Vì sao phải đo trước khi tách
+Tách microservices thêm network, transaction phân tán, observability. Nếu chưa có pain thực, bạn chỉ thêm complexity. Số liệu cần có trước quyết định:
+
+### 4 chỉ số cốt lõi
+1. **Deploy frequency** (DORA): deploy bao nhiêu lần/ngày? Nếu < 1/ngày vì conflict code → pain thật.
+2. **Lead time for changes**: commit → production bao lâu? > 1 tuần → pipeline/team coupling.
+3. **Change failure rate**: % deploy gây incident. > 15% → rủi ro cao.
+4. **Coupling metric**: số module cùng thay đổi trong 1 PR (git log). > 3 module/PR → ranh giới sai.
+
+### Ngưỡng thực tế cho team 8
+- Nếu deploy frequency ≥ 1/ngày, lead time ≤ 1 ngày, change failure ≤ 10%: **giữ modular monolith**, đầu tư ArchUnit + ranh giới.
+- Nếu 2+ chỉ số vượt ngưỡng trong 3 tháng liên tiếp: cân nhắc tách **1 module** có pain rõ nhất (strangler fig), không tách toàn bộ.
+
+### Bảng so sánh
+| Tiêu chí | Modular monolith | Microservices |
+|---|---|---|
+| Team size phù hợp | ≤ 50 dev | > 50 dev hoặc domain rõ |
+| Transaction | ACID đơn giản | Saga/2PC phức tạp |
+| Deploy | 1 artifact | N artifact |
+| Observability | đơn giản | distributed tracing bắt buộc |
+
+### Pitfall production
+- Tách theo "layer" (controller/service/repo) thay vì domain → service gọi chéo liên tục → distributed monolith tệ hơn monolith.
+- Chưa có CI/CD mature mà đã tách → deploy thủ công → outage.
+
+### Ví dụ đời thực
+Team fintech 8 người, monolith 180k LOC. Deploy 0.3/ngày, lead time 9 ngày, change failure 22%. Họ tách module "payment" (strangler) sau 6 tháng: deploy freq tăng 4x, lead time giảm còn 1 ngày, change failure còn 8%. Các module khác giữ monolith.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không tách microservices vì "xu hướng". Tôi đo 4 chỉ số DORA trong 3 tháng. Với team 8 người, modular monolith thường là lựa chọn đúng đến ~50 dev. Chỉ tách khi ít nhất 2 chỉ số vượt ngưỡng liên tục, và tách từng module một bằng strangler fig, không big-bang. Quan trọng là ranh giới domain và dữ liệu, không phải số lượng service. Nếu chưa có observability và CI/CD mature, tách chỉ thêm rủi ro.
+
+> Senior tip: Microservices là giải pháp cho vấn đề tổ chức (team autonomy), không phải vấn đề công nghệ. Nếu team vẫn deploy chung và review chung, bạn chưa sẵn sàng tách.
+`,
+  follow: ['Modular monolith khác distributed monolith thế nào?', 'Khi nào nên dùng shared database giữa các service?', 'Làm sao đo coupling bằng git log?'],
+  tags: ['architecture', 'modular-monolith', 'microservices', 'dora', 'decision']
+},
+{
+  id: 'architecture-113',
+  topic: 'architecture',
+  level: 'lead',
+  q: 'Tách dần monolith bằng Strangler Fig: làm sao đặt số liệu parity, dual-write reconciliation và tiêu chí rollback cho từng pha chuyển traffic?',
+  a: `**Tóm tắt:** Strangler Fig không phải "bật switch"; đó là pipeline có pha (5% → 50% → 100%) với dual-write, reconciliation tự động và rollback criteria đo được bằng metric.
+
+### Pha 0 — Shadow traffic (0% user)
+Route request tới cả monolith và service mới, so sánh response (diff). Chỉ khi parity ≥ 99.9% trong 2 tuần mới sang pha 1.
+
+### Pha 1 — Canary 5%
+- Route 5% traffic theo user id hash (sticky).
+- **Dual-write**: cả monolith và service mới ghi DB riêng; reconciliation job so sánh mỗi 5 phút.
+- Metric parity: response status, latency p99, business outcome (số đơn tạo).
+- Rollback criteria: error rate > 0.5% HOẶC reconciliation mismatch > 0.1% HOẶC latency p99 tăng > 2x trong 10 phút → tự động rollback.
+
+### Pha 2 — 50%
+- Tăng theo ramp 5% → 25% → 50% mỗi 3 ngày nếu parity giữ.
+- Dual-write chuyển sang "service mới là source of truth, monolith read-only mirror" (one-way sync).
+- Chạy load test production-like ở 50% để phát hiện hot partition.
+
+### Pha 3 — 100%
+- Monolith chỉ còn proxy/route; tắt code cũ sau 2 tuần không rollback.
+- Dọn dẹp: xoá route, dependency, table cũ (sau backup).
+
+### Reconciliation chi tiết
+- Bảng parity_check(id, entity, old_value_hash, new_value_hash, checked_at).
+- Job chạy mỗi 5 phút, so sánh hash của record được touch trong window.
+- Mismatch → alert P2 + pause ramp.
+
+### Pitfall production
+- Dual-write không idempotent → duplicate record. Dùng idempotency key từ đầu.
+- Sticky routing theo user id nhưng user có nhiều session → inconsistency. Route theo request id hash thay vì user.
+- Không có automated rollback → người on-call phải nhớ → outage kéo dài.
+
+### Ví dụ đời thực
+Module Order: shadow 14 ngày parity 99.97%. Canary 5% trong 1 tuần, 1 mismatch do timezone (UTC vs local) → fix. Ramp lên 100% trong 3 tuần. Rollback 1 lần ở pha 50% do DB connection pool service mới quá nhỏ (max 20 vs cần 80) → tăng pool, tiếp tục.
+
+### Trả lời mẫu khi phỏng vấn
+Strangler Fig là pipeline có metric, không phải switch. Tôi bắt đầu shadow traffic so sánh response, sau đó canary 5% với dual-write và reconciliation job mỗi 5 phút. Mỗi pha có rollback criteria đo được (error rate, mismatch, latency). Tăng traffic theo ramp chỉ khi parity giữ. Rollback tự động, không dựa vào quyết định thủ công. Cuối cùng tắt code cũ sau 2 tuần ổn định và dọn dẹp dependency.
+
+> Senior tip: Parity metric quan trọng hơn traffic %. Một service chạy 100% traffic nhưng sai 0.1% dữ liệu còn tệ hơn chạy 5% đúng 100%.
+`,
+  follow: ['Dual-write và outbox pattern khác nhau thế nào?', 'Làm sao xử lý user đang giữa giao dịch khi switch?', 'Khi nào nên dùng feature flag thay vì routing?'],
+  tags: ['architecture', 'strangler-fig', 'migration', 'canary', 'reconciliation']
+},
+{
+  id: 'architecture-114',
+  topic: 'architecture',
+  level: 'senior',
+  q: 'ADR (Architecture Decision Record): cách viết một ADR tốt, cấu trúc, và ví dụ thực tế cho quyết định chọn message broker.',
+  a: `**Tóm tắt:** ADR là tài liệu ngắn ghi lại một quyết định kiến trúc: bối cảnh, quyết định, hậu quả, các lựa chọn đã cân nhắc. Viết tại thời điểm quyết định, không viết lại sau.
+
+### Vì sao cần ADR
+Kiến trúc thay đổi theo thời gian; người mới không biết vì sao chọn Kafka thay vì RabbitMQ. ADR giữ "lý do" còn sống sau khi người quyết định rời team.
+
+### Cấu trúc ADR (template MADR)
+1. **Title**: số + tiêu đề ngắn (ADR-0012: Chọn Kafka cho event backbone).
+2. **Status**: Proposed / Accepted / Deprecated / Superseded by ADR-XXXX.
+3. **Context**: vấn đề, ràng buộc, số liệu (team 8 người, 10k event/s, cần replay).
+4. **Decision**: quyết định rõ ràng, một câu.
+5. **Consequences**: tích cực, tiêu cực, rủi ro (trade-off).
+6. **Alternatives considered**: mỗi lựa chọn + lý do loại.
+7. **Review triggers**: điều kiện khiến ADR phải xem lại (ví dụ: throughput > 50k/s, team > 20 người).
+
+### Ví dụ ADR rút gọn
+~~~text
+# ADR-0012: Chọn Apache Kafka làm event backbone
+
+Status: Accepted (2026-03-10)
+Context: Need async events between 6 services, 10k events/s, must replay for audit, team 8.
+Decision: Use Kafka 3.x with 3 brokers, replication factor 3.
+Consequences:
+  + replay, high throughput, durable
+  - operational complexity, need Kafka expertise
+  - ordering only per partition
+Alternatives:
+  - RabbitMQ: simpler ops but no native replay, lower throughput
+  - AWS SQS: managed but no replay, vendor lock-in
+Review triggers: throughput > 50k/s, or team lacks Kafka ops capacity.
+~~~
+
+### Pitfall production
+- ADR quá dài (> 2 trang) → không ai đọc. Giữ ≤ 1 trang.
+- Viết ADR sau khi đã implement → rationalize, không phải decide.
+- Không có review trigger → ADR "chết", không ai cập nhật khi điều kiện thay đổi.
+- Lưu trong wiki thay vì repo → tách khỏi code, dễ mất.
+
+### Ví dụ đời thực
+Team chọn PostgreSQL thay vì MongoDB cho đơn hàng. 6 tháng sau dev mới hỏi "vì sao không NoSQL?". ADR-0003 trả lời: cần transaction ACID + reporting SQL, throughput 2k/s đủ. Khi throughput tăng 50k/s, review trigger kích hoạt → ADR-0015 supersede, chuyển sang sharding.
+
+### Trả lời mẫu khi phỏng vấn
+ADR ghi lại quyết định tại thời điểm ra quyết định, bao gồm bối cảnh, quyết định, hậu quả và các lựa chọn đã loại. Tôi dùng template MADR, lưu trong repo cùng code, đặt review trigger cụ thể (throughput, team size). ADR phải ngắn, viết trước khi implement, và có thể bị supersede. Giá trị lớn nhất là giữ "lý do" cho người mới và cho chính mình 6 tháng sau. Không có ADR, kiến trúc trở thành "truyền miệng".
+
+> Senior tip: ADR tốt nhất là cái bạn viết trong 30 phút tại buổi họp, không phải tài liệu 10 trang viết sau. Nếu không thể viết ADR trong 1 trang, bạn chưa hiểu rõ quyết định của mình.
+`,
+  follow: ['ADR khác design doc thế nào?', 'Làm sao enforce ADR trong team (PR review)?', 'Khi nào supersede thay vì amend ADR?'],
+  tags: ['architecture', 'adr', 'documentation', 'decision', 'process']
+},
 );

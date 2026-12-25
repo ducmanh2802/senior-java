@@ -22601,4 +22601,166 @@ SequencedMap chuẩn hoá first/last/reversed cho map có thứ tự; LinkedHash
   ],
   tags: ['SequencedMap', 'LRU cache', 'LinkedHashMap', 'accessOrder', 'eviction', 'thread-safety', 'Java 21']
 },
+{
+  id: 'core-150',
+  topic: 'core',
+  level: 'senior',
+  q: 'Live-coding: viết LRU cache có TTL và eviction theo byte-weight, thread-safe. Giải thích cách kết hợp LinkedHashMap accessOrder với TTL và weigher, và test case biên.',
+  a: `**Tóm tắt:** LRU cache cơ bản chỉ bound theo số entry. Production cần bound theo byte và TTL. Kết hợp LinkedHashMap accessOrder=true, mỗi entry lưu expireAt và weight; get kiểm tra TTL; put tính weight và evict theo tổng weight. Thread-safe bằng synchronized. Code demo ~40 dòng có main test.
+
+### Code minh hoạ
+~~~java
+import java.util.*;
+public class TtlLruCache<K,V> {
+  static class E<V>{ V v; long exp; int w; E(V v,long exp,int w){this.v=v;this.exp=exp;this.w=w;} }
+  private final int maxW; private final long ttlMs;
+  private final LinkedHashMap<K,E<V>> m = new LinkedHashMap<>(16,0.75f,true);
+  private int curW=0;
+  public TtlLruCache(int maxW,long ttlMs){this.maxW=maxW;this.ttlMs=ttlMs;}
+  public synchronized V get(K k){
+    E<V> e=m.get(k);
+    if(e==null) return null;
+    if(System.currentTimeMillis()>e.exp){ m.remove(k); curW-=e.w; return null;}
+    return e.v;
+  }
+  public synchronized void put(K k,V v,int w){
+    E<V> old=m.remove(k); if(old!=null) curW-=old.w;
+    while(curW+w>maxW && !m.isEmpty()){
+      var el=m.entrySet().iterator().next();
+      m.remove(el.getKey()); curW-=el.getValue().w;
+    }
+    m.put(k,new E<>(v,System.currentTimeMillis()+ttlMs,w)); curW+=w;
+  }
+  public static void main(String[] a){
+    TtlLruCache<String,String> c=new TtlLruCache<>(10,200);
+    c.put("a","A",4); c.put("b","B",4); System.out.println(c.get("a"));
+    try{Thread.sleep(250);}catch(Exception e){}
+    System.out.println(c.get("a"));
+  }
+}
+~~~
+
+### Pitfall
+- synchronized toàn bộ map -> bottleneck; production dùng Caffeine.
+- TTL lazy giữ memory; cần cleanup thread.
+- Weight phải ước lượng byte thật.
+
+### Trả lời mẫu khi phỏng vấn
+Em thiết kế LRU bound theo weight và TTL: LinkedHashMap accessOrder, entry lưu expireAt và weight, get check TTL và move-to-tail, put evict từ head theo weight. Thread-safe bằng synchronized; production nên Caffeine với weigher và expireAfterWrite. Pitfall: bottleneck, TTL lazy, weight sai. Senior tip: đo eviction rate và hit rate.
+
+> Senior tip: LRU tự viết chỉ để học; production dùng Caffeine.
+`,
+  follow: [
+    'TTL lazy vs eager cleanup ảnh hưởng memory thế nào?',
+    'Striped lock chọn bao nhiêu segment?',
+    'Caffeine W-TinyLFU khác LRU khi scan lớn?'
+  ],
+  tags: ['LRU', 'TTL', 'weigher', 'cache', 'live-coding', 'senior']
+},
+{
+  id: 'core-151',
+  topic: 'core',
+  level: 'lead',
+  q: 'Live-coding: viết expression parser có AST, biến, và báo lỗi vị trí. Giải thích grammar, left-recursion, unary minus, và mở rộng evaluate nhiều lần với biến khác nhau.',
+  a: `**Tóm tắt:** Parser recursive descent với grammar phân cấp expr->term->factor, xây AST sealed interface+record để parse một lần evaluate nhiều lần. Left-recursion xử lý bằng vòng lặp while(match). Unary minus ở factor level. Báo lỗi kèm index.
+
+### Code minh hoạ
+~~~java
+import java.util.*;
+sealed interface Expr permits Num,Var,Bin,Unary{}
+record Num(double v) implements Expr{}
+record Var(String name) implements Expr{}
+record Bin(Expr l,char op,Expr r) implements Expr{}
+record Unary(char op,Expr e) implements Expr{}
+class Parser{
+  private final String s; private int i=0;
+  Parser(String s){this.s=s;}
+  Expr parse(){ Expr e=expr(); if(i!=s.length()) throw new RuntimeException("unexpected at "+i); return e;}
+  private Expr expr(){ Expr e=term(); while(true){ if(match('+')) e=new Bin(e,'+',term()); else if(match('-')) e=new Bin(e,'-',term()); else break;} return e;}
+  private Expr term(){ Expr e=factor(); while(true){ if(match('*')) e=new Bin(e,'*',factor()); else if(match('/')) e=new Bin(e,'/',factor()); else break;} return e;}
+  private Expr factor(){ if(match('(')){ Expr e=expr(); if(!match(')')) throw new RuntimeException("missing ) at "+i); return e;} if(match('-')) return new Unary('-',factor()); if(Character.isDigit(peek())||peek()=='.') return new Num(number()); if(Character.isLetter(peek())) return new Var(ident()); throw new RuntimeException("bad token at "+i);}
+  private char peek(){ return i<s.length()?s.charAt(i):'\\0';}
+  private boolean match(char c){ if(peek()==c){i++;return true;} return false;}
+  private double number(){ int st=i; while(i<s.length()&&(Character.isDigit(s.charAt(i))||s.charAt(i)=='.')) i++; return Double.parseDouble(s.substring(st,i));}
+  private String ident(){ int st=i; while(i<s.length()&&Character.isLetterOrDigit(s.charAt(i))) i++; return s.substring(st,i);}
+  static double eval(Expr e,Map<String,Double> vars){
+    if(e instanceof Num n) return n.v();
+    if(e instanceof Var v) return vars.getOrDefault(v.name(),0.0);
+    if(e instanceof Bin b){
+      return switch(b.op()){
+        case '+' -> eval(b.l(),vars)+eval(b.r(),vars);
+        case '-' -> eval(b.l(),vars)-eval(b.r(),vars);
+        case '*' -> eval(b.l(),vars)*eval(b.r(),vars);
+        case '/' -> {double d=eval(b.r(),vars); if(d==0) throw new ArithmeticException("div0"); yield eval(b.l(),vars)/d;}
+        default -> 0;
+      };
+    }
+    if(e instanceof Unary u) return -eval(u.e(),vars);
+    throw new RuntimeException("unknown expr");
+  }
+  public static void main(String[] a){
+    for(String t:new String[]{"2+3*4","(2+3)*4","-3*4+10"}) System.out.println(t+" = "+eval(new Parser(t).parse(),Map.of()));
+  }
+}
+~~~
+
+### Pitfall
+- Left-recursion neu viet expr() goi expr() truc tiep -> StackOverflow.
+- Unary minus priority: -3*4 = -12.
+- Floating point: dung BigDecimal cho tien.
+
+### Trả lời mẫu khi phỏng vấn
+Em viết recursive descent với grammar phân cấp, xây AST sealed interface+record để parse một lần evaluate nhiều lần. Left-recursion xử lý bằng vòng lặp. Unary minus ở factor level. Báo lỗi kèm index; production cần line/column và BigDecimal. Senior tip: cache AST, validate biến, fuzzing.
+
+> Senior tip: AST + sealed interface là nền tảng cho DSL/rule engine.
+`,
+  follow: [
+    'Làm sao thêm hàm sin, max vào grammar?',
+    'Error recovery báo nhiều lỗi cùng lúc?',
+    'Recursive descent vs Pratt parser?'
+  ],
+  tags: ['expression parser', 'AST', 'recursive descent', 'live-coding', 'lead']
+},
+{
+  id: 'core-152',
+  topic: 'core',
+  level: 'senior',
+  q: 'Live-coding: so sánh consistent hashing (TreeMap + virtual node) với jump consistent hash và rendezvous hashing. Viết demo đo redistribution ratio khi scale cluster.',
+  a: `**Tóm tắt:** Consistent hashing ring+vnodes linh hoạt thêm/bỏ node bất kỳ và replication qua successor. Jump consistent hash nhanh stateless nhưng chỉ append. Rendezvous chọn node có hash(key,node) cao nhất, đơn giản, hỗ trợ weight. Demo đo redistribution ratio.
+
+### Code minh hoạ
+~~~java
+import java.util.*;
+public class ConsistentHashDemo{
+  private final TreeMap<Long,String> ring=new TreeMap<>();
+  private final int vn;
+  public ConsistentHashDemo(int vn){this.vn=vn;}
+  private long h(String x){ long z=x.hashCode(); z=(z^(z>>>30))*0xbf58476d1ce4e5b9L; z=(z^(z>>>27))*0x94d049bb133111b9L; return z^(z>>>31);}
+  public void addNode(String node){ for(int i=0;i<vn;i++) ring.put(h(node+"#"+i),node);}
+  public void removeNode(String node){ for(int i=0;i<vn;i++) ring.remove(h(node+"#"+i));}
+  public String get(String key){ if(ring.isEmpty()) return null; var e=ring.ceilingEntry(h(key)); if(e==null) e=ring.firstEntry(); return e.getValue();}
+  public static void main(String[] a){
+    var ch=new ConsistentHashDemo(150);
+    ch.addNode("A"); ch.addNode("B"); ch.addNode("C");
+    List<String> keys=new ArrayList<>(); for(int i=0;i<100000;i++) keys.add("k"+i);
+    Map<String,String> before=new HashMap<>(); for(String k:keys) before.put(k,ch.get(k));
+    ch.addNode("D");
+    int moved=0; for(String k:keys) if(!ch.get(k).equals(before.get(k))) moved++;
+    System.out.println("redistribution ratio: "+(moved/100000.0));
+  }
+}
+~~~
+
+### Trả lời mẫu khi phỏng vấn
+Em chọn consistent hashing ring+vnodes khi cần dynamic membership và replication; jump consistent hash khi chỉ scale append-only và stateless; rendezvous khi cần đơn giản và weight. Demo đo redistribution ratio ~1/(N+1). Pitfall: hash yếu, vnodes không đều. Senior tip: luôn benchmark trước production.
+
+> Senior tip: đo trước khi tin lý thuyết.
+`,
+  follow: [
+    'Jump consistent hash xử lý remove node thế nào?',
+    'Rendezvous hỗ trợ weight node ra sao?',
+    'Khi nào dùng rendezvous thay ring?'
+  ],
+  tags: ['consistent hashing', 'jump hash', 'rendezvous', 'live-coding', 'senior']
+},
 );
