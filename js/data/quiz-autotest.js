@@ -2712,4 +2712,172 @@ given().cookie("SESSION", sessionId)
 - **Chỉ Apache HttpClient:** RestAssured đã hỗ trợ cookie natively.
 - **Sao chép tay Set-Cookie:** header Set-Cookie chứa metadata (path, expires) không phải toàn bộ hợp lệ để đưa vào header Cookie; dễ sai và khó bảo trì.`
 }
+
+,
+{
+  id: 'qz-autotest-101',
+  topic: 'autotest', level: 'mid',
+  q: 'Trong Playwright for Java, khi nào nên dùng {{page.waitForLoadState(...)}}?',
+  options: [
+    'Để chờ một phần tử cụ thể xuất hiện và click được',
+    'Để chờ trạng thái tải của trang (load/domcontentloaded/networkidle) sau điều hướng',
+    'Để chờ tất cả animation kết thúc trước khi click',
+    'Để chờ một request API cụ thể hoàn thành'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** {{waitForLoadState}} chờ trạng thái tải tổng quát của trang, không chờ phần tử hay request cụ thể.
+### Vì sao các phương án còn lại sai
+- **Chờ phần tử cụ thể**: dùng {{assertThat(locator).isVisible()}} hoặc action.
+- **Chờ animation**: không có API này; dùng locator stable/auto-wait.
+- **Chờ request cụ thể**: dùng {{waitForResponse}}.`
+},
+{
+  id: 'qz-autotest-102',
+  topic: 'autotest', level: 'senior',
+  multi: true,
+  q: 'Những practice nào giúp test E2E Playwright ổn định hơn khi chạy trên CI? (Chọn 2)',
+  options: [
+    'Dùng locator theo role/label thay vì CSS giòn',
+    'Sleep cố định 5 giây sau mỗi click để "chắc chắn"',
+    'Chạy test độc lập, không phụ thuộc thứ tự',
+    'Dùng chung một BrowserContext cho mọi test để nhanh hơn'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Locator ngữ nghĩa và test độc lập là hai trụ cột của E2E bền vững.
+### Vì sao các phương án còn lại sai
+- **Sleep cố định**: chậm và vẫn flaky.
+- **Chung BrowserContext**: state rò rỉ giữa test.`
+},
+{
+  id: 'qz-autotest-103',
+  topic: 'autotest', level: 'mid',
+  q: 'Trong JUnit 5, annotation nào đánh dấu method chạy một lần sau toàn bộ test trong class?',
+  options: ['@AfterEach', '@AfterAll', '@BeforeEach', '@Test'],
+  answer: 1,
+  explain: `**Tóm tắt:** {{@AfterAll}} chạy một lần sau tất cả test; thường dùng dọn tài nguyên nặng. {{@AfterEach}} chạy sau mỗi test.
+### Vì sao các phương án còn lại sai
+- **@AfterEach**: sau mỗi test.
+- **@BeforeEach**: trước mỗi test.
+- **@Test**: đánh dấu test method.`
+},
+{
+  id: 'qz-autotest-104',
+  topic: 'autotest', level: 'mid',
+  q: 'Trong Mockito, {{verify(mock, times(2)).save(any())}} kiểm tra điều gì?',
+  options: [
+    'Method save được gọi đúng 2 lần với bất kỳ tham số',
+    'Method save trả về giá trị 2',
+    'Method save chỉ được gọi tối đa 2 lần',
+    'Method save không được gọi'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** {{verify}} kiểm tra tương tác; {{times(2)}} yêu cầu đúng 2 lần; {{any()}} khớp mọi tham số.
+### Vì sao các phương án còn lại sai
+- **Trả về 2**: đó là {{thenReturn}}.
+- **Tối đa 2**: dùng {{atMost(2)}}.
+- **Không được gọi**: dùng {{never()}}.`
+},
+{
+  id: 'qz-autotest-105',
+  topic: 'autotest', level: 'senior',
+  q: 'Trong Selenium, {{ExpectedConditions.stalenessOf(element)}} hữu ích khi nào?',
+  options: [
+    'Khi cần chờ phần tử xuất hiện trong DOM',
+    'Khi cần chờ phần tử cũ bị thay thế/remove khỏi DOM',
+    'Khi cần chờ phần tử enable',
+    'Khi cần chờ text cụ thể'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** {{stalenessOf}} chờ cho đến khi WebElement đã giữ không còn gắn vào DOM (bị render lại).
+### Vì sao các phương án còn lại sai
+- **Xuất hiện**: {{presenceOfElementLocated}}.
+- **Enable**: {{elementToBeClickable}}.
+- **Text cụ thể**: {{textToBe}}.`
+},
+{
+  id: 'qz-autotest-106',
+  topic: 'autotest', level: 'mid',
+  q: 'RestAssured {{given().relaxedHTTPSValidation()}} dùng để làm gì?',
+  options: [
+    'Bỏ qua kiểm tra chứng chỉ HTTPS (chỉ dùng môi trường test)',
+    'Tự động retry request khi fail',
+    'Tăng timeout lên vô hạn',
+    'Mã hóa body request'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** {{relaxedHTTPSValidation}} tắt kiểm tra SSL certificate, tiện cho môi trường test với cert tự ký.
+### Vì sao các phương án còn lại sai
+- **Retry**: không có.
+- **Timeout vô hạn**: không có.
+- **Mã hóa body**: không liên quan.`
+},
+{
+  id: 'qz-autotest-107',
+  topic: 'autotest', level: 'senior',
+  multi: true,
+  q: 'Những cách nào giúp giảm flaky test trong automation? (Chọn 2)',
+  options: [
+    'Dùng wait điều kiện thay vì sleep cố định',
+    'Cô lập dữ liệu/state cho mỗi test',
+    'Bỏ assertion để test luôn pass',
+    'Chia sẻ DB giữa các test để nhanh hơn'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** Chờ điều kiện + cô lập state là hai cách chính giảm flaky.
+### Vì sao các phương án còn lại sai
+- **Bỏ assertion**: mất ý nghĩa test.
+- **Chia sẻ DB**: gây coupling/flaky.`
+},
+{
+  id: 'qz-autotest-108',
+  topic: 'autotest', level: 'mid',
+  q: 'Trong Allure, {{@Attachment}} thường dùng để làm gì?',
+  options: [
+    'Đính kèm bằng chứng (screenshot, log, JSON) vào kết quả test',
+    'Nhóm test theo module',
+    'Đánh mức độ nghiêm trọng',
+    'Tạo step mới trong báo cáo'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** {{@Attachment}} gắn file/bằng chứng vào test để debug.
+### Vì sao các phương án còn lại sai
+- **Nhóm module**: {{@Epic}}/{{@Feature}}.
+- **Mức độ nghiêm trọng**: {{@Severity}}.
+- **Tạo step**: {{@Step}}.`
+},
+{
+  id: 'qz-autotest-109',
+  topic: 'autotest', level: 'mid',
+  q: 'Trong CI, "sharding" khác "parallel" ở điểm nào?',
+  options: [
+    'Sharding chia suite ra nhiều máy/tiến trình; parallel chạy nhiều thread trong cùng tiến trình',
+    'Hai khái niệm hoàn toàn giống nhau',
+    'Parallel chỉ dùng cho unit test, sharding chỉ cho E2E',
+    'Sharding nhanh hơn vì không cần đồng bộ'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Sharding phân mảnh across machines; parallel là threads trong cùng process.
+### Vì sao các phương án còn lại sai
+- **Giống nhau**: sai.
+- **Chỉ dùng cho loại test cụ thể**: sai.
+- **Không cần đồng bộ**: sai.`
+},
+{
+  id: 'qz-autotest-110',
+  topic: 'autotest', level: 'senior',
+  q: 'Trong Playwright for Java, {{page.onConsoleMessage}} thường dùng để làm gì?',
+  options: [
+    'Thu thập log console (info/warn/error) của trang để debug hoặc assert',
+    'Chặn request mạng',
+    'Chờ phần tử xuất hiện',
+    'Chụp screenshot tự động'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** {{onConsoleMessage}} lắng nghe console.log/warn/error của trang.
+### Vì sao các phương án còn lại sai
+- **Chặn request**: {{page.route}}.
+- **Chờ phần tử**: locator/assertion.
+- **Chụp screenshot**: {{page.screenshot}}.`
+}
+
 );
