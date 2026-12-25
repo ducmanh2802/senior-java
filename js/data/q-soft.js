@@ -6573,7 +6573,7 @@ class TokenServiceTest {
 Một service cấp mã OTP và token đặt lại mật khẩu (Spring Boot 3.2) quy định OTP hết hạn sau 5 phút. Triệu chứng: test {{OtpExpiryTest}} trên CI fail khoảng 2 lần/20 chạy với lỗi "expected expired but was valid", trong khi máy dev gần như luôn pass; ngoài ra đầu tháng có một lần test tính "hết hạn cuối ngày" fail trên runner dùng UTC. Điều tra: tìm thấy {{Instant.now()}} gọi trực tiếp trong {{OtpService}} và {{LocalDate.now()}} không truyền {{ZoneId}} khi tính mốc cuối ngày; test dùng {{Thread.sleep(5_001)}} để chờ hết hạn nên nhạy với độ trễ lịch trình. Nguyên nhân gốc: phụ thuộc thời gian thật và múi giờ ngầm định. Xử lý: tiêm {{Clock}} vào {{OtpService}} và các thành phần liên quan, cấu hình một bean {{Clock}} dùng {{Clock.systemUTC()}} cho production, trong test dùng {{Clock.fixed(...)}} tại mốc {{2026-03-31T23:59:30Z}} và một clock dịch +6 phút để kiểm tra hết hạn, đồng thời thay mọi {{LocalDate.now()}} bằng {{LocalDate.now(clock)}} với {{ZoneOffset.UTC}} trong logic so sánh. Kết quả đo được: 40 test liên quan thời gian chạy ổn định 0/200 lần fail trên CI (trước đó ~10%), thời gian bộ test giảm 6 giây vì bỏ {{Thread.sleep}}, và không còn lỗi lệch ngày giữa môi trường UTC+7 và UTC.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi tránh gọi {{Instant.now()}} hay {{LocalDateTime.now()}} trực tiếp trong logic nghiệp vụ vì nó phụ thuộc thời gian thật, múi giờ và tốc độ chạy, khiến test dễ flaky ở ranh giới. Thay vào đó tôi tiêm {{java.time.Clock}}: code lấy thời gian qua {{Instant.now(clock)}}, production cấu hình {{Clock.systemUTC()}}, còn test dùng {{Clock.fixed(...)}} để đóng băng 'bây giờ' hoặc tạo clock ở mốc tương lai để kiểm tra hết hạn mà không cần sleep. Ví dụ với OTP 5 phút, tôi cố định clock tại thời điểm cấp, assert chưa hết hạn, rồi dùng clock +6 phút để assert đã hết hạn, tất cả xác định và chạy tức thì. Điểm quan trọng là truyền clock xuyên suốt và dùng {{ZoneId}} rõ ràng để tránh lệch giữa môi trường."
+"Tôi tránh gọi {{Instant.now()}} hay {{LocalDateTime.now()}} trực tiếp trong logic nghiệp vụ vì nó phụ thuộc thời gian thật, múi giờ và tốc độ chạy, khiến test dễ flaky ở ranh giới. Thay vào đó tôi tiêm {{java.time.Clock}}: code lấy thời gian qua {{Instant.now(clock)}}, production cấu hình {{Clock.systemUTC()}}, còn test dùng {{Clock.fixed(...)}} để đóng băng 'bây giờ' hoặc tạo clock ở mốc tương lai để kiểm tra hết hạn mà không cần sleep. Ví dụ với OTP 5 phút, tôi cố định clock tại thời điểm cấp, assert chưa hết hạn, rồi dùng clock +6 phút để assert đã hết hạn, tất cả xác định và chạy tức thì. Điểm quan trọng là truyền clock xuyên suốt và dùng {{ZoneId}} rõ ràng để tránh lệch giữa môi trường. Nếu có nhiều thành phần cùng đọc thời gian, tôi cấu hình một bean {{Clock}} duy nhất để đảm bảo đồng bộ, và trong test tôi có thể dùng {{Clock.offset}} để mô phỏng trôi thời gian tương đối thay vì tự tạo nhiều mốc cố định. Cách này giữ cho code dễ đọc, test chạy tức thì và không phụ thuộc vào tốc độ thực thi của máy."
 
 > Senior tip: coi "thời gian hiện tại" là một phụ thuộc hạ tầng giống như database. Mọi chỗ gọi {{now()}} tĩnh là một điểm không kiểm soát được trong test; tiêm {{Clock}} từ đầu rẻ hơn nhiều so với việc săn test flaky do lệch vài mili giây trên CI.`,
   follow: [
@@ -6903,7 +6903,7 @@ Một tổ chức 6 squad (tổng ~40 dev, monorepo dịch vụ Java, 4.200 test
 ### 2) Bảng "mock hay không mock"
 | Thành phần | Cách test | Vì sao |
 |---|---|---|
-| {{RestTemplate}} / {{WebClient}} của Spring | Bọc trong adapter; test adapter bằng {{MockRestServiceServer}} hoặc WireMock; unit test logic dùng fake adapter | Kiểm chứng URL, header, timeout, mã lỗi, retry, parse JSON thật |
+| {{RestTemplate}} / {{WebClient}} của Spring | Bọc trong adapter; test adapter bằng {{MockRestServiceServer}} (chỉ dùng được cho RestTemplate/RestClient) hoặc WireMock; unit test logic dùng fake adapter | Kiểm chứng URL, header, timeout, mã lỗi, retry, parse JSON thật |
 | {{KafkaTemplate}} / {{KafkaListener}} | Fake interface {{EventPublisher}} cho unit test logic; Testcontainers Kafka cho integration | Message phải ghi đúng topic/key và consumer đọc được thật |
 | Repository JPA của bạn | Testcontainers PostgreSQL; fake in-memory chỉ khi test logic thuần | SQL, entity mapping, unique constraint, khóa hàng chỉ DB thật mới chứng minh |
 | {{Clock}} / {{Instant.now}} | Truyền {{Clock}} cố định vào service (không mock static) | Test theo thời gian ổn định, không phụ thuộc giờ hệ thống |
@@ -6936,7 +6936,7 @@ class HttpPaymentClientIT {
     HttpPaymentClient client = new HttpPaymentClient(rest);
 
     @Test
-    void sends_idempotency_key_and_parses_201() {
+    void sends_idempotency_key_and_parses_200() {
         server.expect(requestTo("https://pay.example.com/charge"))
               .andExpect(header("Idempotency-Key", "OD-1"))
               .andRespond(withSuccess("{\\"id\\":\\"PAY-9\\",\\"status\\":\\"PAID\\"}",
@@ -6957,14 +6957,14 @@ class HttpPaymentClientIT {
 | Testcontainers | Container Docker thật (Postgres, Kafka) | Test SQL, migration, consumer thật | Chậm hơn, cần Docker |
 
 ### 5) Pitfall thực tế trên production
-- **Mock static** ({{Mockito.mockStatic}}; Mockito 5 mặc định đã dùng inline mock maker, không cần thêm {{mockito-inline}}) để thay {{Instant.now}} hoặc {{RestTemplate}}: code trong test chạy theo kịch bản khác hẳn production, và nếu không đóng mock bằng try-with-resources thì stub còn rò sang test khác.
+- **Mock static / mock constructor** ({{Mockito.mockStatic}} để thay {{Instant.now}}, {{Mockito.mockConstruction}} để thay {{new RestTemplate()}} tạo bên trong class; Mockito 5 mặc định đã dùng inline mock maker, không cần thêm {{mockito-inline}}): code trong test chạy theo kịch bản khác hẳn production, và nếu không đóng mock bằng try-with-resources thì stub còn rò sang test khác.
 - **Verify quá chi tiết** ({{verify(client, times(1)).charge(any(), eq(1_000_000L))}}): mỗi lần refactor chữ ký là test vỡ, dev mất niềm tin.
 - **Fake repository không enforce unique constraint**: test xanh, production insert trùng.
 - **Chỉ verify "đã gọi"** mà không assert kết quả: lỗi nghiệp vụ vẫn lọt.
 - **Dùng @MockBean (deprecated từ Spring Boot 3.4, forRemoval, đã bị xoá ở Spring Boot 4.0)**: nên dùng {{@MockitoBean}}.
 
 ### Ví dụ đời thực
-Một service thanh toán (Spring Boot 3.3, 10 dev) có 180 unit test, hầu hết mock {{RestTemplate}} và {{verify(...)}}. Triệu chứng: trong 2 tháng lọt 4 sự cố, trong đó 1 sự cố nghiêm trọng: khi cổng thanh toán trả HTTP 429, code retry nhưng **không gửi lại {{Idempotency-Key}}** → 37 khách bị trừ tiền hai lần, phải hoàn 12 giao dịch. Điều tra: đọc log production cho thấy 37 request trùng order_id; kiểm tra thì không có test adapter nào — mọi test đều mock thẳng RestTemplate nên không ai kiểm tra header. Xử lý: (1) bọc cổng thanh toán trong adapter {{PaymentClient}}; (2) viết 12 integration test cho adapter bằng {{MockRestServiceServer}} (header, timeout, 429, 5xx, parse lỗi); (3) chuyển 150 test service sang fake adapter; (4) thêm quy tắc review: cấm mock class của Spring/thư viện. Kết quả đo được sau 1 sprint: 6 lỗi tích hợp được phát hiện trước merge (thiếu header, timeout 30s thay vì 3s, không xử lý 429, parse null body, sai tên field JSON, thiếu Content-Type), số test tăng 40 (tổng 220) nhưng thời gian unit test chỉ tăng 3 giây, và không còn sự cố duplicate charge trong 6 tháng sau đó.
+Một service thanh toán (Spring Boot 3.3, 10 dev) có 180 unit test, hầu hết mock {{RestTemplate}} và {{verify(...)}}. Triệu chứng: trong 2 tháng lọt 4 sự cố, trong đó 1 sự cố nghiêm trọng: khi gọi cổng thanh toán bị read timeout (cổng đã trừ tiền nhưng phản hồi về chậm), code retry nhưng **không gửi lại {{Idempotency-Key}}** → 37 khách bị trừ tiền hai lần, phải hoàn tiền cả 37 giao dịch trùng. Điều tra: đọc log production cho thấy 37 request trùng order_id; kiểm tra thì không có test adapter nào — mọi test đều mock thẳng RestTemplate nên không ai kiểm tra header. Xử lý: (1) bọc cổng thanh toán trong adapter {{PaymentClient}}; (2) viết 12 integration test cho adapter: {{MockRestServiceServer}} cho header, 429, 5xx, parse lỗi, và WireMock cho timeout (MockRestServiceServer thay request factory của RestTemplate nên không kiểm được timeout cấu hình thật); (3) chuyển 150 test service sang fake adapter; (4) thêm quy tắc review: cấm mock class của Spring/thư viện. Kết quả đo được sau 1 sprint: 6 lỗi tích hợp được phát hiện trước merge (thiếu header, timeout 30s thay vì 3s, không xử lý 429, parse null body, sai tên field JSON, thiếu Content-Type), số test tăng 40 (tổng 220) nhưng thời gian unit test chỉ tăng 3 giây, và không còn sự cố duplicate charge trong 6 tháng sau đó.
 
 ### Trả lời mẫu khi phỏng vấn
 "Tôi phân biệt rõ hai loại phụ thuộc: phụ thuộc do tôi sở hữu và phụ thuộc của thư viện. Tôi chỉ mock interface của mình, ví dụ một adapter PaymentClient bọc RestTemplate, còn RestTemplate thật thì tôi test bằng MockRestServiceServer hoặc WireMock trong integration test. Lý do là mock RestTemplate chỉ chứng minh tôi gọi nó theo kịch bản tôi tự viết; nếu sai URL, thiếu header idempotency hay không xử lý 429 thì test vẫn xanh. Trong unit test, tôi dùng fake in-memory cho repository của mình vì nó nhanh và dễ đọc, còn hành vi SQL, unique constraint thì để Testcontainers PostgreSQL kiểm chứng. Tôi tránh mock static và tránh verify quá chi tiết vì chúng làm test giòn. Ở dự án trước, cách này giúp phát hiện 6 lỗi tích hợp trong một sprint, gồm một lỗi retry thiếu idempotency key từng gây trừ tiền hai lần cho 37 khách, trong khi thời gian test gần như không đổi."
@@ -6993,10 +6993,10 @@ Một service thanh toán (Spring Boot 3.3, 10 dev) có 180 unit test, hầu h�
 | {{INSERT ... ON CONFLICT DO UPDATE}} | Hỗ trợ hạn chế/khác cú pháp, hay phải dùng {{MERGE}} | Upsert chuẩn, có {{EXCLUDED}} | Code upsert chạy trên H2 nhưng lỗi cú pháp trên production |
 | {{SELECT ... FOR UPDATE SKIP LOCKED}} | Ngữ nghĩa khóa khác, không bảo đảm như PostgreSQL | Khóa hàng, bỏ qua hàng đang bị khóa | Test queue xanh, 2 worker xử lý cùng 1 job |
 | {{pg_advisory_xact_lock}} | Không có | Lock theo khóa số, tự nhả khi commit | Không test được chống chạy trùng job |
-| {{jsonb}} + toán tử {{@>}} | Kiểu {{JSON}} khác, không có GIN index | {{jsonb}} nén, có index GIN | Query theo field JSON chậm hoặc sai kết quả |
+| {{jsonb}} + toán tử {{@>}} | Kiểu {{JSON}} khác, không có GIN index | {{jsonb}} lưu dạng nhị phân đã phân tách (không phải parse lại), có index GIN | Query theo field JSON chậm hoặc sai kết quả |
 | {{timestamptz}} | Có kiểu tương ứng nhưng chuẩn hóa khác | Lưu UTC, hiển thị theo session | Lệch 7 tiếng khi so sánh ngày |
 | collation | Mặc định, ít phụ thuộc locale | Phụ thuộc locale (en_US, vi_VN) | Unique/ORDER BY khác thứ tự |
-| sequence | Thường {{IDENTITY}}, hành vi sequence khác | {{CREATE SEQUENCE}}, có gap khi rollback | Test không thấy id nhảy có chủ đích |
+| sequence | Có {{SEQUENCE}}/{{IDENTITY}}; giá trị đã cấp cũng không được dùng lại khi rollback | {{CREATE SEQUENCE}}, có gap khi rollback | Ít khác biệt về gap; trên cả hai DB đều không được assert id liên tiếp |
 
 ### 2) Kiến trúc: một container dùng chung, migration một lần
 - **Singleton container:** khởi động một container PostgreSQL cho cả suite test (một JVM), mọi class test dùng chung. Nhờ vậy chỉ tốn một lần pull image + start + Flyway.
@@ -7051,10 +7051,10 @@ class OrderRepositoryIT extends AbstractPostgresIT {
 | Upsert | Idempotency, một bản ghi duy nhất | Insert 2 lần cùng id → count = 1, status mới |
 | {{FOR UPDATE SKIP LOCKED}} | Hai worker không xử lý trùng | 2 thread + latch, mỗi bên lấy 1 hàng khác nhau, không chờ |
 | {{pg_advisory_xact_lock}} | Chống chạy trùng job | 2 transaction, một bên phải chờ, timeout đo được |
-| {{jsonb @>}} | Query theo field JSON | Insert 2 row, query chứa field → đúng 1 row; kiểm tra EXPLAIN dùng GIN |
+| {{jsonb @>}} | Query theo field JSON | Insert 2 row, query chứa field → đúng 1 row; kiểm tra EXPLAIN dùng GIN (bảng chỉ vài row thì planner chọn Seq Scan, nên chạy {{SET LOCAL enable_seqscan = off}} trong transaction của test) |
 | {{timestamptz}} | Múi giờ | Lưu 2026-01-01T00:00:00Z, đọc Asia/Ho_Chi_Minh → 07:00 |
 | collation | Unique/ORDER BY | So sánh 'a' và 'A' theo locale của DB |
-| sequence | Gap sau rollback | Insert, rollback, insert → id nhảy nhưng không trùng |
+| sequence | Kiểm chứng sequence do migration PostgreSQL tạo (gap sau rollback thì H2 cũng có) | Insert, rollback, insert → id nhảy nhưng không trùng |
 
 ### 6) Pitfall thực tế trên production
 - **Test trên H2 pass, production lỗi cú pháp**: đây là lý do phổ biến nhất khiến Testcontainers trở thành bắt buộc với service dùng SQL đặc thù.
@@ -7065,7 +7065,7 @@ class OrderRepositoryIT extends AbstractPostgresIT {
 - **{{@DataJpaTest}} rollback khiến thread khác không thấy dữ liệu chưa commit**: khi test hành vi đa transaction, cần {{REQUIRES_NEW}} hoặc bỏ transaction của test (xem testing-059).
 
 ### Ví dụ đời thực
-Một hệ thống gửi email theo hàng đợi dùng {{SELECT ... FOR UPDATE SKIP LOCKED}} trên PostgreSQL (Spring Boot 3.2, 2 instance). Test hiện tại chạy trên H2: vì H2 không có ngữ nghĩa này, test được viết lại bằng {{Thread.sleep}} và chỉ chạy tuần tự nên luôn xanh. Triệu chứng production: mỗi đêm có khoảng 40–60 email bị gửi hai lần; log cho thấy 2 instance cùng lấy một job với cùng id. Điều tra: đối chiếu DB log cho thấy hai transaction cùng đọc hàng ở trạng thái PENDING trước khi một bên commit; kiểm tra test không hề chạy hai worker thật. Xử lý: (1) chuyển test sang Testcontainers PostgreSQL 16; (2) viết test hai thread dùng {{CyclicBarrier}} để cả hai đọc xong rồi cùng cập nhật; (3) phát hiện thiếu index {{idx_jobs_status_run_at}} nên query quét toàn bảng và giữ khóa lâu; thêm index, đặt {{FOR UPDATE SKIP LOCKED}}; (4) thêm unique constraint {{jobs(idempotency_key)}} để chặn insert trùng. Kết quả đo được sau 3 tuần: số email gửi trùng còn 0, p95 thời gian xử lý job giảm từ 380 ms xuống 120 ms, CI tăng 50 giây mỗi lần chạy nhưng số sự cố do hàng đợi giảm từ 4/tháng xuống 0.
+Một hệ thống gửi email theo hàng đợi dùng {{SELECT ... FOR UPDATE SKIP LOCKED}} trên PostgreSQL (Spring Boot 3.2, 2 instance). Test hiện tại chạy trên H2: vì ngữ nghĩa khóa của H2 khác PostgreSQL, test được viết lại bằng {{Thread.sleep}} và chỉ chạy tuần tự nên luôn xanh. Triệu chứng production: mỗi đêm có khoảng 40–60 email bị gửi hai lần; log cho thấy 2 instance cùng lấy một job với cùng id. Điều tra: đối chiếu DB log cho thấy hai transaction cùng đọc hàng ở trạng thái PENDING trước khi một bên commit; kiểm tra test không hề chạy hai worker thật. Xử lý: (1) chuyển test sang Testcontainers PostgreSQL 16; (2) viết test hai thread dùng {{CyclicBarrier}} để cả hai đọc xong rồi cùng cập nhật; (3) phát hiện method lấy job thiếu {{@Transactional}}: câu {{SELECT ... FOR UPDATE SKIP LOCKED}} chạy auto-commit nên khóa nhả ngay sau SELECT, instance kia vẫn lấy được đúng hàng đó; gộp SELECT và UPDATE trạng thái vào cùng một transaction, đồng thời thêm index {{idx_jobs_status_run_at}} vì query đang quét toàn bảng; (4) thêm unique constraint {{jobs(idempotency_key)}} để chặn insert trùng. Kết quả đo được sau 3 tuần: số email gửi trùng còn 0, p95 thời gian xử lý job giảm từ 380 ms xuống 120 ms, CI tăng 50 giây mỗi lần chạy nhưng số sự cố do hàng đợi giảm từ 4/tháng xuống 0.
 
 ### Trả lời mẫu khi phỏng vấn
 "Tôi dùng Testcontainers PostgreSQL khi cần kiểm chứng hành vi phụ thuộc DB thật, vì H2 chỉ mô phỏng một phần: nó không có advisory lock, ngữ nghĩa FOR UPDATE SKIP LOCKED khác, jsonb và timestamptz không giống, nên test có thể xanh mà production lỗi. Tôi khởi động một container dùng chung cho cả suite để chỉ tốn một lần pull, start và chạy Flyway; với Spring Boot 3.1 trở lên tôi dùng @ServiceConnection để tự lấy DataSource. Dữ liệu được cô lập bằng rollback của @DataJpaTest, hoặc truncate và dữ liệu có prefix duy nhất khi dùng full context; nếu bật chạy song song thì mỗi class dùng schema riêng. Tôi chỉ test những hành vi thật sự phụ thuộc DB: upsert, khóa hàng, lock, kiểu dữ liệu, collation, và assert bằng SQL trực tiếp thay vì chỉ qua repository. Ở dự án trước, chuyển từ H2 sang container giúp phát hiện thiếu index và một lỗi gửi trùng email, đưa số sự cố từ 4 xuống 0 trong một tháng, đổi lại CI chậm thêm khoảng 50 giây."
@@ -7097,7 +7097,7 @@ Thời điểm   Thread 1                     Thread 2
 t1          đọc tồn kho = 1
 t2                                       đọc tồn kho = 1
 t3          trừ còn 0, commit
-t4                                       trừ còn 0, commit   <-- cả hai thành công, kho âm
+t4                                       trừ còn 0, commit   <-- cả hai thành công: bán 2 đơn dù chỉ còn 1
 ~~~
 
 ### 2) Vì sao chạy tuần tự và sleep không chứng minh được gì
@@ -7173,10 +7173,10 @@ void only_one_thread_can_reserve_last_item() throws Exception {
 - **Mock repository:** race biến mất hoàn toàn vì fake không có transaction hay constraint thật.
 
 ### Ví dụ đời thực
-Một chiến dịch flash sale 10:00 (Spring Boot 3.3, PostgreSQL 15, 2 instance): sản phẩm tồn 1 nhưng bán được 2 đơn, tổng cộng oversell 38 đơn trong 5 phút đầu. Điều tra: log cho thấy hai request cùng đọc tồn kho 1 và cùng trừ; test hiện tại chỉ chạy tuần tự nên luôn xanh. Thêm test barrier theo cách trên: tái hiện 100% trên môi trường test (một bên OptimisticLockingFailureException, một bên thành công), xác định nguyên nhân gốc: entity thiếu {{@Version}}, bảng {{order_item}} thiếu unique constraint {{order_id, sku}}, và không có idempotency key. Xử lý: thêm {{@Version}} + {{SELECT ... FOR UPDATE}} cho hàng tồn kho + unique constraint + idempotency key ở tầng API. Kết quả đo được sau 4 tuần: oversell còn 0, p99 thời gian đặt hàng tăng 18 ms (do khóa hàng), test race chạy 1,2 giây và ổn định 100 lần liên tiếp, không còn flaky.
+Một chiến dịch flash sale 10:00 (Spring Boot 3.3, PostgreSQL 15, 2 instance): sản phẩm tồn 1 nhưng bán được 2 đơn, tổng cộng oversell 38 đơn trong 5 phút đầu. Điều tra: log cho thấy hai request cùng đọc tồn kho 1 và cùng trừ; test hiện tại chỉ chạy tuần tự nên luôn xanh. Thêm test barrier theo cách trên: tái hiện 100% trên môi trường test (cả hai thread đều thành công, tồn kho bị bán hai lần, test đỏ ổn định), xác định nguyên nhân gốc: entity thiếu {{@Version}}, bảng {{order_item}} thiếu unique constraint {{order_id, sku}}, và không có idempotency key. Xử lý: thêm {{@Version}} + {{SELECT ... FOR UPDATE}} cho hàng tồn kho + unique constraint + idempotency key ở tầng API; riêng biến thể test cho đường đọc có {{FOR UPDATE}} phải dời barrier lên TRƯỚC câu đọc, vì nếu để sau thì thread thứ hai bị khóa hàng chặn ngay ở câu đọc, không tới được barrier, và cả hai thread cùng thất bại khi barrier hết hạn. Kết quả đo được sau 4 tuần: oversell còn 0, p99 thời gian đặt hàng tăng 18 ms (do khóa hàng), test race chạy 1,2 giây và ổn định 100 lần liên tiếp, không còn flaky.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi không cố 'chạy nhiều lần cho may'. Tôi tạo hai thread, cho cả hai đọc dữ liệu rồi dùng một CyclicBarrier để chúng gặp nhau trước khi ghi, mỗi thread chạy trong transaction riêng qua TransactionTemplate. Sau đó tôi chờ có timeout và assert kết quả cuối: đúng một thread thành công, một thread nhận OptimisticLockingFailureException hoặc DataIntegrityViolationException, và số bản ghi còn lại đúng như mong đợi. Tôi luôn tắt transaction mặc định của test, vì nếu dữ liệu chưa commit thì thread khác không thấy và test sẽ xanh giả. Tôi không dùng Thread.sleep vì nó phụ thuộc tải máy và tạo flaky. Ở dự án flash sale, test kiểu này tái hiện được lỗi oversell ngay lần đầu, giúp chúng tôi phát hiện thiếu @Version và unique constraint; sau khi sửa, oversell về 0 và p99 chỉ tăng 18 ms."
+"Tôi không cố 'chạy nhiều lần cho may'. Tôi tạo hai thread, cho cả hai đọc dữ liệu rồi dùng một CyclicBarrier để chúng gặp nhau trước khi ghi, mỗi thread chạy trong transaction riêng qua TransactionTemplate. Sau đó tôi chờ có timeout và assert kết quả cuối: đúng một thread thành công, một thread nhận OptimisticLockingFailureException hoặc DataIntegrityViolationException, và số bản ghi còn lại đúng như mong đợi. Tôi luôn tắt transaction mặc định của test, vì nếu dữ liệu chưa commit thì thread khác không thấy và test sẽ xanh giả. Tôi không dùng Thread.sleep vì nó phụ thuộc tải máy và tạo flaky. Sau khi viết xong, tôi cho test chạy lặp 100 lần liên tiếp để chắc nó ổn định thật chứ không xanh nhờ may. Ở dự án flash sale, test kiểu này tái hiện được lỗi oversell ngay lần đầu, giúp chúng tôi phát hiện thiếu @Version và unique constraint; sau khi sửa, oversell về 0 và p99 chỉ tăng 18 ms."
 
 > Senior tip: nếu bạn không viết được một test race ổn định, đừng tin rằng code của mình thread-safe. Hãy để DB bảo vệ bằng constraint (unique, version) và test bằng barrier — đó là cách duy nhất biến "tôi nghĩ nó an toàn" thành "tôi đã chứng minh nó an toàn".`,
   follow: [
@@ -7195,8 +7195,8 @@ Một chiến dịch flash sale 10:00 (Spring Boot 3.3, PostgreSQL 15, 2 instanc
 
 ### 1) Ba công cụ, ba cơ chế
 - **{{MockMvc}}:** gọi {{DispatcherServlet}} trực tiếp trong JVM, không mở socket. Có ba kiểu: {{MockMvcBuilders.standaloneSetup(controller)}} (chỉ controller), {{@WebMvcTest}} (slice MVC), {{@SpringBootTest}} + {{@AutoConfigureMockMvc}} (full context + MockMvc).
-- **{{TestRestTemplate}}:** cần {{webEnvironment = RANDOM_PORT}}; gọi HTTP thật tới localhost trên port ngẫu nhiên, nên có serialization, filter, exception handler thật.
-- **{{WebTestClient}}:** client của Spring WebFlux; với ứng dụng MVC dùng {{@AutoConfigureWebTestClient}} (gọi qua server thật đang chạy). Phù hợp khi team đã dùng WebFlux hoặc muốn API duyệt stream.
+- **{{TestRestTemplate}}:** cần {{webEnvironment = RANDOM_PORT}} (Spring Boot 4.x phải thêm {{@AutoConfigureTestRestTemplate}}, vì {{@SpringBootTest}} không còn tự tạo bean này); gọi HTTP thật tới localhost trên port ngẫu nhiên, nên có serialization, filter, exception handler thật.
+- **{{WebTestClient}}:** client của Spring WebFlux; với ứng dụng MVC chạy {{RANDOM_PORT}}, Spring Boot 3.x tự tạo bean trỏ vào server thật (cần {{spring-webflux}} trên classpath), còn Spring Boot 4.x phải thêm {{@AutoConfigureWebTestClient}}. Phù hợp khi team đã dùng WebFlux hoặc muốn API duyệt stream.
 
 ### 2) Bảng chọn công cụ
 | Công cụ | Nạp gì | Mở port | Tốc độ | Dùng khi |
@@ -7209,7 +7209,7 @@ Một chiến dịch flash sale 10:00 (Spring Boot 3.3, PostgreSQL 15, 2 instanc
 ### 3) Hợp đồng HTTP: assert gì và KHÔNG assert gì
 - **Nên assert:** status code (201 + {{Location}}), field bắt buộc và kiểu (JsonPath), cấu trúc lỗi validation (field + mã lỗi), header quan trọng ({{Content-Type}}, {{Idempotency-Key}}), phân trang (page/size/total), định dạng thời gian ISO-8601.
 - **Không nên assert:** toàn bộ JSON bằng {{isEqualTo(jsonString)}} (thứ tự field và khoảng trắng làm test vỡ), thông điệp lỗi tiếng Việt theo từng chữ (i18n đổi là vỡ), id cụ thể do DB sinh ra.
-- **Nếu cần:** dùng {{JSONAssert}} với mode {{NON_EXTENSIVE}} để bỏ qua field thừa, hoặc JSON Schema cho hợp đồng công khai; kết hợp với contract test (Pact) khi có nhiều team tiêu thụ API.
+- **Nếu cần:** dùng {{JSONAssert}} với mode {{LENIENT}} để bỏ qua field thừa (mode {{STRICT}} và {{NON_EXTENSIBLE}} báo lỗi khi có field lạ), hoặc JSON Schema cho hợp đồng công khai; kết hợp với contract test (Pact) khi có nhiều team tiêu thụ API.
 
 ### 4) Code: hai mức test
 ~~~java
@@ -7239,6 +7239,7 @@ class OrderControllerTest {
 }
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+// Spring Boot 4.x: thêm @AutoConfigureTestRestTemplate; Boot 3.x tự cấu hình TestRestTemplate
 class OrderApiContractIT {
     @Autowired TestRestTemplate http;
 
@@ -7247,22 +7248,22 @@ class OrderApiContractIT {
         var res = http.postForEntity("/api/orders",
                 Map.of("sku", "SKU-1", "qty", 2), String.class);
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        assertThat(res.getHeaders().getLocation()).hasPath("/api/orders/OD-1");
-        assertThat(res.getBody()).contains("\\"id\\":\\"OD-1\\"");
+        String id = JsonPath.read(res.getBody(), "$.id");   // id do server sinh: không hard-code
+        assertThat(res.getHeaders().getLocation()).hasPath("/api/orders/" + id);
     }
 }
 ~~~
 
 ### 5) Pitfall thực tế trên production
 - **{{@WebMvcTest}} quên {{@MockitoBean}} service:** context fail vì thiếu bean, lỗi khó đọc.
-- **Mock service trả null:** controller NPE → HTTP 500; test chỉ assert "không ném ngoại lệ" vẫn xanh nhưng client thật nhận 500.
+- **Mock service trả null:** controller NPE, {{@ControllerAdvice}} bắt chung {{Exception}} trả HTTP 500 (không có advice thì {{perform()}} ném {{ServletException}}); test chỉ assert "không ném ngoại lệ" vẫn xanh nhưng client thật nhận 500.
 - **So sánh JSON bằng equals chuỗi:** thêm một field là vỡ 20 test.
-- **standaloneSetup quên đăng ký {{@ControllerAdvice}}:** test nhận {{MethodArgumentNotValidException}} thay vì kiểm tra response 400, dễ tưởng là lỗi controller.
+- **standaloneSetup quên đăng ký {{@ControllerAdvice}}** (qua {{setControllerAdvice(...)}}): lỗi validation vẫn ra 400 nhờ {{DefaultHandlerExceptionResolver}} nhưng body rỗng, không có cấu trúc lỗi (field, mã lỗi) của advice; ngoại lệ nghiệp vụ không có resolver xử lý thì {{perform()}} ném thẳng ra test, dễ tưởng là lỗi controller.
 - **{{@SpringBootTest}} không có RANDOM_PORT mà dùng TestRestTemplate:** không có server để gọi.
 - **Test E2E mọi API:** mỗi test dựng context + DB, CI phình to mà lỗi vẫn lọt ở tầng dưới.
 
 ### Ví dụ đời thực
-Một API {{/api/orders}} có 220 test {{@WebMvcTest}} đều xanh, nhưng production trả HTTP 500 khi client gửi đơn có {{qty = 0}}. Điều tra: controller ném {{IllegalArgumentException}} cho input biên đó, nhưng không test nào phủ case biên; đồng thời một {{FilterRegistrationBean}} chuyển ngoại lệ thành 400 kèm mã lỗi {{ORDER_QTY_INVALID}} không chạy trong {{@WebMvcTest}} (MockMvc chỉ tự thêm bean kiểu {{Filter}}, không đọc {{FilterRegistrationBean}}), nên test không thấy hợp đồng lỗi thật. Xử lý: thêm 6 integration test {{@SpringBootTest(RANDOM_PORT)}} với TestRestTemplate cho các API công khai, phủ case biên, assert status, mã lỗi và header {{X-Request-Id}}; đồng thời thêm quy tắc: mỗi controller phải có ít nhất một test đi qua server thật. Kết quả đo được: 3 lỗi lọt trước đây bị chặn ngay trong PR (trả 500 thay vì 400, thiếu mã lỗi, thiếu header), CI tăng 28 giây, số sự cố do API giảm từ 5 xuống 1 mỗi tháng.
+Một API {{/api/orders}} có 220 test {{@WebMvcTest}} đều xanh, nhưng production trả HTTP 500 khi client gửi đơn có {{qty = 0}}. Điều tra: controller ném {{IllegalArgumentException}} cho input biên đó, nhưng không test nào phủ case biên; filter xử lý lỗi chỉ chuyển ngoại lệ validation thành 400 kèm mã lỗi {{ORDER_QTY_INVALID}}, không bắt {{IllegalArgumentException}}, và filter này không chạy trong {{@WebMvcTest}} (nó được khai báo bằng {{@Bean}} kiểu {{FilterRegistrationBean}} trong một class {{@Configuration}}, mà test slice loại class {{@Configuration}} khỏi component scan), nên test không thấy hợp đồng lỗi thật. Xử lý: thêm 6 integration test {{@SpringBootTest(RANDOM_PORT)}} với TestRestTemplate cho các API công khai, phủ case biên, assert status, mã lỗi và header {{X-Request-Id}}; đồng thời thêm quy tắc: mỗi controller phải có ít nhất một test đi qua server thật. Kết quả đo được: 3 lỗi lọt trước đây bị chặn ngay trong PR (trả 500 thay vì 400, thiếu mã lỗi, thiếu header), CI tăng 28 giây, số sự cố do API giảm từ 5 xuống 1 mỗi tháng.
 
 ### Trả lời mẫu khi phỏng vấn
 "Tôi chọn theo câu hỏi tôi đang kiểm chứng điều gì. Nếu là validation, status code và JSON của controller thì tôi dùng @WebMvcTest với MockMvc, mock service, vì nó nhanh và không cần mở port. Nếu cần kiểm tra filter, security, serialization hay exception handler thật thì tôi dùng @SpringBootTest với RANDOM_PORT và TestRestTemplate, vì lúc đó request đi qua HTTP thật trong JVM. Với API reactive tôi dùng WebTestClient. Về hợp đồng, tôi chỉ assert những gì client phụ thuộc: status, Location, các field bắt buộc, cấu trúc lỗi validation; tôi không so sánh toàn bộ JSON vì thêm field là vỡ. Ở dự án trước, 220 test MockMvc vẫn lọt một lỗi 500 ở case biên vì test không đi qua filter và server thật; thêm 6 integration test qua HTTP thật đã bắt được lỗi đó và hai lỗi tương tự, đổi lại CI chậm thêm 28 giây."
@@ -7305,7 +7306,7 @@ Một API {{/api/orders}} có 220 test {{@WebMvcTest}} đều xanh, nhưng produ
 - **Tuần 1–3 — Chặn chảy máu:** quarantine + sửa top 20 test flaky; vì flaky làm dev mất niềm tin vào CI và che mất lỗi thật.
 - **Tuần 3–8 — Test ranh giới cho module rủi ro:** integration test với Testcontainers, contract test với API công khai, mutation test cho module lõi; sửa thiết kế nếu cần (idempotency, unique constraint, optimistic lock).
 - **Tuần 6–10 — Tăng tốc CI:** tách slice test, chạy song song, cache dependency, chia pipeline theo tầng để dev nhận phản hồi nhanh.
-- **Tuần 8–12 — Gate PR đúng chỗ:** diff coverage + mutation threshold cho module lõi; bỏ gate coverage toàn cục vì nó khuyến khích test rỗng.
+- **Tuần 8–12 — Gate PR đúng chỗ:** diff coverage + mutation threshold cho module lõi (trên PR chỉ chạy mutation cho các class thay đổi, bản đầy đủ vẫn chạy nightly); bỏ gate coverage toàn cục vì nó khuyến khích test rỗng.
 
 ### 4) Bảng trade-off các cách đo
 | Cách đo | Ưu | Nhược | Dùng khi |
@@ -7330,7 +7331,7 @@ Một API {{/api/orders}} có 220 test {{@WebMvcTest}} đều xanh, nhưng produ
 - **Gộp mọi bug vào "thiếu test":** có bug do yêu cầu sai hoặc do hạ tầng; phân loại sai sẽ dẫn tới đầu tư sai.
 
 ### Ví dụ đời thực
-Một team 15 dev (Spring Boot 3.3, PostgreSQL 15, Kafka) có coverage 85%, CI 22 phút, flaky 12%, 9 escaped defects/tháng. Điều tra 8 tuần bug: 15/18 sự cố tập trung ở 3 module (payment 7, inventory 5, auth 3); 60% test là smoke không assert kết quả; coverage module payment chỉ 52%, mutation score 41%, diff coverage toàn repo 62%. Nguyên nhân gốc: gate chỉ dựa vào coverage toàn cục, không ai sở hữu flaky, và test ranh giới bị thiếu vì dev mock mọi thứ cho nhanh. Kế hoạch một quý (chi phí khoảng 2 dev × 2 tuần cộng 10% thời gian team trong 4 tuần): (1) quarantine và sửa top 20 flaky, đưa flake rate blocking từ 12% xuống 0,9%; (2) thêm 45 integration/contract test cho 3 module rủi ro, nâng coverage payment lên 81%, mutation score lên 74%, diff coverage lên 85%; (3) tách slice test và chia pipeline, giảm CI từ 22 phút xuống 9 phút; (4) gate PR bằng diff coverage 85% và mutation 70% cho module lõi. Kết quả sau một quý: escaped defects giảm từ 9 xuống 3 mỗi tháng, change failure rate từ 18% xuống 7%, MTTR giảm 30%, dev tiết kiệm khoảng 5,5 giờ/tuần, tức 82,5 giờ/tuần cho cả team (khoảng 330 giờ/tháng); so với chi phí đầu tư khoảng 400 giờ (160 giờ cho 2 dev × 2 tuần cộng 240 giờ là 10% thời gian của 15 dev trong 4 tuần), thời gian hoàn vốn ước tính khoảng một tháng, chưa tính 4 sự cố đã không xảy ra.
+Một team 15 dev (Spring Boot 3.3, PostgreSQL 15, Kafka) có coverage 85%, CI 22 phút, flaky 12%, 9 escaped defects/tháng. Điều tra 8 tuần bug: 15/18 sự cố tập trung ở 3 module (payment 7, inventory 5, auth 3); 60% test là smoke không assert kết quả; coverage module payment chỉ 52%, mutation score 41%, diff coverage toàn repo 62%. Nguyên nhân gốc: gate chỉ dựa vào coverage toàn cục, không ai sở hữu flaky, và test ranh giới bị thiếu vì dev mock mọi thứ cho nhanh. Kế hoạch một quý (chi phí khoảng 2 dev × 2 tuần cộng 10% thời gian team trong 4 tuần): (1) quarantine và sửa top 20 flaky, đưa flake rate blocking từ 12% xuống 0,9%; (2) thêm 45 integration/contract test cho 3 module rủi ro, nâng coverage payment lên 81%, mutation score lên 74%, diff coverage lên 85%; (3) tách slice test và chia pipeline, giảm CI từ 22 phút xuống 9 phút; (4) gate PR bằng diff coverage 85% và mutation 70% trên các class thay đổi của module lõi. Kết quả sau một quý: escaped defects giảm từ 9 xuống 3 mỗi tháng, change failure rate từ 18% xuống 7%, MTTR giảm 30%, dev tiết kiệm khoảng 5,5 giờ/tuần, tức 82,5 giờ/tuần cho cả team (khoảng 330 giờ/tháng); so với chi phí đầu tư khoảng 400 giờ (160 giờ cho 2 dev × 2 tuần cộng 240 giờ là 10% thời gian của 15 dev trong 4 tuần), thời gian hoàn vốn ước tính khoảng một tháng, chưa tính giá trị của khoảng 6 lỗi lọt mỗi tháng đã được chặn.
 
 ### Trả lời mẫu khi phỏng vấn
 "Tôi không tối ưu coverage toàn cục, vì nó chỉ nói code đã chạy qua chứ không nói hành vi đã được kiểm tra. Tôi bắt đầu bằng dữ liệu: phân loại bug production theo module trong 8 tuần, xem mutation score và diff coverage của từng module, đo flake rate và thời gian CI. Sau đó tôi ưu tiên theo thiệt hại: module nào gây nhiều sự cố nhất và có test yếu nhất thì làm trước. Trong một quý, tôi sẽ chặn flaky trước để lấy lại niềm tin vào CI, rồi thêm integration và contract test cho vài module rủi ro nhất, sau đó giảm thời gian CI và đặt gate diff coverage cho PR. Với quản lý, tôi báo cáo bằng escaped defects, change failure rate, MTTR và số giờ dev tiết kiệm, kèm ROI ước tính, chứ không báo cáo phần trăm coverage. Ở team trước, cách này giảm sự cố từ 9 xuống 3 mỗi tháng và giảm thời gian CI từ 22 xuống 9 phút trong một quý."
@@ -8025,13 +8026,13 @@ Team Data/AI cần real-time fraud score cho API thanh toán (p99 < 100ms). Hi�
   topic: 'testing',
   level: 'senior',
   q: 'Test tích hợp Spring Boot service ghi đơn vào PostgreSQL và publish sự kiện lên Kafka, dùng Testcontainers cho cả hai. Container dùng chung toàn suite và dữ liệu test không nhiễm nhau bằng cách nào?',
-  a: `**Tóm tắt:** Test tích hợp chạy trên **PostgreSQL thật và Kafka thật** thông qua Testcontainers (các container Docker), không dùng H2 hay embedded broker, nên bắt được lỗi chỉ xuất hiện trên production như sai dialect SQL, sai serialization, hoặc consumer group rebalance. Để suite chạy nhanh, dùng **singleton container** (một Postgres và một Kafka dùng chung toàn bộ suite) và bật **testcontainers.reuse.enable=true** trên máy dev; mỗi test tự sinh dữ liệu có mã duy nhất và dọn dẹp sau mình để các test không nhiễm nhau.
+  a: `**Tóm tắt:** Test tích hợp chạy trên **PostgreSQL thật và Kafka thật** thông qua Testcontainers (các container Docker), không dùng H2 hay embedded broker, nên kiểm chứng được dialect SQL, serialization và hành vi consumer group (rebalance, offset) trên đúng engine và phiên bản broker như production. Để suite chạy nhanh, dùng **singleton container** (một Postgres và một Kafka dùng chung toàn bộ suite) và bật **testcontainers.reuse.enable=true** trên máy dev; mỗi test tự sinh dữ liệu có mã duy nhất và dọn dẹp sau mình để các test không nhiễm nhau.
 
 **Dialect** là cách mỗi cơ sở dữ liệu viết SQL (kiểu dữ liệu, hàm, cách sắp xếp chuỗi). **Serialization** là quá trình chuyển đối tượng Java thành chuỗi byte để gửi qua Kafka, rồi ngược lại. **Consumer group rebalance** là Kafka chia lại phân vùng topic giữa các consumer khi có consumer tham gia hoặc rời nhóm.
 
 ### Vì sao không dùng H2 hoặc embedded broker
 
-H2 khác PostgreSQL ở kiểu {{jsonb}}, timezone, cách sắp xếp chuỗi (collation), và hành vi constraint — test xanh trên H2 có thể chết trên production. Embedded Kafka chạy trong JVM, thường chỉ một broker, không có ACL hay TLS, và không tái hiện được consumer group rebalance. Những lỗi đó chỉ lộ ra khi hệ thống chạy thật.
+H2 khác PostgreSQL ở kiểu {{jsonb}}, timezone, cách sắp xếp chuỗi (collation), và hành vi constraint — test xanh trên H2 có thể chết trên production. Embedded Kafka ({{spring-kafka-test}}) vẫn là broker Kafka thật nhưng chạy chung JVM với test, phiên bản broker đi theo dependency của ứng dụng chứ không theo cụm production, và mặc định không bật ACL hay TLS như production. Những lỗi đó chỉ lộ ra khi hệ thống chạy thật.
 
 ### Thiết lập Testcontainers cho PostgreSQL và Kafka (Spring Boot 3.1+)
 
@@ -8040,32 +8041,38 @@ H2 khác PostgreSQL ở kiểu {{jsonb}}, timezone, cách sắp xếp chuỗi (c
 @SpringBootTest
 class OrderIntegrationTest {
 
-    @Container
+    @Container   // static + @Container: dùng chung trong class này, extension stop khi class chạy xong
     @ServiceConnection
     static PostgreSQLContainer<?> postgres =
         new PostgreSQLContainer<>("postgres:15-alpine")
             .withDatabaseName("orders");
 
-    @Container
-    static KafkaContainer kafka = new KafkaContainer("apache/kafka:3.6.0");
+    @Container   // org.testcontainers.kafka.KafkaContainer (bản hỗ trợ image apache/kafka)
+    static KafkaContainer kafka = new KafkaContainer("apache/kafka:3.7.0");
 
     @DynamicPropertySource
     static void kafkaProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.kafka.bootstrap-servers", kafka::getBootstrapServers);
+        registry.add("spring.kafka.consumer.auto-offset-reset", () -> "earliest");
     }
 
+    @Autowired OrderService orderService;
     @Autowired OrderRepository orderRepository;
-    @Autowired KafkaTemplate<String, OrderCreated> kafkaTemplate;
+    @Autowired ConsumerFactory<String, OrderCreated> consumerFactory;
 
     @Test
     void create_order_publishes_event() {
         String orderId = "OD-" + UUID.randomUUID();
-        orderRepository.save(Order.of(orderId, 500_000L));
-        kafkaTemplate.send("order.created", orderId, new OrderCreated(orderId));
+        orderService.create(orderId, 500_000L);              // code thật: ghi DB + publish
+        assertThat(orderRepository.findById(orderId)).isPresent();
 
-        await().atMost(Duration.ofSeconds(5))
-            .untilAsserted(() -> assertThat(orderRepository.findById(orderId).get().getStatus())
-                .isEqualTo(OrderStatus.PUBLISHED));
+        // consumer group riêng cho test này, đọc topic từ đầu (earliest)
+        try (var consumer = consumerFactory.createConsumer("it-" + orderId, null)) {
+            consumer.subscribe(List.of("order.created"));
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(consumer.poll(Duration.ofMillis(500)))
+                    .anyMatch(r -> orderId.equals(r.key())));
+        }
     }
 }
 ~~~
@@ -8082,8 +8089,8 @@ class OrderIntegrationTest {
 
 ### Tăng tốc và CI
 
-- **Singleton container**: các field {{static}} khởi động một lần cho cả suite.
-- **Reuse**: {{testcontainers.reuse.enable=true}} ở máy dev để container sống qua nhiều lần chạy {{mvn test}}; tắt trên CI vì mỗi job là môi trường sạch.
+- **Singleton container**: field {{static}} có {{@Container}} chỉ dùng chung trong một class (extension stop container khi class chạy xong). Muốn một container cho cả suite, khai báo container {{static final}} trong một abstract base class và gọi {{start()}} trong khối {{static}} (không dùng {{@Container}}), mọi class test kế thừa dùng chung; Ryuk dọn container khi JVM thoát.
+- **Reuse**: bật {{testcontainers.reuse.enable=true}} trong {{~/.testcontainers.properties}} ở máy dev, kèm {{.withReuse(true)}} trên container và tự gọi {{start()}} (không để {{@Container}} hay {{stop()}} dừng nó), để container sống qua nhiều lần chạy {{mvn test}}; tắt trên CI vì mỗi job là môi trường sạch.
 - Nếu CI runner không có Docker, dùng runner có Docker hoặc remote Testcontainers service; nếu không thể, ghi rõ ranh giới của H2 thay vì giả vờ tương đương.
 
 ### Bẫy thường gặp
@@ -8099,7 +8106,7 @@ Một service đặt hàng (Spring Boot 3.2, PostgreSQL 15, Kafka 3.6 KRaft) t�
 
 ### Trả lời mẫu khi phỏng vấn
 
-Tôi viết test tích hợp cho service ghi đơn hàng vào PostgreSQL và publish sự kiện lên Kafka bằng Testcontainers, chạy cả hai container thật trong Docker thay vì dùng H2 hay embedded broker. Điều này bắt được lỗi chỉ có trên production, như sai dialect JSONB, sai timezone, hoặc Avro schema không khớp. Để suite chạy nhanh, tôi dùng singleton container: một PostgreSQL và một Kafka khởi động một lần dùng chung toàn bộ suite, bật testcontainers.reuse.enable=true trên máy dev, tắt trên CI để mỗi job sạch. Mỗi test tự sinh orderId duy nhất bằng UUID và consumer group duy nhất, rồi xóa dữ liệu sau khi xong để các test không nhiễm nhau. Các test khác nhau dùng topic khác nhau để tránh Kafka rebalance. Nếu CI không có Docker, tôi dùng runner có Docker hoặc remote Testcontainers service; nếu không thể, tôi ghi rõ ranh giới của H2 thay vì giả vờ tương đương.
+Tôi viết test tích hợp cho service ghi đơn hàng vào PostgreSQL và publish sự kiện lên Kafka bằng Testcontainers, chạy cả hai container thật trong Docker thay vì dùng H2 hay embedded broker. Điều này bắt được lỗi chỉ có trên production, như sai dialect JSONB, sai timezone, hoặc Avro schema không khớp. Để suite chạy nhanh, tôi dùng singleton container: một PostgreSQL và một Kafka khởi động một lần dùng chung toàn bộ suite, bật testcontainers.reuse.enable=true trên máy dev, tắt trên CI để mỗi job sạch. Mỗi test tự sinh orderId duy nhất bằng UUID và consumer group duy nhất, rồi xóa dữ liệu sau khi xong để các test không nhiễm nhau. Khi cần cô lập hẳn, tôi cho mỗi test một topic riêng để không đọc nhầm sự kiện của test khác. Nếu CI không có Docker, tôi dùng runner có Docker hoặc remote Testcontainers service; nếu không thể, tôi ghi rõ ranh giới của H2 thay vì giả vờ tương đương.
 
 > Senior tip: Khi test tích hợp với Kafka, luôn tạo tên topic và consumer group riêng cho mỗi test (hoặc mỗi class). Nếu nhiều test dùng chung group, Kafka sẽ rebalance, offset commit lệch và test fail ngẫu nhiên — lỗi này cực kỳ khó tái hiện trên máy local.`,
   refs: [
@@ -8126,7 +8133,7 @@ Tôi viết test tích hợp cho service ghi đơn hàng vào PostgreSQL và pub
 1. Khách hàng gửi header {{Idempotency-Key}} kèm mỗi yêu cầu thanh toán.
 2. Trước khi xử lý, server kiểm tra key trong bảng {{idempotency_keys}} (hoặc Redis) đã tồn tại chưa.
 3. Nếu key đã có trạng thái DONE → trả lại kết quả cũ, không xử lý lại.
-4. Nếu chưa có → chèn dòng mới với trạng thái PENDING trong cùng một giao dịch database, sau đó xử lý thanh toán, ghi kết quả và chuyển sang DONE.
+4. Nếu chưa có → chèn dòng mới trạng thái PENDING bằng một lệnh INSERT nguyên tử dựa trên unique constraint (ví dụ {{INSERT ... ON CONFLICT DO NOTHING}}) và commit ngay; chỉ request chèn được mới xử lý thanh toán, ghi kết quả và chuyển sang DONE. Request đến khi key còn PENDING thì nhận 409 Conflict (thử lại sau), không được xử lý lại.
 5. Key có thời gian hết hạn (TTL) để bảng không phình to vĩnh viễn.
 
 Hoặc đơn giản hơn: dùng **unique constraint** trên cột {{idempotency_key}} trong cơ sở dữ liệu — chỉ chèn được một dòng, các lần gửi trùng sẽ bị từ chối.
@@ -8144,7 +8151,11 @@ void same_idempotency_key_charges_only_once_under_concurrency() throws Exception
     for (int i = 0; i < 20; i++) {
         futures.add(executor.submit(() -> {
             barrier.await();                                    // đồng bộ để tạo race thật
-            paymentClient.charge("OD-123", 500_000L, key);      // cùng Idempotency-Key
+            try {
+                paymentClient.charge("OD-123", 500_000L, key);  // cùng Idempotency-Key
+            } catch (HttpClientErrorException.Conflict e) {
+                // 409: request trùng đến khi key còn PENDING, là kết quả hợp lệ
+            }
             return null;
         }));
     }
@@ -8163,7 +8174,7 @@ void same_idempotency_key_charges_only_once_under_concurrency() throws Exception
 2. **Concurrency**: 20 request cùng key đồng thời → 1 giao dịch (CyclicBarrier tạo race thật; nếu chỉ test trên một thread, race không bao giờ xảy ra và test xanh giả).
 3. **Key khác nhau** → nhiều giao dịch (để không bị chặn nhầm).
 4. **Key hết hạn theo TTL** → gửi lại được xử lý như đơn mới (tuỳ nghiệp vụ).
-5. **Request thất bại giữa chừng**: server đã trừ tiền nhưng chưa đánh dấu key DONE; client retry thì không được trừ hai lần (vì kiểm tra và ghi PENDING xảy ra trong cùng giao dịch).
+5. **Request thất bại giữa chừng**: server đã trừ tiền nhưng chưa đánh dấu key DONE; client retry thì không được trừ hai lần (vì dòng PENDING đã được commit trước khi gọi cổng thanh toán, lần retry thấy PENDING nên không xử lý lại; key treo ở PENDING cần job đối soát với cổng thanh toán).
 
 ### Bảng trade-off lưu idempotency key
 
@@ -8181,13 +8192,13 @@ void same_idempotency_key_charges_only_once_under_concurrency() throws Exception
 
 ### Ví dụ đời thực
 
-Một cổng thanh toán nhận 1.200 request trùng Idempotency-Key trong 5 phút do ứng dụng merchant retry agresif. Code cũ kiểm tra key rồi xử lý, không dùng transaction atomic → 87 đơn bị trừ hai lần, tổng hơn 430 triệu VNĐ phải hoàn trả. Sửa: thêm bảng {{idempotency_keys}}(key, status PENDING/DONE, response) với unique constraint; bắt đầu xử lý trong transaction, đánh dấu PENDING ngay; ghi kết quả khi xong, chuyển DONE. Test: 20 thread cùng key qua {{CyclicBarrier}}, assert {{countByOrderId}} == 1. Kết quả đo được: 0 đơn bị trùng sau khi deploy; test bắt được lỗi ngay khi dev vô tình bỏ unique constraint.
+Một cổng thanh toán nhận 1.200 request trùng Idempotency-Key trong 5 phút do ứng dụng merchant retry dồn dập. Code cũ kiểm tra key rồi xử lý, không dùng transaction atomic → 87 đơn bị trừ hai lần, tổng hơn 430 triệu VNĐ phải hoàn trả. Sửa: thêm bảng {{idempotency_keys}}(key, status PENDING/DONE, response) với unique constraint; chèn key trạng thái PENDING ngay khi nhận request và commit trước khi gọi cổng thanh toán; ghi kết quả khi xong, chuyển DONE. Test: 20 thread cùng key qua {{CyclicBarrier}}, assert {{countByOrderId}} == 1. Kết quả đo được: 0 đơn bị trùng sau khi deploy; test bắt được lỗi ngay khi dev vô tình bỏ unique constraint.
 
 ### Trả lời mẫu khi phỏng vấn
 
-Idempotency nghĩa là gọi cùng một yêu cầu nhiều lần thì kết quả không thay đổi: ví dụ bấm nút thanh toán hai lần nhưng chỉ bị trừ tiền một lần. Tôi test bằng cách gửi nhiều request cùng Idempotency-Key đồng thời, dùng CyclicBarrier để hai mươi request cùng xuất phát tạo ra race thật, rồi assert chỉ có một giao dịch được tạo và số tiền trừ đúng một lần. Ngoài happy path, tôi test các trường hợp: key khác nhau thì tạo nhiều giao dịch, key hết hạn theo TTL, và request thất bại giữa chừng sau khi đã trừ tiền thì retry không được trừ hai lần. Ở phía server, tôi lưu idempotency key trong bảng có unique constraint, đánh dấu PENDING ngay khi bắt đầu xử lý, ghi kết quả rồi chuyển DONE, để việc kiểm tra và ghi nhận xảy ra trong cùng một giao dịch database. Ví dụ thực tế: merchant retry gây 87 đơn bị trừ hai lần, sau khi thêm unique constraint và test concurrency thì số đơn trùng xuống không còn.
+Idempotency nghĩa là gọi cùng một yêu cầu nhiều lần thì kết quả không thay đổi: ví dụ bấm nút thanh toán hai lần nhưng chỉ bị trừ tiền một lần. Tôi test bằng cách gửi nhiều request cùng Idempotency-Key đồng thời, dùng CyclicBarrier để hai mươi request cùng xuất phát tạo ra race thật, rồi assert chỉ có một giao dịch được tạo và số tiền trừ đúng một lần. Ngoài happy path, tôi test các trường hợp: key khác nhau thì tạo nhiều giao dịch, key hết hạn theo TTL, và request thất bại giữa chừng sau khi đã trừ tiền thì retry không được trừ hai lần. Ở phía server, tôi lưu idempotency key trong bảng có unique constraint, chèn dòng PENDING bằng một lệnh nguyên tử và commit trước khi gọi cổng thanh toán, ghi kết quả rồi chuyển DONE, nên request nào không chèn được key thì không bao giờ trừ tiền. Ví dụ thực tế: merchant retry gây 87 đơn bị trừ hai lần, sau khi thêm unique constraint và test concurrency thì số đơn trùng xuống không còn.
 
-> Senior tip: Luôn đánh dấu idempotency key là PENDING **trước khi** bắt đầu xử lý, trong cùng một giao dịch database. Nếu không, hai request cùng key có thể cùng đọc "chưa có key" và cùng xử lý, dẫn đến trừ tiền hai lần.`,
+> Senior tip: Luôn ghi idempotency key ở trạng thái PENDING **trước khi** bắt đầu xử lý, bằng một lệnh INSERT nguyên tử có unique constraint và commit ngay, đừng giữ transaction mở trong lúc gọi cổng thanh toán. Nếu chỉ SELECT kiểm tra rồi mới xử lý, hai request cùng key có thể cùng đọc "chưa có key" và cùng xử lý, dẫn đến trừ tiền hai lần.`,
   follow: [
     'Bạn lưu idempotency key trong cơ sở dữ liệu hay Redis, và chọn dựa trên tiêu chí nào?',
     'Làm sao test trường hợp server đã xử lý xong nhưng mất kết nối trước khi gửi phản hồi về client?',
@@ -8210,7 +8221,7 @@ Idempotency nghĩa là gọi cùng một yêu cầu nhiều lần thì kết qu�
 |---|---|---|---|---|
 | Unit / slice test | 70% | – | mỗi commit | kiểm tra logic bên trong chính service |
 | Contract test | 20% | hợp đồng giữa 2 service | mỗi PR | bắt breaking change sớm |
-| E2E | 10% | luồng thanh toán, đơn hàng, đối soát | mỗi đêm / trước release | kiểm tra luồng kinh tế cuối cùng |
+| E2E | 10% (do nhóm tích hợp viết, không phải từng service) | luồng thanh toán, đơn hàng, đối soát | mỗi đêm / trước release | kiểm tra luồng kinh tế cuối cùng |
 
 ### Ai sở hữu E2E
 
@@ -8242,7 +8253,7 @@ Không phải mỗi service team viết E2E của chính mình — nếu không,
 - E2E quá nhiều, chạy trên mọi PR → pipeline 45 phút, team bắt đầu bỏ qua CI đỏ.
 - Contract test không kiểm tra ngữ nghĩa nghiệp vụ (ví dụ amount âm vẫn chấp nhận theo contract) → vẫn cần một ít E2E.
 - Mọi service tự viết E2E → xung đột, sở hữu không rõ.
-- Pact Broker bản lỗi → phải vận hành thêm hệ thống (deploy, backup, giám sát).
+- Tự host Pact Broker → phải vận hành thêm một hệ thống (deploy, backup, giám sát).
 
 ### Ví dụ đời thực
 
@@ -8269,7 +8280,7 @@ Trên microservices, tôi không áp dụng một pyramid duy nhất cho toàn h
   topic: 'testing',
   level: 'lead',
   q: 'Team bạn hiện viết ít test tự động, QA kiểm thử thủ công trước khi release. Bạn thuyết phục team và quản lý đầu tư vào chất lượng test trước khi chuyển QA thế nào, bằng số liệu nào?',
-  a: `**Tóm tắt:** Không bắt đầu bằng nói "cần viết nhiều test hơn", mà bằng **số liệu về lỗi lọt ra production và công sức làm lại**. Thu thập lỗi production trong 4–8 tuần, phân loại theo module, tính tỷ lệ lỗi do thiếu test, số giờ dev bỏ vào sửa lỗi cũ thay vì làm tính năng mới. Dựa vào đó, đề xuất một thử nghiệm nhỏ (pilot) trong một sprint: definition of done có test, quality gate flaky rate dưới 1%, diff coverage cho PR. Thử nghiệm, đo kết quả, rồi mở rộng.
+  a: `**Tóm tắt:** Không bắt đầu bằng nói "cần viết nhiều test hơn", mà bằng **số liệu về lỗi lọt ra production và công sức làm lại**. Thu thập lỗi production trong 4–8 tuần, phân loại theo module, tính tỷ lệ lỗi do thiếu test, số giờ dev bỏ vào sửa lỗi cũ thay vì làm tính năng mới. Dựa vào đó, đề xuất một thử nghiệm nhỏ (pilot) trong 2 sprint: definition of done có test, quality gate flaky rate dưới 1%, diff coverage cho PR. Thử nghiệm, đo kết quả, rồi mở rộng.
 
 **QA** là bộ phận kiểm thử chất lượng phần mềm. **Release** là lần đưa phiên bản mới ra production. **Definition of done** là danh sách điều kiện phải thỏa mãn trước khi tính năng coi là xong (ví dụ code đã test, đã review). **Quality gate** là cản trở pipeline khi chất lượng không đạt ngưỡng (ví dụ flaky rate quá cao). **Flaky rate** là tỷ lệ test đôi khi đỏ đôi khi xanh. **Diff coverage** là tỷ lệ dòng code thay đổi trong PR được bao bởi test. **Pilot** là thử nghiệm nhỏ trước khi áp dụng rộng.
 
@@ -8291,7 +8302,7 @@ Quản lý quan tâm tiền, thời gian và rủi ro release. "Test chất lư�
 | Viết test sau khi code xong | Nhanh phát hành ban đầu | Lỗi phát hiện muộn, sửa đắt | Sản phẩm sớm, chưa có team QA |
 | Viết test trước/kèm code (shift-left) | Bắt lỗi sớm, sửa rẻ | Chậm hơn ban đầu, cần discipline | Sản phẩm chạy lâu, team ổn định |
 | QA thủ công kiểm tra mọi thứ | Kiểm tra được trải nghiệm người dùng thật | Chậm, không lặp lại được, dễ bỏ lỗi | Giai đoạn đầu, tính năng mới mẻ |
-| Tự động hóa test cho quy tắc ròng rã | Chạy nhanh, liên tục | Không thay thế QA khám phá | Regression suite lớn |
+| Tự động hóa test cho kịch bản lặp lại (regression) | Chạy nhanh, liên tục | Không thay thế QA khám phá | Regression suite lớn |
 
 **Shift-left** là dời hoạt động kiểm tra sớm hơn trong vòng đời phát triển (ví dụ viết test cùng lúc viết code, chứ không đợi QA).
 
@@ -8305,15 +8316,15 @@ Quản lý quan tâm tiền, thời gian và rủi ro release. "Test chất lư�
 
 ### Ví dụ đời thực
 
-Team 10 dev, sản phẩm thanh toán, QA kiểm thử thủ công trước mỗi release (2 tuần một lần). Lỗi production trung bình 12 lỗi/tháng, mỗi lỗi mất trung bình 4 giờ dev sửa, tổng 48 giờ/tháng tương đương hơn 6 ngày người làm việc bị bỏ sang sửa lỗi thay vì tính năng mới. Tôi thu thập số liệu 8 tuần: 70% lỗi tập trung ở module thanh toán và đơn hàng, 60% do thiếu test cho edge case (số âm, đơn trùng). Pilot 2 sprint trên module thanh toán: mọi PR có test logic mới, diff coverage 85%, flaky test quarantined sửa trong 3 ngày. Kết quả: lỗi production module này từ 8 xuống 2 mỗi tháng, giờ sửa lỗi giảm từ 32 giờ xuống 8 giờ/tuần, QA có thời gian tập trung kiểm tra tính năng mới thay vì regression thủ công. Sau một quý, quản lý đồng ý áp dụng definition of done (test + review) cho toàn bộ team và đầu tư vào Testcontainers cho test tích hợp.
+Team 10 dev, sản phẩm thanh toán, QA kiểm thử thủ công trước mỗi release (2 tuần một lần). Lỗi production trung bình 12 lỗi/tháng, mỗi lỗi mất trung bình 4 giờ dev sửa, tổng 48 giờ/tháng tương đương 6 ngày người làm việc bị bỏ sang sửa lỗi thay vì tính năng mới. Tôi thu thập số liệu 8 tuần: 70% lỗi tập trung ở module thanh toán và đơn hàng, 60% do thiếu test cho edge case (số âm, đơn trùng). Pilot 2 sprint trên module thanh toán: mọi PR có test logic mới, diff coverage 85%, flaky test quarantined sửa trong 3 ngày. Kết quả: lỗi production module này từ 8 xuống 2 mỗi tháng, giờ sửa lỗi giảm từ 32 giờ xuống 8 giờ/tháng, QA có thời gian tập trung kiểm tra tính năng mới thay vì regression thủ công. Sau một quý, quản lý đồng ý áp dụng definition of done (test + review) cho toàn bộ team và đầu tư vào Testcontainers cho test tích hợp.
 
 ### Trả lời mẫu khi phỏng vấn
 
-Tôi không thuyết phục bằng lý luận "test là cần thiết", mà bằng số liệu: lỗi production mỗi tháng, số giờ dev bỏ vào sửa lỗi cũ, và tỷ lệ lỗi lọt qua QA. Ví dụ, một team 10 dev có 12 lỗi production/tháng, mỗi lỗi tốn 4 giờ sửa, tức gần 6 ngày người mỗi tháng bị hao hút vào sửa lỗi thay vì làm tính năng mới. Tôi chọn một module pilot, áp dụng definition of done là mọi logic mới phải có test, diff coverage 80 phần trăm cho PR, và quarantined test flaky. Hai sprint sau, lỗi của module đó giảm từ 8 xuống 2 mỗi tháng, giờ sửa lỗi giảm từ 32 xuống 8 giờ/tuần. Kết quả đó tôi trình bày cho quản lý bằng bảng đơn giản 5 con số, và team đồng ý mở rộng quy trình sang toàn bộ. Điều quan trọng là bắt đầu nhỏ, đo trước/sau, và không bao giờ dừng toàn bộ release để viết test — đó làm mất niềm tin của quản lý.
+Tôi không thuyết phục bằng lý luận "test là cần thiết", mà bằng số liệu: lỗi production mỗi tháng, số giờ dev bỏ vào sửa lỗi cũ, và tỷ lệ lỗi lọt qua QA. Ví dụ, một team 10 dev có 12 lỗi production/tháng, mỗi lỗi tốn 4 giờ sửa, tức 6 ngày người mỗi tháng bị tiêu tốn vào sửa lỗi thay vì làm tính năng mới. Tôi chọn một module pilot, áp dụng definition of done là mọi logic mới phải có test, diff coverage 85 phần trăm cho PR, và quarantined test flaky. Hai sprint sau, lỗi của module đó giảm từ 8 xuống 2 mỗi tháng, giờ sửa lỗi giảm từ 32 xuống 8 giờ/tháng. Kết quả đó tôi trình bày cho quản lý bằng bảng đơn giản 5 con số, và team đồng ý mở rộng quy trình sang toàn bộ. Điều quan trọng là bắt đầu nhỏ, đo trước/sau, và không bao giờ dừng toàn bộ release để viết test — đó làm mất niềm tin của quản lý.
 
 > Senior tip: Khi nói chuyện với quản lý, hãy quy đổi chất lượng test thành giờ nhân sự và tiền: "12 lỗi production/tháng × 4 giờ/lỗi = 48 giờ dev/tháng chi trả vào sửa lỗi". Một con số tiền đơn giản thuyết phục hơn cả bài giảng về clean code.`,
   follow: [
-    'Nếu quản lý không đồng ý đầu thời gian vào test, bạn chọn phạm vi nào để pilot và chọn module nào?',
+    'Nếu quản lý không đồng ý đầu tư thời gian vào test, bạn chọn phạm vi nào để pilot và chọn module nào?',
     'Làm sao xử lý khi dev viết test nhưng chỉ để đạt ngưỡng coverage (test rỗng)?',
     'Bạn giữ QA thủ công cùng lúc với tự động hóa ra sao, chứ không từ chối QA hoàn toàn?'
   ],
@@ -9838,7 +9849,7 @@ Junior mới 10 tháng kinh nghiệm làm module thanh toán. Viết code chậm
 - **Integration test dùng chung state** → phụ thuộc thứ tự chạy, flaky; phải làm sạch dữ liệu giữa các test.
 
 ### Ví dụ đời thực
-Hệ thống chuyển tiền xử lý 2 triệu giao dịch/ngày. Ban đầu 400 E2E chạy mỗi PR mất 45 phút, flaky 15%. Chuyển sang kim tự tháp: 1800 unit (2 phút), 120 integration (8 phút), 8 contract (3 phút), 12 E2E nightly. Kết quả: PR feedback còn 10 phút, flaky giảm xuống 2%, và 3 bug làm tròn bị bắt ở tầng unit trước khi lên tới integration.
+Hệ thống chuyển tiền xử lý 2 triệu giao dịch/ngày. Ban đầu 400 E2E chạy mỗi PR mất 45 phút, flaky 15%. Chuyển sang kim tự tháp: 1800 unit (2 phút), 120 integration (8 phút), 8 contract (3 phút), 12 E2E nightly; tính theo số test, tháp thực tế dốc hơn mức định hướng 70/20/5/5 (khoảng 93% unit, 6% integration, contract và E2E mỗi loại dưới 1%) vì logic tiền có rất nhiều case biên rẻ để test ở unit, điều cần giữ là hình dạng tháp chứ không phải đúng từng phần trăm. Kết quả: PR feedback còn 10 phút (unit 2 phút, sau đó integration và contract chạy song song), flaky giảm xuống 2%, và 3 bug làm tròn bị bắt ở tầng unit trước khi lên tới integration.
 
 ### Trả lời mẫu khi phỏng vấn
 Với hệ thống chuyển tiền, tôi thiết kế test theo kim tự tháp. Đáy là unit test, chiếm khoảng 70 phần trăm, kiểm tra logic tính phí, làm tròn, validate số dư và idempotency; chúng chạy vài millisecond nên bắt được lỗi rẻ và sớm. Giữa tháp là integration test khoảng 20 phần trăm, chạy trên PostgreSQL và Kafka thật bằng Testcontainers, vì H2 và mock không bắt được lỗi kiểu jsonb hay serialize sự kiện. Contract test khoảng 5 phần trăm đảm bảo payment-service và fraud-service không phá vỡ hợp đồng khi một bên thay đổi. Đỉnh tháp là E2E khoảng 5 phần trăm, chỉ chạy happy path và vài lỗi quan trọng, chạy nightly. Tôi chạy từ dưới lên: unit và integration trên mỗi PR, E2E để sau. Ví dụ thực tế, tôi chuyển từ 400 E2E mỗi PR mất 45 phút và flaky 15 phần trăm sang kim tự tháp, PR còn 10 phút, flaky còn 2 phần trăm, và bắt được ba bug làm tròn ngay ở unit test.
