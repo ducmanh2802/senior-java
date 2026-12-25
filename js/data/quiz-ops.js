@@ -11833,4 +11833,325 @@ AI gợi ý chiến lược giá: dùng để brainstorm, nhưng quyết định
 
 > Senior tip: viết "use/don't use" theo use case, có owner, test, rollback, giám sát; đo chất lượng/chi phí; AI tăng tốc nhưng accountability giữ ở người. Đặt quy tắc rõ cho dữ liệu nhạy cảm, hành động production, quyết định pháp lý/tài chính.`
 },
+{
+  id: 'qz-ai-126',
+  topic: 'ai',
+  level: 'senior',
+  q: 'PDF hợp đồng 500 token được cắt không overlap; người dùng hỏi \'phạt chậm thanh toán là bao nhiêu, tính từ khi nào, tối đa bao lâu?\'',
+  options: [
+    'Overlap làm mỗi chunk bắt đầu lại từ vài token trước cuối chunk trước, nên chi tiết biên có thể xuất hiện trong hai chunk; đổi lại là token trùng và có thể truy hồi cùng điều kiện nhiều lần. Nên dùng overlap vừa phải (ví dụ 10–20% cho prose) và ưu tiên cắt theo cấu trúc (điều khoản, bảng, tiêu đề) thay vì chỉ tăng overlap.',
+    'Overlap càng lớn càng tốt: 50% là mặc định an toàn, vì càng trùng thì càng không mất chi tiết.',
+    'Overlap không ảnh hưởng, vì embedding của mỗi chunk đã hiểu ngữ cảnh cả tài liệu.',
+    'Phải overlap 100%, tức mỗi chunk chứa toàn bộ tài liệu, để không bao giờ mất chi tiết.'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Overlap là cho mỗi chunk bắt đầu lại từ vài token trước cuối chunk trước, để chi tiết nằm ở biên có thể xuất hiện trong hai chunk. Đổi lại là token trùng và có thể lặp nội dung trong top-k; nên dùng overlap vừa phải và cắt theo cấu trúc, không phải chỉ tăng overlap.
+
+### Cơ chế
+Chunking chia văn bản dài thành các đoạn (chunk) để embedding và truy xuất theo đoạn, vì một vector chỉ đại diện cho một đoạn và model có giới hạn context. Không overlap là mỗi chunk bắt đầu đúng sau chunk trước. Có overlap là chunk N bắt đầu trước khi chunk N-1 kết thúc, chứ không phải sau nó. Nếu chunk 500 token có overlap 50 token, bước nhảy (stride) là 450 token: 10.000 token cho khoảng 23 chunk thay vì 20. Ba chunk thêm là ba lần embedding/chi phí lưu trữ và có thể là ba kết quả trong top-k.
+
+Vì sao cần: cắt theo cố định theo số token không biết ngữ pháp hay cấu trúc. Một câu có thể bị cắt giữa chủ ngữ và điều kiện, giữa con số và đơn vị, giữa tên bảng và dòng dữ liệu. Khi đó chunk trước có "1,5%/tháng" mà thiếu "từ ngày 01/01", chunk sau có "từ ngày 01/01" mà thiếu mức phạt. Overlap 50 token có thể đưa cả hai mảnh vào cùng chunk hoặc vào hai chunk liền kề, giúp retriever tìm đúng hơn. Tuy nhiên overlap chỉ phủ một khoảng cắt; nếu chi tiết cần hơn overlap hoặc nằm trong bảng/khung lớn, vẫn có thể mất.
+
+### Ví dụ
+Với hợp đồng trên, chunk A kết thúc ở "trên số tiền quá hạn", chunk B bắt đầu bằng "áp dụng từ ngày 01/01". Không overlap, hai chunk có thể cùng truy hồi nhưng model phải nối hai mảnh; nếu chỉ top-3 và một chunk nhiễu xếp trước, câu trả lời có thể thiếu điều kiện. Có overlap 50 token, chunk A có thể kéo theo 50 token đầu B và ngược lại, nên câu "1,5%/tháng ... áp dụng từ 01/01" có thể nằm gọn trong một chunk. Nếu overlap 50% (250 token), mỗi chunk trùng nửa kề nhau: chi phí và số kết quả trùng tăng rõ, nhưng không đảm bảo cả bảng điều khoản nằm gọn; 100% tức mỗi chunk là toàn tài liệu, mất ý nghĩa truy xuất theo đoạn.
+
+### Vì sao các phương án khác sai
+- **50% là mặc định an toàn**: không có mặc định như vậy; overlap 50% khiến gần một nửa mỗi chunk là dữ liệu trùng, tăng chi phí embedding, lưu trữ và prompt mà ích lợi biên giảm dần. Với prose, 10–20% thường là điểm khởi đầu, nhưng phải đo.
+- **Embedding hiểu cả tài liệu**: embedding được tính cho từng chunk (hoặc một đoạn có giới hạn), không tự thấy các chunk khác. Model LLM chỉ thấy những chunk đưa vào prompt, nên thiếu chunk thì không "nhớ" qua embedding.
+- **100% overlap**: mỗi chunk chứa toàn bộ tài liệu thì truy xuất theo đoạn mất ý nghĩa, chi phí và context vỡ; không phải cách giải quyết.
+
+### Cách làm thực tế
+Ưu tiên cắt theo cấu trúc: theo điều khoản/mục, tiêu đề, bảng, đoạn code; thêm tiêu đề hoặc ngữ cảnh trang vào đầu mỗi chunk. Dùng overlap nhỏ cho prose, nhưng với bảng thì tách dòng/cell hợp lý thay vì phụ thuộc overlap. Đo bằng tập câu hỏi thật: xem câu trả lời có đủ con số/điều kiện không, không chỉ đo "có tìm thấy chunk". Nếu cùng điều kiện xuất hiện nhiều lần, hãy dedupe theo id/text trước khi đưa vào prompt, để không chiếm slot top-k. Ghi lại vị trí cắt và overlap để tái lập khi đổi model.
+
+> Senior tip: overlap là xử lý biên, không thay thế cấu trúc. Hãy đặt câu hỏi đánh giá theo trường dữ liệu cần trích ("mức phạt", "ngày áp dụng", "số ngày tối đa") và đo tỉ lệ có đủ tất cả các trường; đó mới là thứ người dùng cảm nhận.`
+},
+{
+  id: 'qz-ai-127',
+  topic: 'ai',
+  level: 'senior',
+  multi: true,
+  q: 'Eval RAG: recall@20 trước và sau khi thêm rerank bằng cross-encoder đều 0,90; trong một nhóm câu hỏi, chunk đúng trước đây thường ở vị trí 18, sau rerank nó xếp ở vị trí 3 và câu trả lời người dùng tốt hơn, hai kết luận nào đúng? (Chọn 2)',
+  options: [
+    'recall@20 không đo thứ hạng: chunk đúng vẫn nằm trong top-20 nên điểm không đổi, nhưng rerank đổi vị trí và có thể cải thiện chất lượng thật.',
+    'Vì recall@20 không tăng nên hệ thống mới xấu hơn, dù người dùng trả lời tốt hơn.',
+    'Nếu recall@20 như cũ thì không cần rerank; rerank chỉ làm chậm và tốn tiền.',
+    'Rerank luôn làm recall@20 tăng vì nó sắp xếp lại danh sách.',
+    'Cần đo cả chất lượng câu trả lời và chi phí/độ trễ của rerank, không chỉ một retrieval metric như recall@20.'
+  ],
+  answer: [0, 4],
+  explain: `**Tóm tắt:** recall@k đo việc chunk relevant có nằm trong top-k hay không, không đo chúng xếp ở đâu. Rerank có thể giữ nguyên tập top-20 nhưng đưa chunk đúng lên trên, nên câu trả lời tốt hơn dù recall@20 không đổi. Vì vậy phải đo chất lượng cuối và chi phí/độ trễ, không chỉ một retrieval metric.
+
+### Cơ chế
+Retrieval ban đầu thường dùng bi-encoder: mô hình embedding biến câu hỏi và từng chunk thành vector, so khoảng cách để lấy top-k. Cross-encoder nhận cặp (câu hỏi, chunk) và chấm mức liên quan từng cặp, nên chính xác hơn nhưng tốn hơn: với top-20, nó cần 20 lần chấm cho mỗi truy vấn. Rerank thường chỉ sắp xếp lại 20 ứng viên rồi lấy top-3/5 đưa cho LLM; nó không thêm chunk mới.
+
+recall@k có nhiều cách tính: một kiểu là "có ít nhất một chunk relevant trong top-k" (success@k), kiểu khác là "tỉ lệ chunk relevant được lấy trong top-k". Điều quan trọng: công thức này không bao gồm vị trí. Nếu chunk đúng ở vị trí 18 và top-20, nó đã được tính là đạt; nếu rerank đưa nó lên vị trí 3, tập top-20 có thể y hệt, nên recall@20 không đổi. Thứ hạng mới ảnh hưởng tới việc LLM thấy chunk này sớm hơn, ít nhiễu hơn, và có ít nguy cơ bỏ sót ở giữa context.
+
+### Ví dụ
+Trước: top-20 có chunk đúng ở vị trí 18; top-3 đưa cho LLM chỉ có 2 chunk nhiễu, câu trả lời chung chung. Sau rerank: top-20 vẫn gồm chunk đó, nhưng vị trí 3; top-3 có nó, câu trả lời trích đúng. Chi phí rerank: 20 điểm chấm cross-encoder cho mỗi truy vấn; nếu 1.000 truy vấn/phút, đó là 20.000 lần chấm/phút. Nên cân nhắc rerank top-20/50, dùng model nhẹ, hoặc chỉ rerank khi retrieval có dấu hiệu nhiễu. Đo cả answer correctness/faithfulness, task success, p95 latency và chi phí mỗi 1.000 truy vấn.
+
+### Vì sao các phương án khác sai
+- **Không tăng nên xấu hơn**: sai vì recall@20 là tập, không phải thứ hạng; chất lượng cuối có thể tăng dù retrieval metric đứng yên. Ngay cả khi recall@20 giảm một chút, kết quả người dùng có thể vẫn tốt hơn, nhưng phải đo chứ không suy ra.
+- **Không cần rerank**: rerank có thể cải thiện chất lượng mà không đổi recall@20; chi phí là yếu tố, không phải lý do loại bỏ tuyệt đối. Nếu chi phí/độ trễ vượt lợi ích thì nên tối ưu hoặc bỏ, nhưng không phải "luôn không cần".
+- **Rerank luôn tăng recall@20**: rerank sắp xếp trong tập ứng viên, không tạo ứng viên mới; với cùng k, recall@20 thường không đổi (trừ khi bạn đổi k hoặc retrieval sau rerank). Nó không "luôn tăng".
+- **Chỉ một metric**: recall@20 bỏ qua thứ hạng và chất lượng sinh. Cần thêm chỉ số thứ hạng (ví dụ MRR, NDCG nếu có đánh giá mức độ liên quan), "vị trí chunk đúng đầu", và metric cuối: faithfulness/answer correctness/task success, kèm chi phí/độ trễ.
+
+> Senior tip: khi báo cáo eval, luôn nêu rõ recall@k tính thế nào và k bằng bao nhiêu; thêm một chỉ số thứ hạng và một chỉ số end-to-end. Rerank là thanh tra chất lượng, không phải phép màu: nếu nó không cải thiện câu trả lời hay task success trên tập thật, hãy xem lại retrieval/chunk/prompt trước khi tăng k.`
+},
+{
+  id: 'qz-ai-128',
+  topic: 'ai',
+  level: 'senior',
+  q: 'RAG trả lời câu hỏi chính sách: model nêu một mức phạt cụ thể và trích [3], nhưng mức đó không có trong 5 chunk được truy hồi; model dùng kiến thức từ huấn luyện, và cách bổ sung nào giảm trực tiếp loại hallucination này mà vẫn trả lời được khi có nguồn?',
+  options: [
+    'Tăng temperature lên 1 để model chú ý hơn và tự nhớ kiến thức đúng.',
+    'Thêm một bước kiểm chứng ở cấp từng khẳng định: so từng con số/tên/quy định với nội dung chunk (ví dụ NLI/entailment hoặc LLM judge có yêu cầu trích dẫn), nếu không có bằng chứng thì bỏ khẳng định hoặc trả "không tìm thấy trong tài liệu"; đồng thời cải thiện truy hồi đúng đoạn/chunk chứa quy định.',
+    'Yêu cầu model viết câu trả lời dài hơn để nó có nhiều chỗ neo vào ngữ cảnh.',
+    'Tin vào dữ liệu huấn luyện vì mô hình thường lớn hơn kho tài liệu nội bộ.'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Hallucination là model sinh câu nghe hợp lý nhưng sai hoặc không có căn cứ trong ngữ cảnh. Cách trực tiếp là kiểm chứng từng khẳng định với chunk truy hồi, bỏ/không khẳng định khi thiếu bằng chứng, và sửa truy hồi để tìm đúng đoạn; không phải tăng nhiệt độ hay tin vào kiến thức huấn luyện.
+
+### Cơ chế
+Model sinh token tự hồi quy (mỗi token được chọn từ phân phối dựa trên các token trước). Nó có tham số từ huấn luyện có thể chứa kiến thức, nhưng kiến thức đó có thể lỗi thời, sai hoặc không đúng với tài liệu doanh nghiệp. Grounding là ép câu trả lời bám vào ngữ cảnh được cung cấp. "Answer only from context" trong prompt là hướng dẫn, không phải cơ chế bảo đảm; model vẫn có thể trộn kiến thức sẵn có, nhất là khi câu hỏi cụ thể (mức phạt, ngày, số tiền).
+
+Kiểm chứng cấp khẳng định: tách câu trả lời thành các khẳng định kiểm chứng được (mức phạt, đơn vị, ngày tháng, điều kiện áp dụng, tên chính sách). Với mỗi khẳng định, hỏi: chunk nào hỗ trợ? Dùng mô hình NLI/entailment (premise là chunk, hypothesis là khẳng định; nó dự đoán được suy ra / trung tính / mâu thuẫn) hoặc LLM judge có rubric yêu cầu trích dẫn chính xác. Nếu không có chunk nào đủ hỗ trợ, bỏ khẳng định hoặc trả "không tìm thấy trong tài liệu". Với con số/ngày, kiểm tra định dạng và đối chiếu truy cập nguồn (database/đoạn văn) thay vì chỉ tin model.
+
+Nhiều khả năng nguyên nhân gốc không phải model mà là truy hồi: 5 chunk không chứa mức phạt, dù tài liệu có. Có thể query quá ngắn, chunk cắt mất bảng/điều kiện, embedding không khớp, filter sai, hoặc top-k quá nhỏ. Cải thiện: viết lại query, hybrid search (vector + từ khóa), chunk theo cấu trúc, rerank, tăng/k điều chỉnh, metadata filter đúng. Nếu sau khi truy hồi đúng vẫn không có, abstention là hành vi đúng.
+
+### Ví dụ
+Câu hỏi "phạt chậm thanh toán bao nhiêu, từ khi nào, tối đa bao lâu?". Chunk A có "1,5%/tháng" nhưng không có ngày; chunk B có "từ 01/01, tối đa 30 ngày" nhưng không có mức. Nếu pipeline chỉ ghép và hỏi, model có thể lấy mức từ huấn luyện và ghép sai ngày. Kiểm chứng từng khẳng định: "1,5%/tháng" có A; "từ 01/01" có B; "tối đa 30 ngày" có B; nếu thiếu một mảnh, trả lời có điều kiện hoặc chỉ nêu phần có nguồn, kèm chỉ rõ cần truy cập thêm. Nếu cả hai mảnh không cùng một lần truy hồi, hãy query lại theo điều khoản/bảng thay vì tự hợp nhất.
+
+### Vì sao các phương án khác sai
+- **Temperature 1**: tăng tính ngẫu nhiên/da dạng, không thêm kiến thức; có thể làm trả lời càng kém ổn định. Temperature không sửa việc ngữ cảnh không chứa đáp án.
+- **Viết dài hơn**: tạo nhiều chỗ để sinh chi tiết không có nguồn; hallucination thường nặng hơn khi câu trả lời dài. Độ dài không phải grounding.
+- **Tin vào dữ liệu huấn luyện**: mô hình có thể biết chung nhưng sai/thiếu cập nhật; với chính sách nội bộ, dữ liệu huấn luyện thường không có hoặc cũ. Đây chính là nguồn hallucination cần loại trừ.
+
+### Lưu ý và đánh giá
+Verifier (NLI/LLM judge) cũng có thể sai: bỏ sót bằng chứng có thể gây từ chối quá nhiều (false refusal), đồng nghĩa bịa vẫn có thể lọt qua. Nên dùng nhiều tín hiệu (trích dẫn, đối chiếu số liệu, NLI, rule cho định dạng), cho phép trả lời có giới hạn khi có phần nguồn, và đo cả hai phía: tỉ lệ câu sai do bịa trên câu có đáp án và tỉ lệ từ chối sai trên câu có đáp án. Với quyết định tiền/pháp lý, cần người duyệt. Đo trên tập gồm cả câu hỏi không có trong tài liệu và câu "gần đúng nhưng không có".
+
+> Senior tip: hãy log cặp (khẳng định, chunk trích dẫn, kết quả kiểm chứng) để điều tra khi có lỗi. Đừng đặt verifier là cùng một model mà không có rubric/đánh giá đồng loã; hãy đo verifier trên mẫu người gán nhãn. Giá trị thật của bước này là biến "tôi tin" thành "tôi có bằng chứng".`
+},
+{
+  id: 'qz-ai-129',
+  topic: 'ai',
+  level: 'mid',
+  q: 'Bot hỗ trợ tiếng Việt có prompt 20.000 ký tự (chữ có dấu, schema JSON và mã); bạn ước lượng chi phí/độ dài theo "4 ký tự ≈ 1 token" và "1 từ ≈ 1 token", vẫn dừng ở giới hạn context, và cách hiểu nào đúng nhất về chunk overlap?',
+  options: [
+    'Token là đơn vị subword do tokenizer của từng model/phiên bản quyết định; hãy đếm bằng tokenizer chính thức. Tiếng Việt có dấu, emoji, mã hoá và JSON thường tốn nhiều token hơn so với cùng số ký tự/từ tiếng Anh; "4 ký tự" hay "1 từ" chỉ là quy tắc thô cho tiếng Anh.',
+    'Token chính là từ; đếm từ trong prompt là đủ chính xác cho mọi ngôn ngữ.',
+    'Token chính là ký tự; 20.000 ký tự luôn là 20.000 token.',
+    'Giới hạn context đếm byte UTF-8, nên tiếng Việt (2–3 byte/ký tự) mới là đơn vị phải tính.'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Token là đơn vị nhỏ hơn từ mà model dùng để đọc/ghi, do tokenizer của từng model quyết định. Đếm bằng tokenizer chính thức; quy tắc 4 ký tự/1 từ chỉ là ước lượng cho tiếng Anh. Tiếng Việt có dấu, emoji, JSON và mã thường tốn nhiều token hơn so với cùng số ký tự/từ.
+
+### Cơ chế
+Tokenizer chia văn bản thành các token (subword) theo một vốn từ đã học. Mô hình không thấy "ký tự" hay "từ" như con người, mà thấy chuỗi token; mỗi token có id và được mã hoá thành số. Với BPE (byte-pair encoding) hoặc Unigram, tokenizer hợp nhất các chuỗi phổ biến; vì vậy một từ tiếng Anh phổ biến có thể 1 token, còn một từ lạ/tiếng Việt có dấu có thể bị tách thành nhiều token. Quy mô vốn từ có hạn (ví dụ vài chục nghìn token), nên chuỗi lạ luôn phải chia nhỏ.
+
+"4 ký tự ≈ 1 token" và "0,75 từ ≈ 1 token" là quy tắc vàng thường gặp cho tiếng Anh, không phải định luật. Tiếng Việt: âm tiết/từ có dấu có thể tách nhiều hơn; dấu thanh có thể là token riêng hoặc gộp tùy tokenizer; emoji, ký tự đặc biệt, JSON (phẩy, ngoặc, khoá) và mã nguồn cũng tạo token riêng. Hai model khác nhau có thể đếm khác nhau cho cùng một văn bản, kể cả cùng nhà cung cấp nếu đổi phiên bản tokenizer.
+
+Context window là giới hạn số token trong một lần gọi (thường gồm input + output; một số provider tính token đã cache khác đi). Chi phí thường tính theo token input và output, với giá khác nhau. Vì vậy ước lượng phải dùng tokenizer của model/target, và nên tính thêm chỗ cho output. Nếu API trả usage, hãy đối chiếu; nếu không, dùng thư viện tokenizer tương ứng và test trên prompt thật.
+
+### Ví dụ
+Cùng 20.000 ký tự tiếng Anh có thể khoảng 5.000 token theo quy tắc 4 ký tự; 20.000 ký tự tiếng Việt có dấu có thể cao hơn đáng kể, và thêm schema JSON/mã có thể thêm nhiều token vì dấu ngoặc/nhãn. Một từ "hoàn tiền" có thể 2–3 token tùy tokenizer; một emoji có thể 1–2 token hoặc nhiều hơn. Con số chính xác phải đo, không suy từ ký tự. Nếu context 8.000 token và input đã gần limit, cần cắt bằng token (không phải cắt 20.000 ký tự cho vừa), giữ phần quan trọng, và đặt max_tokens cho output.
+
+### Vì sao các phương án khác sai
+- **Token = từ**: mô hình không phân tách theo từ như tokenizer word-level; một từ có thể nhiều token, một dấu câu/phẩy có thể là token. Đếm từ không chính xác, đặc biệt tiếng Việt/JSON/mã.
+- **Token = ký tự**: nếu vậy mọi model đều phải xử lý từng ký tự, gây vốn từ cực lớn và chậm; thực tế dùng subword để cân bằng giữa độ chi tiết và kích thước vốn từ.
+- **Context đếm byte**: byte là đơn vị lưu trữ/mạng, không phải đơn vị model. UTF-8 tiếng Việt dùng nhiều byte/ký tự, nhưng model không đếm byte; tokenizer quyết định. Nhầm byte với token sẽ làm ước lượng lệch theo ngôn ngữ.
+
+> Senior tip: đưa một hàm đếm token vào ứng dụng, dùng tokenizer của model thật, và log input/output token mỗi request. Ước lượng bằng ký tự/từ chỉ để sơ bộ. Khi tối ưu, hãy đo trên prompt thật (tiếng Việt, JSON, mã) và tính cả output; nếu provider đổi tokenizer/phiên bản, con số có thể đổi.`
+},
+{
+  id: 'qz-ai-130',
+  topic: 'ai',
+  level: 'mid',
+  q: 'Model có context 8.000 token; prompt mới: 3 câu trả lời tốt hơn, 1 câu tệ hơn, điểm trung bình +2/50, team muốn xuất bản ngay, hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Tăng temperature để model dùng gọn context và trả lời ngắn hơn.',
+    'Tính ngân sách rõ: system + lịch sử + truy hồi + câu hỏi + dự phòng output; nếu vượt thì cắt/gộp theo mức độ quan trọng (tóm tắt lịch sử cũ, giảm hoặc rerank chunk, giữ hướng dẫn và câu hỏi), và luôn dành chỗ cho output; không dựa vào max_tokens để né việc context đầy.',
+    'Đặt toàn bộ lịch sử sau câu hỏi để model thấy cuối cùng; như vậy không vượt context.',
+    'Xoá system prompt cho tiết kiệm token, vì model vẫn biết nhiệm vụ từ câu hỏi.'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Context window là giới hạn tổng token trong một lần gọi (input + output, tùy provider). Tổng hiện tại 8.600 token vượt 8.000, nên phải cắt/gộp theo mức độ quan trọng và dành chỗ cho output; tăng temperature không giảm token, đặt lịch sử sau câu hỏi không giảm token, và bỏ system prompt làm mất hướng dẫn.
+
+### Cơ chế
+Context window là lượng token tối đa model "nhìn được" trong một lần sinh. Nó gồm system prompt, tin nhắn user/assistant cũ, chunk truy hồi, câu hỏi mới và phần output dự kiến. Một số provider có giới hạn input riêng và output riêng; prompt caching có thể đổi cách tính chi phí nhưng không tự tăng cửa sổ. Con số 8.000 là tổng, không phải chỉ input.
+
+Ngân sách ví dụ: 1.200 + 1.800 + 4.800 + 200 + 600 = 8.600, thiếu 600 so với 8.000, chưa kể token đặc biệt/format. Cách xử lý theo thứ tự giá trị: giữ hướng dẫn hệ thống và câu hỏi hiện tại; giữ các dữ liệu đúng việc (chunk chứa đáp án, chi tiết quan trọng); rút gọn lịch sử cũ bằng tóm tắt hoặc chỉ giữ lượt gần nhất; giảm số chunk hoặc dùng rerank để chọn 4–5 chunk tốt hơn, có thể giảm kích thước chunk; lược bớt few-shot trùng. Nếu vẫn thiếu, dùng model/cửa sổ lớn hơn hoặc đổi kiến trúc (RAG thay vì nhét toàn bộ tài liệu). Tất cả phải để lại dư cho output (ví dụ 10–20% hoặc con số tối thiểu cần thiết), vì output vượt sẽ bị cắt/ lỗi tùy API.
+
+### Ví dụ
+Lịch sử 3 lượt cũ có thông tin chủ đề cũ; tóm tắt thành 400 token thay vì 1.800, tiết kiệm 1.400. 6 chunk nhiễu, rerank chọn 4 chunk tốt hơn và cắt mỗi chunk từ 800 xuống 600 token, tiết kiệm 1.200. Tổng còn 1.200 + 400 + 2.400 + 200 + 600 = 4.800, có dư. Nhưng tóm tắt có thể mất ID/điểm số chính xác: với dữ liệu cần chính xác, giữ lookup/đoạn gốc thay vì chỉ tóm tắt. Nếu cắt quá tay mà không đo, có thể mất đáp án và tăng hallucination.
+
+### Vì sao các phương án khác sai
+- **Tăng temperature**: temperature ảnh hưởng sampling, không giảm số token; prompt vẫn dài, có thể vẫn lỗi/ cắt. Không có cơ chế "dùng gọn context".
+- **Đặt lịch sử sau câu hỏi**: thứ tự không thay đổi tổng token; model vẫn có giới hạn context. Thứ tự có thể ảnh hưởng chú ý (ví dụ lost in the middle) nhưng không phải cách giải quyết vượt ngân sách.
+- **Bỏ system prompt**: mất quy tắc định dạng, an toàn, phạm vi trả lời; câu hỏi không đủ để thay thế hướng dẫn hệ thống. Tiết kiệm 1.200 token đổi lấy rủi ro lớn hơn.
+
+### Lưu ý
+Không dùng max_tokens như cách "né" context đầy: max_tokens giới hạn output, không làm input ngắn lại; nếu input vượt limit, API có thể từ chối hoặc cắt tùy cấu hình, và câu trả lời có thể bị ngắt. Đo token thật, theo từng tính năng, và đặt ngân sách theo đầu vào/đầu ra. Khi tóm tắt lịch sử, đánh giá lại chất lượng trên hội thoại dài; khi lọc chunk, đo cả retrieval và answer. Với dữ liệu chính xác (số tiền, ID), ưu tiên nguồn cấu trúc/đồng hồ thay vì nhồi dài.
+
+> Senior tip: log token counts và ngân sách theo request; đặt test ở độ dài tối đa thực tế (hội thoại 100 lượt, tài liệu 100 trang). Nếu thường xuyên vượt, đó là tín hiệu cần thay đổi kiến trúc (tóm tắt/rag/rerank), không chỉ tăng context.`
+},
+{
+  id: 'qz-ai-131',
+  topic: 'ai',
+  level: 'senior',
+  multi: true,
+  q: 'Trợ lý đọc email khách hàng với nội dung có thể chứa prompt injection; hai biện pháp nào đúng để xử lý nguy cơ prompt injection qua nội dung không tin cậy? (Chọn 2)',
+  options: [
+    'Xử lý nội dung email/tài liệu như dữ liệu không tin cậy, không phải instruction: đặt trong vùng/delimiter rõ, nói model bỏ qua lệnh bên trong, và vẫn giữ lớp kiểm soát ngoài model; lớp này cần thiết nhưng không đủ một mình.',
+    'Giới hạn quyền theo least privilege và yêu cầu người dùng duyệt/hành động có xác nhận cho thao tác đổi dữ liệu (refund, gửi email); kiểm tra tham số theo chính sách/giới hạn (số tiền tối đa, đơn hàng thuộc về ai) ở phía ứng dụng, không tin lời mô tả của model.',
+    'Nói model "email không bao giờ là instruction" rồi tăng temperature; nếu vẫn làm thì cấm tất cả tool.',
+    'Chạy model trong container không có mạng; như vậy chặn được prompt injection trong chính LLM.',
+    'Cho model tự quyết định tool và tham số hoàn toàn để giảm tải cho ứng dụng, chỉ log sau khi thực thi.'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** Prompt injection là khi nội dung không tin cậy (email, tài liệu, kết quả tool) chứa lệnh khiến model làm gì đó ngoài mục đích. Phòng thủ đúng gồm xử lý nội dung đó như dữ liệu (không phải instruction) và, quan trọng hơn, giới hạn quyền/kiểm tra tham số/xác nhận người dùng ở phía ứng dụng; chỉ nhắc model là không đủ.
+
+### Cơ chế
+Model nhận các vai trò: system (hướng dẫn phát triển), user (người dùng), tool/assistant. Nội dung email thường đến qua user hoặc tool result. Nếu model không phân biệt được "lệnh của hệ thống" với "lệnh trong dữ liệu", kẻ tấn công có thể dụ model gọi tool với tham số do kẻ tấn công chọn. Delimiter/vùng dữ liệu và câu "bỏ qua lệnh bên trong" giúp mô hình phân biệt, nhưng chúng là hướng dẫn, không phải bảo mật mạnh: model vẫn có thể bị thuyết phục, đặc biệt nếu lệnh looks legitimate hoặc ở đầu/cuối ngữ cảnh.
+
+Các lớp cần có:
+- Least privilege: chỉ công cụ cần cho nhiệm vụ; get_order chỉ đọc, refund_order/send_email là thao tác tác động.
+- Authorization server-side: kiểm tra người dùng có quyền refund đơn đó không, không tin model nói "người dùng yêu cầu". Kiểm tra owner/khách hàng, số lượng, tần suất, giới hạn số tiền.
+- Validate tham số: loại/format, khoảng, enum, tồn tại; từ chối tham số lỗi và trả lỗi rõ cho model để model điều chỉnh, không tự động thực thi.
+- Human confirmation cho hành động không thể hoàn tác/ít hoàn tác: hiển thị hành động đã giải quyết (đơn, số tiền, người nhận) và yêu cầu xác nhận; với quy trình khẩn, có người duyệt.
+- Xử lý đầu ra: không cho model tự tạo link/markdown gửi dữ liệu ra ngoài nếu không cần; cân nhắc sanitize/encode, chặn exfiltration qua ảnh/link; log/alert.
+- Giới hạn công cụ: nếu email chỉ để đọc, không nên có tool gửi email/refund trong cùng session; tách nhiệm vụ.
+
+### Ví dụ
+Email nói refund 999.999 cho đơn 12345. Nếu 999.999 vượt hạn mức hoặc đơn không thuộc người dùng, server từ chối dù model đã "quyết định". Nếu thuộc quyền nhưng quá hạn mức, yêu cầu duyệt. Nếu model gọi send_email tới địa chỉ trong email, chặn/kiểm tra danh sách người nhận và nội dung; exfiltration qua link/ảnh cũng cần chặn. Kịch bản tốt: model đọc email, nhận diện có lệnh lạ, không gọi refund trực tiếp, trả lời khách rằng cần xác nhận hoặc chuyển người duyệt.
+
+### Vì sao các phương án khác sai
+- **Tăng temperature + cấm tất cả tool**: temperature không làm model bỏ lệnh trong dữ liệu; cấm tất cả tool làm mất năng lực, không phải phòng thủ có mục tiêu. Cấm tất cả có thể chặn injection nhưng cũng chặn công việc hợp pháp.
+- **Container không mạng**: sandbox giới hạn side effect/code/network của process, nhưng không ngăn model bị prompt injection hay sinh lệnh; nếu tool/network nằm ngoài container, vấn đề vẫn còn. Nó là lớp bổ sung, không thay thế kiểm soát quyền.
+- **Cho model tự quyết định hoàn toàn**: đây chính là rủi ro; log sau khi thực thi không ngăn được hành động có hại. Cần kiểm tra/phê duyệt trước.
+
+> Senior tip: coi tham số tool là dữ liệu không tin cậy, không phải kết luận an toàn của model. Test với tài liệu/email adversarial (lệnh ẩn, instruction ở bảng/alt text, nhiều lớp) và đo tỉ lệ bị lừa; hãy đo cả precision/recall của việc từ chối hành động sai. Một khoản đầu tư tốt là approval UI hiển thị giá trị đã kiểm tra, không chỉ "model muốn gọi".`
+},
+{
+  id: 'qz-ai-132',
+  topic: 'ai',
+  level: 'lead',
+  q: 'Agent có 3 tool: search_order trả thông tin đơn; create_refund cần thông tin từ search_order; send_email cần nội dung. Model trả về 2 tool_calls: create_refund và send_email. App nên phân tích dependency và chạy các call theo thứ tự hoặc song song nếu độc lập, chứ không chạy tất cả cùng một lúc.',
+  options: [
+    'Chạy song song cả hai vì model đã yêu cầu cùng một response; nếu một cái lỗi thì retry.',
+    'Không mặc định song song: phân tích dependency/tham số. Chạy các call độc lập song song, còn call phụ thuộc kết quả call trước thì chạy tuần tự, đưa kết quả lại cho model và yêu cầu kế tiếp; với send_email, chờ nội dung/đích đã chắc chắn và kiểm tra trước khi gửi.',
+    'Luôn chạy tuần tự mọi tool, kể cả các tra cứu độc lập, để chắc chắn không lỗi.',
+    'Từ chối toàn bộ response có nhiều tool_calls; chỉ cho một tool mỗi lần.'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Model có thể trả về nhiều tool_calls trong một response, nhưng không chứng minh chúng độc lập. App phải phân tích dependency: call độc lập có thể chạy song song để nhanh; call cần đầu ra của call trước thì phải chạy tuần tự và đưa kết quả lại cho model. send_email cần nội dung/người nhận đã chắc chắn, nên không chạy song song với việc tạo refund nếu body/recipient phụ thuộc.
+
+### Cơ chế
+Khi model dùng tool calling, response thường có danh sách tool_calls, mỗi cái có id, tên tool và tham số (thường JSON). App thực thi và gửi kết quả lại với role tool, kèm id, rồi model tiếp tục. Thứ tự trong mảng là thứ model xuất, không phải lời hứa về phụ thuộc. create_refund cần orderId/amount; nếu orderId/amount lấy từ search_order, chạy song song sẽ thiếu dữ liệu hoặc dùng dữ liệu cũ → lỗi hoặc refund sai. send_email cần to/body; nếu body tóm tắt kết quả refund, chạy song song có thể gửi email chưa có nội dung đúng hoặc gửi trước khi refund xong.
+
+Cách đúng: phân loại call. Các call chỉ đọc, độc lập, không cùng side effect (ví dụ get_customer và get_product) có thể song song để giảm latency. Các call phụ thuộc hoặc cùng ghi một nguồn (hai update cùng đơn) phải theo thứ tự. Implementation phổ biến: đọc tool_calls, xây dependency graph hoặc biết trước schema/quan hệ; chạy nhóm độc lập, thu kết quả, bổ sung vào ngữ cảnh, yêu cầu model lần sau; lặp until no tool_calls. Với lỗi một call, quyết định có tiếp tục hay dừng theo nghiệp vụ; không chạy lại action có hại nếu chưa kiểm tra trùng lặp.
+
+### Ví dụ
+Bước 1: search_order(12345) → có trạng thái, số tiền. Bước 2: create_refund(12345, amount) → được duyệt, có refundId. Bước 3: send_email(customer, "Đã hoàn ..." + refundId) → gửi. Nếu chạy create_refund và send_email song song, email có thể thiếu refundId hoặc nói "đã hoàn" khi chưa xong; hoặc gửi tới người nhận sai nếu chưa xác định. Nếu search_order và get_customer độc lập, chạy song song được. Nếu create_refund và send_email cùng phụ thuộc search_order nhưng không phụ thuộc nhau, vẫn nên chờ create_refund xong trước khi gửi email vì nội dung email phụ thuộc kết quả.
+
+### Vì sao các phương án khác sai
+- **Chạy song song vì model yêu cầu**: model không biết/hứa được dependency ở mọi trường hợp; tham số có thể trỏ vào kết quả call khác. Song song có thể sai dữ liệu hoặc cạnh tranh cùng tài nguyên.
+- **Luôn tuần tự**: đúng nhưng chậm; các tra cứu độc lập có thể song song, và tối ưu độ trễ quan trọng với agent. An toàn không đồng nghĩa với chậm mọi thứ.
+- **Từ chối nhiều tool_calls**: nhiều nhiệm vụ legitim cần nhiều call; chỉ cho một tool mỗi lần làm agent kém linh hoạt và tốn lượt/chi phí. Chỉ nên hạn chế khi thiếu ngữ cảnh/nguyên tắc.
+
+### Lưu ý
+Ghi id tool_calls, tham số, kết quả, thời gian; log để tái điều tra. Xử lý timeout/lỗi một cách có kiểm soát: lỗi tạm thời có thể retry, lỗi nghiệp vụ thì báo model/người dùng; tránh thực thi lại action gây hại mà không kiểm tra. Nếu tool có side effect, hãy xác định rõ thứ tự và điều kiện chốt (ví dụ chỉ gửi email sau khi refund thành công). Với parallel, đảm bảo không cùng mutate một resource hoặc dùng cơ chế đồng bộ phù hợp; đừng giả sử model sẽ sắp xếp đúng.
+
+> Senior tip: hãy mô hình hóa tool calls như các task có input/output/side effect, không chỉ "mảng gọi". Khi thiết kế agent, ghi rõ cái gì độc lập, cái gì phụ thuộc, cái gì cần duyệt. Đo latency của cả chuỗi, không chỉ từng tool; và test kịch bản một call lỗi giữa dãy.`
+},
+{
+  id: 'qz-ai-133',
+  topic: 'ai',
+  level: 'senior',
+  multi: true,
+  q: 'Eval RAG có 50 câu hỏi; prompt mới: 3 câu trả lời tốt hơn, 1 câu tệ hơn, điểm trung bình +2/50, team muốn xuất bản ngay, hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Với 50 mẫu, chênh lệch vài câu có thể do nhiễu; cần mẫu lớn hơn/đủ strata, nhiều lần chạy (nếu model stochastic) và so sánh paired/confidence interval, đồng thời xem câu nào thay đổi theo nhóm; không ship chỉ vì +2.',
+    '+2/50 là bằng chứng chắc chắn prompt mới tốt hơn trong production.',
+    'Nếu prompt mới rẻ/nhanh hơn thì nên ship dù chất lượng giảm nhẹ, vì chi phí quan trọng hơn.',
+    'Điểm trung bình che mất regression: cần xem per-question và per-category; một câu tệ có thể là lỗi nặng.',
+    'Phải cố định tuyệt đối bộ eval và không bao giờ sửa, để tránh contamination.'
+  ],
+  answer: [0, 3],
+  explain: `**Tóm tắt:** Với 50 câu, +2/50 là chênh lệch nhỏ và có thể do nhiễu; cần mẫu/lần chạy đủ lớn, so sánh cặp và xem per-category/per-question. Điểm trung bình che mất regression: một câu tệ nặng có thể bị nhiều câu nhẹ bù. Bộ eval cần version và làm mới, không "cố định tuyệt đối" vì dễ overfit/lệch thực tế.
+
+### Cơ chế
+Eval là ước lượng chất lượng trên mẫu, không phải số học tuyệt đối. 50 câu là nhỏ: một câu thay đổi điểm số là 2 điểm phần trăm; 3 tăng/1 giảm là +2 điểm nhưng dao động giữa các lần chạy có thể đủ để giải thích. Nếu model stochastic (temperature > 0), cùng prompt có nhiều kết quả; cần chạy nhiều lần hoặc cố định seed nếu provider hỗ trợ (seed không đảm bảo tuyệt đối). So sánh paired: cùng câu hỏi, cùng tham số, so sánh cũ/mới, rồi tính mức thay đổi; bootstrap/confidence interval cho trung bình/tỉ lệ, hoặc kiểm định phù hợp. Với 50 mẫu, khoảng tin cậy rộng; +2 có thể không khác 0. Tăng số câu hoặc số lần chạy, chia theo nhóm (độ khó, loại câu hỏi, ngôn ngữ, có/không nguồn) để không bỏ nhóm yếu.
+
+Ngoài tín hiệu thống kê, xem nội dung: 3 câu tốt/1 câu tệ là ai? Câu tệ có thể là lỗi nghiêm trọng (sai số tiền, hallucinate số, mất điều kiện) trong khi 3 câu tốt là cải thiện nhỏ. Score trung bình che sự khác biệt về mức độ quan trọng. Cần metric theo loại: correctness, faithfulness, citation, task success, refusal; và chi phí/độ trễ. Nếu prompt mới rẻ/nhanh hơn, đó là tradeoff, không phải lẽ thường; phải định nghĩa ngưỡng chấp nhận và đo trên production/online A/B có guardrail.
+
+Về bộ eval: cần version, cố định baseline để so, nhưng làm mới/held-out để tránh contamination và overfit prompt lên bộ cũ. "Không bao giờ sửa" dẫn tới bộ cũ không đại diện, model/prompt có thể học thuộc; "đổi liên tục" làm so sánh khó. Cách cân bằng: suite regression cố định cho lỗi known + tập hold-out mới theo thời gian, theo dõi contamination.
+
+### Ví dụ
+50 câu: 3 tăng, 1 giảm. Nếu 3 câu là cải thiện nhỏ và 1 câu là sai số tiền, team nên giữ lại lỗi đó, sửa prompt/retrieval, và chạy lại 200–500 câu hoặc nhiều seed; xem confidence interval. Nếu sau đó +8/100 với CI không chứa 0 và không regression ở nhóm tiền bào, mới cân nhắc ship. Nếu production traffic khác eval (điều kiện, ngôn ngữ), cần A/B hoặc shadow mode với metric thật.
+
+### Vì sao các phương án khác sai
+- **+2 là chắc chắn tốt hơn**: 50 mẫu nhỏ, nhiễu/run-to-run có thể tạo chênh lệch; không có CI/paired test và chưa xem regression, nên không đủ kết luận cho production.
+- **Rẻ/nhanh nên ship dù chất lượng giảm**: chi phí/độ trễ quan trọng nhưng "giảm nhẹ" phải định lượng và theo rủi ro; với tiền/bảo mật, giảm chất lượng có thể không chấp nhận. Cần tradeoff có ngưỡng, không mặc định.
+- **Cố định tuyệt đối bộ eval**: bộ cũ sẽ hết đại diện và bị overfit; cần version/hold-out/làm mới, đồng thời giữ regression cho lỗi đã biết.
+
+> Senior tip: khi báo cáo eval, nêu số mẫu, số lần chạy, cách chọn mẫu, metric và per-category; kèm confidence interval hoặc ít nhất mức thay đổi và số câu. Đừng chỉ đưa trung bình. Giữ hai lớp: regression suite cho lỗi đã biết và eval mới/đại diện cho production; theo dõi sau ship bằng A/B/feedback.`
+},
+{
+  id: 'qz-ai-134',
+  topic: 'ai',
+  level: 'lead',
+  q: 'Kho có 5 triệu vector 768 chiều, float32, dự án muốn dùng HNSW; kế hoạch nào hợp lý nhất?',
+  options: [
+    'Đặt M=32 và efSearch=200, coi như recall 100%, build một lần và không đo.',
+    'Ước lượng dung lượng vector thô (5.000.000 × 768 × 4 byte khoảng 15,4 GB) rồi cộng overhead đồ thị HNSW/metadata; đo recall@k so với tìm kiếm chính xác trên mẫu truy vấn đại diện để chọn M/efConstruction (build) và efSearch (query) theo trade-off bộ nhớ/thời gian build/recall/độ trễ; nếu bộ nhớ là nút thắt thì cân nhắc nén vector và kiểm chứng lại recall.',
+    'Đặt efSearch=1 để độ trễ thấp nhất; recall không quan trọng vì LLM sẽ tự bù.',
+    'HNSW là index chính xác nên không cần so sánh với brute-force; chỉ cần tăng M.'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** HNSW là index truy cập gần gần đúng (approximate) cho vector: nhanh nhưng có thể bỏ sót láng giềng. Kế hoạch đúng là ước lượng bộ nhớ, đo recall@k so với tìm kiếm chính xác trên mẫu đại diện, rồi chọn M/efConstruction (build) và efSearch (query) theo trade-off; nén vector chỉ khi cần và phải kiểm chứng lại.
+
+### Cơ chế
+Vector 768 chiều float32: mỗi số 4 byte. 5.000.000 × 768 × 4 = 15.360.000.000 byte ≈ 15,4 GB (định luật 10^9) hoặc khoảng 14,3 GiB. Đây chỉ dữ liệu vector. HNSW (Hierarchical Navigable Small World) dựng nhiều lớp đồ thị: lớp trên thưa để hướng nhanh, lớp dưới dày để chính xác. M là số kết nối tối đa mỗi nút (tùy lớp/implementation); M lớn hơn thường giúp recall/robust hơn nhưng tốn bộ nhớ và thời gian build. efConstruction kiểm soát chất lượng khi build (cao hơn thường tốt hơn nhưng build chậm). efSearch kiểm soát số ứng viên duyệt lúc query (cao hơn thường tăng recall, tăng độ trễ). HNSW là xấp xỉ: có thể false negative (bỏ sót vector gần đúng), không đảm bảo recall 100%.
+
+Bộ nhớ tổng gồm vector + đồ thị (link/id, có thể nhiều lớp) + metadata + overhead implementation; con số chính xác phụ thuộc library/định dạng. Với 5 triệu vector, overhead đồ thị có thể vài GB trở lên, nên phải ước lượng/đo, không chỉ nhân vector. Nếu bộ nhớ là nút thắt, các kỹ thuật nén (product quantization, scalar quantization) giảm dung lượng nhưng có thể giảm recall; có thể nén để lưu và/hoặc rerank, hoặc tăng efSearch. Đo trên query set đại diện (không chỉ dễ), gồm truy vấn khó/tail, và so với brute-force/chính xác trên cùng mẫu.
+
+### Ví dụ
+Nếu chỉ vector thô 15,4 GB và máy/memory limit 32 GB, thêm đồ thị/metadata/OS/page cache có thể vượt; cần tính. Chọn M/efConstruction ban đầu hợp lý, build offline, đo recall@10/20 trên 200–1.000 truy vấn thật so với brute-force (hoặc chính xác trên mẫu), đo p95 latency và RAM/CPU. Nếu recall thấp, tăng efConstruction/efSearch hoặc M (mem tăng); nếu memory quá, nén vector rồi đo lại, có thể rerank top-k. Build 5 triệu vector có thể lâu, cần batch/offline và kế hoạch update/xoá (HNSW hỗ trợ nhưng có chi phí; không giả sử xoá miễn phí).
+
+### Vì sao các phương án khác sai
+- **M=32/efSearch=200 và recall 100%**: không có bảo đảm 100% với HNSW xấp xỉ; tham số tùy dữ liệu/chỉ số/đo lường. Không đo thì không biết trade-off.
+- **efSearch=1**: duyệt ít ứng viên nhất, độ trễ thấp nhưng recall có thể thấp nhiều; LLM không thể bù cho thiếu ngữ cảnh, và có thể trả lời sai/không tìm thấy.
+- **HNSW chính xác**: sai; HNSW là approximate. Brute-force là cơ sở chính xác để đo recall; tăng M không biến nó thành exact.
+
+> Senior tip: hãy đặt RAG/retrieval benchmark: query set thật, ground truth (chunk/vector đúng), metric recall@k và chất lượng cuối, kèm latency/chi phí/RAM. Tuning phải có quy trình và version index; khi đổi embedding/kho/parameters, đo lại. Đừng tối ưu chỉ recall trên query dễ; xem tail và truy vấn có metadata/filter.`
+},
+{
+  id: 'qz-ai-135',
+  topic: 'ai',
+  level: 'mid',
+  q: 'Gọi API LLM với temperature=0 và top_p=0,9, phát biểu nào đúng nhất?',
+  options: [
+    'Khi temperature=0, nhiều API dùng greedy (chọn token có xác suất cao nhất) nên top_p gần như không có tác dụng; khi temperature > 0, mô hình thường scale logits bằng temperature rồi top_p giữ tập token có xác suất tích lũy ít nhất 0,9 (nucleus) và lấy mẫu trong tập đó.',
+    'top_p=0,9 luôn được áp trước temperature, nên với temperature=0 vẫn còn 10% ngẫu nhiên.',
+    'Temperature và top_p trừ xác suất từng token cho nhau; giá trị 0 nghĩa là không có token nào được chọn.',
+    'Temperature=0 đảm bảo mô hình đúng và ra cùng kết quả tuyệt đối ở mọi provider/phiên bản.'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Temperature điều chỉnh độ "nhiễu" khi chọn token; top_p (nucleus) cắt bớt đuôi phân phối và lấy mẫu trong tập giữ khoảng p xác suất. Với temperature=0, nhiều API dùng greedy nên top_p gần như không còn tác dụng; temperature=0 không đảm bảo đúng hay ra y hệt ở mọi nơi.
+
+### Cơ chế
+Mô hình sinh ra logits (điểm thô) cho từng token tiếp theo. Temperature chia logits cho T rồi qua softmax thành xác suất. T nhỏ (gần 0) làm các token xác suất cao càng tương đối cao hơn; nhiều API special-case T=0 thành greedy (chọn token lớn nhất). T lớn làm phân phối phẳng hơn, nhiều khả năng chọn token lạ hơn. top_p: sắp xếp token theo xác suất giảm, cộng dồn cho tới khi đạt p, giữ tập nhỏ nhất đó (nucleus), rồi lấy mẫu trong tập (thường renormalize). top-k tương tự nhưng giữ k token cố định. Nếu greedy chỉ có một token được chọn, top_p không còn ảnh hưởng.
+
+Ví dụ số: logits [2, 1, 0]. Với T=1, softmax cho xấp xỉ [0,665; 0,245; 0,090]. Với T=0,5, logits thành [4; 2; 0], softmax xấp xỉ [0,867; 0,117; 0,016]; top_p=0,9 giữ hai token đầu vì 0,867+0,117≈0,984 ≥ 0,9. Nếu T=0/greedy, chọn token đầu, không có mẫu ngẫu nhiên nên top_p không đổi gì. Lưu ý thứ tự/cách tính có thể khác nhau giữa provider (some áp top-p trước/sau, có giới hạn/defaults), nên hãy đọc tài liệu và không giả định giống hệt nhau.
+
+### Vì sao các phương án khác sai
+- **top_p trước temperature và 10% ngẫu nhiên**: thứ tự/cách hiểu sai; top_p không tạo ra "10% ngẫu nhiên" cố định, và T=0 thường greedy. Với T>0, top_p cắt đuôi nhưng vẫn lấy mẫu trong tập.
+- **Trừ xác suất / T=0 không token**: temperature là phép scale logits/softmax, không trừ xác suất; T=0 không có nghĩa không có token, mà thường chọn token xác suất cao nhất.
+- **T=0 đảm bảo đúng/tuyệt đối**: T=0 giảm ngẫu nhiên, không sửa kiến thức/sai lầm; output có thể khác do provider/phiên bản, hardware/batching, float, hay cách special-case. Đôi khi T=0 vẫn không bitwise reproducible.
+
+### Lưu ý
+Với phân loại/trích xuất JSON, T thấp + schema/constraint/validator tốt hơn là chỉ tin T=0; T thấp có thể gây lặp/loop, cần kiểm tra. Với sáng tạo, T cao hơn nhưng vẫn kiểm chứng. Đo lỗi/đa dạng trên task thật; log temperature/top_p/model/version. Khi eval, cố định tham số và chạy nhiều lần nếu cần, vì reproducibility xuyên provider không nên mặc định.
+
+> Senior tip: đừng dùng "temperature=0" như bằng chứng tái lập tuyệt đối. Hãy ghi rõ tham số, model/version, và nếu cần so sánh, chạy nhiều seed/lần với cùng prompt; với production, chọn T theo task và đặt validator cho output cấu trúc.`
+},
 );
