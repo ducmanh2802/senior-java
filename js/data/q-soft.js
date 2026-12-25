@@ -9880,7 +9880,7 @@ Với hệ thống chuyển tiền, tôi thiết kế test theo kim tự tháp. 
 **Bước 1 — Client sinh idempotency key.** Vì sao cần: để server phân biệt request lặp với request mới. Hoạt động: client tạo UUID một lần cho mỗi ý định chuyển tiền, gửi kèm header {{Idempotency-Key}}; mọi lần retry dùng lại đúng key đó.
 **Bước 2 — Server lưu key + kết quả.** Vì sao cần: để lần retry trả lại kết quả cũ thay vì xử lý lại. Hoạt động: lưu vào bảng có **unique constraint** trên key (không chỉ in-memory, vì retry có thể đến sau khi service restart); đặt TTL (ví dụ 24 giờ) để dọn key cũ.
 **Bước 3 — WireMock giả lỗi theo scenario.** Vì sao cần: môi trường thật khó chủ động gây 503/timeout đúng lúc. Hoạt động: dùng {{inScenario}} để lần 1 trả 503, lần 2 timeout, lần 3 trả 200 — mô phỏng đúng chuỗi lỗi rồi thành công.
-**Bước 4 — Gửi retry và kiểm tra.** Vì sao cần: chứng minh hệ thống không trừ tiền hai lần. Hoạt động: gọi client 3 lần cùng key, sau đó assert DB chỉ có 1 bản ghi giao dịch và số dư chỉ giảm một lần.
+**Bước 4 — Gửi retry và kiểm tra.** Vì sao cần: chứng minh hệ thống không trừ tiền hai lần. Hoạt động: gọi client 3 lần cùng key, sau đó assert DB chỉ có 1 bản ghi giao dịch và số dư chỉ giảm một lần; đồng thời {{verify(3, postRequestedFor(urlEqualTo("/transfer")).withHeader("Idempotency-Key", equalTo(key)))}} để chắc cả 3 request gửi đi đều mang cùng một key (WireMock chỉ là stub, không tự chống trùng).
 
 ### Ví dụ code (WireMock scenario)
 ~~~java
@@ -9894,7 +9894,7 @@ stubFor(post(urlEqualTo("/transfer"))
     .inScenario("retry")
     .whenScenarioStateIs("first-failed")
     .willSetStateTo("second-failed")
-    .willReturn(aResponse().withFixedDelay(2000)));   // mô phỏng timeout
+    .willReturn(aResponse().withFixedDelay(2000)));   // mô phỏng timeout: read timeout của client phải < 2 s
 stubFor(post(urlEqualTo("/transfer"))
     .inScenario("retry")
     .whenScenarioStateIs("second-failed")
@@ -9944,8 +9944,8 @@ Tôi test idempotency và retry bằng WireMock để giả lập cổng thanh t
 
 ### Cơ chế từng bước (cái gì → vì sao → hoạt động thế nào → ví dụ)
 **Bước 1 — Sinh mutant.** Vì sao cần: coverage chỉ cho biết dòng code có chạy không, không cho biết test có **kiểm tra** đúng không. Hoạt động: PIT đọc bytecode, tạo bản sao với từng phép đột biến nhỏ (đổi toán tử, hằng số, xóa lời gọi).
-**Bước 2 — Chạy test trên mỗi mutant.** Vì sao cần: để biết test có "bắt" được thay đổi đó không. Hoạt động: PIT chạy đúng bộ test hiện có trên từng mutant; chậm vì mỗi mutant là một lần chạy test.
-**Bước 3 — Phân loại killed/survived.** Vì sao cần: biết chỗ nào test còn yếu. Hoạt động: test fail → killed; test pass → survived; nếu không đổi hành vi → equivalent (bỏ qua).
+**Bước 2 — Chạy test trên mỗi mutant.** Vì sao cần: để biết test có "bắt" được thay đổi đó không. Hoạt động: PIT đo line coverage trước, rồi với từng mutant chỉ chạy những test phủ dòng bị đột biến; vẫn chậm vì số mutant lớn và mỗi mutant cần ít nhất một lượt chạy test.
+**Bước 3 — Phân loại killed/survived.** Vì sao cần: biết chỗ nào test còn yếu. Hoạt động: test fail → killed; test pass → survived; không test nào chạy qua dòng đó → no coverage (tệ như survived). PIT không tự nhận ra equivalent mutant: chúng vẫn hiện là survived, người đọc phải tự xác nhận rồi mới bỏ qua.
 **Bước 4 — Đọc và hành động.** Vì sao cần: cải thiện test đúng chỗ. Hoạt động: mở từng survived mutant, xem dòng code, viết test bổ sung hoặc xóa code chết; theo dõi mutation score theo thời gian.
 
 ### Ví dụ code (cấu hình PIT cơ bản)
@@ -9954,6 +9954,7 @@ Tôi test idempotency và retry bằng WireMock để giả lập cổng thanh t
 <plugin>
   <groupId>org.pitest</groupId>
   <artifactId>pitest-maven</artifactId>
+  <!-- test JUnit 5 (Jupiter): cần thêm org.pitest:pitest-junit5-plugin vào <dependencies> của plugin này -->
   <configuration>
     <targetClasses><param>com.bank.transfer.*</param></targetClasses>
     <targetTests><param>com.bank.transfer.*Test</param></targetTests>
@@ -9999,19 +10000,19 @@ Mutation testing với PIT đáng chạy, nhưng có chọn lọc. PIT tự sinh
 
 ### Giải thích thuật ngữ
 - **Testcontainers**: thư viện Java khởi động database, broker… trong Docker container từ bên trong test JUnit, giống như bạn chạy {{docker run}} trong code test.
-- **Docker**: máy ảo nhẹ đóng gói ứng dụng và môi trường chạy, tương tự container vận chuyển hàng hóa — mỗi container có hệ thống riêng, không ảnh hưởng nhau.
+- **Docker**: nền tảng chạy container — tiến trình được cô lập, đóng gói ứng dụng và môi trường chạy, nhẹ hơn máy ảo vì dùng chung kernel của máy chủ; tương tự container vận chuyển hàng hóa — mỗi container có hệ thống file riêng, không ảnh hưởng nhau.
 - **Kafka**: hệ thống truyền tin sự kiện; service A ghi sự kiện vào chủ đề (topic), service B đọc theo nhóm (consumer group), và Kafka nhớ vị trí đã đọc (offset) để không bỏ tin nhắn.
 - **jsonb**: kiểu dữ liệu lưu JSON trong PostgreSQL, cho phép truy vấn vào nội dung JSON, H2 không có.
 - **Singleton container**: một container khởi động một lần, dùng chung cho tất cả test trong bộ.
-- **Reuse**: giữ container sống lại giữa các lần chạy {{mvn test}} trên máy dev, không xóa sau mỗi lần.
+- **Reuse**: giữ container sống giữa các lần chạy {{mvn test}} trên máy dev, không xóa sau mỗi lần.
 - **Sidecar Ryuk**: container nhỏ đi kèm, giữ danh sách container đã khởi động và dọn dẹp khi JVM tắt, tránh rò rỉ ổ disk.
-- **LogWait**: đợi một dòng log cụ thể từ container (ví dụ database sẵn sàng) trước khi bắt đầu test.
+- **Wait strategy** (ví dụ {{Wait.forLogMessage(...)}}): điều kiện Testcontainers chờ trước khi coi container sẵn sàng, chẳng hạn một dòng log cụ thể (database sẵn sàng); module PostgreSQL và Kafka đã có wait strategy mặc định.
 
 ### Cơ chế Testcontainers từng bước (cái gì → vì sao cần → hoạt động thế nào → ví dụ)
 **Bước 1 — Pull image.** Testcontainers hỏi Docker pull image (postgres:15-alpine, confluentinc/cp-kafka:7.5.0) nếu chưa có. Image chứa engine production thật, không phải mô phỏng → loại bỏ bug "chạy được trên H2, chết trên PostgreSQL" và bug "gửi sự kiện đúng nhưng Kafka consumer không nhận".
 **Bước 2 — Khởi động container.** Testcontainers gọi Docker API, gán cổng ngẫu nhiên (tránh trùng cổng khi nhiều test chạy cùng lúc), và chạy sidecar Ryuk để dọn container khi JVM tắt.
-**Bước 3 — Tiêm cấu hình.** Testcontainers lấy cổng thực rồi tiêm vào Spring: {{@ServiceConnection}} tự nối PostgreSQL vào spring.datasource.*; đối với Kafka dùng {{@DynamicPropertySource}} thiết lập spring.kafka.bootstrap-servers.
-**Bước 4 — Chờ sẵn sàng.** Test chỉ chạy sau khi LogWait thấy dòng "database system is ready to accept connections" của PostgreSQL và Kafka đã started. Nếu test chạy trước khi Kafka sẵn sàng, kết nối thất bại và test đỏ giả.
+**Bước 3 — Tiêm cấu hình.** Testcontainers trả về host và cổng thực, Spring Boot đưa chúng vào context: {{@ServiceConnection}} (Boot 3.1+) tạo bean {{JdbcConnectionDetails}} trỏ vào container PostgreSQL, bean này được ưu tiên hơn spring.datasource.url/username/password (bản thân các property đó không bị đổi); đối với Kafka dùng {{@DynamicPropertySource}} thiết lập spring.kafka.bootstrap-servers.
+**Bước 4 — Chờ sẵn sàng.** Test chỉ chạy sau khi wait strategy của từng container báo sẵn sàng: module PostgreSQL chờ dòng log "database system is ready to accept connections", module Kafka chờ log broker đã khởi động. Nếu test chạy trước khi Kafka sẵn sàng, kết nối thất bại và test đỏ giả.
 
 ### Ví dụ code
 ~~~java
@@ -10029,8 +10030,8 @@ class OrderKafkaIntegrationIT {
             .withReuse(true);   // chỉ bật trên máy dev, tắt ở CI; reuse chỉ có tác dụng khi start() thủ công, vì @Container sẽ stop container cuối lớp test
 
     @Container
-    static KafkaContainer kafka =   // org.testcontainers.containers.KafkaContainer: constructor String chỉ nhận tag, nên truyền DockerImageName
-        new KafkaContainer(DockerImageName.parse("confluentinc/cp-kafka:7.5.0"));   // Kafka 3.x, có thể chạy KRaft mode không cần Zookeeper
+    static KafkaContainer kafka =   // lớp cũ org.testcontainers.containers.KafkaContainer (đã deprecated, bản mới: org.testcontainers.kafka.ConfluentKafkaContainer); constructor String chỉ nhận tag, nên truyền DockerImageName
+        new KafkaContainer(DockerImageName.parse("confluentinc/cp-kafka:7.5.0"));   // cp-kafka 7.5 = Kafka 3.5; lớp cũ mặc định chạy Zookeeper nhúng, gọi .withKraft() để chạy KRaft
 
     @DynamicPropertySource
     static void kafkaProperties(DynamicPropertyRegistry registry) {
@@ -10049,22 +10050,22 @@ class OrderKafkaIntegrationIT {
 ### Ba kỹ thuật chạy nhanh
 1. **Singleton container** ({{static}}): khởi động 1 lần cho cả suite, thay vì mỗi lớp test. Field static gắn {{@Container}} như code trên chỉ dùng chung trong một lớp test; muốn dùng chung cả suite thì gọi {{start()}} trong khối static của lớp cha dùng chung (không gắn {{@Container}}).
 2. **Reuse**: {{withReuse(true)}} + {{testcontainers.reuse.enable=true}} trong ~/.testcontainers.properties giữ container sống giữa các lần chạy local. Chỉ bật local; CI nên tắt vì mỗi job là môi trường sạch.
-3. **Ảnh núng image**: pull sẵn image và ghim tag cụ thể (không dùng latest) để tận dụng Docker layer cache.
+3. **Ghim và cache image**: pull sẵn image và ghim tag cụ thể (không dùng latest) để tận dụng Docker layer cache.
 
 ### Bẫy production
 - **Không có Docker trong CI runner** → test Testcontainers fail; phải dùng runner có Docker hoặc remote Docker, không thay bằng H2/embedded Kafka và giả vờ tương đương.
 - **Container không dừng khi test fail** → rò rỉ ổ disk. Ryuk giúp, nhưng nếu tắt Ryuk bạn phải dọn bằng tay.
 - **Kafka consumer group offset dùng lại** giữa các lần chạy → tin nhắn cũ được consume lại, test flaky; dùng group id riêng mỗi test/suite, hoặc xoá topic giữa test.
-- **Test chạy trước khi Kafka sẵn sàng** → connect fail flaky; dùng LogWait chờ log sẵn sàng.
-- **Port cứng** → va chồng khi chạy song song; để Docker cấp cổng động.
+- **Test chạy trước khi Kafka sẵn sàng** → connect fail flaky; giữ wait strategy mặc định của module, hoặc với container tự dựng thì đặt {{Wait.forLogMessage(...)}} chờ log sẵn sàng.
+- **Port cứng** → xung đột cổng khi chạy song song; để Docker cấp cổng động.
 
 ### Ví dụ đời thực
-Service đơn hàng (Spring Boot 3.2, PostgreSQL 15, Kafka 3.x). Triệu chứng: CI xanh local (H2 + mock Kafka), nhưng staging báo lỗi "đơn tạo thành công nhưng sự kiện không gửi" và "cột jsonb không được nhận". Điều tra: test repository dùng H2 không hỗ trợ jsonb nên truy vấn {{@>}} chưa bao giờ chạy thật; test consumer dùng mock KafkaTemplate không bao giờ gửi thật ⇒ lỗi serialize sự kiện (trường orderId sai kiểu) chỉ lộ production. Xử lý: dùng Testcontainers PostgreSQL 15 + Kafka cùng suite, container static dùng chung, reuse local; đăng ký ObjectMapper với module JavaTime cho Kafka serializer. Kết quả đo được: 12 test integration chạy khoảng 4 phút trên CI (container khởi động 1 lần khoảng 15 giây), phát hiện 2 lỗi serialize sự kiện trước khi deploy; 3 tháng sau không còn lỗi "local xanh, staging đỏ" do cơ sở dữ liệu hay broker.
+Service đơn hàng (Spring Boot 3.2, PostgreSQL 15, Kafka 3.x). Triệu chứng: test xanh cả local lẫn CI (H2 + mock Kafka), nhưng staging báo lỗi "đơn tạo thành công nhưng sự kiện không gửi" và "cột jsonb không được nhận". Điều tra: test repository dùng H2 không hỗ trợ jsonb nên truy vấn {{@>}} chưa bao giờ chạy thật; test consumer dùng mock KafkaTemplate không bao giờ gửi thật ⇒ lỗi serialize sự kiện (trường orderId sai kiểu) chỉ lộ ra trên staging. Xử lý: dùng Testcontainers PostgreSQL 15 + Kafka cùng suite, container static dùng chung, reuse local; sửa kiểu orderId trong DTO sự kiện và đăng ký module JavaTime cho ObjectMapper của Kafka serializer. Kết quả đo được: 12 test integration chạy khoảng 4 phút trên CI (container khởi động 1 lần khoảng 15 giây), phát hiện 2 lỗi serialize sự kiện trước khi deploy; 3 tháng sau không còn lỗi "local xanh, staging đỏ" do cơ sở dữ liệu hay broker.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi kiểm thử service ghi đơn hàng vào PostgreSQL và consume sự kiện Kafka, tôi dùng Testcontainers để chạy đúng engine production trong Docker: PostgreSQL 15 cho dữ liệu và Kafka 3.x cho sự kiện, thay vì H2 hay mock broker. Lý do: H2 khác PostgreSQL ở kiểu jsonb, unique constraint, múi giờ, và mock Kafka không bao giờ gửi tin nhắn thật nên lỗi serialize hoặc sai schema chỉ lộ khi deploy. Testcontainers khởi động container qua Docker API, gán cổng động để tránh trùng cổng, và chạy sidecar Ryuk để dọn container khi JVM tắt, tránh rò rỉ ổ disk. Vì mỗi lần khởi động container tốn vài giây, tôi dùng container static dùng chung cho cả suite (singleton), và bật reuse trên máy dev để container sống qua nhiều lần chạy test; trên CI để môi trường sạch, không bật reuse. Test chỉ chạy sau khi container thông báo sẵn sàng (LogWait), và mỗi test dùng consumer group id riêng để tránh offset cũ gây flaky. Ví dụ thực tế: chuyển 12 test integration sang Testcontainers PostgreSQL + Kafka, CI chạy khoảng 4 phút, phát hiện 2 lỗi serialize sự kiện trước khi deploy, và trong 3 tháng sau không còn lỗi local xanh mà staging đỏ do cơ sở dữ liệu hay broker."
+"Khi kiểm thử service ghi đơn hàng vào PostgreSQL và consume sự kiện Kafka, tôi dùng Testcontainers để chạy đúng engine production trong Docker: PostgreSQL 15 cho dữ liệu và Kafka 3.x cho sự kiện, thay vì H2 hay mock broker. Lý do: H2 khác PostgreSQL ở kiểu jsonb, unique constraint, múi giờ, và mock Kafka không bao giờ gửi tin nhắn thật nên lỗi serialize hoặc sai schema chỉ lộ khi deploy. Testcontainers khởi động container qua Docker API, gán cổng động để tránh trùng cổng, và chạy sidecar Ryuk để dọn container khi JVM tắt, tránh rò rỉ ổ disk. Vì mỗi lần khởi động container tốn vài giây, tôi dùng container static dùng chung cho cả suite (singleton), và bật reuse trên máy dev để container sống qua nhiều lần chạy test; trên CI để môi trường sạch, không bật reuse. Test chỉ chạy sau khi container thông báo sẵn sàng (wait strategy), và mỗi test dùng consumer group id riêng để tránh offset cũ gây flaky. Ví dụ thực tế: chuyển 12 test integration sang Testcontainers PostgreSQL + Kafka, CI chạy khoảng 4 phút, phát hiện 2 lỗi serialize sự kiện trước khi deploy, và trong 3 tháng sau không còn lỗi local xanh mà staging đỏ do cơ sở dữ liệu hay broker."
 
-> Senior tip: luôn đo thời gian khởi động container trước khi quyết định reuse. Một container PostgreSQL + Kafka khởi động khoảng 15–30 giây; nếu suite chỉ có 2–3 test cần broker, khởi động lại mỗi lần có thể nhanh bằng reuse nhưng kém dễ quản lý. Nếu dùng container chung, phải làm sạch dữ liệu (topic mới, xóa bảng) giữa các test, nếu không test sẽ phụ thuộc lẫn nhau.`,
+> Senior tip: luôn đo thời gian khởi động container trước khi quyết định reuse. Một container PostgreSQL + Kafka khởi động khoảng 15–30 giây; reuse tiết kiệm đúng khoảng đó mỗi lần chạy local, đổi lại bạn phải tự lo dữ liệu cũ còn sót; nếu suite chỉ có 2–3 test cần broker và ít khi chạy lại, khởi động container mới mỗi lần đơn giản và an toàn hơn. Nếu dùng container chung, phải làm sạch dữ liệu (topic mới, xóa bảng) giữa các test, nếu không test sẽ phụ thuộc lẫn nhau.`,
   follow: [
     'Khi CI runner không có Docker, bạn kiểm thử trên cơ sở dữ liệu và broker thật bằng cách nào?',
     'Làm sao đảm bảo test dùng chung một container Kafka vẫn độc lập dữ liệu (offset, topic) giữa các lần chạy?',
@@ -10077,23 +10078,23 @@ Service đơn hàng (Spring Boot 3.2, PostgreSQL 15, Kafka 3.x). Triệu chứng
   topic: 'testing',
   level: 'senior',
   q: '{{@WebMvcTest}}, {{@DataJpaTest}} và {{@SpringBootTest}} khác nhau ở chỗ nào, sao slice test xanh mà production lại lỗi? Bạn chia bộ test Spring Boot thành các tầng thế nào?',
-  a: `**Tóm tắt:** Ba annotation nạp **khác nhau về phạm vi Spring context**: {{@WebMvcTest}} chỉ nạp tầng web, {{@DataJpaTest}} chỉ nạp tầng JPA, {{@SpringBootTest}} nạp **toàn bộ ứng dụng**. Slice test xanh nhưng production lỗi thường do khoảng trống giữa slice và thực tế: bảo mật (filter chain không đầy đủ), ran giới transaction (isolation, propagation), và hành vi flush của EntityManager.
+  a: `**Tóm tắt:** Ba annotation nạp **khác nhau về phạm vi Spring context**: {{@WebMvcTest}} chỉ nạp tầng web, {{@DataJpaTest}} chỉ nạp tầng JPA, {{@SpringBootTest}} nạp **toàn bộ ứng dụng**. Slice test xanh nhưng production lỗi thường do khoảng trống giữa slice và thực tế: bảo mật (filter chain không đầy đủ), ranh giới transaction (isolation, propagation), và hành vi flush của EntityManager.
 
 ### Giải thích thuật ngữ
 - **Spring context**: kho chứa các bean (controller, service, repository…) do Spring tạo và quản lý; nạp nhiều bean hơn thì khởi động chậm hơn.
 - **MockMvc**: gửi request HTTP giả vào controller mà không cần khởi động server thật.
 - **EntityManager**: quản lý việc lưu và đọc entity từ database trong JPA.
-- **Transaction isolation / propagation**: isolation đo lường giao dịch này nhìn thấy thay đổi của giao dịch khác như thế nào; propagation quy định khi một hàm có transaction gọi hàm khác có transaction thì comportamento ra sao.
+- **Transaction isolation / propagation**: isolation đo lường giao dịch này nhìn thấy thay đổi của giao dịch khác như thế nào; propagation quy định khi một hàm có transaction gọi hàm khác có transaction thì hành vi ra sao.
 
 ### Cơ chế từng lớp (cái gì → vì sao cần → hoạt động thế nào → ví dụ)
-**1. {{@WebMvcTest}}**: chỉ nạp controller được chỉ định, MockMvc gửi request HTTP giả, service dưới controller bị thay bằng mock ({{@MockitoBean}}). Không nạp service thật, không nạp repository thật, không nạp toàn bộ filter chain bảo mật trừ khi cấu hình thêm. Nhanh (1–2 giây) nhưng chỉ kiểm tra "hình dạng" HTTP: mã status, JSON, validation.
+**1. {{@WebMvcTest}}**: chỉ nạp controller được chỉ định, MockMvc gửi request HTTP giả, service dưới controller bị thay bằng mock ({{@MockitoBean}} từ Spring Boot 3.4, bản cũ dùng {{@MockBean}}). Không nạp service thật, không nạp repository thật; có Spring Security trên classpath thì slice vẫn bật security nhưng theo cấu hình mặc định của Boot, vì lớp {{@Configuration}} chứa {{SecurityFilterChain}} tự viết bị loại khỏi scan (trừ khi {{@Import}}). Nhanh (1–2 giây) nhưng chỉ kiểm tra "hình dạng" HTTP: mã status, JSON, validation.
 **2. {{@DataJpaTest}}**: nạp DataSource, EntityManager, repository; không nạp controller. Mỗi test chạy trong transaction tự động rollback, dùng database embedded hoặc Testcontainers PostgreSQL. Kiểm tra truy vấn JPQL, mapping entity, ràng buộc unique/index.
 **3. {{@SpringBootTest}}**: nạp toàn bộ bean, auto-config, filter chain bảo mật, AOP transaction, listener sự kiện. Chậm hơn (10–30 giây mỗi context mới) nhưng gần production nhất.
 
 ### Khoảng trống gây lỗi production — ví dụ cụ thể
-- **Bảo mật**: test controller với {{@WebMvcTest}} xanh 200, production lại trả 403 vì filter chain {{SecurityFilterChain}} chưa được nạp đầy đủ ở slice, hoặc test quên gán quyền cho {{@WithMockUser}}.
-- **Transaction**: service gọi hai repository, production cần {{Propagation.REQUIRED}} để cùng transaction; slice test mock repository nên không phát hiện lỗi "hai thao tác tách transactions".
-- **Flush**: {{@DataJpaTest}} flush tự động mỗi test, production không flush ở cùng chỗ ⇒ lỗi "test thấy dữ liệu mới, production chưa ghi".
+- **Bảo mật**: test controller với {{@WebMvcTest}} xanh 200, production lại trả 403 vì {{SecurityFilterChain}} tự viết (quy tắc theo role) không được nạp ở slice: test dùng {{@WithMockUser}} chỉ đi qua security mặc định của Boot (đăng nhập là đủ), nên quy tắc role đúng hay sai đều không được kiểm tra.
+- **Transaction**: service gọi hai repository; production cần {{@Transactional}} ở service (propagation mặc định {{REQUIRED}}) để hai thao tác chung một transaction, thiếu nó thì mỗi lời gọi repository chạy transaction riêng; test mock repository hoặc {{@DataJpaTest}} (bọc cả test trong một transaction) đều không phát hiện lỗi "hai thao tác tách transactions".
+- **Flush**: {{@DataJpaTest}} rollback transaction cuối mỗi test; nếu không gọi {{flush()}} thì câu INSERT/UPDATE có thể chưa từng xuống database và test đọc lại từ first-level cache ⇒ lỗi ràng buộc (unique, not null) chỉ lộ khi production commit.
 
 ### Bảng trade-off
 | Annotation | Nạp gì | Thời gian | Phù hợp test gì | Không dùng khi |
@@ -10110,9 +10111,9 @@ class OrderControllerSliceTest {
     @Autowired MockMvc mvc;
     @MockitoBean OrderService service;
 
-    @Test void create_returns_201() throws Exception {
-        mvc.perform(post("/api/orders").contentType(APPLICATION_JSON).content("{}"))
-           .andExpect(status().isCreated());   // 201 vì service bị mock, không chạy quyền thực
+    @Test @WithMockUser void create_returns_201() throws Exception {   // user mặc định: chỉ có ROLE_USER, không có role nghiệp vụ
+        mvc.perform(post("/api/orders").with(csrf()).contentType(APPLICATION_JSON).content("{}"))
+           .andExpect(status().isCreated());   // 201: slice chạy security mặc định của Boot (chỉ cần đăng nhập), không nạp SecurityFilterChain tự viết có quy tắc theo role
     }
 }
 
@@ -10124,7 +10125,7 @@ class OrderSecuritySmokeIT {
 
     @Test void create_requires_authentication() throws Exception {
         mvc.perform(post("/api/orders").content("{}"))
-           .andExpect(status().isUnauthorized());   // bắt lỗi 401 trước khi production gặp
+           .andExpect(status().isUnauthorized());   // chain thật (API JWT stateless, đã tắt CSRF): thiếu token ⇒ 401
     }
 }
 ~~~
@@ -10141,12 +10142,12 @@ class OrderSecuritySmokeIT {
 - **Kiểm tra giao dịch chỉ ở slice** → không phát hiện deadlock / sai isolation level dưới tải thật.
 
 ### Ví dụ đời thực
-Service đơn hàng (Spring Boot 3.2, PostgreSQL 15). Có 200 test {{@WebMvcTest}} xanh, nhưng sau deploy, endpoint tạo đơn trả 403 cho client có token hạn chế vì test chưa nạp filter chain bảo mật đúng vai trò. Đồng thời, 60 test {{@DataJpaTest}} chạy trên H2 xanh, nhưng truy vấn {{jsonb}} trên PostgreSQL bị {{SQLSyntaxError}}. Xử lý: thêm 3 test {{@SpringBootTest}} cho authentication/authorization và luồng đặt đơn → thanh toán; chuyển 60 test repository sang Testcontainers PostgreSQL 15 container static dùng chung. Kết quả đo được: lỗi 403 bị bắt ngay ở CI, không còn sự cố "xanh local, đỏ production" do SQL dialect; bộ test 260 case chạy dưới 8 phút.
+Service đơn hàng (Spring Boot 3.2, PostgreSQL 15). Có 200 test {{@WebMvcTest}} xanh, nhưng sau deploy, endpoint tạo đơn trả 403 cho client có token hạn chế vì test chưa nạp filter chain bảo mật đúng vai trò. Đồng thời, 60 test {{@DataJpaTest}} chạy trên H2 xanh, nhưng truy vấn {{jsonb}} chạy trên PostgreSQL thật thì lỗi cú pháp SQL ({{PSQLException}}). Xử lý: thêm 3 test {{@SpringBootTest}} cho authentication/authorization và luồng đặt đơn → thanh toán; chuyển 60 test repository sang Testcontainers PostgreSQL 15 container static dùng chung. Kết quả đo được: lỗi 403 bị bắt ngay ở CI, không còn sự cố "xanh local, đỏ production" do SQL dialect; bộ test 263 case (200 + 60 + 3) chạy dưới 8 phút.
 
 ### Trả lời mẫu khi phỏng vấn
 "{{@WebMvcTest}} chỉ nạp tầng web và mock các service dưới controller, nên nhanh (1–2 giây) dùng để kiểm tra mã status, JSON và validation, nhưng không chạy repository thật và không nạp đầy đủ filter chain bảo mật. {{@DataJpaTest}} nạp DataSource và repository, dùng để kiểm tra truy vấn và ràng buộc trên database thật (tôi khuyên Testcontainers PostgreSQL chứ không phải H2 vì H2 khác PostgreSQL ở jsonb, enum, thứ tự sắp xếp). {{@SpringBootTest}} nạp toàn bộ ứng dụng, chậm hơn (10–30 giây) dùng cho bảo mật, transaction, sự kiện và một vài test khói luồng chính. Tôi chia khoảng 70% unit test logic thuần, 25% slice test, 5% full context. Ví dụ thực tế: bộ test {{@WebMvcTest}} xanh 200 case nhưng production trả 403 vì bảo mật chưa được kiểm tra; tôi bổ sung 3 test {{@SpringBootTest}} cho authentication và chuyển repository test sang Testcontainers PostgreSQL, lỗi đó bị bắt ngay ở CI. Nguyên tắc: slice test kiểm tra từng tầng, full context kiểm tra điểm nối, và không dùng một loại test cho tất cả."
 
-> Senior tip: mỗi khi thêm một test {{@SpringBootTest}}, hãy hỏi mình: "ba chức năng này kiểm tra được bằng slice test không?" Nếu chỉ cần controller thì dùng {{@WebMvcTest}}; chỉ cần repository thì dùng {{@DataJpaTest}}. Giữ {{@SpringBootTest}} cho những thứ slice test không thể làm: bảo mật thực tế, transaction chạy xuyên nhiều bean, và event listener. Điều này giữ CI dưới 10 phút.`,
+> Senior tip: mỗi khi thêm một test {{@SpringBootTest}}, hãy hỏi mình: "chức năng này kiểm tra được bằng slice test không?" Nếu chỉ cần controller thì dùng {{@WebMvcTest}}; chỉ cần repository thì dùng {{@DataJpaTest}}. Giữ {{@SpringBootTest}} cho những thứ slice test không thể làm: bảo mật thực tế, transaction chạy xuyên nhiều bean, và event listener. Điều này giữ CI dưới 10 phút.`,
   follow: [
     '{{@DataJpaTest}} rollback transaction sau mỗi test — điều đó có giống production không, và khi nào nó gây hiểu sai?',
     '{{@WebMvcTest}} có nạp đủ Spring Security filter chain không? Làm sao kiểm tra bảo mật thật mà không nặng nề?',
@@ -10169,21 +10170,22 @@ Service đơn hàng (Spring Boot 3.2, PostgreSQL 15). Có 200 test {{@WebMvcTest
 - **pactVerify**: lệnh provider chạy để đối chiếu API thực tế với hợp đồng consumer đã publish.
 
 ### Hai hướng tiếp cận
-| | Pact (consumer-driven) | Spring Cloud Contract (provider-driven) |
+| | Pact (consumer-driven) | Spring Cloud Contract (contract đặt ở phía provider) |
 |---|---|---|
-| Ai định nghĩa hợp đồng | Consumer viết yêu cầu mình cần | Provider viết contract cam kết cung cấp |
-| T sản phẩm | file pact JSON/YAML trên Pact Broker | file contract DSL trong repo provider |
+| Ai định nghĩa hợp đồng | Consumer viết yêu cầu mình cần | Contract nằm ở repo provider (hoặc repo contract chung); consumer có thể đề xuất qua pull request, nhưng thực tế hay do provider viết |
+| Sản phẩm | file pact JSON trên Pact Broker | file contract DSL (Groovy, YAML, Java hoặc Kotlin) trong repo provider |
 | Provider verify | chạy pactVerify trên CI provider | framework sinh test, chạy trên CI provider |
-| Consumer kiểm chứng | consumer chạy test với stub server sinh từ contract | consumer chạy stub test |
+| Consumer kiểm chứng | consumer test chạy với mock server của Pact, chính test đó sinh ra pact file | consumer chạy test với stub WireMock sinh từ contract (Stub Runner) |
 | Phù hợp hai team | Consumer chủ động, provider theo dõi broker | Provider chủ động, nhiều consumer tùy theo |
 
 ### Luồng giữa hai team
 ~~~seq
-title: Contract testing giữa hai team qua Pact Broker
-actors: Team A (consumer) | Team B (provider) | Pact Broker
+title: Contract testing: Team A (consumer), Team B (provider)
+actors: Team A | Team B | Pact Broker
 Team A -> Pact Broker: publish pact sau mỗi thay đổi
 Team B -> Pact Broker: kéo pact mới nhất
 Team B -> Team B: pactVerify trên CI, build đỏ nếu lệch
+Team B -> Pact Broker: publish kết quả verify
 Pact Broker --> Team A: cảnh báo nếu provider không khớp
 note Team A..Team B: hai team CI độc lập, hợp đồng là giao thức chung
 ~~~
@@ -10200,12 +10202,12 @@ note Team A..Team B: hai team CI độc lập, hợp đồng là giao thức chu
 
 ### Bẫy production
 - **Contract test không thay thế integration test**: nó kiểm tra hình dạng API (trường, kiểu, mã status), không kiểm tra ngữ nghĩa nghiệp vụ (số tiền đúng không, trạng thái đơn hợp lý không).
-- **Provider đổi response nhưng consumer chưa deploy**: provider build xanh vì contract cũ vẫn khớp, nhưng khi consumer deploy mới thì hỏng — cần deprecation window và theo dõi consumer versions.
+- **Provider đổi response nhưng consumer chưa deploy**: provider build xanh vì contract cũ vẫn khớp, nhưng khi consumer deploy mới thì hỏng — cần deprecation window, theo dõi consumer versions và chạy {{can-i-deploy}} của Pact Broker trước khi deploy mỗi bên.
 - **Pact phình to**: mỗi test sinh một interaction; gom các case quan trọng, xoá interaction cũ khi consumer đã deploy.
 - **Chỉ test happy path**: phải mô tả cả lỗi 4xx/5xx vì phần đó hay vỡ nhất.
 
 ### Ví dụ đời thực
-Hai team: team Orders sở hữu order-service (provider), team Payments sở hữu payment-service (consumer) gọi /api/orders/{id}. Triệu chứng: sau khi team Orders deploy đổi tên trường JSON {{amount}} thành {{totalAmount}}, payment-service nhận HTTP 500 và không xử lý được thanh toán; cả hai service test xanh vì mỗi team chỉ test mình. Điều tra: so sánh response thực tế với hợp đồng cũ, thấy provider đổi tên trường không thông báo. Nguyên nhân gốc: thiếu cơ chế kiểm tra hợp đồng giữa hai team. Xử lý: giới thiệu Pact Broker; payment-service publish pact sau mỗi thay đổi; order-service CI kéo pact và chạy pactVerify, build bị chặn nếu API lệch. Kết quả đo được: trong 1 tháng, broker chặn 3 breaking change (đổi kiểu {{amount}} từ số sang chuỗi, xoá trường {{status}}, đổi mã lỗi 404 thành 422), không còn sự cố "gọi API của nhau rồi hỏng" sau deploy.
+Hai team: team Orders sở hữu order-service (provider), team Payments sở hữu payment-service (consumer) gọi /api/orders/{id}. Triệu chứng: sau khi team Orders deploy đổi tên trường JSON {{amount}} thành {{totalAmount}}, payment-service đọc được {{amount}} = null, trả HTTP 500 và không xử lý được thanh toán; cả hai service test xanh vì mỗi team chỉ test mình. Điều tra: so sánh response thực tế với hợp đồng cũ, thấy provider đổi tên trường không thông báo. Nguyên nhân gốc: thiếu cơ chế kiểm tra hợp đồng giữa hai team. Xử lý: giới thiệu Pact Broker; payment-service publish pact sau mỗi thay đổi; order-service CI kéo pact và chạy pactVerify, build bị chặn nếu API lệch. Kết quả đo được: trong 1 tháng, broker chặn 3 breaking change (đổi kiểu {{amount}} từ số sang chuỗi, xoá trường {{status}}, đổi mã lỗi 404 thành 422), không còn sự cố "gọi API của nhau rồi hỏng" sau deploy.
 
 ### Trả lời mẫu khi phỏng vấn
 "Khi hai team phát triển service riêng và gọi nhau qua API, tôi lo lắng nhất là một bên đổi API làm bên kia hỏng trong khi cả hai test vẫn xanh. Tôi dùng contract testing với Pact: consumer viết rõ yêu cầu mình cần từ API, publish hợp đồng (pact file) lên Pact Broker; provider kéo hợp đồng và chạy pactVerify trong CI, build bị chặn ngay nếu API đã lệch. Điều này chặn breaking change tại CI, không đợi đến lúc deploy production. Chi phí là phải vận hành thêm Pact Broker (deploy, sao lưu, giám sát), và contract test chỉ kiểm tra hình dạng API chứ không kiểm tra ngữ nghĩa nghiệp vụ, nên vẫn cần integration test cho luồng quan trọng. Tôi chỉ áp dụng khi có nhiều service, các team deploy riêng lẻ và cần deploy độc lập. Ví dụ thực tế: order-service và payment-service, broker chặn 3 breaking change trong 1 tháng, không còn sự cố gọi API hỏng sau deploy."
@@ -10214,7 +10216,7 @@ Hai team: team Orders sở hữu order-service (provider), team Payments sở h�
   follow: [
     'Pact Broker quản lý phiên bản hợp đồng như thế nào, và làm gì khi consumer cũ đã không còn dùng?',
     'Bạn có nên dùng OpenAPI với validator thay vì Pact khi hệ thống chỉ có hai service nhỏ không?',
-    'Làm sao bảo đảm contract test bắt được lỗi ngữ nghĩa (ví dụ sai kiểu dữ liệu), chứ không chỉ sai hình dạng JSON?'
+    'Làm sao bảo đảm contract test bắt được lỗi ngữ nghĩa (ví dụ số tiền sai đơn vị, trạng thái đơn không hợp lệ), chứ không chỉ sai hình dạng JSON?'
   ],
   tags: ['contract-testing', 'Pact', 'SpringCloudContract', 'microservices', 'two-team', 'core'],
 },
@@ -10223,31 +10225,31 @@ Hai team: team Orders sở hữu order-service (provider), team Payments sở h�
   topic: 'testing',
   level: 'lead',
   q: 'Một test fail khoảng 1 lần trên 30 lần chạy mà không đổi code. Là lead, bạn tìm ra test nào, nguyên nhân là thời gian hay thứ tự chạy, và sửa ra sao mà không làm team mất niềm tin vào pipeline?',
-  a: `**Tóm tắt:** Test flaky (chập chờn) là **nợ kỹ thuật của cả team**, không phải lỗi của một người. Làm lead, tôi không cho "chạy lại cho xanh" làm pipeline xanh; tôi theo quy trình: đo tỉ lệ flaky theo từng test, cô isolates test nghi ngờ, tái hiện deterministik (chạy ngược thứ tự, tắt song song, lặp nhiều lần), tìm nguyên nhân (thời gian, dữ liệu dùng chung, thứ tự chạy), sửa tận gốc và isolates test flaky có hạn chót + người chịu trách nhiệm.
+  a: `**Tóm tắt:** Test flaky (chập chờn) là **nợ kỹ thuật của cả team**, không phải lỗi của một người. Làm lead, tôi không cho "chạy lại cho xanh" làm pipeline xanh; tôi theo quy trình: đo tỉ lệ flaky theo từng test, cô lập test nghi ngờ, tái hiện một cách xác định (chạy ngược thứ tự, tắt song song, lặp nhiều lần), tìm nguyên nhân (thời gian, dữ liệu dùng chung, thứ tự chạy), sửa tận gốc và cách ly (quarantine) test flaky có hạn chót + người chịu trách nhiệm.
 
 ### Giải thích thuật ngữ
 - **Test flaky**: test đôi khi pass đôi khi fail mà không đổi code, làm pipeline mất độ tin cậy.
-- **Deterministik**: cùng đầu vào cho cùng kết quả, mỗi lần chạy; ngược là không xác định.
-- **Isolates test flaky**: tách test nghi ngờ ra job riêng để không chặn merge của các test khác.
-- **Change failure rate**: tỉ lệ thay đổi dẫn đến sự cố production, một trong 4 chỉ số DORA đo chất lượng vận hành.
+- **Deterministic (xác định)**: cùng đầu vào cho cùng kết quả, mỗi lần chạy; ngược là không xác định.
+- **Quarantine (cách ly) test flaky**: tách test nghi ngờ ra job riêng để không chặn merge của các test khác.
+- **Change failure rate**: tỉ lệ thay đổi dẫn đến sự cố production, một trong các chỉ số DORA (ban đầu là bộ four keys, nay DORA dùng 5 chỉ số) đo chất lượng vận hành.
 
 ### Cách tìm test nào gây flaky
 - CI hầu hết có báo cáo "test đỏ ngẫu nhiên theo từng test id" — lấy danh sách test fail nhiều lần nhất trên nhánh main trong 30 ngày.
-- Chạy lại test nghi ngờ 20 lần trên máy local: for i in $(seq 1 20); do mvn -q test -Dtest=OrderServiceIT; done — nếu đỏ ngẫu nhiên, đây là flaky thật, không phải do commit mới.
+- Chạy lại test nghi ngờ khoảng 100 lần trên máy local: for i in $(seq 1 100); do mvn -q test -Dtest=OrderServiceIT; done — với tỉ lệ 1/30, 20 lần chỉ có khoảng 49% cơ hội thấy đỏ, 100 lần khoảng 97%; nếu đỏ ngẫu nhiên, đây là flaky thật, không phải do commit mới.
 - Chạy **ngược thứ tự** các test class trong suite: nếu test A pass khi chạy trước B nhưng fail khi chạy sau B ⇒ test phụ thuộc trạng thái của nhau (dữ liệu dùng chung, static field, DB không làm sạch).
-- Tắt chạy song song (-DforkCount=1 hoặc tắt parallel execution của JUnit): nếu flaky biến mất ⇒ race giữa các test dùng chung tài nguyên (port, file, bảng DB).
+- Tắt chạy song song (forkCount của Surefire mặc định đã là 1; nếu pom ghi cứng forkCount lớn hơn thì phải sửa ngay trong pom, vì -DforkCount=1 không ghi đè được giá trị đó; hoặc tắt parallel execution của JUnit): nếu flaky biến mất ⇒ race giữa các test dùng chung tài nguyên (port, file, bảng DB).
 
 ### Nguyên nhân thường gặp và cách sửa
 | Nguyên nhân | Dấu hiệu | Cách sửa |
 | Thời gian thật | fail vào cuối tháng, lúc chạy backup, hoặc khi máy chậm | inject {{Clock}}, dùng {{Clock.fixed}}, đừng dùng {{Instant.now()}} thẳng trong logic |
 | Dữ liệu dùng chung | email/mã cố định trong nhiều test | sinh giá trị duy nhất (UUID) mỗi test, xóa bảng sau mỗi test |
-| Thứ tự chạy | fail khi chạy sau test cụ thể | mỗi test tự tạo/xoá dữ liệu, bỏ {{@DirtiesContext}}, dùng transaction rollback |
+| Thứ tự chạy | fail khi chạy sau test cụ thể | mỗi test tự tạo/xoá dữ liệu, dùng transaction rollback thay cho {{@DirtiesContext}} (dựng lại context, chậm) |
 | Sleep chờ bất đồng bộ | fail khi hệ thống chậm | {{Awaitility}} chờ điều kiện có timeout, không dùng {{Thread.sleep}} |
 
 ### Quy trình xử lý làm lead (5 bước)
 1. **Đo**: theo dõi tỉ lệ flaky từng test trên CI.
-2. **Tái hiện**: chạy lại 20 lần, xác nhận ngẫu nhiên.
-3. **Cô isolates**: gắn nhãn {{flaky}}, chạy ở job riêng, không chặn merge, nhưng **có ticket và người chịu trách nhiệm**.
+2. **Tái hiện**: chạy lại khoảng 100 lần, xác nhận ngẫu nhiên.
+3. **Cách ly (quarantine)**: gắn nhãn {{flaky}}, chạy ở job riêng, không chặn merge, nhưng **có ticket và người chịu trách nhiệm**.
 4. **Hạn chót**: 7 ngày để sửa; quá hạn thì xoá test và viết lại ở tầng thấp hơn, ổn định hơn.
 5. **Sửa tận gốc** theo bảng nguyên nhân ở trên; cấm dùng retry để làm pipeline xanh (chỉ cho phép retry tách ra job riêng và cảnh báo khi tỉ lệ retry tăng).
 
@@ -10255,11 +10257,11 @@ Hai team: team Orders sở hữu order-service (provider), team Payments sở h�
 Bộ test 2000 case, khoảng 19% đỏ ngẫu nhiên trên main. Triệu chứng: team gộp nhiều commit vào một PR để tránh chờ CI; 3 lần build đỏ bị bỏ qua vì "do môi trường". Điều tra: test {{PromotionServiceIT}} fail 1/25 chạy; chạy ngược thứ tự thì fail 100% vì test trước tạo khách hàng email cố định promo@example.com và unique constraint va chạm khi chạy song song. Nguyên nhân: dữ liệu dùng chung + chạy song song. Sửa: email sinh theo promo-<UUID>@example.com mỗi test, xóa bảng sau mỗi test, dùng singleton Testcontainers PostgreSQL. Kết quả đo được: tỉ lệ đỏ ngẫu nhiên từ 19% xuống dưới 1,5%, change failure rate từ 14% xuống 7%, team tin vào pipeline lại.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi một test fail khoảng 1 lần trên 30 lần chạy mà không đổi code, tôi coi đó là flaky test — nợ kỹ thuật của cả team, không phải lỗi của một người. Là lead, tôi theo quy trình 5 bước: đầu tiên đo tỉ lệ flaky của từng test trên CI để biết test nào đỏ thường nhất; thứ hai chạy lại test nghi ngờ 20 lần để xác nhận flaky thật, không phải do commit mới; ba nếu vẫn nghi ngờ, chạy ngược thứ tự suite và tắt chạy song song để phát hiện test phụ thuộc dữ liệu dùng chung hoặc thứ tự chạy; tư cô isolates test flaky vào job riêng, gắn ticket và người chịu trách nhiệm, không để chặn merge; năm đặt hạn chót 7 ngày để sửa, quá hạn thì xoá test và viết lại ở tầng ổn định hơn. Tôi cấm dùng retry để làm pipeline xanh vì đó chỉ che triệu chứng. Ví dụ thực tế: test fail 1/25 do hai test dùng email cố định và unique constraint va chạm khi chạy song song; tôi sinh email duy nhất mỗi test và xóa bảng sau mỗi test, tỉ lệ flaky giảm từ 19% xuống dưới 1,5%."
+"Khi một test fail khoảng 1 lần trên 30 lần chạy mà không đổi code, tôi coi đó là flaky test — nợ kỹ thuật của cả team, không phải lỗi của một người. Là lead, tôi theo quy trình 5 bước: đầu tiên đo tỉ lệ flaky của từng test trên CI để biết test nào đỏ thường nhất; thứ hai chạy lại test nghi ngờ khoảng 100 lần để xác nhận flaky thật, không phải do commit mới; thứ ba nếu vẫn nghi ngờ, chạy ngược thứ tự suite và tắt chạy song song để phát hiện test phụ thuộc dữ liệu dùng chung hoặc thứ tự chạy; thứ tư cách ly test flaky vào job riêng, gắn ticket và người chịu trách nhiệm, không để chặn merge; thứ năm đặt hạn chót 7 ngày để sửa, quá hạn thì xoá test và viết lại ở tầng ổn định hơn. Tôi cấm dùng retry để làm pipeline xanh vì đó chỉ che triệu chứng. Ví dụ thực tế: test fail 1/25 do hai test dùng email cố định và unique constraint va chạm khi chạy song song; tôi sinh email duy nhất mỗi test và xóa bảng sau mỗi test, tỉ lệ flaky giảm từ 19% xuống dưới 1,5%."
 
 > Senior tip: nếu một test fail khoảng 1/20 lần, đừng chạy lại cho đến khi xanh — hãy tìm tầng không xác định (thời gian, thứ tự, dữ liệu dùng chung, race). Nguyên tắc cốt lõi: cùng một commit phải cho cùng một kết quả, mỗi lần chạy.`,
   follow: [
-    'Bạn có phép retry trong CI không, và khi nào retry là chấp nhận được?',
+    'Bạn có cho phép retry trong CI không, và khi nào retry là chấp nhận được?',
     'Làm sao phát hiện test phụ thuộc thứ tự chạy mà không phải chạy ngược cả suite hàng ngày?',
     'Khi nào bạn quyết định xoá một test flaky thay vì sửa nó?'
   ],
@@ -10400,15 +10402,16 @@ Junior 8 tháng kinh nghiệm được giao module thanh toán VNPAY/MoMo. Vấn
   topic: 'testing',
   level: 'senior',
   q: 'CI runner không có Docker nhưng service cần PostgreSQL + Kafka để test tích hợp. Bạn chạy test trên DB và broker thật thế nào, quản lý thời gian khởi động, và có nên bật reuse container trên CI không?',
-  a: `**Tóm tắt:** Testcontainers cần Docker để khởi động container trong test, nhưng nhiều runner CI (GitHub Actions self-hosted, runner nội bộ) không cài Docker sẵn. Khi service cần PostgreSQL + Kafka để test tích hợp, bạn có hai lựa chọn chính: GitHub Actions service containers (Postgres và Kafka chạy như sidecar cùng pod với job) hoặc remote Docker (Testcontainers kết nối tới Docker host từ xa). Thời gian khởi động container (Postgres 5–10 giây, Kafka 10–20 giây) phải tính vào budget CI, và reuse container chỉ bật ở máy dev, tắt trên CI để mỗi job bắt đầu từ môi trường sạch.
+  a: `**Tóm tắt:** Testcontainers cần Docker để khởi động container trong test, nhưng nhiều runner CI (GitHub Actions self-hosted, runner nội bộ) không cài Docker sẵn. Khi service cần PostgreSQL + Kafka để test tích hợp, bạn có hai lựa chọn chính: GitHub Actions service containers (runner self-hosted vẫn phải có Docker, trừ khi runner chạy trên Kubernetes với ARC ở kubernetes mode: khi đó Postgres và Kafka chạy như container trong cùng pod với job container) hoặc remote Docker (Testcontainers kết nối tới Docker host từ xa). Thời gian khởi động container (Postgres 5–10 giây, Kafka 10–20 giây) phải tính vào budget CI, và reuse container chỉ bật ở máy dev, tắt trên CI để mỗi job bắt đầu từ môi trường sạch.
 
 ### Service containers vs Testcontainers trong CI không có Docker
-- Service containers: GitHub Actions khởi động Postgres + Kafka làm sidecar, ứng dụng kết nối qua localhost và cổng do Actions cấp. Không cần Docker-in-Docker, nhanh hơn vì không kéo image qua Testcontainers. Nhưng cấu hình cứng trong YAML, khó tái dùng local.
+- Service containers: GitHub Actions khởi động Postgres + Kafka làm sidecar, ứng dụng kết nối qua localhost và cổng do Actions cấp. Lưu ý: runner self-hosted vẫn phải là Linux có cài Docker; chỉ runner ARC kubernetes mode mới chạy service thành container trong pod của job mà không cần Docker. Không cần Docker-in-Docker; image vẫn phải kéo, nhưng service được khởi động và chờ health check (nếu khai báo) trước khi các step chạy. Nhưng cấu hình cứng trong YAML, khó tái dùng local.
 - Testcontainers với remote Docker: viết test Java như bình thường, Testcontainers kết nối Docker host từ xa. Giữ code test nhất quán giữa local và CI, nhưng cần runner có Docker hoặc Docker host từ xa, và thời gian kéo image/khởi động container vẫn tồn tại.
 
 Ví dụ Testcontainers với reuse tắt trên CI:
 
 ~~~java
+@SpringBootTest
 @Testcontainers
 class OrderIntegrationTest {
     @Container
@@ -10420,25 +10423,30 @@ class OrderIntegrationTest {
             .withReuse(false);
 
     @Container
-    static KafkaContainer kafka =
+    static KafkaContainer kafka =   // lớp cũ, đã deprecated; bản mới: ConfluentKafkaContainer (mặc định KRaft)
         new KafkaContainer(DockerImageName.parse("confluentinc/cp-kafka:7.5.0"))
+            .withKraft()   // lớp cũ mặc định chạy Zookeeper nhúng
             .withReuse(false)
-            .withStartupTimeout(Duration.ofMinutes(3));
+            // KRaft thay wait strategy lúc start(): gọi riêng withStartupTimeout() sẽ bị mất
+            .waitingFor(Wait.forLogMessage(".*Transitioning from RECOVERY to RUNNING.*", 1)
+                .withStartupTimeout(Duration.ofMinutes(3)));
 
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.username", postgres::getUsername);
+        registry.add("spring.datasource.password", postgres::getPassword);
         registry.add("spring.kafka.bootstrap-servers", kafka::getBootstrapServers);
     }
 }
 ~~~
 
 - withReuse(false) tắt việc giữ container sống giữa các lần chạy mvn test; trên CI mỗi job môi trường sạch, tránh trạng thái cũ làm test pass giả.
-- withStartupTimeout gia hạn chờ Kafka KRaft (10–20 giây) vì phải chọn leader và tạo partition nội bộ.
+- Timeout 3 phút (mặc định 60 giây) chừa chỗ cho runner CI chậm: Kafka KRaft thường cần 10–20 giây vì controller phải bầu leader và nạp metadata trước khi broker nhận kết nối. Với lớp cũ ở KRaft mode, gọi riêng withStartupTimeout(...) không có tác dụng: configure() chạy lúc start() thay wait strategy mặc định bằng wait strategy KRaft mới (timeout 60 giây), nên phải tự đặt wait strategy kèm timeout bằng waitingFor(...) như trên.
 - Nếu dùng service containers, ứng dụng kết nối Postgres/Kafka qua localhost và cổng do CI cấp, không qua getJdbcUrl/getBootstrapServers của Testcontainers.
 
 ### Quản lý thời gian khởi động trong CI
-Mỗi lần mvn test nếu không dùng container cũ thì phải kéo và khởi động container, tốn vài đến mười giây. Bảng ước lượng:
+Mỗi lần mvn test nếu không dùng container cũ thì phải kéo và khởi động container, tốn từ vài giây đến vài chục giây. Bảng ước lượng:
 
 | Container | Thời gian khởi động ước lượng | Điều cần chờ |
 |---|---|---|
@@ -10448,30 +10456,30 @@ Mỗi lần mvn test nếu không dùng container cũ thì phải kéo và khở
 Cách giảm thời gian:
 1. Pull image trước (docker pull postgres:15-alpine, confluentinc/cp-kafka:7.5.0) ở đầu job để tận dụng cache layer.
 2. Dùng tag cố định (không phải latest) để Docker dùng layer cache.
-3. Singleton container (static) dùng chung toàn bộ suite, khởi động một lần.
+3. Singleton container dùng chung toàn bộ suite, khởi động một lần: gọi start() trong khối static của lớp cha dùng chung (field static gắn @Container chỉ dùng chung trong một lớp test).
 4. Chỉ khởi động container cần thiết (test đọc repository chỉ cần Postgres; test event-driven mới thêm Kafka).
 
 ### Có nên bật reuse trên CI?
 Không. Biến testcontainers.reuse.enable=true giữ container sống giữa các lần chạy mvn test trên máy dev, làm test tiếp theo nhanh. Nhưng trên CI mỗi job môi trường sạch, reuse tắt là mặc định an toàn: tránh dữ liệu test cũ và topic Kafka đã dùng offset làm test pass giả hoặc fail ngẫu nhiên.
 
 ### Bẫy hay gặp
-- Kafka chưa sẵn sàng khi test gửi message: message bị reject ⇒ flaky. Dùng waitingFor chờ cổng/log broker sẵn sàng trước khi gửi.
+- Kafka chưa sẵn sàng khi test gửi message: producer chờ metadata rồi timeout, hoặc consumer chưa được gán partition nên bỏ lỡ message ⇒ flaky. Dùng waitingFor chờ log broker sẵn sàng (không chỉ chờ cổng mở) và chờ consumer được gán partition trước khi gửi (ví dụ ContainerTestUtils.waitForAssignment của spring-kafka-test).
 - Consumer group id trùng giữa các test: offset bị chia sẻ ⇒ message của test này bị consumer của test kia lấy ⇒ fail lung tung. Mỗi test dùng group id duy nhất (UUID).
 - Container không dừng khi test fail: rò rỉ container, đầy disk. Testcontainers dùng sidecar Ryuk để dọn; nếu tắt Ryuk phải dọn bằng tay.
-- Cổng bị chiếm: cứng cổng 5432/9092 khi chạy nhiều suite song song. Luôn để Testcontainers/service container tự cổng động.
+- Cổng bị chiếm: cứng cổng 5432/9092 khi chạy nhiều suite song song. Luôn để Testcontainers/service container tự cấp cổng động.
 
 ### Ví dụ đời thực
-Hệ thống đặt hàng (Spring Boot 3.2, PostgreSQL 15, Kafka 3.6 KRaft) có bộ test tích hợp 120 case cần cả hai container. Triệu chứng: trên CI khoảng 30% test Kafka fail ngẫu nhiên, CI mất 14 phút. Điều tra: Kafka container khởi động chậm hơn Postgres (18 giây vs 6 giây), test gửi message ngay sau @BeforeEach trước khi broker sẵn sàng ⇒ message bị reject. Cách xử lý: (1) dùng waitingFor chờ cổng/log broker Kafka sẵn sàng, (2) khai báo cả hai container là static singleton dùng chung suite, (3) mỗi test dùng topic và consumer group id duy nhất (UUID), (4) trên CI tắt testcontainers.reuse.enable=true, ở máy dev bật. Kết quả đo được: CI giảm từ 14 phút xuống 5 phút 30 giây, tỉ lệ fail ngẫu nhiên 0% trong sáu tuần, thời gian chạy test local từ 2 phút xuống 40 giây nhờ reuse.
+Hệ thống đặt hàng (Spring Boot 3.2, PostgreSQL 15, Kafka 3.6 KRaft) có bộ test tích hợp 120 case cần cả hai container. Triệu chứng: trên CI khoảng 30% test Kafka fail ngẫu nhiên, CI mất 14 phút. Điều tra: Kafka container khởi động chậm hơn Postgres (18 giây vs 6 giây), test gửi message ngay sau @BeforeEach khi broker chưa nhận kết nối và consumer chưa được gán partition ⇒ producer timeout hoặc consumer bỏ lỡ message. Cách xử lý: (1) dùng waitingFor chờ log broker Kafka sẵn sàng và chờ consumer được gán partition trước khi gửi, (2) khai báo cả hai container là static singleton dùng chung suite, (3) mỗi test dùng topic và consumer group id duy nhất (UUID), (4) trên CI tắt testcontainers.reuse.enable=true, ở máy dev bật. Kết quả đo được: CI giảm từ 14 phút xuống 5 phút 30 giây, tỉ lệ fail ngẫu nhiên 0% trong sáu tuần, thời gian chạy test local từ 2 phút xuống 40 giây nhờ reuse.
 
 ### Trả lời mẫu khi phỏng vấn
-Testcontainers cần Docker để khởi động container trong test, nhưng nhiều runner CI không cài Docker sẵn. Khi service cần PostgreSQL + Kafka, tôi dùng GitHub Actions service containers (Postgres và Kafka chạy làm sidecar cùng job) hoặc remote Docker, để test chạy trên database và broker thật. Thời gian khởi động ước lượng: Postgres 5–10 giây, Kafka 10–20 giây; tôi giảm bằng pull image trước, dùng tag cố định, và singleton container. Trên CI tôi tắt reuse để mỗi job bắt đầu từ môi trường sạch, chỉ bật reuse ở máy dev. Mỗi test dùng topic và group id duy nhất để dữ liệu không nhiễm nhau. Kết quả thực tế: CI giảm từ 14 phút xuống 5 phút 30 giây và fail ngẫu nhiên về 0%.
+Testcontainers cần Docker để khởi động container trong test, nhưng nhiều runner CI không cài Docker sẵn. Khi service cần PostgreSQL + Kafka, tôi có hai hướng để test vẫn chạy trên database và broker thật. Một là GitHub Actions service containers; cần nhớ runner self-hosted vẫn phải có Docker, trừ khi runner chạy trên Kubernetes với ARC ở kubernetes mode, khi đó Postgres và Kafka chạy thành container trong cùng pod với job. Hai là trỏ Testcontainers tới một Docker host từ xa, giữ code test giống hệt local. Thời gian khởi động ước lượng: Postgres 5–10 giây, Kafka 10–20 giây; tôi giảm bằng pull image trước, dùng tag cố định, và singleton container khởi động một lần cho cả suite. Trên CI tôi tắt reuse để mỗi job bắt đầu từ môi trường sạch, chỉ bật reuse ở máy dev. Mỗi test dùng topic và group id duy nhất, chờ consumer được gán partition rồi mới gửi message, để dữ liệu không nhiễm nhau. Kết quả thực tế: CI giảm từ 14 phút xuống 5 phút 30 giây và fail ngẫu nhiên về 0%.
 
 > Senior tip: reuse là một người bạn ở máy dev nhưng là kẻ thù trên CI. Nếu một test chỉ pass khi chạy lần thứ hai do container cũ còn dữ liệu, đó là dấu hiệu test không độc lập — hãy sửa test, không bật reuse để che.`,
 
   follow: [
     'Khi nào bạn chọn GitHub Actions service containers thay vì Testcontainers với Docker-in-Docker?',
     'Với Kafka, bạn chọn consumer group id như thế nào trong test để không bị nhiễm offset giữa các test?',
-    'Nếu CI runner không có Docker, bạn chạy test tích hợp trên PostgreSQL và Kafka thật bằng cách nào?'
+    'Khi trỏ Testcontainers tới một Docker host từ xa dùng chung cho nhiều job, bạn bảo vệ Docker API và tránh các job chạy song song dẫm lên container của nhau thế nào?'
   ],
   tags: ['Testcontainers', 'PostgreSQL', 'Kafka', 'CI', 'integration-test'],
 },
@@ -10480,19 +10488,19 @@ Testcontainers cần Docker để khởi động container trong test, nhưng nh
   topic: 'testing',
   level: 'senior',
   q: 'Bạn nói slice test (@WebMvcTest, @DataJpaTest) nhanh và đủ cho hầu hết trường hợp. Nhưng trong Spring Boot, khi nào thực sự BẮT BUỘC phải dùng @SpringBootTest (full context) thay vì slice test, và slice test bỏ sót gì?',
-  a: `**Tóm tắt:** Slice test (@WebMvcTest, @DataJpaTest) nạp một phần ApplicationContext nên nhanh, nhưng không nạp đủ cơ chế hạ tầng. Những thứ như SecurityFilterChain (filter JWT, CORS tùy chỉnh), AOP aspect (@Transactional, @Retryable), và sự kiện @Async chỉ hoạt động đúng trong full context. Nếu chỉ dùng slice, các vấn đề ở tầng infra này sẽ lọt qua test và hiện ra production.
+  a: `**Tóm tắt:** Slice test (@WebMvcTest, @DataJpaTest) nạp một phần ApplicationContext nên nhanh, nhưng không nạp đủ cơ chế hạ tầng. Những thứ như SecurityFilterChain (filter JWT, CORS tùy chỉnh), AOP aspect (@Transactional, @Retryable), và sự kiện @Async mặc định không được slice nạp, nên chỉ kiểm chứng đầy đủ được trong full context. Nếu chỉ dùng slice, các vấn đề ở tầng infra này sẽ lọt qua test và hiện ra production.
 
 ### Slice test nạp gì, bỏ qua gì
 | Slice | Nạp | Không nạp |
 |---|---|---|
-| @WebMvcTest | tầng web, controller, filter security cơ bản | service thực sự (bị mock), repository thực sự, AOP aspect của service, scheduler, filter tùy chỉnh |
+| @WebMvcTest | tầng web, controller, bean Filter/WebMvcConfigurer được scan, Spring Security với cấu hình mặc định của Boot | service thực sự (bị mock), repository thực sự, AOP aspect của service, scheduler, lớp @Configuration tự viết (kể cả lớp khai báo SecurityFilterChain) nếu không @Import |
 | @DataJpaTest | JPA, repository, database nhúng | controller, filter security, logic service, cache, AOP aspect |
 | @SpringBootTest | toàn bộ ApplicationContext: mọi bean, filter, AOP, scheduler, cache | (chậm nhất) |
 
 ### Ba infra cần BẮT BUỘC @SpringBootTest
-1. Security filter chain thật: @WebMvcTest nạp Spring Security cơ bản, nhưng filter tùy chỉnh (JWT authentication filter, CORS filter) của bạn có thể không được nạp đúng hoặc không tương tác với bean thực tế. Với full context, bạn kiểm tra filter chain thật, mã 401/403, và việc token được parse.
-2. AOP aspect (@Transactional, @Retryable): Spring AOP dùng JDK dynamic proxy hay CGLIB. Trong slice test, bean service thường bị mock (@MockitoBean) nên aspect @Transactional, @Retryable, @Cacheable không được áp dụng vào bean thật. Nếu logic phụ thuộc transaction propagation hay retry, chỉ full context kiểm chứng được.
-3. Sự kiện @Async: @Async chạy ở thread riêng của task executor; slice test thường không nạp executor thật hoặc service swallow sự kiện. Full context kiểm chứng listener nhận sự kiện.
+1. Security filter chain thật: @WebMvcTest nạp Spring Security với cấu hình mặc định của Boot; SecurityFilterChain tự viết (JWT authentication filter, CORS) nằm trong lớp @Configuration nên không được nạp nếu không @Import, và khi đã @Import thì các bean nó cần (JwtDecoder, UserDetailsService…) phải mock hoặc nạp thêm. Với full context, bạn kiểm tra filter chain thật, mã 401/403, và việc token được parse.
+2. AOP aspect (@Transactional, @Retryable): Spring AOP dùng JDK dynamic proxy hay CGLIB. Trong slice test, bean service thường bị mock (@MockitoBean từ Spring Boot 3.4, bản cũ là @MockBean) nên aspect @Transactional, @Retryable, @Cacheable không được áp dụng vào bean thật. Nếu logic phụ thuộc transaction propagation hay retry, chỉ full context kiểm chứng được.
+3. Sự kiện @Async: @Async chạy ở thread riêng của task executor; slice test thường không nạp listener và executor thật, còn service bị mock nên sự kiện không bao giờ được publish. Full context kiểm chứng listener nhận sự kiện.
 
 Ví dụ service và listener chỉ chạy đúng trong full context:
 
@@ -10515,7 +10523,8 @@ public class OrderListener {
     @EventListener
     @Async
     public void handle(OrderPlacedEvent event) {
-        // xử lý ở thread khác, chỉ chạy trong full context có executor
+        // xử lý ở thread khác, chỉ chạy trong full context có executor; cần @EnableAsync,
+        // thiếu nó @Async bị bỏ qua và listener chạy đồng bộ ngay trong transaction của place()
     }
 }
 ~~~
@@ -10530,7 +10539,9 @@ class OrderFullContextTest {
     @Autowired OrderRepository repo;
 
     @Test void place_invalid_rolls_back() {
-        assertThatThrownBy(() -> service.place(Command.of(null)))
+        // lỗi phải xảy ra SAU repo.save (ví dụ listener đồng bộ hay bước kiểm tra sau save ném lỗi);
+        // nếu ném trước save thì count = 0 cả khi không có rollback ⇒ test không chứng minh được gì
+        assertThatThrownBy(() -> service.place(OrderCommand.of(null)))
             .isInstanceOf(IllegalArgumentException.class);
         assertThat(repo.count()).isZero();
     }
@@ -10547,10 +10558,10 @@ class OrderFullContextTest {
 |---|---|---|---|
 | Kiểm tra controller, validation, JSON mapping | ✅ @WebMvcTest | — | Nhanh, service mock |
 | Kiểm tra repository, JPQL, constraint | ✅ @DataJpaTest + Testcontainers Postgres | — | Nhanh, DB thật |
-| Kiểm tra filter/JWT thực tế, security chain | — | ✅ | Chỉ full context nạp filter thật |
+| Kiểm tra filter/JWT thực tế, security chain | — | ✅ | Slice chỉ có security mặc định (trừ khi @Import cấu hình và mock bean phụ thuộc); full context chạy chain thật |
 | Kiểm tra @Transactional, @Retryable, aspect | — | ✅ | Aspect áp vào bean thật |
 | Kiểm tra @Async, event listener, scheduler | — | ✅ | Cần executor và context thật |
-| Luồng khói end-to-end thanh toán | 1–2 test | ✅ | Wiring thực tế |
+| Luồng khói end-to-end thanh toán | — | ✅ 1–2 test | Wiring thực tế |
 
 ### Bẫy hay gặp
 - Dùng @WebMvcTest cho mọi thứ rồi khẳng định "bảo mật đã test": slice mock service, không kiểm tra filter chain thật ⇒ lỗi phân quyền lọt qua.
@@ -10559,12 +10570,12 @@ class OrderFullContextTest {
 - Dùng H2 trong @DataJpaTest cho constraint Postgres-specific: dialect khác ⇒ test xanh, production lỗi.
 
 ### Ví dụ đời thực
-Hệ thống thanh toán (Spring Boot 3.1, PostgreSQL 15) có endpoint tạo đơn. Team viết 200 test @WebMvcTest mock OrderService, tất cả xanh. Sau deploy, đơn bị lỗi nhưng vẫn được ghi vào database (không rollback) vì @Transactional ở service không áp dụng đúng khi exception xảy ra bên trong listener, và không ai test full context. Điều tra: tôi viết một test @SpringBootTest gọi service.place với dữ liệu làm throw, assert repo.count() không tăng và transaction đã rollback. Test đỏ ngay, cho thấy aspect @Transactional cần cấu hình rollbackFor đúng. Cùng lúc, listener @EventListener @Async không nhận sự kiện vì slice test không nạp task executor. Cách xử lý: bổ sung 3 test @SpringBootTest cho transaction rollback, sự kiện async, và filter JWT; giữ 197 test @WebMvcTest/@DataJpaTest cho phần còn lại. Kết quả: lỗi đơn lỗi vẫn được ghi không tái hiện lại; bộ test full context chỉ 3 test nhưng bắt được lỗi mà 200 test slice bỏ sót; thời gian thêm chỉ khoảng 15 giây mỗi lần chạy.
+Hệ thống thanh toán (Spring Boot 3.1, PostgreSQL 15) có endpoint tạo đơn. Team viết 200 test @WebMvcTest mock OrderService, tất cả xanh. Sau deploy, đơn bị lỗi nhưng vẫn được ghi vào database (không rollback) vì service ném checked exception sau khi đã save, mà @Transactional mặc định chỉ rollback với RuntimeException và Error, và không ai test full context. Điều tra: tôi viết một test @SpringBootTest gọi service.place với dữ liệu làm throw, assert repo.count() không tăng và transaction đã rollback. Test đỏ ngay, cho thấy aspect @Transactional cần cấu hình rollbackFor đúng cho checked exception. Cùng lúc, listener @EventListener @Async chưa từng chạy trong test nào vì slice test không nạp listener và task executor. Cách xử lý: bổ sung 3 test @SpringBootTest cho transaction rollback, sự kiện async, và filter JWT; giữ nguyên 200 test slice cho phần còn lại. Kết quả: lỗi đơn lỗi vẫn được ghi không tái hiện lại; bộ test full context chỉ 3 test nhưng bắt được lỗi mà 200 test slice bỏ sót; thời gian thêm chỉ khoảng 15 giây mỗi lần chạy.
 
 ### Trả lời mẫu khi phỏng vấn
-Slice test (@WebMvcTest, @DataJpaTest) nhanh và đủ cho controller, validation, repository, nhưng chỉ nạp một phần ApplicationContext nên không kiểm chứng được cơ chế hạ tầng thật. Tôi dùng @SpringBootTest khi cần kiểm tra Security filter chain thật (filter JWT/CORS), AOP aspect (@Transactional/@Retryable), và sự kiện @Async — những thứ slice test bỏ sót vì service bị mock hoặc context không đủ. Ví dụ thực tế: 200 test @WebMvcTest mock service tất cả xanh, nhưng sau deploy đơn lỗi vẫn bị ghi vì transaction rollback không hoạt động. Tôi bổ sung 3 test @SpringBootTest cho rollback, sự kiện async, và filter JWT, bắt được lỗi mà 200 test slice bỏ sót, với chi phí thêm khoảng 15 giây mỗi lần chạy. Nguyên tắc: slice cho nghiệp vụ, full context cho infra và wiring, chỉ một vài test khói.
+Slice test (@WebMvcTest, @DataJpaTest) nhanh và đủ cho controller, validation, repository, nhưng chỉ nạp một phần ApplicationContext nên không kiểm chứng được cơ chế hạ tầng thật. Tôi dùng @SpringBootTest khi cần kiểm tra Security filter chain thật (filter JWT/CORS), AOP aspect (@Transactional/@Retryable), và sự kiện @Async — những thứ slice test bỏ sót vì service bị mock hoặc context không đủ. Riêng security, slice chỉ chạy cấu hình mặc định của Boot nếu tôi không @Import lớp cấu hình của mình, nên rất dễ tưởng nhầm là đã test phân quyền. Ví dụ thực tế: 200 test @WebMvcTest mock service tất cả xanh, nhưng sau deploy đơn lỗi vẫn bị ghi, vì service ném checked exception mà @Transactional mặc định chỉ rollback với RuntimeException. Tôi bổ sung 3 test @SpringBootTest cho rollback, sự kiện async, và filter JWT, bắt được lỗi mà 200 test slice bỏ sót, với chi phí thêm khoảng 15 giây mỗi lần chạy. Nguyên tắc: slice cho nghiệp vụ, full context cho infra và wiring, chỉ một vài test khói.
 
-> Senior tip: hãy để full context test ở lượng nhỏ (1–3 test khói cho luồng quan trọng) chứ không phải toàn bộ suite. Mỗi test @SpringBootTest tốn 10–30 giây, nên 200 test full context sẽ giết CI, còn 3 test full context cộng 200 test slice thì cả nhanh vừa đáng tin.`,
+> Senior tip: hãy để full context test ở lượng nhỏ (1–3 test khói cho luồng quan trọng) chứ không phải toàn bộ suite. Mỗi context @SpringBootTest mới tốn 10–30 giây và chỉ được cache khi cấu hình giống hệt nhau, nên 200 test full context với đủ kiểu @MockitoBean/property khác nhau sẽ giết CI, còn 3 test full context cộng 200 test slice thì cả nhanh vừa đáng tin.`,
 
   follow: [
     '@DataJpaTest mặc định dùng database nhúng (H2); khi nào bạn buộc nó chạy trên Postgres thật qua Testcontainers?',
@@ -10591,7 +10602,7 @@ public class OrderNotifier {
     private final EmailClient emailClient; // gọi API mail, không chặn nhờ scheduler riêng
     public Flux<OrderSent> notify(List<Order> orders) {
         return Flux.fromIterable(orders)
-            .flatMap(order -> emailClient.send(order)   // Mono<OrderSent>
+            .flatMapSequential(order -> emailClient.send(order)   // Mono<OrderSent>; giữ thứ tự đầu vào (flatMap thì không) mà vẫn gọi song song
                 .onErrorResume(e -> Mono.just(OrderSent.failed(order, e)))); // lỗi 1 đơn không làm hỏng toàn bộ luồng
     }
 }
@@ -10604,7 +10615,7 @@ StepVerifier.create(notifier.notify(List.of(orderA, orderB)))
 ~~~
 - expectNextMatches: xác nhận phần tử tiếp theo khớp điều kiện.
 - verifyComplete: luồng phải hoàn tất không lỗi, không còn phần tử.
-- Nếu luồng bị lỗi: dùng expectError(EmailException.class) thay vì verifyComplete.
+- Nếu luồng bị lỗi: dùng verifyError(EmailException.class), hoặc expectError(EmailException.class).verify(), thay vì verifyComplete; quên verify() thì StepVerifier không chạy gì cả.
 
 ### Thời gian ảo (virtual time): test delay, TTL, retry không chờ thật
 Với Flux.interval(Duration.ofMinutes(5)) hoặc cache có TTL, test không thể đợi 5 phút. StepVerifier.withVirtualTime() tạo đồng hồ ảo: test đẩy thời gian lên trước bằng thenAwait(Duration.ofMinutes(5)) và luồng xử lý như thể 5 phút đã trôi qua, chỉ tốn milliseconds thực.
@@ -10615,32 +10626,32 @@ StepVerifier.withVirtualTime(() -> notifier.notifyWithRetry(orders, Duration.ofM
     .expectNextCount(2)
     .verifyComplete();
 ~~~
-- expectSubscription(): đảm bảo luồng thực sự được đăng ký, phát hiện lỗi quên đăng ký.
+- expectSubscription(): khẳng định tín hiệu onSubscribe đến trước; cần khi bước kế tiếp là expectNoEvent(...), vì subscription cũng được tính là một event.
 - thenAwait(): đẩy đồng hồ ảo về phía trước mà không chờ thật.
 
 ### Publisher lạnh vs nóng, và áp lực ngược (backpressure)
 | Khái niệm | Ý nghĩa | Ví dụ |
 |---|---|---|
-| Lạnh (cold) | Luồng bắt đầu khi có subscriber; mỗi subscriber nhận toàn bộ từ đầu | Flux.just(1,2,3) |
-| Nóng (hot) | Luồng đã chạy trước khi có subscriber; subscriber mới nhận từ lúc đăng ký | Sink.many, sự kiện websocket |
+| Lạnh (cold) | Luồng bắt đầu khi có subscriber; mỗi subscriber nhận toàn bộ từ đầu | Flux.range(1, 3), lời gọi WebClient (mỗi subscriber gửi request mới) |
+| Nóng (hot) | Luồng đã chạy trước khi có subscriber; subscriber mới nhận từ lúc đăng ký | Sinks.many().multicast(), sự kiện websocket |
 | Backpressure | Người nhận báo gửi bao nhiêu dữ liệu để không tràn bộ nhớ | consumer yêu cầu 32 phần tử mỗi lần |
 
 Publisher lạnh cho phép chạy lại nhiều lần với kết quả giống nhau (xác định); publisher nóng có thể làm test flaky vì subscriber đến chậm bị bỏ lỡ phần tử đầu.
 
 ### Bẫy hay gặp
 - Quên StepVerifier hoặc subscribe: gọi notifier.notify(...) rồi assert rỗng ⇒ luồng không bao giờ chạy, test xanh mà không kiểm tra gì. Luôn bọc bằng StepVerifier.
-- Dùng block() trong test: ép luồng chặn, mất ý nghĩa non-blocking; trên event loop thực tế có thể gây deadlock. Chỉ block ở ranh giới (ví dụ hàm main), không bên trong test reactive.
-- Luồng vô hạn không take(): Flux.interval chạy mãi ⇒ test treo. Luôn dùng take(N) hoặc verifyThenAssertThat() rồi hủy subscription.
-- Gọi code blocking bên trong chain: gọi repository JDBC hay API mail không chặn trong flatMap ⇒ tắc toàn bộ event loop, latency tăng từ milliseconds lên giây, chỉ lộ ra dưới tải cao. Chỉ gọi I/O trên scheduler riêng (Schedulers.boundedElastic()).
+- Dùng block() trong test: chạy được trên thread của JUnit nhưng chỉ lấy giá trị cuối, không kiểm chứng thứ tự phần tử, loại lỗi, hoàn tất hay thời gian; còn block() trong code chạy trên thread event loop thì Reactor ném IllegalStateException. Chỉ block ở ranh giới (ví dụ hàm main), không bên trong test reactive.
+- Luồng vô hạn không take(): Flux.interval chạy mãi ⇒ test treo. Luôn dùng take(N), hoặc kết thúc bằng thenCancel().verify() để hủy subscription.
+- Gọi code blocking bên trong chain: gọi repository JDBC hay client mail kiểu blocking trong flatMap ⇒ tắc toàn bộ event loop, latency tăng từ milliseconds lên giây, chỉ lộ ra dưới tải cao. Chỉ gọi I/O blocking trên scheduler riêng (subscribeOn(Schedulers.boundedElastic())).
 - Test thời gian thật: delay 5 phút làm test chậm ⇒ dùng virtual time.
 
 ### Ví dụ đời thực
-Một dịch vụ thông báo đơn hàng viết WebFlux (Spring Boot 3.2) gửi email qua API bên ngoài. Khi triển khai tính năng "gửi lại nếu thất bại" (retry 3 lần), test của team dùng MockMvc chỉ kiểm tra controller trả 202, không chạy luồng reactive thực. Sau deploy, khi server mail chậm, latency tăng từ 50 ms lên 8 giây và 12% request timeout vì gọi mail blocking nằm trong flatMap trên event loop. Điều tra: tôi viết test StepVerifier với virtual time, gọi retry 3 lần mỗi 1 giây (ảo), và thấy test chạy xong trong 200 ms thay vì 3 giây thật; đồng thời thêm test gọi email client thật trên Schedulers.boundedElastic(). Nguyên nhân gốc: blocking I/O trên event loop. Xử lý: tách gọi mail sang scheduler riêng, thêm circuit breaker sau 3 lần thất bại, viết 12 test StepVerifier cho thành công, lỗi, retry, timeout. Kết quả đo được: latency quay lại dưới 100 ms, throughput khoảng 2000 request/giây, 0 timeout liên quan đến mail trong 2 tháng sau.
+Một dịch vụ thông báo đơn hàng viết WebFlux (Spring Boot 3.2) gửi email qua API bên ngoài. Khi triển khai tính năng "gửi lại nếu thất bại" (retry 3 lần), test của team dùng WebTestClient với service bị mock, chỉ kiểm tra controller trả 202, không chạy luồng reactive thực. Sau deploy, khi server mail chậm, latency tăng từ 50 ms lên 8 giây và 12% request timeout vì gọi mail blocking nằm trong flatMap trên event loop. Điều tra: thread dump lúc chậm cho thấy các thread event loop của Reactor Netty đều đứng chờ trong lời gọi HTTP blocking của client mail. Sau đó tôi viết test StepVerifier với virtual time, gọi retry 3 lần mỗi 1 giây (ảo), và thấy test chạy xong trong 200 ms thay vì 3 giây thật; đồng thời thêm test gọi email client thật trên Schedulers.boundedElastic(). Nguyên nhân gốc: blocking I/O trên event loop. Xử lý: tách gọi mail sang scheduler riêng, thêm circuit breaker sau 3 lần thất bại, viết 12 test StepVerifier cho thành công, lỗi, retry, timeout. Kết quả đo được: latency quay lại dưới 100 ms, throughput khoảng 2000 request/giây, 0 timeout liên quan đến mail trong 2 tháng sau.
 
 ### Trả lời mẫu khi phỏng vấn
 "Khi test API WebFlux trả về Flux hoặc Mono, tôi dùng StepVerifier để đăng ký luồng và xác nhận từng phần tử được xuất theo thứ tự, lỗi ném đúng loại và luồng hoàn tất, thay vì chỉ gọi hàm và assert kết quả như code blocking. Với những gì liên quan thời gian — delay, TTL cache, retry — tôi dùng StepVerifier.withVirtualTime() để đẩy đồng hồ về phía trước và test xong trong milliseconds chứ không phải đợi thật. Tôi phân biệt publisher lạnh (mỗi subscriber nhận toàn bộ từ đầu, test lặp lại kết quả giống nhau) và publisher nóng (subscriber đến chậm có thể bỏ lỡ phần tử, dễ flaky). Những bẫy tránh: quên đăng ký qua StepVerifier khiến test xanh trống, dùng block() làm mất giá trị non-blocking, và gọi code blocking trong luồng reactive gây tắc event loop. Thực tế: tính năng retry gửi mail làm latency tăng từ 50 ms lên 8 giây do blocking I/O trên event loop; tôi tách sang scheduler riêng và latency quay lại dưới 100 ms."
 
-> Senior tip: test reactive chưa đủ chỉ coi test xanh — hãy hỏi "luồng này đã thực sự được đăng ký chưa?". StepVerifier bắt buộc phải có verifyComplete, verifyError hoặc thenCancel; nếu không, bạn chỉ đang xây dựng mô tả luồng mà chưa bao giờ chạy nó, và production mới là nơi chạy lần đầu.`,
+> Senior tip: test reactive chưa đủ chỉ coi test xanh — hãy hỏi "luồng này đã thực sự được đăng ký chưa?". StepVerifier chỉ chạy khi gọi verify(): kết thúc bằng verifyComplete(), verifyError(...) hoặc thenCancel().verify(); nếu không, bạn chỉ đang xây dựng mô tả luồng mà chưa bao giờ chạy nó, và production mới là nơi chạy lần đầu.`,
   follow: [
     'Với luồng reactive vô hạn (Flux.interval), bạn viết test thế nào mà không treo mãi?',
     'Sự khác nhau giữa publisher "lạnh" (cold) và "nóng" (hot), và tại sao quan trọng khi test?',
@@ -10664,7 +10675,7 @@ Một dịch vụ thông báo đơn hàng viết WebFlux (Spring Boot 3.2) gửi
 Chạy nhiều lớp test song song và xáo trộn thứ tự test trong mỗi lớp:
 
 ~~~java
-@MethodOrderer(MethodOrderer.Random.class)
+@TestMethodOrder(MethodOrderer.Random.class)
 class OrderRepositoryTest {
     @Test void a_creates_order_with_fixed_code() {
         repo.save(Order.of("OD-1", 100L));
@@ -10676,19 +10687,20 @@ class OrderRepositoryTest {
 }
 ~~~
 - Chạy 5–10 lần: nếu test chỉ đỏ ở một số thứ tự hoặc khi chạy song song ⇒ có dependency thứ tự/trạng thái.
-- Để tái hiện ổn định, dùng @Order tạm thời gán thứ tự, chạy lại nhiều lần.
+- Để tái hiện ổn định, tạm đổi sang @TestMethodOrder(MethodOrderer.OrderAnnotation.class) rồi dùng @Order gán đúng thứ tự đã fail (với MethodOrderer.Random, @Order bị bỏ qua), chạy lại nhiều lần.
+- Code trên chỉ xáo thứ tự method trong một lớp; để lộ phụ thuộc giữa các lớp, bật trong junit-platform.properties: {{junit.jupiter.execution.parallel.enabled=true}}, {{junit.jupiter.execution.parallel.mode.classes.default=concurrent}} và {{junit.jupiter.testclass.order.default=org.junit.jupiter.api.ClassOrderer$Random}}; đặt seed tường minh bằng {{junit.jupiter.execution.order.random.seed}} (ví dụ theo số build, in ra log CI) để chạy lại đúng thứ tự đã fail.
 
 ### Sửa: mỗi test độc lập
 1. Mỗi test tự tạo dữ liệu (ID duy nhất bằng UUID, timestamp), không dùng mã cứng chung.
 2. Không dùng biến static, static state, ThreadLocal chia sẻ giữa các test.
 3. Mỗi test dùng Kafka consumer group id duy nhất (UUID), topic duy nhất, để offset không bị chia sẻ.
-4. Thay @DirtiesContext (xoá context ⇒ chậm) bằng transaction rollback (@Transactional trên test), truncate sau mỗi test, hoặc dùng Testcontainers container dùng chung nhưng tách schema/table mỗi test.
+4. Thay @DirtiesContext (xoá context ⇒ chậm) bằng transaction rollback (@Transactional trên test), truncate sau mỗi test, hoặc dùng Testcontainers container dùng chung nhưng tách schema/table mỗi test. Lưu ý rollback chỉ áp cho code chạy trên thread của test; dữ liệu do Kafka listener, @Async hay request HTTP thật (RANDOM_PORT) ghi thì phải truncate.
 5. Dọn tài nguyên ngoài (file, Kafka topic, Redis key) trong @AfterEach.
 
 Ví dụ đã sửa:
 
 ~~~java
-@MethodOrderer(MethodOrderer.Random.class)
+@TestMethodOrder(MethodOrderer.Random.class)
 class OrderRepositoryTest {
     @Test void creates_order_with_unique_code() {
         String code = "OD-" + UUID.randomUUID();
@@ -10706,7 +10718,7 @@ class OrderRepositoryTest {
 
 ### Quy trình xử lý flaky (lead)
 1. Đo: theo dõi tỉ lệ flaky theo từng test id trong CI.
-2. Tái hiện: chạy test fail 10–20 lần, bật parallel + random order, nếu đỏ thì xác nhận thứ tự/trạng thái.
+2. Tái hiện: chạy test fail khoảng 100 lần (tỉ lệ 1/30 thì 20 lần chỉ có khoảng 49% cơ hội thấy đỏ), bật parallel + random order, nếu đỏ thì xác nhận thứ tự/trạng thái.
 3. Cô lập: gắn nhãn flaky, chạy job riêng, không chặn merge; có ticket và chủ nhiệm.
 4. Sửa tận gốc: làm test độc lập theo 5 nguyên tắc trên.
 5. Hạn chót: 7 ngày để sửa; quá hạn xoá test quarantine và viết lại ở tầng thấp hơn, ổn định hơn.
@@ -10718,12 +10730,12 @@ class OrderRepositoryTest {
 - Chạy lại test fail mà không sửa (retry): che triệu chứng, mất tín hiệu cảnh báo. Nếu phải retry do hạ tầng, tách sang job riêng và cảnh báo khi tỉ lệ retry tăng.
 
 ### Ví dụ đời thực
-Bộ test integration 600 case của hệ thống đặt hàng, chạy song song nhiều lớp test, khoảng 1/5 lần chạy CI có test fail ngẫu nhiên. Điều tra: tôi bật parallel execution + random order và thấy test OrderStatusTest chỉ fail khi chạy cùng lúc hoặc sau OrderCreateTest — vì OrderCreateTest tạo đơn mã OD-100 cố định và dùng consumer group id order-group, OrderStatusTest đọc đơn đó và dùng cùng group id ⇒ offset bị chia sẻ. Nguyên nhân: dữ liệu cố định và group id chia sẻ. Cách xử lý: (1) mỗi test sinh mã đơn bằng UUID, (2) mỗi test dùng consumer group id duy nhất (UUID), (3) thay @DirtiesContext bằng @Transactional rollback sau mỗi test, (4) dọn Kafka topic và Redis key trong @AfterEach với tên duy nhất. Kết quả: thời gian suite từ 18 phút xuống 7 phút (bỏ @DirtiesContext), tỉ lệ fail ngẫu nhiên dưới 1%, và mọi test fail đều tái hiện được ở máy local.
+Bộ test integration 600 case của hệ thống đặt hàng, chạy song song nhiều lớp test, khoảng 1/5 lần chạy CI có test fail ngẫu nhiên. Điều tra: tôi bật parallel execution + random order và thấy test OrderStatusTest chỉ fail khi chạy cùng lúc hoặc sau OrderCreateTest — vì OrderCreateTest tạo đơn mã OD-100 cố định và dùng consumer group id order-group, OrderStatusTest cũng tạo đơn OD-100 rồi kiểm tra trạng thái và dùng cùng group id ⇒ chạy sau thì trùng khoá với bản ghi OD-100 cũ chưa được dọn, chạy cùng lúc thì offset bị chia sẻ. Nguyên nhân: dữ liệu cố định và group id chia sẻ. Cách xử lý: (1) mỗi test sinh mã đơn bằng UUID, (2) mỗi test dùng consumer group id duy nhất (UUID), (3) thay @DirtiesContext bằng @Transactional rollback sau mỗi test, (4) dọn Kafka topic và Redis key trong @AfterEach với tên duy nhất. Kết quả: thời gian suite từ 18 phút xuống 7 phút (bỏ @DirtiesContext), tỉ lệ fail ngẫu nhiên dưới 1%, và mọi test fail đều tái hiện được ở máy local.
 
 ### Trả lời mẫu khi phỏng vấn
-Flaky test do thứ tự chạy và trạng thái chia sẻ xảy ra khi test A để lại trạng thái (dữ liệu, biến static, Kafka consumer group id) mà test B phụ thuộc. Khi chạy song song nhiều lớp test, các test ghi vào cùng database, cùng topic, cùng group id ⇒ fail ngẫu nhiên. Tôi phát hiện bằng JUnit parallel execution + randomized order (@MethodOrderer(MethodOrderer.Random.class)): nếu test chỉ fail ở một số thứ tự hoặc khi chạy song song, đã tìm được dependency. Sửa tận gốc bằng cách mỗi test tự tạo dữ liệu có ID duy nhất (UUID), dùng consumer group id duy nhất, không dùng biến static/trạng thái chung, thay @DirtiesContext bằng rollback transaction hoặc truncate sau mỗi test, và dọn tài nguyên ngoài trong @AfterEach. Ví dụ thực tế: bộ 600 test có 1/5 lần fail ngẫu nhiên; sau khi sửa, suite từ 18 phút xuống 7 phút, tỉ lệ fail dưới 1%, và mọi test fail đều tái hiện được local. Tránh dùng retry để che flaky vì đó làm mất tín hiệu cảnh báo.
+Flaky test do thứ tự chạy và trạng thái chia sẻ xảy ra khi test A để lại trạng thái (dữ liệu, biến static, Kafka consumer group id) mà test B phụ thuộc. Khi chạy song song nhiều lớp test, các test ghi vào cùng database, cùng topic, cùng group id ⇒ fail ngẫu nhiên. Tôi phát hiện bằng JUnit parallel execution + randomized order (@TestMethodOrder(MethodOrderer.Random.class)): nếu test chỉ fail ở một số thứ tự hoặc khi chạy song song, đã tìm được dependency. Sửa tận gốc bằng cách mỗi test tự tạo dữ liệu có ID duy nhất (UUID), dùng consumer group id duy nhất, không dùng biến static/trạng thái chung, thay @DirtiesContext bằng rollback transaction hoặc truncate sau mỗi test, và dọn tài nguyên ngoài trong @AfterEach. Ví dụ thực tế: bộ 600 test có 1/5 lần fail ngẫu nhiên; sau khi sửa, suite từ 18 phút xuống 7 phút, tỉ lệ fail dưới 1%, và mọi test fail đều tái hiện được local. Tránh dùng retry để che flaky vì đó làm mất tín hiệu cảnh báo.
 
-> Senior tip: test flaky là nợ kỹ thuật của cả team. Nếu một test fail khoảng 1/20 lần, đừng chạy lại cho đến khi xáng — hãy tìm tầng không xác định (thứ tự, dữ liệu dùng chung, group id) và sửa. Nguyên tắc: cùng một commit phải cho cùng một kết quả.`,
+> Senior tip: test flaky là nợ kỹ thuật của cả team. Nếu một test fail khoảng 1/20 lần, đừng chạy lại cho đến khi xanh — hãy tìm tầng không xác định (thứ tự, dữ liệu dùng chung, group id) và sửa. Nguyên tắc: cùng một commit phải cho cùng một kết quả.`,
 
 follow: [
     'Bạn cấu hình CI chạy nhiều lớp test song song hay chỉ chạy song song khi nghi ngờ flaky?',
