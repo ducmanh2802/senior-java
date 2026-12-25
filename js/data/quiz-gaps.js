@@ -14732,5 +14732,236 @@ Nếu một trạng thái chiếm 90% dữ liệu, một partition nhận hầu 
 
 > Senior tip: bắt đầu từ công cụ nhẹ trên một máy, chỉ sang Spark khi dữ liệu vượt quá khả năng một máy hoặc cần xử lý song song thực sự. Không nên chọn Spark chỉ vì là công cụ big data.`
 },
+{
+  id: 'qz-behavioral-130',
+  topic: 'behavioral', level: 'senior',
+  q: 'Bạn được giao cùng lúc 3 việc gấp: sửa bug production đang ảnh hưởng khách hàng, hoàn thành tính năng đã cam kết với khách hàng lớn, và review PR của đồng nghiệp đang bị block. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Tự xử lý cả ba theo thứ tự bạn thấy hợp lý, không thông báo ai',
+    'Nói với tất cả mọi người rằng bạn đang quá tải và không làm gì cho đến khi ai đó giúp',
+    'Xác định mức độ khẩn cấp và tác động: sửa bug production trước, báo ETA cho khách hàng lớn và thương lượng lùi deadline nếu cần, hẹn review PR sau giờ cao điểm. Thông báo rõ ràng với tất cả bên liên quan.',
+    'Làm việc overtime để hoàn thành cả ba trong ngày, không báo cáo tiến độ'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Xác định mức độ khẩn cấp và tác động: sửa bug production trước, báo ETA cho khách hàng lớn và thương lượng lùi deadline nếu cần, hẹn review PR sau giờ cao điểm. Thông báo rõ ràng với tất cả bên liên quan.**
+
+### Vì sao đúng
+Cách xử lý này ưu tiên theo tác động khách hàng (bug production > deadline khách hàng > review PR), đồng thời truyền thông minh bạch với tất cả bên liên quan về thứ tự và ETA. Đây là tư duy senior: quyết định dựa trên impact, không phải dựa trên thứ tự nhận việc.
+
+### Vì sao các phương án khác sai
+- **Tự xử lý cả ba theo thứ tự bạn thấy hợp lý, không thông báo ai**: tự sắp xếp mà không chia sẻ khiến người bị ảnh hưởng không biết tiến độ, và có thể chọn sai thứ tự ưu tiên.
+- **Nói với tất cả mọi người rằng bạn đang quá tải và không làm gì cho đến khi ai đó giúp**: từ chối outright không đưa ra phương án, làm team bị stall và thể hiện thiếu ownership.
+- **Làm việc overtime để hoàn thành cả ba trong ngày, không báo cáo tiến độ**: overtime không bền vững, chất lượng giảm, và không giải quyết vấn đề capacity cho các lần sau.
+
+> Senior tip: khi bị quá tải, hãy truyền thông sớm với đánh đổi rõ ràng. Các bên liên quan thích biết tin xấu sớm hơn muộn.`
+},
+{
+  id: 'qz-behavioral-131',
+  topic: 'behavioral', level: 'senior',
+  q: 'Bạn phát hiện chính mình đã gây ra một bug production nghiêm trọng (ví dụ deploy config sai) và hiện tại đang on-call. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Rollback ngay và im lặng, không báo cáo ai',
+    'Nhận trách nhiệm ngay, thông báo on-call channel, rollback/fix và giám sát recovery, sau đó viết postmortem blameless với action items phòng ngừa.',
+    'Chờ đến khi có người hỏi mới trả lời, và đổ lỗi cho hệ thống config management',
+    'Tự sửa và deploy fix mà không rollback'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Nhận trách nhiệm ngay, thông báo on-call channel, rollback/fix và giám sát recovery, sau đó viết postmortem blameless với action items phòng ngừa.**
+
+### Vì sao đúng
+Cách xử lý thể hiện ownership đầy đủ: nhận trách nhiệm, truyền thông minh bạch, hành động giảm thiểu nhanh, giám sát recovery, và phòng ngừa hệ thống. Đây là chuẩn mực on-call Senior.
+
+### Vì sao các phương án khác sai
+- **Rollback ngay và im lặng, không báo cáo ai**: im lặng làm mất audit trail và nếu bug tái xuất thì không ai biết nguyên nhân, vi phạm blameless culture.
+- **Chờ đến khi có người hỏi mới trả lời, và đổ lỗi cho hệ thống config management**: đổ lỗi cho hệ thống khi lỗi do bạn gây ra là thiếu ownership và làm mất niềm tin.
+- **Tự sửa và deploy fix mà không rollback**: deploy fix không rollback có thể prolong incident nếu fix sai, và thiếu bước giám sát recovery.
+
+> Senior tip: blameless postmortem không có nghĩa là không ai sở hữu vấn đề; nó có nghĩa là tìm nguyên nhân hệ thống, không phải tìm người để quy tội.`
+},
+{
+  id: 'qz-behavioral-132',
+  topic: 'behavioral', level: 'senior',
+  multi: true,
+  q: 'Bạn nhận được code review comment khó chịu từ đồng nghiệp: "Code này rác, viết lại đi." Cách xử lý nào là 2 phản hồi chuyên nghiệp? (Chọn 2)',
+  options: [
+    'Phản hồi ngay bằng cách công khai chỉ trích chất lượng review của họ trong channel team',
+    'Tạm dừng, hỏi làm rõ cụ thể phần nào chưa đạt và tiêu chí nào, rồi sửa code theo feedback nếu hợp lý.',
+    'Hỏi đồng nghiệp offline về kỳ vọng và tiêu chí, đồng thời nêu quan điểm kỹ thuật của bạn với bằng chứng.',
+    'Bỏ qua comment vì bạn cho rằng reviewer đang khó chịu và code của bạn đúng'
+  ],
+  answer: [1, 2],
+  explain: `**Đáp án đúng: Tạm dừng, hỏi làm rõ cụ thể phần nào chưa đạt và tiêu chí nào, rồi sửa code theo feedback nếu hợp lý. Và hỏi đồng nghiệp offline về kỳ vọng và tiêu chí, đồng thời nêu quan điểm kỹ thuật của bạn với bằng chứng.**
+
+### Vì sao đúng
+Hai phản hồi này đều chuyên nghiệp: một tập trung vào làm rõ và sửa code, một tập trung vào giao tiếp offline và trình bày quan điểm bằng bằng chứng. Cả hai đều giữ tôn trọng và tập trung vào vấn đề kỹ thuật.
+
+### Vì sao các phương án khác sai
+- **Phản hồi ngay bằng cách công khai chỉ trích chất lượng review của họ trong channel team**: công khai chỉ trích làm hỏng khí hậu và không giải quyết vấn đề code.
+- **Bỏ qua comment vì bạn cho rằng reviewer đang khó chịu và code của bạn đúng**: bỏ qua feedback làm mất cơ hội cải thiện và thể hiện thiếu tinh thần học hỏi.
+
+> Senior tip: code review comment khó chịu thường che giấu một vấn đề kỹ thuật thực sự. Hãy tách cảm xúc khỏi nội dung và hỏi làm rõ bằng chứng.`
+},
+{
+  id: 'qz-behavioral-133',
+  topic: 'behavioral', level: 'senior',
+  q: 'Khách hàng lớn yêu cầu deadline sớm hơn 2 tuần so với kế hoạch, nhưng team đang full capacity và cắt scope sẽ ảnh hưởng trải nghiệm. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Nhận lời và làm thêm giờ để kịp deadline, không báo cáo rủi ro',
+    'Báo khách hàng rằng không thể và từ chối outright',
+    'Báo sớm với khách hàng về tình hình capacity, đưa ra 2 lựa chọn: lùi deadline hoặc cắt scope phase 1 (tính năng core) và phase 2 (nâng cao) sau. Để khách hàng chọn.',
+    'Cắt scope ngầm mà không thông báo'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Báo sớm với khách hàng về tình hình capacity, đưa ra 2 lựa chọn: lùi deadline hoặc cắt scope phase 1 (tính năng core) và phase 2 (nâng cao) sau. Để khách hàng chọn.**
+
+### Vì sao đúng
+Cách xử lý minh bạch và trao quyền quyết định cho khách hàng: báo sớm, đưa ra lựa chọn có trade-off rõ ràng, để khách hàng chọn. Đây là cách xử lý trưởng thành trong đàm phán deadline.
+
+### Vì sao các phương án khác sai
+- **Nhận lời và làm thêm giờ để kịp deadline, không báo cáo rủi ro**: làm thêm giờ không bền vững và chất lượng sẽ giảm, đồng thời không giải quyết vấn đề capacity.
+- **Báo khách hàng rằng không thể và từ chối outright**: từ chối outright không đưa ra phương án, khách hàng mất niềm tin và không có cơ hội thương lượng.
+- **Cắt scope ngầm mà không thông báo**: cắt scope ngầm là thiếu minh bạch, và nếu khách hàng phát hiện thì mất niềm tin hoàn toàn.
+
+> Senior tip: trong đàm phán deadline, hãy đưa ra lựa chọn, không đưa ra từ chối. Khách hàng thích chọn giữa các lựa chọn hơn là bị nói không.`
+},
+{
+  id: 'qz-behavioral-134',
+  topic: 'behavioral', level: 'mid',
+  q: 'Bạn được giao onboard một người mới vào team và họ liên tục hỏi những câu bạn cho rằng "đáng lẽ phải biết". Cách xử lý tốt nhất là gì?',
+  options: [
+    'Trả lời qua loa hoặc bỏ qua vì họ "đáng lẽ phải biết"',
+    'Ghi lại các câu hỏi lặp lại thành FAQ/onboarding doc, trả lời kiên nhẫn, và khuyến khích họ tự tìm trước khi hỏi.',
+    'Chuyển họ cho người khác vì bạn bận',
+    'Nói rằng họ nên tự học trước khi vào team'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Ghi lại các câu hỏi lặp lại thành FAQ/onboarding doc, trả lời kiên nhẫn, và khuyến khích họ tự tìm trước khi hỏi.**
+
+### Vì sao đúng
+Cách xử lý này vừa hỗ trợ người mới vừa cải thiện hệ thống onboarding: ghi lại FAQ để giảm lặp lại, trả lời kiên nhẫn để người mới cảm thấy được chào đón, và khuyến khích tự tìm để xây dựng independence. Đây là tư duy Senior: cải thiện hệ thống, không chỉ trả lời câu hỏi.
+
+### Vì sao các phương án khác sai
+- **Trả lời qua loa hoặc bỏ qua vì họ "đáng lẽ phải biết"**: thiếu kiên nhẫn và làm người mới cảm thấy không được chào đón, ảnh hưởng retention.
+- **Chuyển họ cho người khác vì bạn bận**: chuyển người mới giữa các mentor làm họ mất định hướng và không có continuity.
+- **Nói rằng họ nên tự học trước khi vào team**: thiếu empathy và không công bằng vì onboarding là trách nhiệm của team.
+
+> Senior tip: mỗi câu hỏi lặp lại là một tín hiệu rằng onboarding doc còn thiếu. Hãy ghi lại và cải thiện doc, không chỉ trả lời.`
+},
+{
+  id: 'qz-behavioral-135',
+  topic: 'behavioral', level: 'lead',
+  q: 'Bạn là tech lead và một thành viên senior trong team liên tục không đồng ý với các quyết định kiến trúc của bạn, gây căng thẳng trong team. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Sử dụng quyền tech lead để quyết định cuối cùng và yêu cầu thành viên tuân thủ',
+    'Tổ chức cuộc họp 1-1 để hiểu nguyên nhân bất đồng, lắng nghe ý kiến của họ với bằng chứng, và nếu vẫn không đồng ý thì cùng viết ADR (Architecture Decision Record) ghi rõ lý do và trade-off.',
+    'Bỏ qua bất đồng và để team tự quyết',
+    'Yêu cầu thành viên rời team vì không hợp tác'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Tổ chức cuộc họp 1-1 để hiểu nguyên nhân bất đồng, lắng nghe ý kiến của họ với bằng chứng, và nếu vẫn không đồng ý thì cùng viết ADR (Architecture Decision Record) ghi rõ lý do và trade-off.**
+
+### Vì sao đúng
+Cách xử lý này ưu tiên hiểu trước khi hành động: tổ chức 1-1 để tìm nguyên nhân thực sự, lắng nghe với bằng chứng, và nếu vẫn không đồng ý thì ghi lại quyết định và trade-off trong ADR. Điều này giữ tôn trọng, minh bạch và cho phép team theo dõi quyết định.
+
+### Vì sao các phương án khác sai
+- **Sử dụng quyền tech lead để quyết định cuối cùng và yêu cầu thành viên tuân thủ**: dùng quyền để dập tắt bất đồng làm mất tiếng nói của thành viên và có thể bỏ lỡ ý tưởng tốt.
+- **Bỏ qua bất đồng và để team tự quyết**: bỏ qua bất đồng làm team thiếu định hướng và có thể dẫn đến inconsistency trong kiến trúc.
+- **Yêu cầu thành viên rời team vì không hợp tác**: extreme và không giải quyết nguyên nhân bất đồng, làm mất talent và morale team.
+
+> Senior tip: ADR (Architecture Decision Record) là công cụ mạnh để ghi lại quyết định và trade-off. Khi có bất đồng, hãy viết ADR cùng nhau để minh bạch hóa lý do.`
+},
+{
+  id: 'qz-behavioral-136',
+  topic: 'behavioral', level: 'senior',
+  q: 'Bạn phát hiện một lỗi bảo mật (ví dụ SQL injection) trong code của đồng nghiệp đã được deploy lên production. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Báo cáo công khai trong channel team và nêu tên đồng nghiệp',
+    'Thông báo ngay với security/on-call, cùng fix và deploy patch, sau đó thông báo riêng với đồng nghiệp về lỗi và cách phòng ngừa, không quy tội công khai.',
+    'Tự fix mà không thông báo ai',
+    'Chờ đến khi có thời gian rảnh mới xử lý'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Thông báo ngay với security/on-call, cùng fix và deploy patch, sau đó thông báo riêng với đồng nghiệp về lỗi và cách phòng ngừa, không quy tội công khai.**
+
+### Vì sao đúng
+Cách xử lý ưu tiên bảo mật: thông báo ngay với security/on-call, fix và deploy patch nhanh, sau đó feedback riêng với đồng nghiệp. Điều này vừa xử lý sự cố vừa giữ tôn trọng và không quy tội công khai.
+
+### Vì sao các phương án khác sai
+- **Báo cáo công khai trong channel team và nêu tên đồng nghiệp**: báo cáo công khai với tên người làm hỏng khí hậu và không giải quyết vấn đề bảo mật nhanh chóng.
+- **Tự fix mà không thông báo ai**: tự fix mà không thông báo làm mất audit trail và không có cơ hội review fix, có thể gây lỗi mới.
+- **Chờ đến khi có thời gian rảnh mới xử lý**: lỗi bảo mật luôn khẩn cấp, chờ xử lý làm tăng rủi ro bị khai thác.
+
+> Senior tip: lỗi bảo mật là sự cố khẩn cấp, không phải việc làm khi rảnh. Hãy fix ngay và feedback riêng sau.`
+},
+{
+  id: 'qz-behavioral-137',
+  topic: 'behavioral', level: 'mid',
+  q: 'Bạn được giao một task mà bạn cho rằng nên làm theo cách khác với yêu cầu của product manager. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Làm theo ý mình vì bạn là engineer và biết tốt hơn, không báo cáo gì',
+    'Làm theo yêu cầu trước, sau đó đề xuất cải tiến dựa trên dữ liệu và feedback người dùng, không phủ nhận yêu cầu ban đầu.',
+    'Từ chối làm theo yêu cầu và yêu cầu product manager thay đổi',
+    'Làm theo yêu cầu nhưng cố tình làm chậm để chứng minh cách của mình tốt hơn'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Làm theo yêu cầu trước, sau đó đề xuất cải tiến dựa trên dữ liệu và feedback người dùng, không phủ nhận yêu cầu ban đầu.**
+
+### Vì sao đúng
+Cách xử lý tôn trọng product owner và vẫn giữ quan điểm kỹ thuật: làm theo yêu cầu trước (deliver value), sau đó đề xuất cải tiến dựa trên dữ liệu thực tế. Đây là cách xử lý trưởng thành.
+
+### Vì sao các phương án khác sai
+- **Làm theo ý mình vì bạn là engineer và biết tốt hơn, không báo cáo gì**: làm theo ý mình mà không báo cáo là thiếu tôn trọng product owner và có thể làm sai hướng.
+- **Từ chối làm theo yêu cầu và yêu cầu product manager thay đổi**: từ chối làm theo yêu cầu mà không có bằng chứng là thiếu chuyên nghiệp và gây đối đầu.
+- **Làm theo yêu cầu nhưng cố tình làm chậm để chứng minh cách của mình tốt hơn**: đây là passive-aggressive, không chuyên nghiệp và làm hại sản phẩm.
+
+> Senior tip: khi bất đồng với product, hãy giao hàng trước, đo sau, đề xuất dựa trên dữ liệu.`
+},
+{
+  id: 'qz-behavioral-138',
+  topic: 'behavioral', level: 'lead',
+  multi: true,
+  q: 'Bạn đang phỏng vấn một ứng viên và họ trả lời "Tôi không biết" cho một câu hỏi kỹ thuật. Những hành động tiếp theo nào là tốt nhất? (Chọn 2)',
+  options: [
+    'Tiếp tục hỏi câu hỏi khác để đánh giá các khía cạnh khác, không giữ lại điều chưa biết.',
+    'Dừng phỏng vấn và từ chối ứng viên vì họ không biết câu trả lời.',
+    'Hỏi ứng viên cách họ sẽ tìm hiểu nếu gặp vấn đề này trong thực tế, để đánh giá tư duy giải quyết vấn đề.',
+    'Nhạo báng ứng viên vì không biết, để kiểm tra khả năng chịu áp lực.'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: Tiếp tục hỏi câu hỏi khác để đánh giá các khía cạnh khác, không giữ lại điều chưa biết. Và hỏi ứng viên cách họ sẽ tìm hiểu nếu gặp vấn đề này trong thực tế, để đánh giá tư duy giải quyết vấn đề.**
+
+### Vì sao đúng
+Hai hành động này đều chuyên nghiệp: một tránh dwell on unknown và đánh giá khía cạnh khác, một đánh giá tư duy giải quyết vấn đề. Đây là cách phỏng vấn tốt.
+
+### Vì sao các phương án khác sai
+- **Dừng phỏng vấn và từ chối ứng viên vì họ không biết câu trả lời**: một câu "không biết" không đủ để đánh giá toàn bộ ứng viên, và dừng phỏng vấn là thiếu chuyên nghiệp.
+- **Nhạo báng ứng viên vì không biết, để kiểm tra khả năng chịu áp lực**: nhạo báng là không chuyên nghiệp và không đánh giá được gì hữu ích.
+
+> Senior tip: phỏng vấn tốt là đánh giá cách ứng viên xử lý không biết, không phải kiểm tra kiến thức đã nhớ.`
+},
+{
+  id: 'qz-behavioral-139',
+  topic: 'behavioral', level: 'senior',
+  q: 'Bạn được giao review một PR lớn từ đồng nghiệp nhưng code có nhiều vấn đề nhỏ (naming, formatting, minor logic). Cách xử lý tốt nhất là gì?',
+  options: [
+    'Từ chối PR và yêu cầu viết lại toàn bộ',
+    'Phê bình công khai trong channel team về chất lượng PR',
+    'Tách feedback thành blocking (logic sai) và non-blocking (naming, formatting), approve với comment non-blocking, và đề xuất tự động hóa lint/format.',
+    'Approve ngay không comment gì'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Tách feedback thành blocking (logic sai) và non-blocking (naming, formatting), approve với comment non-blocking, và đề xuất tự động hóa lint/format.**
+
+### Vì sao đúng
+Cách xử lý phân loại feedback rõ ràng: blocking (logic sai) phải sửa trước merge, non-blocking (naming, formatting) có thể sửa sau. Approve với comment non-blocking và đề xuất tự động hóa lint/format. Đây là cách review hiệu quả và tôn trọng đồng nghiệp.
+
+### Vì sao các phương án khác sai
+- **Từ chối PR và yêu cầu viết lại toàn bộ**: quá khắt khe và làm đồng nghiệp mất động lực, không hiệu quả.
+- **Phê bình công khai trong channel team về chất lượng PR**: phê bình công khai làm hỏng khí hậu và không giải quyết vấn đề code.
+- **Approve ngay không comment gì**: approve mà không comment làm mất cơ hội cải thiện và có thể merge code có vấn đề.
+
+> Senior tip: phân loại feedback blocking/non-blocking giúp review hiệu quả và giữ tôn trọng. Tự động hóa lint/format để giảm noise.`
+}
+
 );
 
