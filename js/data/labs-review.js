@@ -6870,5 +6870,310 @@ public class ReconciliationJob {
     ],
     tags: ['code-review', 'scheduled', 'shedlock', 'batch', 'transaction', 'bigdecimal', 'timezone', 'error-handling', 'oom', 'pull-request'],
   },
+  {
+    id: 'lab-review-030',
+    category: 'review',
+    title: 'PR "Consumer Kafka xử lý sự kiện thanh toán"',
+    level: 'senior',
+    scenario: `Bạn là Senior trong team Payment của một công ty ví điện tử (Spring Boot 3.3, Java 21, Kafka 3.6, PostgreSQL 15, 3 pod). Một dev mid mở PR thêm consumer Kafka xử lý sự kiện PaymentCompleted để cập nhật số dư và gửi thông báo. CI xanh (unit test pass). Tech lead nhờ bạn review trước khi merge vào nhánh release tối nay; throughput dự kiến ~500 msg/s peak.`,
+    artifacts: [
+      { name: 'PR-7001.md', lang: 'text', content: `PR #7001  feat(payment): add Kafka consumer for PaymentCompleted
+Author: nam.tran   Reviewers: you, lead.hoang   Base: release/2027.01
+
+## What
+- @KafkaListener trên PaymentConsumer.handle(PaymentCompletedEvent)
+- enable.auto.commit = true (đặt trong PR)
+- Xử lý async bằng @Async trong listener
+- Gọi REST sang notification-service đồng bộ 2s/msg
+- catch (Exception e) { log.warn("skip"); } — bỏ qua, không DLT
+- Log event chứa pan (số thẻ) để debug
+
+## Why
+Cập nhật số dư và gửi thông báo khi thanh toán hoàn tất.
+
+## Notes
+- Spring Boot 3.3, Java 21, Kafka 3.6, 3 pod
+- CI xanh: unit test happy path
+- Throughput peak ~500 msg/s` },
+      { name: 'PaymentConsumer.java', lang: 'java', content: `@Component
+public class PaymentConsumer {
+
+    @KafkaListener(topics = "payment.completed", groupId = "payment-svc")  // line 4
+    public void handle(PaymentCompletedEvent e) {                          // line 5
+        log.info("recv pan={} amount={}", e.getPan(), e.getAmount());       // line 6 - PII
+        CompletableFuture.runAsync(() -> walletService.credit(e));          // line 7 - async
+        notificationClient.send(e);                                        // line 8 - REST 2s
+    }
+
+    @KafkaListener(topics = "payment.completed", groupId = "payment-svc")  // line 11
+    public void handle2(PaymentCompletedEvent e) {                        // line 12
+        try {
+            walletService.credit(e);
+        } catch (Exception ex) {
+            log.warn("skip {}", e.getId());                                // line 16 - nuốt lỗi
+        }
+    }
+}` },
+      { name: 'application.yml', lang: 'yaml', content: `spring:
+  kafka:
+    consumer:
+      enable-auto-commit: true          # line 4
+      max-poll-interval-ms: 300000     # line 5 - 5 phút
+    listener:
+      ack-mode: batch                   # line 7
+    properties:
+      spring.json.trusted.packages: '*'  # line 9` },
+    ],
+    questions: [
+      'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+      'Viết lại PaymentConsumer cho đúng (manual ack, idempotent, DLT, REST async/breaker, không PII) và giải thích lựa chọn.',
+      'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+    ],
+    hints: [
+      'Đọc theo thứ tự rủi ro: auto.commit=true + xử lý async → commit offset trước khi xử lý xong → crash mất message; REST đồng bộ 2s/msg; mặc định một poll batch tới 500 tin nên tới ~1.000 giây xử lý một batch, vượt max.poll.interval.ms 300 giây → rebalance liên tục; catch Exception nuốt lỗi → không DLT, dữ liệu lệch; log PAN → vi phạm PCI-DSS.',
+      'enable.auto.commit phải false, ack thủ công sau khi xử lý xong (record ack-mode). Xử lý phải đồng bộ trong listener hoặc dùng consumer thread pool; không @Async trong listener vì offset commit và concurrency.',
+      'Idempotency: credit theo event id với UNIQUE constraint / dedup table. REST notification phải có timeout + circuit breaker, không chặn consumer thread. Lỗi không retry được → gửi DLT. Log chỉ event id, không PAN.',
+    ],
+    answer: `**Tóm tắt:** PR có 3 blocker: enable.auto.commit=true kết hợp xử lý async làm commit offset trước khi xử lý xong → crash mất message; gọi REST đồng bộ 2s/msg vượt max.poll.interval.ms → consumer bị kick khỏi group, rebalance liên tục, lag tăng; catch Exception rồi bỏ qua không gửi DLT → message lỗi bị nuốt, số dư lệch. Major: không idempotent → redeliver nhân đôi số dư; log PAN vi phạm PCI-DSS. Minor: trusted.packages='*' không an toàn. Không approve; đề xuất bản sửa và test cụ thể.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | application.yml 4 | enable.auto.commit=true + xử lý async: offset được commit trước khi xử lý xong | Crash giữa chừng → message đã commit nhưng chưa xử lý → mất giao dịch, số dư không cập nhật, không có cách khôi phục |
+| Blocker | PaymentConsumer 8 | REST đồng bộ 2s/msg; mặc định một poll batch tới 500 tin → tới ~1.000 giây xử lý một batch, vượt max.poll.interval.ms 300 giây | Consumer bị coi là chết, rebalance liên tục, throughput sụp, lag Kafka tăng không kiểm soát, có thể mất partition assignment |
+| Blocker | PaymentConsumer 16 | catch (Exception) rồi log.warn "skip" — không retry, không DLT | Message lỗi bị nuốt vĩnh viễn; số dư lệch với đối tác, phát hiện muộn khi đối soát |
+| Major | PaymentConsumer 7 | @Async trong listener: xử lý không đồng bộ với offset commit | Race giữa commit và xử lý; khó đảm bảo at-least-once; exception trong async thread không được Kafka biết |
+| Major | PaymentConsumer 6 | Log PAN (số thẻ) để debug | Vi phạm PCI-DSS, rò rỉ dữ liệu nhạy cảm vào log/ELK; có thể bị phạt và mất chứng chỉ |
+| Major | PaymentConsumer handle2 | Không idempotent: credit trực tiếp theo event | Redeliver (rebalance, retry) nhân đôi số dư; không có dedup theo event id |
+| Minor | application.yml 9 | spring.json.trusted.packages='*' | Deserialization gadget attack nếu Kafka bị xâm nhập; nên whitelist package cụ thể |
+
+### Bản sửa đề xuất
+
+~~~java
+@RequiredArgsConstructor
+public class PaymentConsumer {
+
+    private final WalletService walletService;
+    private final NotificationClient notificationClient;
+    private final ProcessedEventRepository processed;
+
+    @KafkaListener(topics = "payment.completed", groupId = "payment-svc",
+                   containerFactory = "manualAckFactory")
+    public void handle(ConsumerRecord<String, PaymentCompletedEvent> record,
+                       Acknowledgment ack) {
+        PaymentCompletedEvent e = record.value();
+        try {
+            if (processed.existsById(e.getEventId())) { ack.acknowledge(); return; } // idempotent
+            walletService.credit(e);                       // đồng bộ, transactional
+            notificationClient.sendAsync(e);                // async + timeout + breaker, không chặn
+            processed.save(new ProcessedEvent(e.getEventId()));
+            ack.acknowledge();                             // ack sau khi xong
+        } catch (Exception ex) {
+            // phân loại retryable/non-retryable; non-retryable → DLT qua DefaultErrorHandler + DeadLetterPublishingRecoverer
+            throw ex;
+        }
+    }
+}
+~~~
+
+- enable.auto.commit=false, ack-mode=manual; ack chỉ sau khi xử lý và lưu dedup thành công → at-least-once, không mất message.
+- Xử lý đồng bộ trong listener thread; không @Async trong listener. Nếu cần parallelism, tăng concurrency của container (setConcurrency) thay vì async.
+- Idempotency qua bảng processed_event với PK event_id (UNIQUE); credit và insert dedup phải cùng transaction (hoặc credit dùng event id làm key) để redeliver không trùng.
+- REST notification phải có timeout ngắn + circuit breaker (Resilience4j) và retry; nếu fail, không chặn ack credit (tách luồng notification) hoặc retry qua DLT.
+- Lỗi tạm thời (DB timeout) → retry với backoff; lỗi không retry (validation) → DLT. Cấu hình DefaultErrorHandler với DeadLetterPublishingRecoverer.
+- Log chỉ event id và amount, không PAN; masking PAN ở serializer nếu cần debug.
+
+### Test cần thêm trước khi approve
+
+- **Integration test với Testcontainers Kafka**: publish 1 event, assert wallet credit đúng 1 lần và ack committed; kill consumer giữa chừng, restart, assert không mất và không nhân đôi.
+- **Test idempotency**: publish cùng event 2 lần, assert credit chỉ 1 lần.
+- **Test DLT**: publish event với amount âm (non-retryable), assert message xuất hiện trong topic DLT và consumer không crash.
+- **Test REST timeout**: mock notification-service sleep 5s, assert consumer thread không bị block quá timeout và credit vẫn commit.
+- **Test PII**: assert log output không chứa PAN (regex check).
+- **Test trusted packages**: assert config chỉ chứa package cụ thể.
+
+### Cách viết comment review
+
+- Blocker: "enable.auto.commit=true + @Async: offset commit trước khi xử lý xong → crash mất message. Tắt auto-commit, ack thủ công sau khi xong như bản sửa."
+- Blocker: "REST đồng bộ 2s/msg vượt max.poll.interval.ms → rebalance liên tục. Tách notification async + circuit breaker, không chặn listener thread."
+- Blocker: "catch Exception rồi skip → nuốt lỗi, không DLT. Phân loại retryable/non-retryable, gửi non-retryable sang DLT."
+- Major: "Không idempotent → redeliver nhân đôi số dư. Thêm dedup table theo event id."
+- Major: "Log PAN vi phạm PCI-DSS. Chỉ log event id."
+- Khen tách method rõ và đề nghị pair 30 phút về Kafka consumer best practices.
+
+> Senior tip: Khi review consumer Kafka, mình kiểm tra 4 điểm: commit mode (manual ack sau xử lý), thời gian xử lý mỗi message so với max.poll.interval.ms, idempotency theo event id, và error handling có DLT không. 90% sự cố production với Kafka (mất message, nhân đôi, lag) đều nằm trong 4 điểm này.`,
+    rubric: [
+      'Chỉ ra enable.auto.commit=true + async → commit trước xử lý → mất message khi crash',
+      'Chỉ ra REST đồng bộ 2s/msg vượt max.poll.interval.ms → rebalance liên tục',
+      'Chỉ ra catch Exception rồi skip → nuốt lỗi, không DLT',
+      'Chỉ ra không idempotent → redeliver nhân đôi số dư',
+      'Chỉ ra log PAN vi phạm PCI-DSS',
+      'Đề xuất bản sửa: manual ack, idempotency, DLT, REST async/breaker, không PII',
+      'Đề xuất test: integration test ack/idempotency/ DLT/timeout/PII',
+    ],
+    tags: ['code-review', 'kafka', 'consumer', 'idempotency', 'dlq', 'pci-dss', 'circuit-breaker', 'pull-request'],
+  },
+  {
+    id: 'lab-review-031',
+    category: 'review',
+    title: 'PR "API tìm kiếm khách hàng cho back-office"',
+    level: 'senior',
+    scenario: `Bạn là Senior trong team Customer của một ngân hàng (Spring Boot 3.3, Java 21, PostgreSQL 15, 3 pod). Một dev mid mở PR thêm API tìm kiếm khách hàng cho back-office để nhân viên tra cứu. CI xanh (unit test pass). Tech lead nhờ bạn review trước khi merge vào nhánh release tối nay; bảng customers có ~300k dòng.`,
+    artifacts: [
+      { name: 'PR-8001.md', lang: 'text', content: `PR #8001  feat(customer): add search API for back-office
+Author: lan.pham   Reviewers: you, lead.minh   Base: release/2027.01
+
+## What
+- GET /api/customers/search?name=&sort=&page=
+- JPQL: "select c from Customer c where c.name like :name order by " + sort
+- Trả entity Customer ra JSON (không map DTO); trong controller duyệt từng khách để nạp address (N+1)
+- Trả List<Customer> (entity) → JSON có passwordHash
+- Không phân trang: trả toàn bộ kết quả
+- @PreAuthorize("hasRole('EMPLOYEE')") — thiếu kiểm tra chi nhánh
+
+## Why
+Nhân viên back-office cần tra cứu khách hàng.
+
+## Notes
+- Spring Boot 3.3, Java 21, PostgreSQL 15
+- CI xanh: unit test happy path
+- Bảng customers ~300k dòng` },
+      { name: 'CustomerController.java', lang: 'java', content: `@RestController
+@RequestMapping("/api/customers")
+public class CustomerController {
+
+    @GetMapping("/search")                                    // line 5
+    @PreAuthorize("hasRole('EMPLOYEE')")                      // line 6
+    public List<Customer> search(@RequestParam String name,   // line 7
+                                 @RequestParam String sort,   // line 8
+                                 @RequestParam int page) {     // line 9
+        List<Customer> all = customerRepository.search(name, sort); // line 10
+        for (Customer c : all) {
+            c.setAddress(addressRepository.findByCustomerId(c.getId())); // line 12 - N+1
+        }
+        return all;                                           // line 14 - entity ra JSON
+    }
+}` },
+      { name: 'CustomerRepository.java', lang: 'java', content: `@Repository
+public interface CustomerRepository extends JpaRepository<Customer, Long> {
+
+    @Query("select c from Customer c where c.name like :name order by " + sort) // line 4 - JPQL injection
+    List<Customer> search(@Param("name") String name, @Param("sort") String sort);
+}` },
+    ],
+    questions: [
+      'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+      'Viết lại search API cho đúng (parameterized sort, Pageable, DTO không passwordHash, branch scoping) và giải thích lựa chọn.',
+      'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+    ],
+    hints: [
+      'Đọc theo thứ tự rủi ro: Nối chuỗi sort vào JPQL → JPQL injection (lỗi injection, query bị phá/không parse), drop table không chạy như SQL nhưng vẫn phải chặn; @PreAuthorize chỉ role EMPLOYEE, không kiểm tra chi nhánh → nhân viên chi nhánh A xem khách chi nhánh B; trả entity có passwordHash → rò rỉ credential; không phân trang → 300k dòng vào heap → OOM/latency; N+1 address → 300k query.',
+      'Sort phải whitelist (enum) hoặc dùng Sort.Order với property đã validate; không bao giờ nối chuỗi vào JPQL/SQL. Phân trang bằng Pageable + Page<T>, trả Page<CustomerView> DTO.',
+      'DTO phải loại bỏ passwordHash và các field nhạy cảm; branch scoping: filter theo branchId của user đang đăng nhập (lấy từ SecurityContext), không tin tham số client. JOIN FETCH address trong một query để tránh N+1.',
+    ],
+    answer: `**Tóm tắt:** PR có 3 blocker: JPQL injection qua tham số sort nối chuỗi vào JPQL (lỗi injection, query bị phá/không parse; tuyệt đối không nối chuỗi); @PreAuthorize chỉ kiểm tra role EMPLOYEE, không kiểm tra chi nhánh → nhân viên chi nhánh A xem được khách chi nhánh B (rò rỉ dữ liệu giữa chi nhánh); trả entity Customer ra JSON bao gồm passwordHash → rò rỉ credential. Major: không phân trang trả 300k dòng → OOM/latency; N+1 query address (300k query); sort không validate. Minor: page int không validate, name like không escape wildcard. Không approve; đề xuất bản sửa và test cụ thể.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | CustomerRepository 4 | JPQL nối chuỗi "sort" từ tham số request vào order by | JPQL injection (lỗi injection, nối vào JPQL chứ không phải SQL thuần): dữ liệu client lọt vào cú pháp JPQL, query có thể bị phá/không parse và có thể khai thác theo provider; tuyệt đối không nối chuỗi |
+| Blocker | CustomerController 6 | @PreAuthorize chỉ hasRole('EMPLOYEE'), không kiểm tra chi nhánh | Nhân viên chi nhánh A tra cứu và xem khách chi nhánh B → rò rỉ dữ liệu giữa chi nhánh, vi phạm phân quyền theo tổ chức |
+| Blocker | CustomerController 14 | Trả List<Customer> entity → Jackson serialize passwordHash (và các field nhạy cảm) | Rò rỉ passwordHash (dù hash) và metadata nhạy cảm ra client; vi phạm nguyên tắc least exposure |
+| Major | CustomerController 10 | Không phân trang, trả toàn bộ kết quả | 300k dòng vào heap → OOM/latency cao, response MB, pod bị giết khi peak |
+| Major | CustomerController 12 | N+1: findByCustomerId per row trong vòng lặp | 300k query address → DB quá tải, latency kéo dài, connection pool cạn |
+| Major | CustomerRepository 4 | sort không validate/whitelist | Ngoài injection, cho phép sort theo field không index → full sort 300k dòng, latency cao |
+| Minor | CustomerController 7-9 | name like không escape %/_; page int không validate | Wildcard injection làm trả quá nhiều; page âm/lớn gây lỗi hoặc bypass; cần validate |
+
+### Bản sửa đề xuất
+
+~~~java
+public record CustomerView(Long id, String name, String email, String phone, String branchCode) {}
+
+@RestController
+@RequestMapping("/api/customers")
+@RequiredArgsConstructor
+public class CustomerController {
+
+    private final CustomerService service;
+
+    @GetMapping("/search")
+    @PreAuthorize("hasRole('EMPLOYEE')")
+    public Page<CustomerView> search(@RequestParam(defaultValue = "") String name,
+                                    @RequestParam(defaultValue = "name") String sort,
+                                    @RequestParam(defaultValue = "0") @Min(0) int page,
+                                    @AuthenticationPrincipal Jwt jwt) {
+        String branch = jwt.getClaimAsString("branch");   // branch scoping từ token
+        return service.search(name, sort, page, branch);
+    }
+}
+
+@Service
+@RequiredArgsConstructor
+public class CustomerService {
+    private final CustomerRepository repo;
+
+    public Page<CustomerView> search(String name, String sort, int page, String branch) {
+        Sort s = Sort.by(whitelistSort(sort));             // validate sort
+        Pageable pg = PageRequest.of(page, 50, s);
+        String like = "%" + escapeLike(name) + "%";
+        return repo.search(like, branch, pg).map(this::toView);
+    }
+    private Sort.Order whitelistSort(String s) {
+        return switch (s) {
+            case "name" -> Sort.Order.asc("name");
+            case "createdAt" -> Sort.Order.desc("createdAt");
+            default -> Sort.Order.asc("name");
+        };
+    }
+    private String escapeLike(String s) { return s.replace("%","\\%").replace("_","\\_"); }
+    private CustomerView toView(Customer c) { return new CustomerView(c.getId(), c.getName(), c.getEmail(), c.getPhone(), c.getBranchCode()); }
+}
+
+@Repository
+public interface CustomerRepository extends JpaRepository<Customer, Long> {
+    @Query("select c from Customer c left join fetch c.address where c.branchCode = :branch and c.name like :name escape '\\'")
+    Page<Customer> search(@Param("name") String name, @Param("branch") String branch, Pageable pg);
+}
+~~~
+
+- Sort whitelist bằng switch → không injection, chỉ field đã index.
+- Phân trang Pageable size 50 → bounded memory, response nhỏ.
+- DTO record loại bỏ passwordHash và các field nhạy cảm.
+- Branch scoping từ JWT claim, không tin tham số client → không cross-branch.
+- JOIN FETCH address trong một query → không N+1.
+- escape like wildcard để tránh trả quá nhiều.
+
+### Test cần thêm trước khi approve
+
+- **Security test**: user branch A gọi API với param branch=B → vẫn chỉ thấy branch A (assert không cross-branch).
+- **Injection test**: sort="name; drop table customer" → phải trả 400 hoặc dùng default sort, không có ký tự client nào lọt vào JPQL.
+- **Pagination test**: 300k dòng, page 0 size 50 → trả đúng 50, totalElements=300k.
+- **N+1 test**: bật show-sql, assert số query = 1 cho search (không N+1).
+- **PII test**: assert response JSON không chứa passwordHash field.
+- **Validation test**: page=-1 → 400; name chứa % → escape đúng.
+
+### Cách viết comment review
+
+- Blocker: "JPQL nối chuỗi sort từ request → JPQL injection (lỗi injection). Whitelist sort như bản sửa."
+- Blocker: "@PreAuthorize chỉ role, không branch → cross-branch data leak. Thêm branch scoping từ JWT."
+- Blocker: "Trả entity có passwordHash ra JSON. Map sang DTO."
+- Major: "Không phân trang → 300k dòng OOM. Thêm Pageable."
+- Major: "N+1 address per row. JOIN FETCH."
+- Khen cấu trúc controller/service và đề nghị pair 20 phút về Spring Security + pagination.
+
+> Senior tip: Khi review API search/list, mình kiểm tra 5 điểm: input sort có whitelist không (injection + performance), phân trang bounded không, DTO không leak field nhạy cảm, authorization theo scope (branch/tenant) không chỉ role, và số query (N+1). 90% sự cố bảo mật/hiệu năng của API list đều nằm trong 5 điểm này.`,
+    rubric: [
+      'Chỉ ra nối chuỗi sort vào JPQL (JPQL injection, lỗi kiểu SQL injection)',
+      'Chỉ ra @PreAuthorize chỉ role, thiếu branch scoping → cross-branch leak',
+      'Chỉ ra trả entity có passwordHash ra JSON',
+      'Chỉ ra không phân trang → OOM/latency với 300k dòng',
+      'Chỉ ra N+1 query address',
+      'Đề xuất bản sửa: whitelist sort, Pageable, DTO, branch scoping, JOIN FETCH',
+      'Đề xuất test: security/injection/pagination/N+1/PII/validation',
+    ],
+    tags: ['code-review', 'spring-security', 'sql-injection', 'pagination', 'dto', 'n-plus-one', 'branch-scoping', 'pull-request'],
+  },
 
 );
