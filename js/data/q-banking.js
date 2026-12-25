@@ -12919,13 +12919,13 @@ Một hạ tầng quyết tiền hư cấu xử lý chu kỳ ròng ngày lương
   topic: 'banking',
   level: 'senior',
   q: 'Tính lãi tiền gửi và tiền vay theo ngày trong core banking: vì sao dùng actual/365 thay vì 30/360, làm tròn ra sao, và xử lý ngày nghỉ cuối tuần/lễ như thế nào?',
-  a: `**Tóm tắt:** Lãi theo ngày = số dư × lãi suất năm ÷ 365 (actual/365), tính trên số ngày thực tế (lịch ngày) giữa hai ngày giao dịch; làm tròn theo quy tắc của ngân hàng (thường làm tròn xuống đến đồng hoặc đến đơn vị nhỏ nhất). Nếu ngày đáo hạn hoặc ngày thanh toán rơi vào cuối tuần hoặc lễ, ngày hiệu lực được lùi sang ngày làm việc kế tiếp theo business day convention. Sai convention giữa các hệ thống sẽ làm lệch tiền vài đồng mỗi giao dịch, tích lũy thành sai số lớn.
+  a: `**Tóm tắt:** Lãi theo ngày = số dư × lãi suất năm ÷ 365 (actual/365), tính trên số ngày thực tế (lịch ngày) giữa hai ngày giao dịch; ở Việt Nam, Thông tư 14/2017/TT-NHNN (hiệu lực từ 01/01/2018) bắt buộc quy đổi lãi suất theo năm 365 ngày. Số tiền lãi làm tròn đến đồng theo quy tắc ghi trong điều khoản sản phẩm (hướng làm tròn, làm tròn mỗi ngày hay cuối kỳ). Nếu ngày đáo hạn hoặc ngày thanh toán rơi vào cuối tuần hoặc lễ, ngày hiệu lực được lùi sang ngày làm việc kế tiếp theo business day convention. Sai convention hoặc quy tắc làm tròn giữa các hệ thống làm lệch tiền từ vài đồng đến vài nghìn đồng mỗi giao dịch, tích lũy thành sai số lớn.
 
 ### Cơ chế tính lãi theo ngày
-1. **Day count convention**: actual/365 nghĩa là số ngày thực tế giữa ngày bắt đầu và ngày kết thúc ÷ 365. Ví dụ gửi 100.000.000 VND ở 5%/năm từ 01/01 đến 10/01 (9 ngày): lãi = 100.000.000 × 0.05 × 9 / 365 = 123.287,67 VND. Convention 30/360 coi mỗi tháng 30 ngày, mỗi năm 360 ngày, dùng cho trái phiếu và một số sản phẩm cũ; actual/365 đúng hơn vì phản ánh số ngày thực.
-2. **Ngày bắt đầu/kết thúc**: theo chuẩn ngân hàng Việt Nam, ngày đầu tiên thường không tính (first day not included), ngày cuối cùng tính (last day included), hoặc ngược lại tùy sản phẩm; phải ghi rõ trong hợp đồng và code.
-3. **Làm tròn**: lãi thường làm tròn xuống đến đồng (floor) hoặc đến đơn vị nhỏ nhất (ví dụ 1 VND); không làm tròn lên vì ngân hàng không được thu thêm. Dùng BigDecimal với RoundingMode.FLOOR hoặc HALF_UP tùy quy định.
-4. **Ngày nghỉ**: nếu ngày đáo hạn rơi vào cuối tuần hoặc lễ, theo convention Modified Following (lùi sang ngày làm việc tiếp theo, nhưng nếu sang tháng khác thì lùi về ngày làm việc trước). Ngày nghỉ không tính lãi thêm (không accrual vào ngày nghỉ) hoặc tính theo ngày thực tùy sản phẩm.
+1. **Day count convention**: actual/365 nghĩa là số ngày thực tế giữa ngày bắt đầu và ngày kết thúc ÷ 365. Ví dụ gửi 100.000.000 VND ở 5%/năm từ 01/01 đến 10/01 (9 ngày): lãi = 100.000.000 × 0.05 × 9 / 365 = 123.287,67 VND. Convention 30/360 coi mỗi tháng 30 ngày, mỗi năm 360 ngày, dùng cho trái phiếu và một số sản phẩm cũ; actual/365 phản ánh đúng số ngày khách thực sự giữ tiền. Với ngân hàng Việt Nam đây còn là yêu cầu pháp lý: Thông tư 14/2017/TT-NHNN quy định một năm là 365 ngày và lãi kỳ bằng tổng lãi từng ngày (số dư thực tế × lãi suất năm / 365); trước năm 2018, Quyết định 652/2001 dùng năm 360 ngày.
+2. **Ngày bắt đầu/kết thúc**: Thông tư 14/2017/TT-NHNN cho phép hai cách, do ngân hàng và khách thỏa thuận: bỏ ngày đầu, tính ngày cuối (first day not included, số dư chốt đầu mỗi ngày) hoặc tính ngày đầu, bỏ ngày cuối (last day not included, số dư chốt cuối mỗi ngày). Hai cách cho cùng số ngày ({{ChronoUnit.DAYS.between(from, to)}}) nhưng khác ở chỗ ngày nào dùng số dư nào; phải ghi rõ trong hợp đồng và code.
+3. **Làm tròn**: VND không có phần lẻ (ISO 4217: 0 chữ số thập phân) nên số tiền lãi phải làm tròn đến đồng. Thông tư 14/2017 không quy định hướng làm tròn; hướng (FLOOR, HALF_UP…) và thời điểm làm tròn (mỗi ngày hay một lần cuối kỳ) do điều khoản sản phẩm quy định và phải giống nhau ở mọi hệ thống. FLOOR có lợi cho bên trả lãi (tiền vay: khách; tiền gửi: ngân hàng), nên đây là quyết định của nghiệp vụ và pháp chế, không phải của dev. Dùng BigDecimal với RoundingMode tương ứng, không dùng double.
+4. **Ngày nghỉ**: nếu ngày đáo hạn rơi vào cuối tuần hoặc lễ, ngày thanh toán dời theo business day convention ghi trong điều khoản sản phẩm: Following (sang ngày làm việc tiếp theo) hoặc Modified Following (sang ngày làm việc tiếp theo, nhưng nếu sang tháng khác thì lùi về ngày làm việc trước). Trong kỳ hạn, actual/365 vẫn tính lãi cả thứ Bảy, Chủ nhật và ngày lễ; điều cần quy định rõ là các ngày phát sinh thêm do dời ngày thanh toán được trả lãi suất kỳ hạn, lãi suất không kỳ hạn hay không tính, tùy sản phẩm (Thông tư 14/2017 không quy định việc này).
 
 ### Code minh họa
 ~~~java
@@ -12951,18 +12951,18 @@ public class InterestCalc {
 - Vay trả góp: lãi tính trên dư nợ giảm dần, mỗi kỳ tính theo số ngày thực.
 
 ### Pitfall production
-- **Lệch convention giữa core và kênh số**: core dùng actual/365, kênh số dùng 30/360 → khách thấy lãi khác nhau vài đồng, khiếu nại.
+- **Lệch convention giữa core và kênh số**: core dùng actual/365, kênh số dùng 30/360 → khách thấy lãi khác nhau vài nghìn đồng, khiếu nại.
 - **Ngày nghỉ xử lý khác nhau**: core lùi sang thứ Hai, kênh số tính đúng ngày Chủ nhật → lãi lệch.
-- **Làm tròn sai hướng**: làm tròn lên → ngân hàng thu thêm tiền, vi phạm quy định.
+- **Làm tròn sai hướng hoặc sai thời điểm**: code làm khác điều khoản sản phẩm (HALF_UP thay vì FLOOR, làm tròn từng ngày thay vì cuối kỳ) → lệch vài đồng mỗi kỳ so với cam kết, nhân lên hàng triệu tài khoản thành chênh lệch đối soát và khiếu nại.
 - **Timezone**: ngày giao dịch theo giờ Việt Nam (UTC+7), nếu server chạy UTC sẽ tính sai ngày.
 
 ### Ví dụ đời thực
-Một ngân hàng số tính lãi tiền gửi kỳ hạn 1 tháng cho khách A: gửi 50.000.000 VND từ 15/03 đến 15/04 (31 ngày) ở 6%/năm. Core dùng actual/365: lãi = 50.000.000 × 0.06 × 31 / 365 = 254.794,52 → làm tròn xuống 254.794 VND. Kênh số dùng 30/360: lãi = 50.000.000 × 0.06 × 30 / 360 = 250.000 VND. Chênh lệch 4.794 VND. Khách phát hiện và khiếu nại. Nguyên nhân: kênh số dùng convention cũ 30/360. Sau khi sửa kênh số sang actual/365 và đồng bộ timezone UTC+7, lãi khớp nhau.
+Một ngân hàng số tính lãi tiền gửi kỳ hạn 1 tháng cho khách A: gửi 50.000.000 VND từ 15/03 đến 15/04 (31 ngày) ở 6%/năm. Core dùng actual/365: lãi = 50.000.000 × 0.06 × 31 / 365 = 254.794,52 → làm tròn xuống 254.794 VND. Kênh số dùng 30/360: lãi = 50.000.000 × 0.06 × 30 / 360 = 250.000 VND. Chênh lệch 4.794 VND. Khách phát hiện và khiếu nại. Nguyên nhân: module tính lãi của kênh số dùng 30/360 thay vì actual/365 như core. Sau khi sửa kênh số sang actual/365 và đồng bộ timezone UTC+7, lãi khớp nhau.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi tính lãi theo ngày, tôi dùng actual/365: lãi = số dư × lãi suất năm × số ngày thực / 365, làm tròn xuống đến đồng theo RoundingMode.FLOOR để ngân hàng không thu thêm. Ngày bắt đầu thường không tính, ngày kết thúc tính; nếu ngày đáo hạn rơi vào cuối tuần/lễ, ngày thanh toán được lùi sang ngày làm việc kế tiếp theo Modified Following convention. Pitfall hay gặp là lệch convention giữa core và kênh số (core actual/365, kênh số 30/360) gây sai vài đồng mỗi giao dịch; timezone server UTC thay vì UTC+7 cũng gây sai ngày. Tôi luôn ghi rõ convention trong hợp đồng và test với các case biên: gửi vào thứ Sáu đáo hạn Chủ nhật, gửi qua lễ Tết, gửi số tiền nhỏ để kiểm tra làm tròn."
+"Khi tính lãi theo ngày, tôi dùng actual/365: lãi = số dư × lãi suất năm × số ngày thực / 365. Ở Việt Nam đây còn là yêu cầu pháp lý: từ 2018, Thông tư 14/2017 của Ngân hàng Nhà nước quy định một năm là 365 ngày và lãi kỳ bằng tổng lãi từng ngày. Thời hạn tính lãi có hai cách, bỏ ngày đầu tính ngày cuối hoặc tính ngày đầu bỏ ngày cuối, nên tôi lấy đúng cách ghi trong hợp đồng và viết test cho nó. Làm tròn đến đồng theo điều khoản sản phẩm, ví dụ FLOOR một lần cuối kỳ, bằng BigDecimal, không dùng double; FLOOR có lợi cho bên trả lãi nên đây là quyết định của nghiệp vụ, không phải của dev. Nếu ngày đáo hạn rơi vào cuối tuần hoặc lễ, ngày thanh toán dời theo business day convention của sản phẩm, Following hoặc Modified Following. Pitfall hay gặp là lệch convention giữa core và kênh số: core actual/365, kênh số 30/360 làm lệch vài nghìn đồng mỗi kỳ; server chạy UTC thay vì UTC+7 cũng gây sai ngày. Tôi luôn test các case biên: gửi thứ Sáu đáo hạn Chủ nhật, gửi qua Tết, số tiền nhỏ để kiểm tra làm tròn."
 
-> Senior tip: Trong phỏng vấn banking, câu ghi điểm là giải thích actual/365 vs 30/360 và Modified Following convention, đồng thời nhấn mạnh làm tròn xuống (FLOOR) và timezone UTC+7. Hãy nói rằng sai convention nhỏ nhưng tích lũy thành sai số lớn và gây khiếu nại.
+> Senior tip: Trong phỏng vấn banking, câu ghi điểm là giải thích actual/365 vs 30/360 và Modified Following convention, đồng thời nhấn mạnh quy tắc làm tròn phải lấy từ điều khoản sản phẩm và timezone UTC+7. Hãy nói rằng sai convention nhỏ nhưng tích lũy thành sai số lớn và gây khiếu nại.
 
   `,
   follow: [
@@ -12982,7 +12982,7 @@ Một ngân hàng số tính lãi tiền gửi kỳ hạn 1 tháng cho khách A:
 ### Cơ chế xử lý cut-off
 1. **Cut-off time**: mỗi ngân hàng có giờ chót nhận giao dịch trong ngày (ví dụ 15:00 cho chuyển khoản liên ngân hàng, 16:30 cho thanh toán hóa đơn). Giao dịch nhận trước cut-off xử lý trong ngày; sau cut-off chuyển sang ngày làm việc kế tiếp.
 2. **Next business day**: nếu ngày kế tiếp là cuối tuần hoặc lễ, lùi tiếp đến ngày làm việc đầu tiên (ví dụ gửi thứ Sáu sau 15:00 → xử lý thứ Hai; nếu thứ Hai là lễ → thứ Ba).
-3. **Giờ làm việc ngân hàng nhận**: ngân hàng nhận có thể có cut-off riêng (ví dụ 16:00). Nếu ngân hàng gửi xử lý lúc 15:30 nhưng ngân hàng nhận đã đóng cửa → giao dịch chờ đến ngày làm việc tiếp theo của ngân hàng nhận.
+3. **Giờ làm việc ngân hàng nhận**: ngân hàng nhận (với chuyển tiền quốc tế là ngân hàng đại lý) có thể có cut-off riêng sớm hơn (ví dụ 14:30). Nếu ngân hàng gửi xử lý lúc 14:45, vẫn trước cut-off 15:00 của mình, nhưng phía nhận đã qua cut-off → giao dịch chờ đến ngày làm việc tiếp theo của phía nhận.
 4. **Value date**: ngày giao dịch có hiệu lực (value date) phải được tính và trả về cho khách; nếu giao dịch gửi sau cut-off, value date = ngày làm việc kế tiếp.
 5. **Thông báo khách**: khách phải được thông báo rõ ràng: "Giao dịch sẽ được xử lý vào ngày X" thay vì im lặng.
 
@@ -12994,8 +12994,8 @@ import java.util.Set;
 
 public class CutoffService {
     private static final LocalTime CUTOFF = LocalTime.of(15, 0);
-    private static final Set<LocalDate> HOLIDAYS = Set.of(
-        LocalDate.of(2026, 1, 1), LocalDate.of(2026, 4, 30)
+    private static final Set<LocalDate> HOLIDAYS = Set.of( // minh họa; thực tế nạp từ bảng lịch nghỉ cập nhật hằng năm
+        LocalDate.of(2026, 1, 1), LocalDate.of(2026, 4, 30), LocalDate.of(2026, 5, 1)
     );
 
     public static LocalDate valueDate(LocalDate today, LocalTime now) {
@@ -13016,21 +13016,21 @@ public class CutoffService {
 ~~~
 
 ### Khi nào dùng
-- Chuyển khoản liên ngân hàng (NAPAS, SWIFT).
+- Chuyển khoản liên ngân hàng thường (không qua chuyển nhanh) và chuyển tiền quốc tế qua SWIFT. Chuyển nhanh NAPAS 247 chạy 24/7 kể cả cuối tuần, lễ nên không có cut-off với khách; lệnh vượt hạn mức chuyển nhanh bị đẩy sang kênh thanh toán thường thì lại chịu cut-off.
 - Thanh toán hóa đơn, nạp tiền ví điện tử.
 - Giao dịch chứng khoán (T+2 settlement).
 
 ### Pitfall production
 - **Chỉ kiểm tra ngày gửi, không kiểm tra ngày nhận**: ngân hàng gửi xử lý trong ngày nhưng ngân hàng nhận đã đóng cửa → giao dịch treo.
 - **Không thông báo value date cho khách**: khách nghĩ giao dịch ngay lập tức, thực tế xử lý ngày hôm sau → khiếu nại.
-- **Lễ regional**: ngân hàng A nghỉ lễ regional nhưng ngân hàng B không → giao dịch cross-border xử lý sai ngày.
+- **Lịch nghỉ khác nhau giữa các nước**: ngân hàng A nghỉ lễ quốc gia nhưng ngân hàng B không → giao dịch cross-border xử lý sai ngày; value date phải là ngày làm việc ở cả hai phía (với USD còn phải là ngày làm việc ở Mỹ).
 - **Timezone mismatch**: server UTC vs giờ địa phương → cut-off sai.
 
 ### Ví dụ đời thực
-Một ngân hàng số nhận lệnh chuyển khoản liên ngân hàng lúc 15:30 thứ Sáu từ khách A. Cut-off là 15:00, nên giao dịch được chuyển sang thứ Hai (vì thứ Bảy, Chủ nhật nghỉ). Tuy nhiên thứ Hai là ngày lễ (30/04), nên lùi sang thứ Ba. Ngân hàng nhận (ngân hàng B) có cut-off 16:00, nhưng vì giao dịch đến thứ Ba sáng sớm, xử lý bình thường. Value date trả về cho khách là thứ Ba. Nếu ngân hàng số không thông báo value date, khách sẽ nghĩ tiền đã chuyển ngay lập tức và khiếu nại khi không thấy tiền ở tài khoản người nhận vào thứ Sáu.
+Một ngân hàng số nhận lệnh chuyển khoản liên ngân hàng lúc 15:30 thứ Sáu từ khách A; lệnh vượt hạn mức chuyển nhanh nên đi kênh thanh toán thường, không qua NAPAS 247. Cut-off là 15:00, nên giao dịch được chuyển sang thứ Hai (vì thứ Bảy, Chủ nhật nghỉ). Tuy nhiên thứ Hai là ngày lễ 30/04 và thứ Ba là ngày lễ 01/05 (Quốc tế Lao động), nên lùi sang thứ Tư 02/05. Ngân hàng nhận (ngân hàng B) có cut-off 16:00, nhưng vì giao dịch đến thứ Tư sáng sớm, xử lý bình thường. Value date trả về cho khách là thứ Tư. Nếu ngân hàng số không thông báo value date, khách sẽ nghĩ tiền đã chuyển ngay lập tức và khiếu nại khi không thấy tiền ở tài khoản người nhận vào thứ Sáu.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi xử lý cut-off, tôi kiểm tra giờ nhận giao dịch: trước cut-off xử lý trong ngày, sau cut-off chuyển sang ngày làm việc kế tiếp. Nếu ngày kế tiếp là cuối tuần hoặc lễ, lùi tiếp đến ngày làm việc đầu tiên. Tôi cũng kiểm tra cut-off của ngân hàng nhận vì họ có giờ làm việc riêng. Value date phải được tính và trả về cho khách rõ ràng. Pitfall hay gặp là chỉ kiểm tra ngày gửi mà không kiểm tra ngày nhận, hoặc không thông báo value date cho khách. Tôi luôn test với các case biên: gửi đúng giờ cut-off, gửi sau cut-off vào thứ Sáu, gửi qua lễ Tết."
+"Khi xử lý cut-off, việc đầu tiên tôi tách rõ kênh: chuyển nhanh NAPAS 247 chạy 24/7 nên không có cut-off với khách, còn chuyển khoản thường và chuyển tiền quốc tế thì có. Với các kênh đó, tôi kiểm tra giờ nhận giao dịch theo giờ Việt Nam: trước cut-off xử lý trong ngày, sau cut-off chuyển sang ngày làm việc kế tiếp. Nếu ngày kế tiếp là cuối tuần hoặc lễ, lùi tiếp đến ngày làm việc đầu tiên; ví dụ lệnh gửi sau cut-off chiều 29/04/2026 có value date là thứ Hai 04/05, vì 30/04 và 01/05 đều nghỉ, sau đó là cuối tuần. Lịch nghỉ tôi để trong bảng cấu hình do vận hành cập nhật hằng năm, không hard-code. Tôi cũng kiểm tra cut-off của ngân hàng nhận hoặc ngân hàng đại lý vì họ có giờ làm việc riêng. Value date phải được tính và hiển thị cho khách ngay trên màn hình xác nhận. Pitfall hay gặp là chỉ kiểm tra ngày gửi mà không kiểm tra phía nhận, hoặc không thông báo value date cho khách. Tôi luôn test với các case biên: gửi đúng giờ cut-off, gửi sau cut-off vào thứ Sáu, gửi qua lễ Tết."
 
 > Senior tip: Trong phỏng vấn banking, câu ghi điểm là phân biệt cut-off của ngân hàng gửi và ngân hàng nhận, và nhấn mạnh value date phải được trả về cho khách. Hãy nói rằng không thông báo value date là nguyên nhân chính gây khiếu nại.
 
@@ -13050,14 +13050,14 @@ Một ngân hàng số nhận lệnh chuyển khoản liên ngân hàng lúc 15:
   a: `**Tóm tắt:** Middleware/ESB là lớp trung gian giữa kênh số hiện đại (REST/JSON) và core banking cũ (SOAP/XML, T24). Để core không sập: giới hạn số kết nối đồng thời (backpressure), đặt timeout hợp lý (không quá dài), retry có kiểm soát với idempotency key, và đối soát cuối ngày để phát hiện giao dịch treo. Mục tiêu không phải là không từ chối khách nào, mà là không để core sập hoàn toàn.
 
 ### Cơ chế backpressure và timeout
-1. **Giới hạn kết nối đồng thời**: middleware chỉ cho phép N kết nối đồng thời đến core (ví dụ 20-35). Khi đạt ngưỡng, xếp hàng đợi FIFO và từ chối giao dịch mới với thông báo "hệ thống bận".
-2. **Timeout**: đặt timeout cho mỗi request đến core (ví dụ 3-5 giây). Nếu core không phản hồi trong thời gian này, middleware trả lỗi cho khách và đánh dấu giao dịch "đang xử lý" để đối soát sau.
-3. **Retry có kiểm soát**: retry chỉ khi lỗi tạm thời (timeout, connection refused), không retry khi lỗi nghiệp vụ (số dư không đủ). Retry phải kèm idempotency key để không bị trừ tiền hai lần.
+1. **Giới hạn kết nối đồng thời**: middleware chỉ cho phép N kết nối đồng thời đến core (ví dụ 20-35). Khi đạt ngưỡng, yêu cầu mới vào hàng đợi FIFO có giới hạn; hàng đợi đầy thì từ chối ngay với thông báo "hệ thống bận". Giới hạn hàng đợi tính theo Little's Law: năng lực core × thời gian chờ chấp nhận được, ví dụ 40 TPS × 3 giây ≈ 120 lệnh; hàng đợi dài hơn thì lệnh chờ quá timeout của kênh số rồi mới tới core, trong khi khách đã bấm gửi lại.
+2. **Timeout**: đặt timeout cho mỗi request đến core (ví dụ 3-5 giây). Nếu core không phản hồi trong thời gian này, middleware báo khách giao dịch "đang xử lý" (không báo thất bại, vì core có thể đã ghi sổ) và đánh dấu để tra soát, đối soát sau.
+3. **Retry có kiểm soát**: retry chỉ khi lỗi tạm thời (timeout, connection refused), không retry khi lỗi nghiệp vụ (số dư không đủ). Retry phải kèm idempotency key và phía nhận phải chặn trùng theo key; core cũ không hỗ trợ thì middleware tra trạng thái theo mã tham chiếu giao dịch trước khi gửi lại, để không bị trừ tiền hai lần.
 4. **Circuit breaker**: khi core liên tục lỗi (ví dụ 5 lỗi liên tiếp), ngắt mạch và trả lỗi ngay thay vì tiếp tục gửi request. Sau một khoảng thời gian (ví dụ 30 giây), thử lại một request để kiểm tra core đã hồi phục chưa.
 
 ### Đối soát (reconciliation)
-1. **Đối soát realtime**: middleware ghi log mỗi giao dịch gửi đến core với trạng thái (sent, acknowledged, completed). Nếu giao dịch không nhận được ack trong timeout, đánh dấu "pending" và retry.
-2. **Đối soát cuối ngày (EOD)**: so sánh giao dịch trong middleware với giao dịch trong core. Giao dịch nào có trong middleware nhưng không có trong core → investigate (có thể core xử lý chậm hoặc mất).
+1. **Đối soát realtime**: middleware ghi log mỗi giao dịch gửi đến core với trạng thái (sent, acknowledged, completed). Nếu giao dịch không nhận được ack trong timeout, đánh dấu "pending", tra trạng thái trên core rồi mới quyết định gửi lại.
+2. **Đối soát cuối ngày (EOD)**: so sánh giao dịch trong middleware với giao dịch trong core. Giao dịch nào có trong middleware nhưng không có trong core → điều tra (có thể core xử lý chậm hoặc mất).
 3. **Đối soát ba bên**: middleware, core, và hệ thống thanh toán (NAPAS/SWIFT) phải khớp nhau.
 
 ### Code minh họa (backpressure với Semaphore)
@@ -13066,24 +13066,32 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 public class CoreGateway {
-    private final Semaphore sem = new Semaphore(35); // tối đa 35 kết nối đồng thời
+    private final Semaphore sem = new Semaphore(35, true); // tối đa 35 kết nối đồng thời; true = fair, chờ theo FIFO
+    private final Semaphore slots = new Semaphore(35 + 120); // 35 đang gọi core + tối đa 120 lệnh chờ (40 TPS × 3 giây)
 
     public String callCore(String request) throws Exception {
-        if (!sem.tryAcquire(100, TimeUnit.MILLISECONDS)) {
-            throw new RuntimeException("SYSTEM_BUSY"); // từ chối mới
+        if (!slots.tryAcquire()) {
+            throw new RuntimeException("SYSTEM_BUSY"); // hàng đợi đầy: từ chối ngay
         }
         try {
-            return doCall(request); // gọi core với timeout 5s
+            if (!sem.tryAcquire(3, TimeUnit.SECONDS)) {
+                throw new RuntimeException("SYSTEM_BUSY"); // chờ quá 3 giây: từ chối
+            }
+            try {
+                return doCall(request); // gọi core với timeout 5s
+            } finally {
+                sem.release();
+            }
         } finally {
-            sem.release();
+            slots.release();
         }
     }
 }
 ~~~
 
 ### Khi nào dùng
-- Core banking cũ (T24, Flexcube) với throughput thấp (20-50 TPS).
-- Kênh số hiện đại với traffic cao (hundreds TPS).
+- Core banking cũ (ví dụ T24, Flexcube bản cũ) mà năng lực đo được qua lớp giao tiếp chỉ vài chục TPS (20-50 TPS, tùy phiên bản, phần cứng và cấu hình).
+- Kênh số hiện đại với traffic cao (hàng trăm TPS).
 - Hệ thống thanh toán liên ngân hàng.
 
 ### Pitfall production
@@ -13093,12 +13101,12 @@ public class CoreGateway {
 - **Circuit breaker ngưỡng sai**: ngắt mạch quá sớm → từ chối khách không cần thiết; ngắt mạch quá muộn → core đã sập.
 
 ### Ví dụ đời thực
-Một ngân hàng số có core T24 cũ hỗ trợ tối đa 40 TPS. Vào giờ cao điểm (11:30 trưa, lương về), kênh số bắn 300 TPS. Middleware không giới hạn kết nối, tất cả 300 yêu cầu được gửi sang core, core phản hồi chậm từ 200 ms lên 6 giây, p99 lên 30 giây. Khách không thấy phản hồi, bấm "Gửi lại" nhiều lần, tạo thêm hàng chục nghìn yêu cầu trùng. Core T24 cuối cùng sập hoàn toàn, phải khởi động lại trong 45 phút. Sau sự cố, đội dev triển khai backpressure: giới hạn 35 kết nối đồng thời, hàng đợi 1.000 lệnh FIFO, cảnh báo tại 700 lệnh và từ chối mới tại 950 lệnh. Trong đợt cao điểm tiếp theo, middleware từ chối khoảng 2% giao dịch mới với thông báo "hệ thống bận", core giữ ổn định ở 35-40 TPS, không sập, và 98% giao dịch được xử lý thành công.
+Một ngân hàng số có core T24 cũ hỗ trợ tối đa 40 TPS. Vào giờ cao điểm (11:30 trưa, lương về), lưu lượng gốc vào core lên khoảng 41 TPS, chỉ nhỉnh hơn năng lực. Middleware không giới hạn kết nối nên mọi yêu cầu đi thẳng vào core; việc dồn ứ bên trong core làm thời gian phản hồi tăng từ 200 ms lên 6 giây, p99 lên 30 giây. Khách không thấy phản hồi, bấm "Gửi lại" nhiều lần, đẩy tải lên khoảng 300 TPS với hàng chục nghìn yêu cầu trùng. Core T24 cuối cùng sập hoàn toàn, phải khởi động lại trong 45 phút. Sau sự cố, đội dev triển khai backpressure: giới hạn 35 kết nối đồng thời, hàng đợi FIFO tối đa 120 lệnh (khoảng 3 giây chờ ở 40 TPS), cảnh báo khi hàng đợi đầy 70% và từ chối mới khi đầy. Trong đợt cao điểm tiếp theo, middleware từ chối khoảng 2% giao dịch mới với thông báo "hệ thống bận", core giữ ổn định ở 35-40 TPS, không sập, và 98% giao dịch được xử lý thành công.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi tích hợp với core cũ, tôi thiết kế middleware với backpressure: giới hạn số kết nối đồng thời đến core (ví dụ 35), xếp hàng đợi FIFO, đặt timeout 3-5 giây cho mỗi request, và retry có kiểm soát với idempotency key. Circuit breaker ngắt mạch khi core liên tục lỗi. Đối soát realtime ghi log trạng thái giao dịch; đối soát cuối ngày so sánh middleware với core để phát hiện giao dịch treo. Mục tiêu không phải là không từ chối khách nào, mà là không để core sập hoàn toàn. Trong một đợt cao điểm thực tế, backpressure giúp core giữ ổn định ở 35-40 TPS thay vì sập, và 98% giao dịch được xử lý thành công."
+"Khi tích hợp với core cũ, tôi thiết kế middleware với backpressure: giới hạn số kết nối đồng thời đến core (ví dụ 35), phần dư vào hàng đợi FIFO có giới hạn, kích thước tính theo Little's Law để thời gian chờ không vượt timeout của kênh số; hàng đợi đầy thì từ chối ngay với thông báo hệ thống bận. Mỗi request đến core có timeout 3-5 giây. Timeout không có nghĩa là thất bại, vì core có thể đã ghi sổ, nên tôi báo khách là đang xử lý, tra trạng thái theo mã tham chiếu rồi mới quyết định gửi lại, và mọi lần gửi lại đều mang idempotency key. Circuit breaker ngắt mạch khi core liên tục lỗi. Đối soát realtime ghi log trạng thái giao dịch; đối soát cuối ngày so sánh middleware với core để phát hiện giao dịch treo. Mục tiêu không phải là không từ chối khách nào, mà là không để core sập hoàn toàn. Trong một đợt cao điểm thực tế, backpressure giúp core giữ ổn định ở 35-40 TPS thay vì sập, và 98% giao dịch được xử lý thành công."
 
-> Senior tip: Trong phỏng vấn lead, câu ghi điểm là phân biệt backpressure (core chậm, còn sống → giảm tốc độ) và circuit breaker (core chết → ngắt mạch), đồng thời nhấn mạnh đối soát cuối ngày để phát hiện giao dịch treo. Hãy nói rằng idempotency key là bắt buộc để khách bị từ chối có thể thử lại an toàn.
+> Senior tip: Trong phỏng vấn lead, câu ghi điểm là phân biệt backpressure (core chậm, còn sống → giảm tốc độ) và circuit breaker (core chết → ngắt mạch), đồng thời nhấn mạnh đối soát cuối ngày để phát hiện giao dịch treo. Hãy nói rằng idempotency key là bắt buộc để giao dịch gặp timeout (chưa rõ core đã ghi sổ hay chưa) có thể thử lại an toàn.
 
   `,
   follow: [
