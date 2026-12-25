@@ -84,6 +84,8 @@
 
   const PRESETS = [
     { id: 'java', icon: '☕', label: 'Java Backend Senior', topics: ['core', 'collections', 'concurrency', 'jvm', 'spring', 'jpa', 'db'], coding: false },
+    // DB loop (#/mock/db): khái niệm DB → viết SQL → JPA lần lượt (buildItems), không để câu SQL thực hành áp đảo
+    { id: 'db', icon: '💾', label: 'Database & SQL', topics: ['db', 'sql', 'jpa'], coding: false },
     { id: 'micro', icon: '🧱', label: 'Microservices & System Design', topics: ['microservices', 'design', 'architecture'], coding: false },
     { id: 'cloud', icon: '☁️', label: 'Cloud & AI', topics: ['aws', 'ai'], coding: false },
     { id: 'english', icon: '🇬🇧', label: 'English Interview', topics: ['english'], english: true, coding: false },
@@ -553,6 +555,13 @@
         chosen = chosen.concat(rest.slice(0, S.cfg.count - chosen.length));
       }
       chosen = chosen.slice(0, S.cfg.count);
+    } else if (S.cfg.preset === 'db') {
+      // Lần lượt từng chủ đề theo thứ tự đã chọn (db → sql → jpa): q-sql.js có nhiều câu nhất, bốc chung một pool thì
+      // 8 câu phần lớn là viết query và gần như không còn câu khái niệm (index, isolation, lock, MVCC).
+      const lanes = S.cfg.topics.map(t => pool.filter(q => q.topic === t)).filter(l => l.length);
+      for (let i = 0; chosen.length < S.cfg.count && lanes.some(l => i < l.length); i++) {
+        lanes.forEach(l => { if (i < l.length && chosen.length < S.cfg.count) chosen.push(l[i]); });
+      }
     } else {
       const take = Math.min(S.cfg.count, pool.length);
       chosen = pool.slice(0, take);
@@ -1530,6 +1539,8 @@
       S.phase = 'setup';
       // Áp preset từ công ty nếu có (sau khi click 'Phỏng vấn thử theo công ty này').
       applyCompanyPreset();
+      // #/mock/<preset id> (ví dụ #/mock/db) mở thẳng một preset
+      if (params && params[0] && PRESETS.some(p => p.id === params[0])) applyPreset(params[0]);
       renderSetup(root);
 
       const onBeforeUnload = e => {

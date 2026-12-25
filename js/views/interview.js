@@ -500,13 +500,15 @@
 
   App.registerView('interview', {
     get title() { return App.t('interview.title'); },
-    render(root) {
+    render(root, params) {
       let s = null;               // live session: { config, topics, companyId, transcript, token, startedAt, scores[], done }
       let mic = null, silence = null, ticker = null, busy = false, showScores = false, handsFree = false, resumeSource = 'local', lastResult = null;
       const cleanups = [];
 
       // ---------- setup ----------
       const pref = { lang: 'vi', level: 'senior', minutes: 20, persona: 'friendly', mode: 'topics', topics: ['core', 'spring', 'db'], company: '' };
+      // #/interview/db: phỏng vấn AI chỉ về Database & SQL (khái niệm DB, viết SQL, JPA), giống preset #/mock/db
+      if (params && params[0] === 'db') pref.topics = ['db', 'sql', 'jpa'];
 
       function voiceField() {
         const g = vpref.gender || 'auto';
