@@ -16068,4 +16068,133 @@ Khi một test chạy lẻ xanh nhưng chạy suite đỏ, nguyên nhân đầu 
   ],
   tags: ['flaky-test', 'Spring', 'singleton-bean', 'shared-state', 'determinism'],
 },
+{
+  id: 'testing-104',
+  topic: 'testing',
+  level: 'senior',
+  q: 'Trong hệ thống chuyển tiền, tiền trải qua bốn bước: tạo đơn PENDING, kiểm tra số dư và trừ tiền, gửi sự kiện giao dịch, cập nhật trạng thái thành công hoặc thất bại. Bạn gán mỗi bước vào loại test nào (unit, integration, contract, E2E), tỉ lệ từng loại là bao nhiêu, và thứ tự chạy như thế nào để lỗi rẻ được phát hiện sớm?',
+  a: `**Tóm tắt:** Mỗi bước của tiền được gán vào loại test theo mức rủi ro và chi phí: unit test cho quy tắc nghiệp vụ (làm tròn, kiểm tra số dư, validate đầu vào), integration test trên PostgreSQL và Kafka thật cho việc trừ tiền đồng thời ghi sự kiện outbox trong cùng một transaction, contract test cho schema sự kiện giữa các service, và E2E hẹp chỉ cho luồng happy path cộng một lỗi quan trọng, chạy nightly. Tỉ lệ khoảng 70% unit, 20% integration, 5% contract, 5% E2E; thứ tự chạy từ dưới lên: unit trước, rồi integration và contract, E2E để cuối, để lỗi rẻ bị phát hiện sớm mà chứ không đợi cuối pipeline.
+
+### Cơ chế từng bước của tiền
+**Bước 1 — Tạo đơn PENDING:** unit test kiểm tra số tiền lớn hơn không, mã tiền hợp lệ, không tự chuyển tiền cho chính mình. Rẻ, chạy vài miligiây, bắt lỗi đầu vào ngay.
+**Bước 2 — Kiểm tra số dư và trừ tiền:** unit test quy tắc làm tròn, số dư đủ hay không, số tiền âm; integration test trên PostgreSQL thật kiểm tra transaction trừ tiền không bị lỡ và số dư không âm sau khi tranh chấp.
+**Bước 3 — Gửi sự kiện giao dịch:** integration test với Kafka thật qua Testcontainers; kiểm tra việc trừ tiền và ghi sự kiện vào bảng outbox xảy ra trong cùng một transaction, và consumer Kafka xử lý lại sự kiện an toàn nếu nhận trùng.
+**Bước 4 — Cập nhật trạng thái:** unit test cho máy trạng thái đơn (PENDING → SUCCESS hoặc FAILED), contract test cho schema sự kiện giữa transfer-service và notification-service để một service đổi trường không làm kẹt service kia.
+**Bước 5 — E2E:** chỉ năm đến tám kịch bản happy path cộng một đến hai lỗi, ví dụ trừ tiền thành công nhưng gửi sự kiện bị mất do mạng; chạy nightly trên môi trường gần staging.
+
+### Tỉ lệ và thứ tự chạy
+| Loại test | Tỉ lệ | Khi chạy | Mục tiêu |
+|---|---|---|---|
+| Unit | ~70% | mỗi PR, dưới hai phút | quy tắc tiền, validate, idempotency |
+| Integration | ~20% | mỗi PR, chạy song song | PostgreSQL và Kafka thật |
+| Contract | ~5% | mỗi PR | schema sự kiện giữa service |
+| E2E | ~5% | nightly hoặc sau merge | luồng chuyển tiền xuyên suốt |
+
+Thứ tự: unit → integration → contract → E2E. Không chạy E2E khi unit đã đỏ.
+
+### Bẫy production
+- **Đảo tháp** (quá nhiều E2E, quá ít unit): CI mười bốn đến bốn mươi lăm phút, flaky mười đến mười lăm phần trăm, dev bắt đầu bỏ qua test đỏ.
+- **Không có test cho khâu giữa hai bước** (trừ tiền rồi gửi sự kiện): đơn treo PENDING, tiền đã trừ nhưng không có sự kiện, đối soát hôm sau mới phát hiện.
+- **Integration test dùng dữ liệu chung và không làm sạch bảng outbox:** phụ thuộc thứ tự chạy, fail ngẫu nhiên.
+- **Contract test không chạy trong CI:** provider đổi schema sự kiện, consumer vỡ ở runtime chứ không phải lúc build.
+
+### Ví dụ đời thực
+Hệ thống chuyển tiền xử lý khoảng hai triệu giao dịch mỗi ngày. Vào giờ cao điểm, dịch vụ trừ tiền thành công nhưng không gửi được sự kiện Kafka vì kết nối mạng giữa hai bước bị gián đoạn; đơn treo trạng thái PENDING, tiền đã trừ khỏi tài khoản người gửi nhưng không có bản ghi sự kiện để đối soát. Sự cố bị phát hiện hôm sau bởi tác vụ đối soát, ảnh hưởng khoảng bốn nghìn đơn trong bốn mươi lăm phút. Nguyên nhân: chỉ có unit test cho từng bước tách lẻ, không có integration test kiểm tra "trừ tiền + ghi sự kiện outbox trong cùng một transaction", và không có test mô phỏng lỗi mạng giữa hai bước. Cách xử lý: thêm integration test với PostgreSQL và Kafka thật (Testcontainers) để kiểm tra atomicity của hai thao tác, thêm consumer Kafka idempotent, và thêm E2E nightly cho trường hợp "trừ tiền thành công, gửi sự kiện thất bại". Kết quả đo được: loại lỗi này không còn lọt production, phản hồi CI còn khoảng mười phút, và đối soát phát hiện sớm hơn thay vì đợi hôm sau.
+
+### Trả lời mẫu khi phỏng vấn
+"Trong hệ thống chuyển tiền, tôi gán mỗi bước tiền vào loại test theo rủi ro và chi phí. Unit test khoảng bảy mươi phần trăm kiểm tra quy tắc làm tròn, kiểm tra số dư và validate đầu vào, chạy vài mili giây. Integration test khoảng hai mươi phần trăm chạy trên PostgreSQL và Kafka thật qua Testcontainers, để kiểm tra việc trừ tiền và ghi sự kiện outbox diễn ra trong cùng một transaction. Contract test khoảng năm phần trăm đảm bảo schema sự kiện giữa transfer-service và notification-service không bị phá vỡ. E2E chỉ năm phần trăm, chạy happy path và một lỗi quan trọng, chạy nightly. Tôi chạy theo thứ tự từ dưới lên: unit trước, rồi integration và contract, E2E cuối cùng, để lỗi rẻ bị phát hiện sớm. Ví dụ thực tế, tôi từng xử lý sự cố đơn treo PENDING vì trừ tiền thành công nhưng gửi sự kiện Kafka thất bại; sau khi bổ sung integration test kiểm tra atomicity của hai thao tác và consumer idempotent, loại lỗi này không còn lọt production."
+
+> Senior tip: khâu quan trọng nhất với tiền là "giữa hai bước" — trừ tiền xong rồi gửi sự kiện. Đây là chỗ hay lỗi nhất và ít được test nhất; hãy đặt integration test cho chính khâu đó chứ không chỉ test từng bước tách lẻ.`,
+  follow: [
+    'Nếu chỉ được chọn một loại test cho hệ thống chuyển tiền, bạn chọn loại nào và tại sao?',
+    'Làm sao giữ integration test với Kafka thật chạy đủ nhanh trên mỗi PR?',
+    'E2E cho chuyển tiền nên test happy path hay cả lỗi, và chạy khi nào?'
+  ],
+  tags: ['testing', 'money-transfer', 'test-pyramid', 'integration', 'contract', 'E2E'],
+},
+{
+  id: 'testing-105',
+  topic: 'testing',
+  level: 'senior',
+  q: 'Bạn viết test cho phần retry và idempotency của luồng chuyển tiền bằng WireMock, giả cổng thanh toán trả lỗi. Bạn giả những lỗi nào, quyết định retry hay không dựa trên cái gì, và làm sao chứng minh không bị trừ tiền hai lần?',
+  a: `**Tóm tắt:** Dùng WireMock giả lập cổng thanh toán trả các loại lỗi khác nhau (503, 504, 429, 400...), client giữ nguyên idempotency key khi retry. Chỉ retry lỗi tạm thời (5xx, 429, timeout), không retry lỗi do dữ liệu sai (4xx), và có trần số lần với backoff cộng jitter. Cuối cùng assert cơ sở dữ liệu chỉ có một giao dịch, số tiền chỉ trừ một lần, và dùng WireMock verify số lần gọi thực sự khớp với mong đợi.
+
+### Các bước viết test
+**Bước 1 — Gắn idempotency key cố định:** client sinh một UUID cho ý định chuyển tiền và dùng lại chính key đó trong mọi lần retry; server lưu key cùng kết quả vào bảng có unique constraint, không chỉ lưu trong bộ nhớ, vì retry có thể đến sau khi service khởi động lại.
+**Bước 2 — WireMock giả lỗi theo mã trạng thái:** stub 503 (dịch vụ không sẵn sàng), 504 (cổng thời gian chờ hết), 429 (quá nhiều yêu cầu) để client retry; stub 400 (dữ liệu sai) để client không retry và thất bại ngay.
+**Bước 3 — Quyết định retry dựa trên loại lỗi:** retry chỉ khi lỗi có thể tự khôi phục (mạng bị gián đoạn hoặc đối tác quá tải); lỗi do request sai (thiếu trường, số tiền âm) thì retry vô nghĩa vì lỗi sẽ lặp lại.
+**Bước 4 — Backoff cộng jitter và trần retry:** chờ một giây, hai giây, bốn giây cộng thêm chút ngẫu nhiên, tối đa năm lần; nếu vẫn thất bại thì ném ngoại lệ và gửi cảnh báo, không thử vô hạn.
+**Bước 5 — Assert và verify:** assert cơ sở dữ liệu chỉ có một bản ghi giao dịch và số dư chỉ giảm một lần; dùng WireMock verify client đã gọi đúng ba lần với cùng một key, và không gọi thêm khi nhận 400.
+
+### Bảng: retry hay không theo loại lỗi
+| Loại lỗi | Ví dụ | Retry? | Lý do |
+|---|---|---|---|
+| 5xx | 503, 504 | Có | tạm thời, có thể khôi phục sau một lúc |
+| 429 | Too Many Requests | Có, chờ lâu hơn | đối tác quá tải, cần nhường đường |
+| 4xx khác | 400, 401, 403, 409, 422 | Không | lỗi request, retry cũng sẽ sai |
+
+### Bẫy production
+- **Retry lỗi 4xx:** tạo nhiều giao dịch sai và mờ nguyên nhân thực sự.
+- **Không có trần retry:** thử vô hạn khi đối tác chết, treo luồng và tiêu tốn kết nối.
+- **Backoff không có jitter:** nghìn client retry cùng lúc sau khi đối tác khôi phục, tự gây bão lưu lượng.
+- **Sinh idempotency key mới mỗi lần retry:** server không nhận được đây là request lặp, có thể trừ tiền hai lần.
+- **Lưu idempotency key trong bộ nhớ:** service khởi động lại mất key, retry bị xử lý lại như giao dịch mới.
+
+### Ví dụ đời thực
+Cổng đối tác trả 504 trong khoảng hai phút sáng chủ nhật. Trước khi sửa, client không phân biệt loại lỗi, retry mọi lỗi, và mỗi lần retry lại sinh idempotency key mới ⇒ hàng chục giao dịch trùng, khách khiếu nại bị trừ tiền nhiều lần. Cách xử lý: chỉ retry lỗi 5xx/429/timeout, giữ nguyên idempotency key cho cùng một ý định giao dịch, dùng backoff cộng jitter, trần năm lần và cảnh báo nếu vẫn thất bại. Kết quả đo được: giao dịch trùng giảm xuống không, tỉ lệ thành công ổn định, và trong ba tháng sau không còn khiếu nại trùng charge do retry.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi viết test retry và idempotency bằng WireMock để giả lập cổng thanh toán trả các loại lỗi khác nhau, như 503, 504, 429 và 400. Client giữ nguyên idempotency key khi retry; tôi chỉ retry lỗi tạm thời như 5xx, 429 và timeout, không retry lỗi do dữ liệu sai như 400, và đặt trần số lần với backoff cộng jitter. Cuối cùng tôi assert cơ sở dữ liệu chỉ có một giao dịch và số tiền chỉ trừ một lần, đồng thời dùng WireMock verify số lần gọi thực sự khớp với mong đợi. Ví dụ thực tế, cổng đối tác trả 504 trong hai phút sáng chủ nhật; trước đó client retry mọi lỗi và sinh key mới mỗi lần, gây hàng chục giao dịch trùng. Sau khi phân loại lỗi, giữ key cố định và đặt trần retry, giao dịch trùng giảm xuống không. Lưu ý quan trọng là test phải bao gồm cả trường hợp tiền đã trừ nhưng phản hồi bị mất, client gửi lại cùng key — đây là trường hợp hay gây trừ hai lần nhất."
+
+> Senior tip: idempotency key là mạng an toàn cuối cùng; hãy viết test cho trường hợp phản hồi mất sau khi tiền đã trừ, chứ không chỉ test các lỗi 5xx.`,
+  follow: [
+    'Làm sao quyết định số lần retry tối đa và thời gian chờ cho từng loại lỗi?',
+    'Dùng WireMock verify số lần gọi thực sự có ý nghĩa gì trong test này?',
+    'Khách gọi từ ứng dụng cũ không có idempotency key, bạn xử lý thế nào?'
+  ],
+  tags: ['idempotency', 'retry', 'wiremock', 'testing', 'payment'],
+},
+{
+  id: 'testing-106',
+  topic: 'testing',
+  level: 'lead',
+  q: 'Mutation testing với PIT đã chạy xong, báo cáo cho thấy 75% mutation score trên module xử lý trạng thái đơn hàng. Bạn đọc báo cáo này như thế nào, quyết định chạy hay không trong pipeline, và khi nào mutation score cao vẫn không có nghĩa code đúng?',
+  a: `**Tóm tắt:** PIT tự sinh các bản code bị lỗi cố ý, gọi là mutant (ví dụ đổi dấu lớn thành lớn hoặc bằng, đổi hằng số, xóa một nhánh), rồi chạy bộ test hiện có; nếu test đỏ thì mutant bị giết, nếu test vẫn xanh thì mutant sống sót và chỗ đó là lỗ hổng của test. Mutation score 75% có nghĩa ba mươi lăm phần trăm mutant sống sót; mỗi mutant sống sót là một hành vi chưa được kiểm tra. PIT đáng chạy cho module quan trọng như tính tiền, máy trạng thái đơn hàng và phân quyền, thường chạy trong nightly chứ không phải mỗi PR vì mỗi mutant là một lần chạy bộ test liên quan, khá chậm. Điểm số cao không có nghĩa code đúng: PIT chỉ sinh các lỗi nhỏ đã định sẵn, không phát hiện lỗi thiết kế hoặc một nhánh bị bỏ hẳn mà không có test nào chạm tới.
+
+### Đọc báo cáo PIT từng bước
+**Bước 1 — Xem mutation score tổng thể:** ví dụ 75% trên module trạng thái đơn hàng; đặt mục tiêu, ví dụ 80%, cho module critical.
+**Bước 2 — Mở từng survived mutant:** báo cáo HTML chỉ ra đúng dòng code bị đột biến và test nào đã chạy; xem mutant đó đổi cái gì.
+**Bước 3 — Quyết định hành động:** nếu mutant sống sót vì thiếu test, bổ sung test; nếu code đó không cần thiết, xóa code chết; nếu mutant không đổi hành vi (equivalent mutant), bỏ qua.
+**Bước 4 — Theo dõi theo thời gian:** mutation score giảm là tín hiệu test đang yếu hoặc code mới chưa được kiểm tra tốt.
+
+### Quyết định trong pipeline
+| Khu vực | Chạy PIT? | Lý do |
+|---|---|---|
+| Tính phí, làm tròn số tiền | Có | sai số tiền hậu quả nặng |
+| Máy trạng thái đơn hàng (PENDING → SUCCESS hoặc FAILED) | Có | lỗi trạng thái làm đơn treo |
+| DTO, getter, cấu hình | Không | mutant trivial, nhiễu báo cáo |
+| Toàn bộ kho code mỗi PR | Không | quá chậm, pipeline không chịu nổi |
+
+Khuyến nghị: đặt mutationThreshold (ví dụ 80%) làm quality gate cho module critical trong nightly; chạy đầy đủ trước release; trên PR chỉ chạy tăng dần cho các class thay đổi nếu pipeline còn khỏe.
+
+### Bẫy production
+- **Mutation score cao không có nghĩa code đúng:** chỉ có nghĩa test bắt được các mutant PIT sinh ra; lỗi thiết kế, thiếu nhánh hoàn toàn, hoặc hiểu sai yêu cầu vẫn có thể còn.
+- **Quá nhiều survived mutant:** báo cáo nhiễu, team dần bỏ qua và mất tác dụng.
+- **Equivalent mutant nhiều:** thay đổi code mà không đổi hành vi, gây báo động giả; phải tinh chỉnh scope hoặc threshold.
+- **Chạy mỗi PR trên toàn bộ repo:** CI chậm hàng chục phút, team mất niềm tin vào pipeline.
+
+### Ví dụ đời thực
+Module xử lý trạng thái đơn hàng có PIT score 75% và mười bốn survived mutant. Xem báo cáo: mutant ở nhánh "khi gửi sự kiện Kafka thất bại, chuyển đơn sang FAILED và ghi log" sống sót, nghĩa là không có test nào chạm tới nhánh catch(). Điều tra sự cố trước đó: đơn hàng treo ở trạng thái PENDING mãi vì sự kiện gửi thất bại không được xử lý, tác vụ đối soát hôm sau mới phát hiện, ảnh hưởng khoảng hai nghìn đơn. Cách xử lý: bổ sung test giả Kafka thất bại, assert đơn chuyển sang FAILED và có ghi log; mutation score lên 85%. Ba tháng sau không còn đơn treo do lỗi gửi sự kiện.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi báo cáo PIT cho thấy 75% mutation score trên module trạng thái đơn hàng, tôi không chỉ nhìn điểm số mà mở từng survived mutant trong báo cáo HTML. Mỗi mutant sống sót là một hành vi chưa được kiểm tra; ví dụ mutant ở nhánh gửi sự kiện Kafka thất bại sống sót nghĩa là test chưa kiểm tra trường hợp lỗi đó. Tôi sẽ bổ sung test cho các nhánh quan trọng, xóa code chết nếu có, và bỏ qua equivalent mutant vì chúng không đổi hành vi. Về pipeline, tôi chỉ chạy PIT cho module critical như tính tiền và máy trạng thái, thường trong nightly vì mỗi mutant là một lần chạy test, khá chậm; trên PR tôi chỉ chạy tăng dần cho các class thay đổi. mutationThreshold 80% là quality gate cho module critical trong nightly, chạy đầy đủ trước khi release. Lưu ý điểm cao không có nghĩa code đúng vì PIT chỉ sinh các lỗi nhỏ đã định sẵn. Ví dụ thực tế: module trạng thái đơn hàng score 75%, mười bốn mutant sống sót; tôi tìm thấy nhánh gửi Kafka thất bại không được test, bổ sung test, score lên 85%, và ba tháng sau không còn đơn treo do lỗi gửi sự kiện."
+
+> Senior tip: dùng PIT như công cụ kiểm tra chất lượng test, không phải KPI; mỗi survived mutant đọc tận gốc vài cái thay vì chỉ nhìn tổng điểm.`,
+  follow: [
+    'PIT khác code coverage ở điểm nào cơ bản?',
+    'Làm sao giảm thời gian chạy PIT trong CI mà vẫn hữu ích?',
+    'Equivalent mutant là gì và bạn xử lý thế nào?'
+  ],
+  tags: ['mutation-testing', 'PIT', 'test-quality', 'lead'],
+},
 );
