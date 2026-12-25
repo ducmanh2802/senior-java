@@ -19624,5 +19624,453 @@ Tôi thiết kế bulkhead cho từng đối tác một executor riêng với h�
     'Fallback của kho hàng gọi thêm vận chuyển có vấn đề gì?'
   ],
   tags: ['bulkhead', 'thread pool', 'fallback', 'isolation']
+},
+{
+  id: 'concurrency-131',
+  topic: 'concurrency',
+  level: 'mid',
+  q: 'Live-coding: viết class BoundedBlockingQueue dùng {{ReentrantLock}} với {{fair = true}} và 2 {{Condition}} (notEmpty, notFull), có {{put(T)}} và {{take()}}, thêm {{close()}}: sau close() thì put() ném {{IllegalStateException}}, take() trả các phần tử còn lại rồi trả null, và các thread đang await() phải được đánh thức và dừng. Nêu vì sao signal() phải gọi trong lock, vì sao fair lock khác unfair, và cách test với nhiều producer/consumer, consumer ngừng giữa chừng (không dùng {{Thread.sleep}}). So sánh ngắn với {{wait/notify}} + {{notifyAll}}.',
+  a: `**Tóm tắt:** BoundedBlockingQueue là hàng đợi chặn có giới hạn: put() chờ khi hàng đầy, take() chờ khi hàng rỗng, không mất lẫn phần tử. Bản này dùng {{ReentrantLock}} với {{fair = true}} để luồng đến trước được phục vụ trước, và 2 {{Condition}} riêng để chỉ đánh thức đúng nhóm: notEmpty cho take(), notFull cho put(). close() là cơ chế dừng có kiểm soát: đặt cờ closed, đánh thức tất cả; sau đó put() ném {{IllegalStateException}} còn take() vẫn lấy hết phần tử còn lại rồi trả null. Bất biến: 0 <= count <= capacity, head và tail nằm trong khoảng [0, capacity), các slot từ head đến tail theo chiều vòng chính xác là hàng đang có, và mọi thay đổi của count/head/tail/items/closed chỉ xảy ra khi đang giữ lock.
+
+### Thuật ngữ cần nắm
+- **Hàng đợi chặn (blocking queue)**: hàng đợi mà thao tác đặt/lấy bị treo cho đến khi có chỗ trống hoặc có phần tử, thay vì trả lỗi ngay.
+- **ReentrantLock**: khoá của java.util.concurrent; thread đã giữ khoá có thể lấy lại, và phải gọi unlock() thủ công trong finally.
+- **fair = true (khoá công bằng)**: luồng chờ lâu nhất được lấy khoá trước, thay vì luồng mới lảng vảng (barging). Tăng công bằng, thường giảm throughput.
+- **Condition**: biến điều kiện gắn với một lock; await() nhả lock và ngủ, signal() đánh thức một luồng đang chờ, signalAll() đánh thức tất cả luồng chờ trên biến điều kiện đó.
+- **Lost wakeup (mất tín hiệu)**: luồng chờ bị đánh thức nhưng trạng thái đã thay đổi trước khi nó kiểm tra, hoặc tín hiệu bị gửi trước khi luồng vào chờ, nên luồng ngủ mãi. Cách chặn: sửa trạng thái và signal trong cùng một khoá, và luôn kiểm tra điều kiện trong vòng lặp.
+- **Poison pill / cờ đóng**: cách báo hiệu "không còn phần tử mới": dùng giá trị đặc biệt (poison pill) hoặc cờ closed, để luồng lấy biết khi nào dừng.
+- **Spurious wakeup (thức dậy ảo)**: await() có thể trả về mà không ai signal; luôn phải bọc trong while, không dùng if.
+
+### Mã Java (JDK thuần, không dùng ArrayBlockingQueue)
+~~~java
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+
+class BoundedQueue<T> {
+    private final T[] items;
+    private final int capacity;
+    private int head, tail, count;
+    private boolean closed;
+    private final ReentrantLock lock = new ReentrantLock(true);
+    private final Condition notEmpty = lock.newCondition();
+    private final Condition notFull = lock.newCondition();
+
+    @SuppressWarnings("unchecked")
+    BoundedQueue(int capacity) {
+        this.capacity = capacity;
+        this.items = (T[]) new Object[capacity];
+    }
+
+    void put(T item) throws InterruptedException {
+        if (item == null) throw new IllegalArgumentException("null item");
+        lock.lockInterruptibly();
+        try {
+            while (count == capacity && !closed) notFull.await();
+            if (closed) throw new IllegalStateException("queue closed");
+            items[tail] = item;
+            tail = (tail + 1) % capacity;
+            count++;
+            notEmpty.signal();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    T take() throws InterruptedException {
+        lock.lockInterruptibly();
+        try {
+            while (count == 0) {
+                if (closed) return null;
+                notEmpty.await();
+            }
+            T item = items[head];
+            items[head] = null;
+            head = (head + 1) % capacity;
+            count--;
+            notFull.signal();
+            return item;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    void close() {
+        lock.lock();
+        try {
+            if (closed) return;
+            closed = true;
+            notFull.signalAll();
+            notEmpty.signalAll();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    int size() {
+        lock.lock();
+        try {
+            return count;
+        } finally {
+            lock.unlock();
+        }
+    }
 }
+~~~
+
+### Vì sao từng bước như vậy
+1. **Khoá bao quanh toàn bộ trạng thái.** Cái gì: lockInterruptibly() trước khi đọc/ghi count, head, tail, items, closed; unlock() trong finally. Vì sao: nếu không có khoá, hai thread cùng take có thể đọc cùng head và lấy trùng một phần tử, hoặc count bị tăng/giảm sai (lost update). lockInterruptibly() cho phép thread ngủ trong await() bị ngắt và ném InterruptedException, rồi finally vẫn nhả khoá.
+2. **Hai Condition riêng.** Cái gì: notEmpty dùng cho take(), notFull dùng cho put(); put() gọi notEmpty.signal() sau khi thêm phần tử, take() gọi notFull.signal() sau khi lấy phần tử. Vì sao: signal() chỉ đánh thức một luồng chờ trên biến điều kiện đó. Nếu dùng một bộ chờ chung, notifyAll() đánh thức cả người đặt lẫn người lấy; người lấy thức dậy khi hàng rỗng thì phải chờ lại, gây churn CPU.
+3. **while, không if, trước await().** Cái gì: điều kiện được kiểm tra lại sau mỗi lần thức. Vì sao: spurious wakeup, hoặc thread khác vừa lấy/lấy hết phần tử trước khi luồng này nhận lại khoá. Nếu không có while, thread có thể lấy từ hàng rỗng hoặc ghi vào hàng đầy.
+4. **fair = true.** Cái gì: new ReentrantLock(true). Vì sao: luồng chờ lâu nhất được lấy khoá trước, giảm nguy cơ luồng mới lảng vảng làm luồng cũ chờ mãi (starvation). Đánh đổi: khoá công bằng thường chậm hơn vì phải xếp hàng chờ và giảm khả năng barging; với hàng đợi này, công bằng có thể quan trọng hơn vài phần trăm throughput, nhưng production thường dùng unfair và chỉ bật fair khi có bằng chứng về starvation.
+5. **signal() trong cùng khoá với thay đổi trạng thái.** Cái gì: sau khi ghi items[tail] và tăng count, vẫn đang trong khối lock thì gọi notEmpty.signal(); tương tự take() gọi notFull.signal(). Vì sao: Condition gắn với lock; signal() phải được gọi khi đang giữ khoá, và trạng thái đã thay đổi trước khi đánh thức thì luồng được đánh thức sẽ kiểm tra được trạng thái mới. Nếu signal() gọi khi không giữ khoá, Java ném IllegalMonitorStateException; nếu đổi trạng thái rồi nhả khoá rồi mới signal, luồng khác có thể chen vào và làm mất tín hiệu hoặc đánh thức luồng không liên quan.
+6. **close() đặt cờ rồi signalAll() cả hai.** Cái gì: closed = true, sau đó notFull.signalAll() và notEmpty.signalAll(). Vì sao: luồng put() đang chờ khi hàng đầy phải được đánh thức để thấy closed và ném IllegalStateException; luồng take() đang chờ khi hàng rỗng phải được đánh thức để thấy closed và trả null. Dùng signalAll() thay vì signal() vì không biết luồng nào là người đặt/lấy, và close() muốn dừng mọi người chờ. signal() một luồng có thể bỏ sót nhóm còn lại.
+7. **take() vẫn lấy hết phần tử còn lại.** Cái gì: while (count == 0) { if (closed) return null; notEmpty.await(); } — khi count > 0 thì lấy bình thường. Vì sao: close() không nên làm mất dữ liệu đã vào hàng; người sản phẩm đã put() xong nên phần tử đó vẫn hợp lệ. Chỉ khi hàng rỗng và closed thì take() trả null. Đây khác poison pill: không thêm phần tử giả vào hàng, tránh việc consumer phải phân biệt "phần tử thật" và "biểu thị kết thúc".
+8. **items[head] = null sau khi lấy.** Cái gì: gán tham chiếu phần tử vừa lấy thành null. Vì sao: tránh mảng giữ tham chiếu object cũ (lingering reference), giúp GC thu hồi sớm; đặc biệt quan trọng khi object lớn hoặc chứa bộ nhớ nặng.
+
+### Bất biến và race có thể xảy ra
+Bất biến phải đúng mọi lúc: 0 <= count <= capacity; head và tail là số nguyên trong [0, capacity); các slot từ head đến tail theo chiều vòng chính xác là các phần tử trong hàng; count, head, tail, items và closed chỉ thay đổi khi đang giữ lock; sau close() không còn put() thành công.
+
+| Race nếu sai | Hậu quả | Cách chặn trong code |
+|---|---|---|
+| Kiểm tra count rồi thao tác ngoài khoá (check-then-act) | Hai thread cùng thấy count < capacity, cùng put ghi đè cùng slot; hoặc cùng thấy count > 0, cùng take lấy trùng | Toàn bộ thao tác nằm trong lock.lockInterruptibly() ... lock.unlock() |
+| Dùng if thay vì while trước await() | Spurious wakeup hoặc luồng khác lấy hết hàng trước → count âm, ArrayIndexOutOfBoundsException, hoặc ghi vào hàng đầy | while (count == capacity && !closed) và while (count == 0) |
+| Gọi signal() khi không giữ khoá | IllegalMonitorStateException, hoặc tín hiệu tới luồng không mong muốn | signal()/signalAll() nằm trong khối lock, sau khi đã sửa trạng thái |
+| close() không signalAll() | Thread chờ trong await() ngủ mãi, kể cả khi hàng rỗng/đầy | close() gọi notFull.signalAll() và notEmpty.signalAll() |
+| close() đặt cờ nhưng không khoá | Thread put vừa đọc closed = false vừa ghi item sau khi đã đóng, hoặc đọc closed không nhất quán | closed được sửa và kiểm tra trong cùng khoá; put() kiểm tra closed sau khi thức dậy |
+| Quên unlock() khi có exception | Thread sau đó chờ mãi trên khoá, hệ thống treo | unlock() trong finally, kể cả khi ném InterruptedException |
+
+### Cách test bằng nhiều thread (không dùng Thread.sleep)
+1. **Test tranh chấp, không close**: tạo capacity 50, 2 producer mỗi luồng put 200 phần tử, 2 consumer mỗi luồng take 200. Dùng {{CountDownLatch(1)}} để tất cả luồng await rồi cùng bắt đầu; producer ghi vào {{AtomicInteger}} số lần put thành công, consumer đưa phần tử vào {{ConcurrentLinkedQueue}}. Chờ join với timeout (ví dụ 10 giây) bằng {{ExecutorService.awaitTermination}}. Khẳng định: tổng 400 phần tử lấy được, mỗi giá trị xuất hiện đúng một lần, size() không bao giờ vượt 50, không có exception. Không dùng Thread.sleep để chờ luồng kết thúc.
+2. **Test close khi hàng đầy**: capacity 3; producer1 put 3 phần tử xong và countDown latch; producer2 start put thứ 4 (sẽ chờ); main await latch rồi gọi close(). Khẳng định producer2 ném IllegalStateException trong thời gian chờ, không treo; size() == 3; take() lấy đủ 3 phần tử rồi take() thứ 4 trả null. Nếu producer2 chưa kịp chờ khi close() xảy ra thì kết quả hợp lệ là put() ném IllegalStateException ngay, nên test phải chấp nhận cả hai trường hợp nhưng luôn khẳng định không có phần tử mất/duplicate.
+3. **Test close khi có thread đang chờ**: capacity 1; producer1 put 1 phần tử (hàng đầy); consumer1 start take() sẽ chờ; producer2 start put() sẽ chờ; main sleep? (không dùng sleep) — dùng latch: consumer1 đưa phần tử ra và countDown; producer2 được notFull.signal() nên tiến vào, nhưng vì chưa close nên put thành công. Để test close chặn put, cho producer2 chờ khi hàng đầy, sau đó main close(); producer2 phải ném IllegalStateException, consumer1 nếu đang chờ khi hàng rỗng sau close thì trả null. Dùng CountDownLatch để đánh dấu "đã vào await" nếu cần; nếu không có hook, có thể cho luồng chờ trước rồi dùng awaitTermination có timeout để xác nhận nó đã dừng.
+4. **Test interrupt**: luồng A gọi take() khi hàng rỗng và treo; main interrupt(A) bằng {{Thread.interrupt()}}; A phải ném {{InterruptedException}} và giải phóng khoá; luồng B gọi take() sau đó phải được phục vụ (không bị treo do khoá rơi). Dùng latch để xác nhận B nhận phần tử/được phục vụ, không dùng thời gian chờ cố định.
+5. **Lặp nhiều lần**: chạy test 1 và 2 100 lần trong cùng JVM (mỗi lần tạo queue mới) để phát hiện race hiếm; nếu test máy ảo chậm, tăng timeout join nhưng không tăng số lần lặp quá mức.
+
+### Khi nào dùng, khi nào không
+- Dùng: producer-consumer khi tốc độ sản xuất và tiêu dùng không cân bằng, hoặc cần giới hạn số phần tử trong bộ nhớ (ví dụ tối đa 200 ảnh đang xử lý). Cần cơ chế dừng có kiểm soát khi deploy/đóng service.
+- Không dùng: cần lấy theo ưu tiên (dùng PriorityBlockingQueue), cần không giới hạn (dùng LinkedBlockingQueue vô hạn nhưng cẩn thận bộ nhớ), hoặc production thực tế nên dùng ArrayBlockingQueue sẵn có của JDK — nó đã tối ưu và có poll(timeout), tryFill; chỉ tự cài khi mục đích là demo cơ chế trong live-coding. close() có sẵn trong ArrayBlockingQueue không, nên nếu cần shutdown semantics thì tự bọc hoặc dùng ExecutorService và chính sách dừng rõ ràng.
+
+### Bảng so sánh
+| | ReentrantLock fair + 2 Condition | ReentrantLock unfair + 2 Condition | Object.wait/notifyAll |
+|---|---|---|---|
+| Công bằng | Luồng chờ lâu nhất trước | Có thể barging, luồng mới được lấy khoá trước | Không bảo đảm thứ tự |
+| Đánh thức | signal() nhóm liên quan, signalAll() tất cả | Như trên | notify() một luồng, notifyAll() tất cả |
+| Hủy chờ | lockInterruptibly()/awaitInterruptibly hỗ trợ interrupt | Như trên | wait() không interrupt được (ném InterruptedException nhưng vẫn giữ khoá? thực tế wait() nhả khoá và interrupt ném lỗi) |
+| Nhả khoá | Phải unlock() thủ công trong finally | Như trên | synchronized tự nhả khi ra khối |
+| Dễ sai | Quên unlock, signal ngoài khoá, if thay while | Ít hơn về fairness, vẫn cần while | notifyAll gây churn, không biết nhóm nào |
+| Phù hợp | Cần công bằng/debug dễ | Mặc định thường nhanh hơn | Demo/giảng, code cũ |
+
+Lưu ý kỹ thuật: wait()/notify() gắn với khoá nội tại của object, wait() nhả khoá và notify() không nhả khoá của luồng gọi; để notify() có hiệu quả, luồng gọi phải giữ khoá nội tại. Condition cho phép nhiều biến điều kiện và hỗ trợ interrupt rõ ràng hơn, nhưng bắt buộc quản lý unlock() thủ công.
+
+### Pitfall production
+- **Fair lock chậm hơn đáng kể**: nếu throughput quan trọng, mặc định unfair; bật fair chỉ khi đo được starvation hoặc yêu cầu SLA công bằng. Đừng bật fair toàn hệ thống cho mọi khoá.
+- **Close không idempotent hoặc không ai gọi**: đảm bảo close() được gọi đúng một lần về logic (code đã kiểm tra closed), và có chỗ gọi trong try/finally của ứng dụng. Nếu producer không xử lý IllegalStateException, các request có thể lỗi 500; cần map lỗi này sang 503/429 hoặc fallback nghiệp vụ.
+- **Signal ngoài khoá hoặc trước khi sửa trạng thái**: gây lost wakeup; luồng chờ có thể không bao giờ chạy lại dù điều kiện đã đúng.
+- **Dùng if thay while**: chỉ xảy ra khi điều kiện thay đổi giữa kiểm tra và await, hoặc spurious wakeup; lỗi hiếm nhưng treo/không đúng.
+- **Không theo dõi size/close metric**: không biết hàng đầy hay close được gọi; thêm metric count, số lần chờ, số lần close, tỉ lệ put bị từ chối.
+- **Poison pill với generic queue**: giá trị giả có thể trùng với dữ liệu thật; dùng cờ closed như trên để tránh.
+
+### Ví dụ đời thực
+Hệ thống xử lý báo cáo: HTTP nhận yêu cầu (producer) và 4 worker (consumer) xử lý PDF. Hàng đợi capacity 200; tải bình thường 300 yêu cầu/phút, giờ cao điểm 2.000/phút, mỗi yêu cầu mất 1,5 giây. Ban đầu hàng đầy mà producer trả lỗi 429 ngay: khoảng 20% request bị từ chối trong 5 phút cao điểm, khách phàn nàn. Sửa: put() chờ khi hàng đầy (với timeout 2 giây ở lớp HTTP) và close() khi deploy: worker dừng nhận mới nhưng vẫn lấy hết 180 báo cáo đang trong hàng trước khi thoát, mất khoảng 40 giây. Số liệu: sau khi bật chờ + close có kiểm soát, 429 do hàng đầy giảm từ 20% xuống 0,5% (phần còn lại do HTTP timeout), p95 thời gian chờ hàng 1,2 giây, không mất báo cáo, worker kết thúc dọn sạch 180 mục. Metric "put chờ lâu nhất" và "số mục còn lại khi close" giúp phát hiện worker chậm trước khi deploy.
+
+### Trả lời mẫu khi phỏng vấn
+"Bản này dùng ReentrantLock fair = true và hai Condition: notEmpty cho take(), notFull cho put(). put() khi count == capacity và chưa closed thì notFull.await(); khi có chỗ trống thì ghi phần tử, tăng count, gọi notEmpty.signal() trong khi vẫn giữ khoá. take() đối xứng: count == 0 và chưa closed thì notEmpty.await(); có phần tử thì lấy, giảm count, notFull.signal(). close() đặt closed = true rồi signalAll() cả hai để luồng chờ được đánh thức; put() sau close ném IllegalStateException, take() vẫn lấy hết phần tử còn lại rồi trả null. Bất biến là 0 <= count <= capacity, head/tail hợp lệ, và mọi thay đổi chỉ khi giữ khoá. Race nếu bỏ khoá: hai take lấy trùng, hoặc count mất cập nhật; signal ngoài khoá hoặc trước khi sửa trạng thái có thể mất tín hiệu; nếu dùng if thay while thì spurious wakeup có thể gây ghi vào hàng đầy. fair = true giúp luồng chờ lâu nhất được phục vụ trước nhưng thường chậm hơn unfair; production thường mặc định unfair và chỉ bật fair khi cần. Test: 2 producer 200 put và 2 consumer 200 take bắt đầu bằng CountDownLatch, khẳng định 400 phần tử, mỗi giá trị một lần, size không vượt capacity; test close khi hàng đầy cho producer chờ bị đánh thức và ném lỗi, consumer lấy hết rồi nhận null; test interrupt luồng đang take để chứng minh InterruptedException và khoá được nhả, luồng sau phục vụ bình thường. Không dùng Thread.sleep, dùng CountDownLatch và awaitTermination.
+
+> Senior tip: trong live-coding, người chấm thường hỏi ba điểm: signal() trong lock, while() trước await(), và close() có đánh thức mọi người không. Nếu được chọn công nghệ, hãy dùng ArrayBlockingQueue có sẵn cho production; tự cài chỉ để giải thích cơ chế. Đừng để close() làm mất phần tử đã vào hàng: cho take() lấy hết rồi mới trả null, và ghi metric số phần tử còn lại khi close.
+`,
+  follow: [
+    'Vì sao signal() phải được gọi khi đang giữ khoá, và điều gì xảy ra nếu gọi ngoài khoá?',
+    'Fair lock giúp gì và làm sao đo được đánh đổi throughput?',
+    'Nếu dùng poison pill thay cờ closed thì có vấn đề gì với generic queue?'
+  ],
+  tags: ['live-coding', 'bounded queue', 'ReentrantLock', 'Condition', 'fair lock', 'shutdown', 'wait notify']
+},
+{
+  id: 'concurrency-132',
+  topic: 'concurrency',
+  level: 'mid',
+  q: 'Live-coding: viết hàm retry với backoff lũy thừa + jitter, nhưng giới hạn cả số lần LẪN tổng thời gian (deadline tuyệt đối), chỉ retry lỗi tạm thời, tiêm {{Clock}} và {{Sleeper}} vào để test không chờ thật, và chỉ retry thao tác có {{idempotencyKey}} (nếu key null thì không retry). So sánh full jitter, equal jitter và decorrelated jitter; nêu invariant, race, và cách test bằng nhiều thread.',
+  a: `**Tóm tắt:** Retry với exponential backoff + jitter là thử lại lỗi tạm thời với khoảng nghỉ tăng dần (base, 2×base, 4×base…), cộng thêm jitter ngẫu nhiên để nhiều client không cùng đập vào hệ thống đang yếu. Bản này giới hạn cả số lần (maxAttempts) lẫn tổng thời gian (deadline tuyệt đối): trước mỗi lần nghỉ, tính thời gian còn lại; nếu hết hạn hoặc hết lượt thì ném lỗi cuối. Chỉ retry lỗi được định nghĩa là tạm thời, và chỉ retry khi có idempotencyKey ổn định cho cùng một thao tác logic — không có key thì retry có thể gây tác dụng phụ (trừ tiền hai lần). Clock và Sleeper tiêm vào để test kiểm tra chính xác các khoảng chờ mà không đợi thật.
+
+### Thuật ngữ cần nắm
+- **Exponential backoff**: khoảng nghỉ tăng theo cấp số nhân sau mỗi lần thất bại, để giảm tải lên hệ thống đang lỗi.
+- **Jitter**: phần ngẫu nhiên thêm vào khoảng nghỉ, tránh nhiều client cùng khôi phục và cùng gửi request (thundering herd).
+- **Full jitter**: delay = số ngẫu nhiên trong khoảng 0 đến cap (hoặc 1 đến cap nếu muốn tránh retry ngay lập tức). Phân tán tốt nhất, nhưng có thể ngắn hơn nhiều so với cap, khiến tail latency cao hơn.
+- **Equal jitter**: delay = cap/2 + số ngẫu nhiên trong 0 đến cap/2. Giữ delay tối thiểu, phân tán ít hơn full jitter.
+- **Decorrelated jitter**: delay = min(cap, số ngẫu nhiên × 0,9 × delay trước đó) của từng client; tự điều chỉnh theo lịch sử, cần trạng thái riêng cho mỗi client.
+- **Idempotency key**: khoá chuỗi do client tạo cho một thao tác logic (ví dụ tạo đơn), server dùng để nhận diện lần gọi trùng và không thực hiện lại tác dụng phụ. Phải ổn định giữa các lần retry của cùng một thao tác, không tạo mới mỗi lần.
+- **Transient error**: lỗi có thể tự khôi phục sau thời gian ngắn (timeout mạng, dịch vụ bận, connection reset). Lỗi vĩnh viễn (tham số sai, 400, 404) không nên retry.
+- **Deadline tuyệt đối**: mốc thời gian kết thúc tính từ lúc bắt đầu thao tác, không phải mỗi lần retry được reset. Nếu hết deadline thì dừng, dù còn lượt.
+
+### Mã Java (JDK thuần)
+~~~java
+import java.time.Clock;
+import java.util.Random;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+
+interface Sleeper {
+    void sleep(long millis) throws InterruptedException;
+}
+
+class Retryer {
+    private final int maxAttempts;
+    private final long baseDelayMillis;
+    private final long maxDelayMillis;
+    private final long totalBudgetMillis;
+    private final Predicate<Throwable> retryable;
+    private final Clock clock;
+    private final Sleeper sleeper;
+    private final Random random;
+
+    Retryer(int maxAttempts, long baseDelayMillis, long maxDelayMillis, long totalBudgetMillis,
+            Predicate<Throwable> retryable, Clock clock, Sleeper sleeper, Random random) {
+        this.maxAttempts = maxAttempts;
+        this.baseDelayMillis = baseDelayMillis;
+        this.maxDelayMillis = maxDelayMillis;
+        this.totalBudgetMillis = totalBudgetMillis;
+        this.retryable = retryable;
+        this.clock = clock;
+        this.sleeper = sleeper;
+        this.random = random;
+    }
+
+    <T> T execute(Supplier<T> fn, String idempotencyKey) throws Exception {
+        long deadline = clock.millis() + totalBudgetMillis;
+        Exception last = null;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                return fn.get();
+            } catch (Exception e) {
+                last = e;
+                if (!retryable.test(e) || idempotencyKey == null || attempt == maxAttempts) {
+                    throw e;
+                }
+                long remaining = deadline - clock.millis();
+                if (remaining <= 0) throw e;
+                long delay = baseDelayMillis;
+                for (int i = 1; i < attempt; i++) delay = Math.min(delay * 2, maxDelayMillis);
+                delay = 1 + (long) (random.nextDouble() * (delay - 1)); // full jitter trong [1, delay]
+                if (delay > remaining) delay = remaining;
+                if (delay > 0) sleeper.sleep(delay);
+            }
+        }
+        throw last;
+    }
+}
+~~~
+
+### Vì sao từng bước như vậy
+1. **Đếm attempt cục bộ trong execute().** Cái gì: biến {{attempt}} nằm trong vòng lặp, không phải field chia sẻ. Vì sao: nhiều thread gọi execute() cùng lúc; nếu dùng field int, thread này tăng đếm của thread kia, số lần thực thi không xác định (lost update). Chỉ số chia sẻ (metric) mới cần {{AtomicLong}}/{{LongAdder}}.
+2. **Chỉ retry khi retryable.test(e) và có idempotencyKey.** Cái gì: Predicate kiểm tra kiểu lỗi (ví dụ IOException, SocketTimeoutException); idempotencyKey null thì không retry. Vì sao: retry lỗi lập trình hoặc thao tác không idempotent không sửa được kết quả, còn có thể gây trừ tiền/hai đơn. Key phải được tạo một lần cho toàn bộ chuỗi retry và gửi cùng cho server; nếu key mới mỗi lần, server không nhận ra là trùng.
+3. **Deadline tuyệt đối tính từ đầu, không reset mỗi lần.** Cái gì: deadline = clock.millis() + totalBudgetMillis; trước mỗi sleeper.sleep tính remaining = deadline - now, cap delay bằng remaining. Vì sao: nếu chỉ giới hạn maxAttempts, 5 lần backoff có thể cộng thành 7 giây, vượt SLA của yêu cầu; nếu reset deadline mỗi lần, tổng thời gian không bị chặn.
+4. **Backoff lũy thừa có trần maxDelayMillis.** Cái gì: delay = min(delay × 2, maxDelayMillis) mỗi lần, rồi full jitter trong [1, delay]. Vì sao: tránh chờ vô hạn khi dịch vụ lỗi kéo dài, và tránh cộng dồn vượt budget. maxDelay cũng giới hạn độ dài một lần nghỉ, nên dù budget lớn, mỗi lần không chờ quá một khoảng đã định.
+5. **Full jitter: 1 + random × (delay - 1).** Cái gì: delay cuối nằm trong [1, delay] thay vì đúng delay. Vì sao: nếu 1.000 client thất bại cùng lúc và cùng chờ đúng 2 giây, chúng cùng đập vào sau 2 giây; jitter làm các mốc rải ra. Full jitter phân tán tốt nhất nhưng có thể chọn 1 ms (gần như retry ngay); nếu hệ thống cần tối thiểu delay, dùng equal jitter hoặc thêm minDelay. Trong code, delay được cap bằng remaining để không vượt deadline.
+6. **Sleeper tiêm và Clock tiêm.** Cái gì: execute() không gọi Thread.sleep() hay System.currentTimeMillis() trực tiếp; nó dùng sleeper.sleep(delay) và clock.millis(). Vì sao: test FakeSleeper ghi nhận từng delay, FakeClock điều khiển thời gian; test chạy tức thì và xác định, không phụ thuộc tốc độ máy. Trong production, Clock là đồng hồ tường và có thể nhảy khi NTP đồng bộ; với budget tuyệt đối nên cân nhắc dùng đồng hồ monotonic (System.nanoTime hoặc một LongSupplier nanoTime) thay Clock. Nếu giữ Clock, ghi rõ giả định đồng hồ không đi ngược quá xa trong một thao tác.
+7. **Ném lại lỗi gốc, không bọc lỗi mới.** Cái gì: khi không retry được, throw e (lỗi gốc). Vì sao: caller cần biết lỗi thật (timeout, 503) để xử lý/ghi log; bọc thành lỗi chung làm mất nguyên nhân và khó phân biệt retry hết lượt với lỗi vĩnh viễn. Nếu cần bọc, giữ cause gốc.
+
+### Bất biến và race có thể xảy ra
+Bất biến: fn được gọi ít nhất 1 lần và tối đa maxAttempts lần; nếu thành công ở attempt k thì không gọi nữa; tổng thời gian sleeper của một execute() không vượt totalBudgetMillis (giả định Sleeper tuân thủ thời gian mong đợi); không retry khi không có idempotencyKey; không retry lỗi không retryable; khi hết budget hoặc hết lượt thì ném lỗi cuối.
+
+| Race nếu sai | Hậu quả | Cách chặn |
+|---|---|---|
+| Dùng field int attempt chia sẻ giữa các execute() | Thread này tăng đếm của thread kia, số lần thực thi/retry không xác định | Biến attempt cục bộ trong execute(); metric chia sẻ dùng AtomicLong/LongAdder |
+| IdempotencyKey tạo mới mỗi lần retry | Server không nhận ra trùng, tác dụng phụ chạy hai lần | Tạo key một lần cho mỗi thao tác logic, truyền cùng cho mọi attempt; nếu không có key thì không retry |
+| Clock tường nhảy ngược (NTP) | deadline có thể đi ngược, remaining âm hoặc tăng bất thường; sleeper dài hơn budget | Dùng đồng hồ monotonic cho budget, hoặc chặn remaining <= 0 và ghi cảnh báo; test dùng FakeClock |
+| Sleeper không tuân thủ thời gian (custom implementation) | Thời gian thực vượt budget dù delay tính đúng | Tiêm Sleeper thật với Thread.sleep; test dùng Sleeper giả lập ghi nhận, không tin Sleeper sai trong production |
+| Retry nhiều lớp (client + gateway + service) cùng backoff | Tải cộng dồn, thundering herd nhiều tầng | Chỉ retry một lớp (thường ở client/gateway), các lớp dưới fail-fast hoặc dùng backoff khớp; theo dõi retry per layer |
+
+### Cách test bằng nhiều thread (không chờ thật)
+1. **FakeClock và FakeSleeper**: FakeClock lưu millis và cho test tăng; FakeSleeper không sleep thật, ghi mọi delay vào danh sách và (tùy chọn) giả lập ngắt bằng ném InterruptedException. Mỗi test tạo Retryer mới với FakeClock/FakeSleeper.
+2. **Luôn thất bại, có key**: fn ném IOException mỗi lần; maxAttempts 5, base 100 ms, max 800 ms, budget 3 s. Khẳng định fn được gọi đúng 5 lần, danh sách delay có 4 khoảng, mỗi khoảng >= 1 và <= cap tương ứng (full jitter), tổng delay <= 3 s. Không cần Thread.sleep.
+3. **Thành công ở lần thứ 2**: fn thất bại lần 1 rồi thành công; khẳng định 2 lần gọi, đúng 1 khoảng delay, không có delay nữa.
+4. **Không có idempotencyKey**: fn luôn lỗi tạm thời; khẳng định chỉ gọi 1 lần và ném lỗi ngay, không sleep.
+5. **Lỗi không retryable**: fn ném IllegalArgumentException; khẳng định 1 lần gọi, không delay.
+6. **Hết budget trước khi hết lượt**: maxAttempts 10 nhưng budget 250 ms, base 200 ms, max 1000 ms; FakeClock tăng theo lần sleep để mô phỏng thời gian trôi; khẳng định fn được gọi tối đa 2 lần (hoặc ít hơn) và không sleep vượt budget, ném lỗi cuối. Đây là test quan trọng cho deadline tuyệt đối.
+7. **Nhiều thread**: 20 thread cùng gọi execute với fn đếm bằng AtomicInteger và luôn thất bại; mỗi thread có key riêng (hoặc cùng key nếu fn idempotent) và maxAttempts 5; khẳng định mỗi thread <= 5 lần gọi, tổng thời gian mỗi thread <= budget, không có lost update trên đếm chia sẻ. Nếu fn không idempotent, dùng key riêng per operation để không ghép nhầm; nếu cùng key cho nhiều thread, đó là cùng một thao tác logic và chỉ nên một thread retry (hoặc dùng DistributedLock), không phải nhiều thread cùng retry.
+8. **Jitter phân tán**: gọi full jitter 1.000 lần với cap 1000; khẳng định không toàn bộ bằng nhau, min/max nằm trong [1, cap], và có ít nhất vài giá trị khác nhau đáng kể (dùng thống kê đơn giản; test không phụ thuộc một seed cụ thể nếu random được seed cố định cho flakiness-free). Chạy lại nhiều lần để tránh flaky.
+9. **Interrupt**: FakeSleeper ném InterruptedException; khẳng định execute() lan truyền lỗi, không nuốt, và fn không được gọi lại (nếu interrupt giữa sleeper).
+
+### Khi nào dùng, khi nào không
+- Dùng: gọi HTTP API đối tác, query DB bị lock tạm thời, publish message có khả năng lỗi tạm thời, khi thao tác idempotent hoặc có idempotency key, và SLA yêu cầu tổng thời gian bị chặn.
+- Không dùng: lỗi lập trình/tham số, thao tác không idempotent không có key, yêu cầu fail-fast (không chờ retry), hoặc khi lớp trên đã retry và sẽ nhân đôi tải. Retry nhiều lớp chỉ nên có một lớp chịu trách nhiệm; các lớp khác nên fail-fast hoặc backoff ngắn hơn.
+
+### Bảng so sánh
+| | Retry ngay | Fixed delay | Exponential + full jitter | Exponential + equal jitter |
+|---|---|---|---|---|
+| Tải khi hệ thống yếu | Cao nhất, dồn tải | Trung bình, đều | Phân tán tốt, có thể ngắn | Tối thiểu cao hơn, phân tán ít hơn |
+| Tail latency | Thấp nếu thành công ngay, nhưng nguy hiểm | Đơn đi dự | Có thể thấp (nếu jitter chọn nhỏ) | Cao hơn full jitter một chút |
+| Test | Dễ | Dễ | Cần FakeSleeper/Clock | Cần FakeSleeper/Clock |
+| Phù hợp | Không khuyến nghị cho lỗi tạm thời | Mô hình đơn giản, ít client | Nhiều client, muốn giảm herd | Cần delay tối thiểu, ít client hoặc SLA latency |
+
+Thực tế: full jitter cho nhiều client và ít quan tâm tail; equal jitter khi cần delay tối thiểu hoặc tail latency quan trọng; decorrelated khi mỗi client cần tự điều chỉnh theo lịch sử, nhưng thêm trạng thái và phức tạp. Đừng dùng jitter để thay thế giới hạn số lần/budget.
+
+### Pitfall production
+- **Không có idempotency key**: retry thao tác chưa idempotent (trừ tiền, tạo đơn, gửi SMS) gây tác dụng phụ. Luôn tạo key ổn định và gửi lên server; server phải có logic nhận diện trùng.
+- **Budget không được enforce thật**: nếu Sleeper thật hoặc caller không cắt deadline, thread có thể chờ lâu hơn SLA; kiểm tra tổng thời gian và đặt timeout ở tầng HTTP/DB.
+- **Retry cả lỗi 4xx**: 400/401/404/422 thường không tự khôi phục; chỉ retry 5xx/timeout/connection reset theo danh sách rõ ràng.
+- **Nhân đôi retry nhiều tầng**: gateway + client + service cùng backoff làm tải tăng vọt; chọn một lớp hoặc phối hợp backoff.
+- **Clock tường nhảy**: deadline sai; dùng monotonic cho budget, hoặc chấp nhận và theo dõi.
+- **Không log/metric**: không biết retry thành công ở lần nào, tỉ lệ lỗi, tải tăng; gắn metric retryAttempts, retrySuccess, retryExhausted, budgetExceeded theo endpoint/key.
+
+### Ví dụ đời thực
+API xác thực thẻ của ngân hàng đối tác: ứng dụng 2.000 yêu cầu/giây, 30% trả SocketTimeoutException trong 5 phút cao điểm. Ban đầu retry ngay 3 lần không chờ → tải lên đối tác gấp 4 lần, đối tác chậm hơn, p99 ứng dụng từ 200 ms lên 5 giây. Sửa: maxAttempts 5, baseDelay 200 ms, maxDelay 2 s, budget 3 s, full jitter, chỉ retry SocketTimeoutException, mỗi đơn hàng có idempotency key ổn định. Kết quả: tải lên đối tác giảm còn khoảng 1,5 lần, p99 ứng dụng 900 ms (phần lớn là thời gian chờ có giới hạn), số giao dịch thất bại do timeout giảm, không còn sập đối tác. Metric retryAttempts/retrySuccess/budgetExceeded theo endpoint cho thấy 0,8% yêu cầu dùng hết budget; đội ngũ tăng timeout của đối tác thay vì tăng retry. Nếu không có idempotency key, một lần timeout sau khi server đã xử lý sẽ tạo hai lần trừ tiền; đó là lý do bản này từ chối retry khi key null.
+
+### Trả lời mẫu khi phỏng vấn
+"Em viết retry với exponential backoff và jitter, nhưng giới hạn cả maxAttempts và tổng budget: deadline tính từ lúc bắt đầu, trước mỗi lần nghỉ tính remaining và cap delay bằng remaining; nếu hết lượt hoặc hết budget thì ném lỗi gốc. Chỉ retry lỗi trong danh sách tạm thời (timeout, connection reset, 5xx) và chỉ retry khi có idempotencyKey ổn định cho cùng thao tác; không có key thì không retry để tránh trừ tiền hai lần. Dùng full jitter để nhiều client không cùng đập vào, nhưng nếu cần delay tối thiểu thì equal jitter; decorrelated cần trạng thái riêng. Clock và Sleeper tiêm để test: FakeClock tăng thời gian, FakeSleeper ghi delay, nên test chạy tức thì và xác định. Bất biến: fn gọi tối đa maxAttempts lần, tổng sleep không vượt budget, thành công rồi không gọi lại. Race cần lưu ý: đếm attempt phải cục bộ, metric chia sẻ dùng AtomicLong; không dùng field chia sẻ. Test nhiều thread: 20 thread, mỗi thread <= maxAttempts, mỗi thread không vượt budget, và test không key chỉ gọi một lần. Về production: Clock là đồng hồ tường, có thể nhảy với NTP nên budget tuyệt đối nên dùng đồng hồ monotonic; chỉ retry một lớp để tránh nhân đôi tải; log/metric retryAttempts, retrySuccess, budgetExceeded."
+
+> Senior tip: budget là ràng buộc nghiệp vụ, không chỉ là số lần retry; hãy đặt budget theo SLA của người dùng (ví dụ 2-3 giây cho request đồng bộ) và đo tỉ lệ budgetExceeded. Với thao tác không idempotent, thiếu idempotency key là lỗi đúng, không phải lỗi tinh chỉnh.
+`,
+  follow: [
+    'Vì sao full jitter đôi khi làm tail latency tệ hơn equal jitter, và khi nào chọn equal?',
+    'Làm sao đảm bảo idempotency key ổn định giữa các lần retry khi client restart?',
+    'Retry ở tầng nào là đúng khi có cả gateway và client, và tải cộng dồn xử lý thế nào?'
+  ],
+  tags: ['live-coding', 'retry', 'exponential backoff', 'jitter', 'idempotency', 'deadline', 'Clock', 'Sleeper']
+},
+{
+  id: 'concurrency-133',
+  topic: 'concurrency',
+  level: 'lead',
+  q: 'Live-coding: viết rate limiter token-bucket dùng khoá ({{ReentrantLock}}) theo từng key, với {{acquire}} chờ qua {{Condition}} khi hết thẻ và có timeout, có ý tưởng evict key cũ để không phình bộ nhớ; nêu vì sao khoá theo key tốt hơn khoá toàn cục, cách test đa luồng với đồng hồ giả, và giới hạn trên nhiều instance (cần {{Redis}}/Lua). So sánh với bản không khoá ({{AtomicLong}}/CAS).',
+  a: `**Tóm tắt:** Token bucket giới hạn tốc độ bằng một thùng chứa tối đa capacity thẻ, nạp thêm theo tốc độ rate; mỗi acquire lấy một thẻ. Bản này dùng một ReentrantLock per key (lưu trong ConcurrentHashMap) và một Condition per bucket để acquire() chờ có timeout khi hết thẻ, thay vì trả false ngay. Khoá theo key giúp các key khác tranh chấp độc lập; khoá toàn cục sẽ serialize mọi key và làm throughput tụt khi nhiều key. Bản không khoá dùng CAS trên trạng thái bất biến, phù hợp khi cần tránh thread bị chặn nhưng có vòng lặp thua khi tranh chấp cao. Bản khoá dễ đọc và có fairness/wait hợp lý, nhưng mỗi lần acquire giữ thread trong khi chờ, nên không phù hợp cho request web vô hạn; với nhiều instance, mỗi pod có map riêng nên giới hạn chỉ đúng cục bộ, muốn toàn cục cần Redis/Lua hoặc gateway tập trung.
+
+### Thuật ngữ cần nắm
+- **Token bucket**: mô hình giới hạn tốc độ; thẻ nạp liên tục theo rate, tối đa capacity, mỗi request mua một thẻ; hết thẻ thì chờ hoặc bị chặn.
+- **Capacity / burst**: số thẻ tối đa, cho phép xử lý ngay một cụm request lớn hơn rate trung bình trong thời gian ngắn.
+- **Refill rate**: số thẻ nạp thêm mỗi giây khi thùng chưa đầy.
+- **ReentrantLock**: khoá java.util.concurrent; thread giữ khoá có thể lấy lại, phải unlock() thủ công trong finally.
+- **Condition**: biến điều kiện gắn với khoá; await()/awaitNanos() nhả khoá và chờ, signal()/signalAll() đánh thức. Khi được đánh thức, luồng phải giành lại khoá trước khi chạy tiếp.
+- **Per-key lock**: một khoá cho mỗi key (ví dụ API key/user), thay vì một khoá cho toàn bộ limiter; tranh chấp giữa các key giảm.
+- **Evict key cũ**: xóa bucket của key không dùng để tránh ConcurrentHashMap phình không kiểm soát (leak) khi có nhiều key (user ID, API key).
+- **CAS (compare-and-swap)**: lệnh nguyên tử gán mới nếu giá trị hiện tại vẫn như đã đọc; nền tảng của AtomicLong/AtomicReference. CAS thua thì đọc lại và thử lại.
+- **Redis Lua script**: script chạy nguyên tử trên server Redis, dùng để kiểm tra và trừ token trong một lệnh, phù hợp giới hạn toàn cục nhiều instance; chậm hơn bộ nhớ cục bộ một vòng mạng.
+
+### Mã Java (JDK thuần, khoá theo key)
+~~~java
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+
+class TokenBucketLimiter {
+    private final double capacity;
+    private final double ratePerSecond;
+    private final ConcurrentHashMap<String, Bucket> buckets = new ConcurrentHashMap<>();
+
+    private static final class Bucket {
+        final ReentrantLock lock = new ReentrantLock();
+        final Condition hasTokens = lock.newCondition();
+        double tokens;
+        long lastNanos;
+        Bucket(long now, double capacity) {
+            tokens = capacity;
+            lastNanos = now;
+        }
+    }
+
+    TokenBucketLimiter(double capacity, double ratePerSecond) {
+        if (capacity <= 0 || ratePerSecond <= 0) throw new IllegalArgumentException("capacity, rate > 0");
+        this.capacity = capacity;
+        this.ratePerSecond = ratePerSecond;
+    }
+
+    boolean acquire(String key, long timeoutNanos, LongSupplier nanos) throws InterruptedException {
+        Bucket b = buckets.computeIfAbsent(key, k -> new Bucket(nanos.getAsLong(), capacity));
+        b.lock.lock();
+        try {
+            long deadline = nanos.getAsLong() + timeoutNanos;
+            while (true) {
+                refill(b, nanos.getAsLong());
+                if (b.tokens >= 1.0) {
+                    b.tokens -= 1.0;
+                    return true;
+                }
+                long remaining = deadline - nanos.getAsLong();
+                if (remaining <= 0) return false;
+                b.hasTokens.awaitNanos(Math.min(remaining, 100_000_000L));
+            }
+        } finally {
+            b.lock.unlock();
+        }
+    }
+
+    private void refill(Bucket b, long now) {
+        long elapsed = Math.max(0L, now - b.lastNanos);
+        b.tokens = Math.min(capacity, b.tokens + elapsed * ratePerSecond / 1_000_000_000.0);
+        b.lastNanos = Math.max(b.lastNanos, now);
+    }
+}
+~~~
+
+### Vì sao từng bước như vậy
+1. **Bucket bất biến trạng thái bên trong khoá của chính nó.** Cái gì: Bucket giữ tokens, lastNanos, lock, Condition; acquire() bận lock của bucket trước khi đọc/ghi. Vì sao: chỉ một thread đang sửa tokens/lastNanos cho key đó, nên không cần CAS; code đơn giản và dễ chứng minh bất biến. Các key khác có khoá khác, nên không chặn nhau.
+2. **computeIfAbsent để lấy hoặc tạo bucket.** Cái gì: buckets.computeIfAbsent(key, k -> new Bucket(...)). Vì sao: hai thread cùng key không tạo hai bucket; computeIfAbsent là nguyên tử theo key (dùng internal bin lock). Lưu ý: computeIfAbsent có thể chờ khi một thread đang tính value trong cùng bin; value creation rất nhẹ (chỉ new), nên chấp nhận được. Nếu creation nặng, tách ra hoặc dùng load dance để tránh khoá bin lâu.
+3. **Refill theo thời gian trôi qua, có trần capacity.** Cái gì: elapsed = max(0, now - lastNanos); tokens = min(capacity, tokens + elapsed × ratePerSecond / 1e9); lastNanos = max(lastNanos, now). Vì sao: nạp lười không cần thread nền; trần capacity chặn tích lũy burst vô hạn; max(0, ...) chặn đồng hồ lùi. Dùng nanoTime/monotonic nanos trong ví dụ; nếu dùng wall clock, NTP có thể làm elapsed âm hoặc lớn bất thường.
+4. **Hết thẻ thì await có deadline, không busy-wait.** Cái gì: nếu tokens < 1, tính remaining = deadline - now; nếu <= 0 return false; ngược lại awaitNanos(min(remaining, 100s)) trên hasTokens. Vì sao: thread ngủ thay vì lặp CPU; awaitNanos trả về thời gian còn lại, nhưng code vòng lặp và refill lại để xử lý spurious wakeup và clock đổi. Cắt await thành từng lát 100 giây (hoặc ngắn hơn) để kiểm tra deadline/clock định kỳ và tránh await quá lâu nếu timeout không chính xác; có thể dùng lát nhỏ hơn nếu cần phản hồi nhanh. signal() từ thread lấy token sẽ đánh thức luồng chờ, nhưng luồng chờ vẫn phải giành lại khoá và refill lại.
+5. **Trừ một thẻ và return true trong cùng khoá.** Cái gì: sau khi kiểm tra tokens >= 1, bận khoá thì tokens -= 1 và return true. Vì sao: kiểm tra và trừ là một thao tác nguyên tử dưới khoá, không có giữa chỗ cho thread khác lấy trùng. Nếu chỉ decrement bằng CAS mà không khóa, vẫn đúng nhưng sẽ không có chỗ cho await; bản này chọn khoá để có blocking.
+6. **Evict key cũ (ý tưởng, không có trong code ngắn).** Cái gì: một cleanup định kỳ hoặc Lazy eviction giữ lastUsedNanos trong Bucket, xoá bucket idle quá lâu; hoặc dùng cache có TTL/LRU (ví dụ Caffeine) cho buckets. Vì sao: ConcurrentHashMap không giới hạn số key; nếu key là user ID/API key tùy ý, mỗi request tạo key sẽ phình RAM và gây OOM/delay. Evict phải an toàn: không evict bucket đang có thread chờ giữ khoá; cách an toàn là lấy bucket lock, kiểm tra idle, rồi remove(key, bucket) (remove có key/khoá để không xoá nhầm bucket mới). Vì không có lastUsed trong code ngắn, production nên thêm trường lastNanos và task dọn; hoặc dùng cache có eviction sẵn. Đừng xoá bucket đang có waiter nếu bucket đó còn token/đang chờ; nếu xoá, waiter sẽ dùng bucket mới và mất ngữ nghĩa, nên dọn sau khi không còn waiter hoặc giữ bucket tối thiểu.
+
+### So sánh với bản không khoá (CAS/AtomicLong)
+| | Khoá per key + Condition (bản trên) | Không khoá (AtomicReference + CAS) |
+|---|---|---|
+| Cơ chế | lock/unlock, await khi hết thẻ | CAS trạng thái bất biến, vòng lặp thua |
+| Chờ khi hết thẻ | Thread ngủ, không đốt CPU | Thread thua CAS lặp (spin) hoặc cần thêm wait/sleeper; bản CAS thuần không chờ nên trả false |
+| Tranh chấp một key nóng | Thread xếp hàng khoá, fairness tùy cờ; có thể chờ | Nhiều thread vòng CAS, CPU tăng, có thể livelock cục bộ nếu tranh chấp cực mạnh |
+| Code | Dễ đọc, dễ thêm timeout/fairness | Phức tạp hơn, phải gói trạng thái |
+| Phù hợp | Cần chờ có timeout, công bằng, ít tranh chấp/key nhiều | Cần trả lời tức thời, không chặn thread, tranh chấp thấp/vừa |
+| Hạn chế | Giữ thread khi chờ (không tốt cho web request thread) | Không blocking sẵn; nếu cần chờ phải thêm cơ chế khác |
+
+Kết luận thực tế: nếu acquire() được gọi từ thread request web và có thể chờ, hãy dùng non-blocking tryAcquire hoặc giới hạn bằng semaphore/bulkhead, không chờ vô hạn; nếu từ worker/background hoặc chờ ngắn với timeout, khoá per key + Condition là hợp lý. Bản CAS phù hợp hơn với tryAcquire() không chờ và cần độ trễ thấp.
+
+### Bất biến và race có thể xảy ra
+Bất biến: 0 <= tokens <= capacity; lastNanos không đi ngược; mỗi acquire thành công trừ đúng 1 token dưới khoá của bucket; với một key, tổng số acquire thành công tại thời gian T không vượt capacity + rate × thời gian đã trôi (xấp xỉ, do jitter/đồng hồ); bucket chỉ được tạo một lần cho mỗi key tại một thời điểm (computeIfAbsent); evict không bỏ bucket đang có thread sửa/chờ.
+
+| Race nếu sai | Hậu quả | Cách chặn |
+|---|---|---|
+| Kiểm tra tokens rồi trừ ngoài khoá | Hai thread cùng thấy 1 token, cả hai trừ → tokens âm, 2 request qua với 1 token | Toàn bộ phần kiểm tra/trực nằm trong b.lock.lock() ... unlock() |
+| Dùng hai AtomicLong tokens/lastNanos riêng | Cặp giá trị không nguyên tử cùng lúc, refill và trừ xen kẽ gây thừa/thiếu thẻ | Dùng một Bucket có khoá (hoặc đóng gói state + CAS nếu không khoá) |
+| awaitNanos quá hạn nhưng không recheck deadline | Trả true/false sai so với timeout; hoặc chờ lâu hơn budget | Vòng lặp refill + remaining = deadline - now, return false khi <= 0 |
+| Xoá bucket đang có waiter | Waiter giữ tham chiếu cũ, bucket mới được tạo; token/limit không nhất quán, có thể cấp quá | Evict an toàn: lấy lock, kiểm tra không có waiter (hoặc dùng ref count), remove(key, bucket); hoặc không evict bucket đang dùng |
+| computeIfAbsent tạo nhiều bucket nếu không nguyên tử | Hai bucket cho cùng key, token bị chia đôi, limit vượt | computeIfAbsent là nguyên tử theo key; không tự get/put |
+| Đồng hồ lùi/NTP | elapsed âm hoặc lớn, tokens giảm/burst sai | max(0, elapsed), max(lastNanos, now); dùng monotonic nanoTime |
+
+### Cách test bằng nhiều thread với đồng hồ giả
+1. **Đồng hồ giả**: truyền LongSupplier nanos trả về giá trị từ một AtomicLong/AtomicReference mà test tự tăng. Không dùng Thread.sleep, không phụ thuộc tốc độ máy.
+2. **Bucket đầy, nhiều thread**: capacity 5, rate 0 (hoặc clock frozen). 20 thread cùng acquire(key, timeout 0) sau một CountDownLatch khởi động. Khẳng định đúng 5 true, 15 false; tokens không âm, không vượt 5. Lặp 100 lần với bucket mới để bắt race.
+3. **Refill theo thời gian**: capacity 10, rate 10/s, clock frozen. 20 thread acquire(timeout 0) → đúng 10 true, 10 false. Rồi tăng clock 1 giây qua test driver (không sleep), chạy lại 20 thread → đúng thêm 10 true (tối đa capacity). Khẳng định không vượt capacity.
+4. **Chờ có timeout**: capacity 1, rate 0. Thread A acquire(key, 5s) lấy token và trả true. Thread B acquire(key, 100ms) phải trả false sau deadline (dùng clock giả/timing test có thể chấp nhận timeout ngắn; nếu muốn tuyệt đối không phụ thuộc thời gian, dùng test hook giữ khoá bucket của B và release, hoặc dùng clock giả có driver advance theo latch). Khẳng định B không lấy token khi A còn giữ; sau A trả false/giải phóng, B có thể lấy nếu rate/clock cho phép.
+5. **Nhiều key độc lập**: 4 key, mỗi key capacity 3, 20 thread mỗi key. Khẳng định mỗi key đúng 3 true, 17 false (khi rate 0), tổng 12 true — chứng minh khoá theo key không làm key khác chặn. Nếu dùng khoá toàn cục, test này có thể vẫn đúng về đếm nhưng throughput/độ trễ khác; thêm test đo thời gian/threads chờ để thấy khác biệt (tùy chọn).
+6. **Interrupt**: thread B acquire với timeout dài khi bucket đầy; interrupt B; B phải ném InterruptedException (nếu dùng lockInterruptibly/await lockInterruptibly) hoặc thoát đúng semantics; khoá bucket không bị treo. Lưu ý: code trên dùng lock() không lockInterruptibly; nếu cần hủy chờ ngay, đổi sang lockInterruptibly() và xử lý InterruptedException. Test này cho thấy lựa chọn khoá ảnh hưởng khả năng hủy.
+7. **Evict/leak (nếu có lastUsed)**: tạo nhiều key, chạy cleanup idle, khẳng định buckets giảm số phần tử và key mới vẫn hoạt động; không xoá bucket đang có thread acquire (dùng latch/hook). Nếu không có evict trong code, test chỉ khẳng định map tăng theo key và ghi nhận pitfall, không test điều không tồn tại.
+
+### Khi nào dùng, khi nào không
+- Dùng: giới hạn request/API theo key trên một instance; cần chờ ngắn có timeout; muốn code dễ đọc và fairness; với worker/background hoặc client gọi service có timeout.
+- Không dùng: request web thread vô hạn chờ (dùng tryAcquire/non-blocking hoặc bulkhead); cần giới hạn toàn cục nhiều instance (mỗi pod map riêng, tổng quota nhân số pod — cần Redis/Lua hoặc gateway tập trung); cần giới hạn theo cửa sổ cứng (fixed-window/sliding-window) hay theo user/role phức tạp; cần tính phí/loan thẻ (nợ token) nếu không thiết kế chính sách.
+- Với nhiều instance: nếu mỗi pod capacity 100/s và 10 pod, tổng có thể 1.000/s; muốn 100/s toàn hệ thống phải dùng Redis với Lua (kiểm tra tokens + trừ trong một script) hoặc một service giới hạn tập trung; đánh đổi là thêm mạng và phụ thuộc Redis, và cần xử lý Redis lỗi (fail-open/fail-closed theo nghiệp vụ).
+
+### Pitfall production
+- **Map buckets không giới hạn**: key tùy ý (API key, user id, IP) làm RAM tăng; dùng eviction TTL/LRU hoặc giới hạn cardinality, theo dõi size map. Đừng evict bucket đang có waiter/dùng.
+- **Chờ thread request**: acquire chờ bằng Condition giữ thread; nếu 10.000 request chờ thì hết thread pool, head-of-line blocking. Dùng tryAcquire/non-blocking cho web, hoặc timeout rất ngắn và fallback.
+- **Global lock thay vì per-key**: một key nóng không nên chặn key khác; nhưng cũng đừng dùng map quá phức tạp nếu chỉ một key. Đo contention trước khi tối ưu.
+- **CAS spin khi tranh chấp cao**: CPU burn, có thể livelock cục bộ; nếu dùng CAS, có thể backoff ngắn hoặc chuyển khoá khi qps key cao vượt ngưỡng.
+- **Clock không monotonic**: wall clock NTP nhảy làm refill sai; dùng nanoTime/monotonic; nếu tiêm Clock cho test, tách budget/domain.
+- **Nhiều instance không cộng quota**: mỗi pod tự giới hạn, tổng vượt; cần central rate limit hoặc giảm quota per pod theo số pod; theo dõi denied theo key và p99.
+- **Evict quá tay**: xoá bucket đang dùng làm reset burst/limit, khách thấy "được thẻ" oan; eviction phải TTL idle và an toàn.
+
+### Ví dụ đời thực
+Cổng thanh toán cho mỗi API key tối đa 100 request/giây, burst 200. Một instance có 10.000 key hoạt động, tải 50.000 request/giây. Bản khoá toàn cục: mỗi acquire serialize trên một khoá, p99 vòng kiểm tra 2-3 ms và 20% thread chờ, throughput thấp hơn mong muốn. Bản per-key + Condition: p99 0,2 ms với key phân tán, nhưng key "HOT" (một đối tác lớn) vẫn 100/s và có thể chờ; thêm timeout 500 ms và fallback 429 cho key đó. Bản CAS không khoá: p99 0,1 ms nhưng khi HOT có 500 thread tranh, CPU tăng và vòng lặp thua; đo lại thấy khoá per key với fair=false thường ổn định hơn. Sau khi thêm eviction idle 10 phút, số bucket giảm từ 10.000 xuống khoảng 2.000, RSS giảm ~40 MB. Khi chạy 10 pod, tổng 1.000/s vượt quy ước 100/s của đối tác; chuyển sang Redis Lua cho key HOT (đối tác lớn) và giữ local cho key nhỏ, hoặc giảm quota per pod. Metric: accepted, rejected, blockedWait, buckets size, p99 theo key.
+
+### Trả lời mẫu khi phỏng vấn
+"Bản này dùng ConcurrentHashMap<String, Bucket> với mỗi Bucket có ReentrantLock và Condition. acquire(key, timeout, nanos) lấy hoặc tạo bucket bằng computeIfAbsent, bận khoá của bucket, refill theo elapsed (min capacity, max 0 với đồng hồ lùi), nếu có token thì trừ 1 và true, nếu không thì tính remaining so với deadline; còn thời gian thì awaitNanos trên hasTokens và vòng lặp refill lại. Khoá theo key tốt hơn khoá toàn cục vì key khác không chặn nhau; nhưng mỗi acquire chờ giữ thread nên không nên dùng cho request web vô hạn, dùng tryAcquire/non-blocking hoặc timeout ngắn. Nếu không khoá, CAS trên state bất biến tránh thread bị chặn nhưng tranh chấp cao làm vòng thua tăng CPU và không chờ sẵn; bản CAS phù hợp tryAcquire tức thời. Evict key cũ cần an toàn: không xoá bucket đang có waiter/dùng, dùng TTL idle hoặc cache eviction, vì map không giới hạn sẽ phình bộ nhớ. Test với clock giả: 20 thread, capacity 5, rate 0 → đúng 5 true; refill 1 giây → đúng 10; nhiều key mỗi key 3 → 12 true; interrupt kiểm tra khoá nhả. Với nhiều instance, mỗi pod có map riêng nên tổng quota nhân số pod; muốn toàn cục phải dùng Redis Lua hoặc gateway tập trung, đánh đổi thêm mạng và xử lý lỗi Redis."
+
+> Senior tip: phần lớn bug production của rate limiter per-key không nằm ở thuật toán token mà ở (1) map bucket phình theo key tùy ý, (2) chờ thread request rồi hết pool, (3) tưởng giới hạn cục bộ là toàn cục. Đo buckets size, blockedWait, denied theo key và chọn tryAcquire hay blocking acquire theo loại caller; với nhiều instance, tính quota per pod = quota toàn cục / số pod (có headroom) hoặc dùng Redis Lua cho key quan trọng.
+`,
+  follow: [
+    'Vì sao khoá toàn cục có thể đúng về đếm nhưng tệ về throughput, và khi nào vẫn nên dùng?',
+    'Làm sao evict bucket an toàn khi có thread đang await, và cần thêm trạng thái gì?',
+    'Redis Lua cho token bucket cần xử lý gì khi Redis chậm hoặc lỗi, và fail-open/fail-closed chọn thế nào?'
+  ],
+  tags: ['live-coding', 'rate limiter', 'token bucket', 'ReentrantLock', 'Condition', 'per-key', 'Redis', 'eviction']
+},
 );
