@@ -20632,6 +20632,275 @@ Nhánh seller (40.000 đơn) trở thành {{Index Scan Backward}} trên {{(selle
 
 > Senior tip: OR giữa hai cột khác nhau cộng với ORDER BY ... LIMIT là mẫu rất hay gặp ở các màn hình "liên quan đến tôi" (người tạo hoặc người được giao, người gửi hoặc người nhận). Thấy Sort nằm trên Bitmap Heap Scan với actual rows lớn hơn LIMIT hàng nghìn lần thì nghĩ ngay tới cách tách UNION như trên, rồi đo lại bằng {{EXPLAIN (ANALYZE, BUFFERS)}} để thấy số buffer giảm thật.`
   },
+{
+  id: 'qz-spring-114',
+  topic: 'spring', level: 'senior',
+  q: `Method {{placeOrder()}} có {{@Transactional}} (mặc định REQUIRED). Trong thân method, code gọi API thanh toán bên ngoài, API ném {{RuntimeException}}, code bắt exception đó bằng try/catch, ghi log và trả về kết quả bình thường. Sau khi method kết thúc, đơn hàng đã lưu bằng repository ở đầu method có bị rollback không?`,
+  options: [
+    'Có rollback, vì RuntimeException là unchecked nên Spring rollback mặc định (không quan trọng có bị bắt hay không)',
+    'Không rollback: interceptor chỉ xử lý khi exception thoát ra ngoài proxy; exception đã bị bắt trong thân method nên transaction commit bình thường',
+    'Rollback một phần: chỉ đơn hàng bị rollback, gọi API thanh toán vẫn hoàn tiền',
+    'Không compile được vì method @Transactional không được bắt exception bên trong'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: không rollback, vì exception đã bị bắt trong thân method, không thoát ra ngoài proxy.**
+
+### Tóm tắt
+Spring quản lý transaction qua proxy. Interceptor mở transaction, gọi method target, rồi xem xét exception thoát ra từ method. Nếu method tự bắt exception (try/catch) và return bình thường, interceptor không nhìn thấy exception gì, coi như method thành công, commit transaction. Đơn hàng đã save vẫn được giữ.
+
+### Vì sao đúng
+Spring chỉ rollback khi exception escape ra ngoài method qua proxy. Đã bắt bên trong thì không còn escape, nên interceptor không biết có lỗi. Transaction là một đơn vị duy nhất, không có khái niệm rollback một phần cho một vài câu lệnh bên trong cùng một transaction.
+
+### Vì sao các phương án còn lại sai
+- Rollback vì unchecked: đúng là unchecked là điều kiện mặc định để rollback, nhưng exception phải thoát ra ngoài method qua proxy. Đã bắt thì không còn escape.
+- Rollback một phần: transaction là toàn bộ hoặc không có gì; gọi API bên ngoài không liên quan đến transaction DB trừ khi bạn tự quản lý.
+- Không compile: try/catch trong method @Transactional hoàn toàn hợp lệ.
+
+> Senior tip: nếu muốn rollback dù đã bắt exception, hãy ném lại exception sau khi catch. Tránh bắt và nuốt lặng im exception nghiệp vụ trong method transactional, vì điều đó làm mất tính nhất quán dữ liệu.`
+},
+{
+  id: 'qz-spring-115',
+  topic: 'spring', level: 'lead',
+  q: `Class {{OrderService}} có method {{public static void audit(String msg)}} gắn {{@Transactional}}, bên trong ghi một dòng log/DB. Controller gọi trực tiếp {{OrderService.audit("x")}} (static call). Transaction có được mở không?`,
+  options: [
+    'Có, vì @Transactional trên method static vẫn được proxy chèn interceptor trước/sau method',
+    'Không, proxy chỉ xử lý instance method được gọi qua proxy; lời gọi static thẳng vào class nên annotation bị bỏ qua, không có transaction',
+    'Có, nhưng chỉ khi khai báo bean {{OrderService}} là singleton',
+    'Spring báo lỗi khởi động vì không thể tạo proxy cho method static'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: không, vì proxy chỉ can thiệp instance method được gọi qua proxy; lời gọi static thẳng vào class không đi qua proxy, nên @Transactional bị bỏ qua.**
+
+### Tóm tắt
+Spring AOP proxy (JDK hoặc CGLIB) chèn interceptor vào method instance của bean khi lời gọi đi qua proxy. Method static không bị "bọc" theo cách đó; lời gọi {{OrderService.audit(...)}} bind thẳng vào class và không đi qua interceptor. Vì vậy @Transactional không mở transaction; code vẫn chạy, nhưng các thao tác DB bên trong thường tự commit (autocommit) nếu không có transaction khác.
+
+### Vì sao đúng
+Proxy là đối tượng tạo ra để can thiệp lời gọi method instance; static method không thể bị can thiệp bằng cách gọi qua instance proxy theo nghĩa AOP. Kể cả khi có proxy cho {{OrderService}}, gọi static bằng tên class không đi qua proxy. Annotation @Transactional trên static method không có hiệu lực trong cấu hình proxy thông thường.
+
+### Vì sao các phương án còn lại sai
+- Proxy chèn interceptor cho static: sai, CGLIB/JDK proxy không can thiệp static method; lời gọi static không đi qua thể hiện proxy.
+- Cần bean singleton: sai, vấn đề là static/self-invocation, không phải scope; bean singleton không tạo transaction cho lời gọi static.
+- Lỗi khởi động: sai, Spring không chặn việc gắn @Transactional trên static method; annotation chỉ không có hiệu lực.
+
+> Senior tip: nhớ phân biệt proxy chỉ can thiệp instance method qua proxy. Với static method, hãy chuyển logic vào instance method có @Transactional và gọi qua bean, hoặc dùng {{TransactionTemplate}} tự quản lý transaction. Nếu cần static helper, đừng trông có transaction từ annotation.`
+},
+{
+  id: 'qz-spring-116',
+  topic: 'spring', level: 'mid',
+  q: `Bean {{UserContext}} khai báo {{@RequestScope}} (mỗi HTTP request một instance) và được inject vào singleton service qua scoped proxy (vì vậy ứng dụng khởi động bình thường). Trong lúc xử lý một HTTP request, service gọi method có {{@Async}} của bean khác; method @Async đó chạy trên luồng executor của Spring Boot và cố truy cập {{UserContext}} để lấy thông tin người dùng. Điều gì xảy ra?`,
+  options: [
+    'Lấy được UserContext của request đang xử lý vì @Async kế thừa request scope của caller',
+    'Ném {{IllegalStateException}} (No thread-bound request found) vì luồng executor không có request attributes, scope request không active',
+    'Tự tạo một UserContext mới cho luồng async',
+    'Chỉ lỗi khi không gắn @Scope(proxyMode = ...)'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: ném IllegalStateException vì luồng executor không có request attributes, scope request không active.**
+
+### Tóm tắt
+@RequestScope gắn bean với lifecycle của một HTTP request, được lưu trong RequestAttributes gắn với thread xử lý request. Method @Async chạy trên luồng executor khác, không có request attributes, nên truy cập bean request-scoped ném IllegalStateException (No thread-bound request found).
+
+### Vì sao đúng
+Scope request không lan truyền sang luồng mới. @Async chạy trên thread pool của Spring (ThreadPoolTaskExecutor), thread đó không gắn RequestAttributes. RequestScope không tìm thấy request hiện tại, ném IllegalStateException. Scoped proxy chỉ trì hoãn việc truy cập đến khi gọi method; khi gọi mà không có request vẫn lỗi, scoped proxy không tự tạo ra request.
+
+### Vì sao các phương án còn lại sai
+- Kế thừa request scope: sai, scope request gắn thread xử lý request, không lan qua executor.
+- Tự tạo mới: sai, Spring không tự tạo instance request-scope ngoài request.
+- proxyMode: scoped proxy không khắc phục việc thiếu request; nó chỉ thay đổi thời điểm truy cập, không tạo request.
+
+> Senior tip: dữ liệu cần dùng trong @Async nên truyền qua tham số method (userId, ...) thay vì inject bean request-scope. Nếu thật sự cần context, hãy dùng RequestContextHolder lấy bản sao RequestAttributes trước khi gửi task vào executor, hoặc thiết kế async task không phụ thuộc request scope.`
+},
+{
+  id: 'qz-spring-117',
+  topic: 'spring', level: 'lead',
+  multi: true,
+  q: `{{ReportService}} là singleton inject {{ReportTemplate}} có {{@Scope("prototype")}}. ReportTemplate có field tạm lưu dữ liệu đang xử lý. Hiện tại mỗi report dùng lại cùng một instance, dữ liệu của report trước trộn lẫn vào report sau. Phát biểu nào đúng về nguyên nhân và cách sửa? (Chọn 2)`,
+  options: [
+    'Vì gắn {{@Lazy}} lên trường inject, prototype được tạo mới mỗi lần ReportService xử lý một report',
+    'Nguyên nhân: prototype bean inject vào singleton chỉ được tạo một lần (lúc tạo singleton hoặc lần truy cập đầu nếu @Lazy), sau đó tất cả report dùng chung instance đó, gây rò rỉ trạng thái',
+    'Cách sửa: inject ObjectProvider<ReportTemplate> và gọi getObject() ở đầu mỗi report, mỗi report nhận instance prototype mới',
+    'Cách sửa: gắn @PreDestroy trên ReportTemplate, Spring sẽ hủy instance sau mỗi report',
+  ],
+  answer: [1, 2],
+  explain: `**Đáp án đúng: prototype inject vào singleton chỉ tạo một instance và dùng chung (thậm chí cả khi @Lazy), gây rò rỉ trạng thái; sửa bằng ObjectProvider.getObject() mỗi lần dùng.**
+
+### Tóm tắt
+Prototype bean inject vào singleton được Spring tạo một lần khi inject vào singleton. Nếu thêm @Lazy, chỉ chậm trễ đến lần truy cập đầu, nhưng vẫn chỉ tạo một instance duy nhất cho chung singleton đó, không phải mỗi report một instance. Các report sau dùng lại instance cũ, field tạm bị trộn lẫn.
+
+### Vì sao đúng
+Nguyên nhân: prototype inject vào singleton chỉ tạo một lần, scope prototype không có nghĩa là tạo mới mỗi lần sử dụng khi bị ghim vào singleton. @Lazy chỉ thay đổi thời điểm tạo instance đầu tiên, không đổi số lượng instance. ObjectProvider.getObject() mỗi lần gọi Spring tạo instance prototype mới, theo đúng ngữ nghĩa prototype, gỡ bỏ rò rỉ trạng thái.
+
+### Vì sao các phương án còn lại sai
+- @Lazy tạo mới mỗi report: sai, @Lazy không đổi scope, chỉ thay đổi thời điểm tạo instance đầu tiên.
+- @PreDestroy: Spring không quản lý hủy của prototype bean, không gọi @PreDestroy, việc dọn dẹp là trách nhiệm client code.
+
+> Senior tip: không inject prototype trực tiếp vào singleton nếu muốn instance mới mỗi lần sử dụng. Dùng ObjectProvider/Provider, hoặc ApplicationContext.getBean() trong method, hoặc scoped proxy (tạo proxy mới mỗi lần gọi method trên proxy).`
+},
+{
+  id: 'qz-spring-118',
+  topic: 'spring', level: 'senior',
+  q: `Service có method {{public void sendMail(String to)}} gắn {{@Async}} (đã có {{@EnableAsync}} và gọi qua proxy) và ném {{RuntimeException}} khi email lỗi. Người gọi gọi {{sendMail("a@b.c")}} mà không chờ kết quả (method void, không có Future). Điều gì xảy ra với exception và request?`,
+  options: [
+    'Caller nhận {{RuntimeException}} và request fails, vì exception lan truyền qua proxy',
+    'Exception được bắt bởi {{AsyncUncaughtExceptionHandler}} (mặc định log), caller không nhận và request hoàn bình thường; nếu method trả {{CompletableFuture}} mà caller gọi {{join}} thì exception sẽ xuất hiện trong Future',
+    'Spring khởi động lại method tự động cho đến khi thành công',
+    'Method không chạy nào vì @Async void bị bỏ qua'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: exception cho @Async void được xử lý bởi {{AsyncUncaughtExceptionHandler}} (mặc định là log), không lan truyền về caller; request hoàn bình thường. Nếu method trả {{CompletableFuture}} và caller gọi {{join}}/{{get}}, exception sẽ xuất hiện trong Future (thường là {{ExecutionException}}).**
+
+### Tóm tắt
+Khi @Async trả void, Spring không có Future để chứa exception, nên nó dùng {{AsyncUncaughtExceptionHandler}} để xử lý. Handler mặc định ghi log lỗi. Caller không nhận exception, request không fail. Nếu method trả {{CompletableFuture}}, exception được lưu trong Future; caller phải gọi {{get}}/{{join}} (hoặc xử lý callback) thì mới thấy, thường bọc {{ExecutionException}}.
+
+### Vì sao đúng
+@Async void không có đối tượng trả về để chứa lỗi; Spring đăng ký handler cho trường hợp này. Exception không lan ngược qua proxy vì task đã chạy trên thread khác và caller đã nhận kết quả (void) ngay. Với {{CompletableFuture}}, exception là trạng thái của Future, không tự throw ở điểm gọi; {{get}}/{{join}} mới ném.
+
+### Vì sao các phương án còn lại sai
+- Caller nhận exception: sai, với void @Async không có đường lan truyền đồng bộ; exception đi qua handler.
+- Tự động retry: sai, Spring @Async không retry mặc định; cần decorator/cấu hình riêng.
+- Method không chạy/vì bị bỏ qua: sai, @Async void vẫn được submit nếu có {{@EnableAsync}} và proxy đúng; lỗi là ở xử lý exception sau khi chạy.
+
+> Senior tip: với tác vụ async cần biết lỗi, hãy trả {{CompletableFuture}} và xử lý exception tại chỗ ({{whenComplete}}/{{Exceptionally}}) hoặc đăng ký {{AsyncUncaughtExceptionHandler}} có log/alert rõ ràng; đừng dựa vào việc caller sẽ nhận exception khi method void.`
+},
+{
+  id: 'qz-spring-119',
+  topic: 'spring', level: 'mid',
+  q: `Bạn thêm {{@Async}} vào method {{sendMail()}} của một service để gửi email không làm chậm request, nhưng nhận thấy gửi email vẫn chặn request (chạy đồng bộ) và không có luồng mới được tạo. Ứng dụng Spring Boot 3, không có class cấu hình nào gắn {{@EnableAsync}}. Nguyên nhân chính là gì?`,
+  options: [
+    '@Async cần class cấu hình gắn {{@EnableAsync}} để Spring đăng ký AsyncAnnotationBeanPostProcessor và đọc annotation; nếu thiếu, annotation bị bỏ qua và method chạy đồng bộ trên thread caller',
+    '@Async chỉ hoạt động khi method trả về {{CompletableFuture}}, method void sẽ bị bỏ qua',
+    'Cần khai báo bean {{ThreadPoolTaskExecutor}} trong application.yml, nếu không Spring không tạo luồng',
+    '@Async không được dùng trong Spring Boot 3, phải dùng {{@Scheduled}} thay'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: @Async cần @EnableAsync để Spring đăng ký AsyncAnnotationBeanPostProcessor; thiếu nó thì annotation bị bỏ qua lặng im, method chạy đồng bộ.**
+
+### Tóm tắt
+Spring xử lý @Async qua bean post-processor (AsyncAnnotationBeanPostProcessor) tạo proxy quanh method và submit task vào executor. Post-processor chỉ được đăng ký khi có @EnableAsync trên class cấu hình. Spring Boot không tự gắn @EnableAsync cho toàn ứng dụng; thiếu annotation, method vẫn là method Java thường và chạy đồng bộ trên thread caller.
+
+### Vì sao đúng
+Nếu thiếu @EnableAsync, Spring không tạo proxy cho @Async, nên annotation không có hiệu lực; method chạy trên thread caller, không có executor mới, nên vẫn chặn request. @Async void hoặc trả CompletableFuture đều được, quan trọng là post-processor đã đăng ký chưa. Khi có @EnableAsync, Boot auto-config một executor mặc định (applicationTaskExecutor) nếu bạn không khai báo bean riêng; bạn có thể tùy chỉnh nhưng không bắt buộc khai báo trong yml.
+
+### Vì sao các phương án còn lại sai
+- Phải trả CompletableFuture: sai, @Async void hoặc CompletableFuture đều được; kiểu trả về không phải điều kiện để annotation có hiệu lực.
+- Cần bean ThreadPoolTaskExecutor trong application.yml: không bắt buộc, Boot auto-config executor mặc định khi có @EnableAsync; khai báo bean riêng chỉ để kiểm soát pool.
+- @Async không dùng trong Boot 3: sai, @Async vẫn được hỗ trợ, chỉ cần @EnableAsync (hoặc AsyncConfigurer); Boot 3 không loại bỏ annotation.
+
+> Senior tip: đặt @EnableAsync trên class @SpringBootApplication. Sau đó kiểm tra bằng log thread id (Thread.currentThread().getName()) so sánh thread caller và thread method @Async để xác nhận đã chạy bất đồng bộ; nếu cùng thread, thiếu @EnableAsync hoặc lời gọi là self-invocation.`
+},
+{
+  id: 'qz-spring-120',
+  topic: 'spring', level: 'senior',
+  q: `Thư viện nội bộ có class cấu hình {{MyAutoConfiguration}} (đã gắn {{@AutoConfiguration}} và các {{@Conditional...}}). Trong Spring Boot 3, bạn muốn thư viện tự động nạp cấu hình này khi ứng dụng có dependency của thư viện, mà không cần người dùng khai báo {{@Import}}. Cách nào đúng?`,
+  options: [
+    'Bổ sung file {{META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports}} trong jar, liệt kê tên class {{MyAutoConfiguration}}, và giữ {{@AutoConfiguration}}/điều kiện trên class',
+    'Thêm entry {{MyAutoConfiguration}} vào {{spring.factories}} với key {{org.springframework.boot.autoconfigure.EnableAutoConfiguration}} là cách duy nhất trong Boot 3',
+    'Gắn {{@ComponentScan}} trên class chính để Spring quét và nạp {{MyAutoConfiguration}}',
+    'Gắn {{@Profile("auto")}} trên class để Spring tự nạp khi profile active'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: trong Spring Boot 3, đăng ký auto-configuration bằng file {{META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports}} trong jar, liệt kê tên class, cùng {{@AutoConfiguration}} (và điều kiện) trên class.**
+
+### Tóm tắt
+Spring Boot 3 nạp auto-configuration bằng cách đọc file imports trên classpath, không quét toàn bộ jar bằng {{@ComponentScan}}. File liệt kê các class cấu hình; Boot xử lý chúng kèm điều kiện ({{@ConditionalOnClass}}, {{@ConditionalOnMissingBean}}, ...). {{@AutoConfiguration}} đánh dấu class là auto-configuration và giúp thứ tự xử lý phù hợp. Người dùng chỉ cần thêm dependency, không phải {{@Import}}.
+
+### Vì sao đúng
+File imports nằm trong {{META-INF/spring/}} của jar; Boot đọc khi khởi động và nạp các class được liệt kê. {{@AutoConfiguration}} là annotation dành cho auto-configuration, giúp điều kiện/thứ tự hoạt động đúng. Cách này không cần thay đổi code ứng dụng.
+
+### Vì sao các phương án còn lại sai
+- {{spring.factories}} với key {{EnableAutoConfiguration}}: đây là cách cũ của Boot 2; Boot 3 không dùng entry này để đăng ký auto-configuration (dùng file imports). Không nên trông vào nó cho Boot 3.
+- {{@ComponentScan}}: quét package trong project/giới hạn scan, không thay thế cơ chế auto-configuration từ jar; không đăng ký class trong thư viện một cách tự động đúng nghĩa.
+- {{@Profile}}: chỉ bật/tắt bean theo profile, không đăng ký auto-configuration hay đảm bảo nạp khi dependency có.
+
+> Senior tip: khi viết library Boot 3, kiểm tra cả file imports và {{@AutoConfiguration}}; thử bằng --debug xem Condition Evaluation Report có class của bạn xuất hiện đúng. Nếu library hỗ trợ cả Boot 2 và 3, tách cấu hình đăng ký theo major version hoặc dùng fallback phù hợp, đừng giả định {{spring.factories}} vẫn đủ.`
+},
+{
+  id: 'qz-spring-121',
+  topic: 'spring', level: 'lead',
+  multi: true,
+  q: `Bạn viết auto-configuration cho thư viện nội bộ:
+~~~java
+@AutoConfiguration
+@ConditionalOnMissingBean(CacheManager.class)
+public class CacheAutoConfiguration {
+    @Bean CacheManager defaultCacheManager() { ... }
+    @Bean CacheStats cacheStats() { ... }
+}
+~~~
+Module ứng dụng tự định nghĩa một bean {{CacheManager}}. Sau khi khởi động, phát biểu nào đúng về hai bean trên? (Chọn 2)`,
+  options: [
+    'Vì bean {{CacheManager}} đã tồn tại, điều kiện trên class không đúng nên toàn bộ class {{CacheAutoConfiguration}} bị bỏ qua: cả {{defaultCacheManager}} và {{cacheStats}} đều không được tạo',
+    '@ConditionalOnMissingBean chỉ kiểm tra class {{CacheManager}} có trên classpath chứ không kiểm tra bean trong context',
+    'Nếu đặt điều kiện trên từng method {{@Bean}} thay vì trên class, khi {{CacheManager}} đã có thì chỉ method đó bị bỏ qua; các method {{@Bean}} khác trong class vẫn có thể được nạp nếu điều kiện của chúng không sai',
+    '@ConditionalOnMissingBean giống {{@Primary}}: Spring tạo cả hai bean và chọn bean có {{@Primary}} khi inject'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: đặt @ConditionalOnMissingBean trên class @AutoConfiguration thì nếu CacheManager đã có trong context, toàn bộ class bị bỏ qua nên cả hai @Bean không được tạo; nếu đặt điều kiện trên từng method @Bean thì chỉ bean định nghĩa trong method đó bị bỏ qua, các method khác vẫn có thể được nạp.**
+
+### Tóm tắt
+@ConditionalOnMissingBean có thể đặt trên cả class cấu hình lẫn từng method @Bean. Ở mức class, điều kiện quyết định có nạp toàn bộ class hay không; nếu CacheManager đã tồn tại, Spring không khởi tạo CacheAutoConfiguration, nên defaultCacheManager và cacheStats đều không tạo. Ở mức method, điều kiện chỉ áp cho bean definition của method đó; các @Bean khác trong class vẫn được xử lý nếu điều kiện của chúng không sai.
+
+### Vì sao đúng
+Với code trong câu hỏi, điều kiện nằm trên class nên là điều kiện class-level: khi context đã có CacheManager, class bị skip, cả hai bean không được tạo. @ConditionalOnMissingBean kiểm tra bean trong ApplicationContext, không chỉ kiểm tra lớp trên classpath. Nếu chuyển điều kiện xuống method defaultCacheManager, method đó bị skip nhưng cacheStats (nếu không có điều kiện) vẫn có thể được tạo.
+
+### Vì sao các phương án còn lại sai
+- Kiểm tra lớp trên classpath: sai, đó là @ConditionalOnClass; @ConditionalOnMissingBean kiểm tra ApplicationContext.
+- Giống @Primary: sai, @ConditionalOnMissingBean bỏ qua việc tạo bean khi đã có bean cùng type, không tạo cả hai rồi chọn. Nếu tạo cùng type mà không có @Primary, inject sẽ ném NoUniqueBeanDefinitionException.
+
+> Senior tip: đặt @ConditionalOnMissingBean trên class khi muốn tuỳ chọn toàn bộ auto-configuration theo bean của ứng dụng; đặt trên method @Bean khi muốn chỉ bỏ qua một bean cụ thể. Điều kiện được đánh giá lúc xử lý bean, nên thứ tự và thời điểm đăng ký bean có thể ảnh hưởng trong tình huống phức tạp; hãy kiểm tra Condition Evaluation Report khi cần.`
+},
+{
+  id: 'qz-spring-122',
+  topic: 'spring', level: 'mid',
+  q: `Ứng dụng có bean {{DevDataSource}} gắn {{@Profile("!prod")}} dùng cho môi trường development. Khi triển khai lên staging với {{spring.profiles.active=prod}}, phát biểu nào đúng?`,
+  options: [
+    'DevDataSource vẫn được tạo vì @Profile("!prod") nghĩa là tạo khi không phải prod, và staging không phải production thực',
+    'Với profile prod active, điều kiện !prod sai nên DevDataSource không được tạo; dấu ! là phủ định profile',
+    'Spring tạo hai bean (có profile và không có) rồi chọn ngẫu nhiên một cái khi inject',
+    '@Profile không hoạt động với dấu !, nên Spring báo lỗi khởi động'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: với profile prod active, điều kiện !prod sai nên DevDataSource không được tạo; dấu ! là phủ định profile.**
+
+### Tóm tắt
+@Profile("!prod") có nghĩa bean chỉ được tạo khi profile prod KHÔNG active. Khi staging chạy với spring.profiles.active=prod, điều kiện sai, Spring không khởi tạo DevDataSource. Inject bean này sẽ ném NoSuchBeanDefinitionException. Dấu ! là cú pháp hợp lệ của Spring (NOT profile), không gây lỗi khởi động.
+
+### Vì sao đúng
+Dấu ! phủ định profile: bean chỉ tạo khi prod không active. Spring không phân biệt production thực hay staging; nó chỉ nhìn các profile active được khai báo. spring.profiles.active=prod là đủ để !prod sai. Nếu bean bị inject, context không tìm thấy bean và ném NoSuchBeanDefinitionException.
+
+### Vì sao các phương án còn lại sai
+- Staging không phải production thực: Spring không biết môi trường thực, chỉ nhìn profile active; staging có thể bật prod.
+- Tạo hai bean rồi chọn ngẫu nhiên: Spring không tạo bean không đủ điều kiện, và không chọn ngẫu nhiên giữa hai bean cùng type; nếu có hai bean đúng điều kiện mà không @Primary thì inject ném NoUniqueBeanDefinitionException.
+- Dấu ! gây lỗi: sai, ! là cú pháp hợp lệ của @Profile; nó phủ định danh sách profile.
+
+> Senior tip: dùng @Profile("!prod") cho bean chỉ bật ở dev/test (ví dụ H2 console, data source giả). Khi triển khai, kiểm tra spring.profiles.active thực tế trên từng môi trường để không vô tình bật/tắt bean cần thiết; nhớ rằng tên profile do bạn khai báo quyết định, Spring không tự nhận biết "production".`
+},
+{
+  id: 'qz-spring-123',
+  topic: 'spring', level: 'senior',
+  q: `OPS muốn debug và đặt {{management.endpoints.web.exposure.include=*}} để mở mọi endpoint Actuator, đồng thời đặt {{management.endpoints.web.exposure.exclude=env,heapdump,beans}} để che các endpoint nhạy cảm. Sau khởi động, endpoint /actuator/env có truy cập được qua HTTP không?`,
+  options: [
+    'Có, vì include=* được nạp sau và ghi đè exclude',
+    'Không, vì exclude luôn ưu tiên hơn include: bất kỳ endpoint nào trong danh sách exclude sẽ không được expose, kể cả khi có trong include',
+    'Chỉ truy cập được khi đăng nhập với quyền ADMIN, Spring tự yêu cầu xác thực cho endpoint nhạy cảm',
+    '/actuator/env bị ẩn nhưng /actuator/heapdump và /actuator/beans vẫn mở vì exclude chỉ áp dụng cho endpoint đầu tiên'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: không, vì exclude luôn ưu tiên hơn include; endpoint trong danh sách exclude không bao giờ được expose qua web, dù có trong include.**
+
+### Tóm tắt
+Spring Boot xử lý exposure theo quy tắc: include chỉ cho phép endpoint trong danh sách, còn exclude được áp sau và luôn thắng. Endpoint nằm trong exclude bị loại khỏi danh sách expose cuối cùng. Với include=* và exclude=env,heapdump,beans, ba endpoint này không mở qua HTTP (các endpoint khác trong include vẫn mở theo enablement mặc định). /actuator/env không truy cập được.
+
+### Vì sao đúng
+exclude được áp sau include và luôn thắng, nên /actuator/env, /actuator/heapdump, /actuator/beans đều bị che. Spring Boot không tự thêm bảo mật cho Actuator; nếu không có cấu hình Spring Security, endpoint nào expose thì ai cũng truy cập. Bảo vệ Actuator phải cấu hình Spring Security (requestMatchers cho management endpoints) hoặc tách cổng management.server.port.
+
+### Vì sao các phương án còn lại sai
+- include ghi đè exclude: sai, ngược lại, exclude thắng.
+- Yêu cầu ADMIN: sai, Spring Boot không tự thêm xác thực cho Actuator; cần cấu hình Security.
+- Exclude chỉ áp endpoint đầu tiên: sai, exclude là danh sách, áp cho tất cả endpoint trong đó.
+
+> Senior tip: trên production không dùng include=*. Chỉ expose endpoint thực sự cần (health, info, prometheus), che env/heapdump/beans/mappings, và tách Actuator sang cổng riêng management.server.port không mở ra internet. Kết hợp Spring Security để yêu cầu xác thực/phân quyền trên các endpoint quản trị.`
+},
 );
 
 
