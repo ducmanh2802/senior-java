@@ -16295,34 +16295,34 @@ Trong failover, instance cũ có thể còn chạy (GC pause, network partition)
 
 ### Quy trình đăng ký
 1. Producer initTransactions() -> FindCoordinator -> InitProducerId với transactional.id.
-2. Broker cấp PID + epoch. Nếu id đã có epoch cũ, tăng epoch.
+2. Broker cấp PID + epoch. Nếu id đã có epoch cũ, tăng epoch và abort transaction đang dở của instance cũ (nếu transaction đó đã bắt đầu commit thì chờ nó hoàn tất) trước khi initTransactions() trả về.
 3. Producer cũ cố gửi với epoch cũ -> broker trả lỗi fenced.
 
-### Code Java (Spring Kafka)
+### Code Java (Kafka client thuần)
 ~~~java
 Properties p = new Properties();
 p.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "kafka:9092");
-p.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "order-service-0"); // cố định per instance logical
+p.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "order-service-0"); // ổn định qua restart, duy nhất cho mỗi instance logic
 p.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
-KafkaProducer<String,String> prod = new KafkaProducer<>(p);
+KafkaProducer<String,String> prod = new KafkaProducer<>(p, new StringSerializer(), new StringSerializer());
 prod.initTransactions();
 prod.beginTransaction();
 prod.send(new ProducerRecord<>("orders","k1","v1"));
-prod.commitTransaction(); // nếu crash trước commit, transaction abort sau timeout
+prod.commitTransaction(); // crash trước commit: bị abort khi instance mới cùng id gọi initTransactions() hoặc khi hết transaction.timeout.ms
 ~~~
 
 ### Pitfall production
-- transactional.id phải duy nhất theo "vai trò" nhưng dùng chung cho instance failover; nếu mỗi pod có id riêng thì không fence được zombie cũ.
-- initTransactions() phải gọi một lần trước khi gửi; gọi lại sau fence có thể cấp epoch mới nếu broker cho phép, nhưng record cũ đã bị fence.
+- Fencing theo transactional.id chỉ có tác dụng khi id ổn định qua restart và duy nhất cho mỗi producer instance đang chạy (thường lấy từ shard id hoặc ordinal StatefulSet: order-service-0, order-service-1); instance thay thế dùng lại đúng id đó. Id sinh ngẫu nhiên mỗi lần khởi động (UUID, tên pod của Deployment) thì instance mới không fence được zombie cũ, transaction dở của zombie chỉ bị abort khi hết transaction.timeout.ms; hai instance cùng chạy chung một id thì instance khởi động sau fence instance kia.
+- initTransactions() chỉ gọi một lần cho mỗi producer, trước transaction đầu tiên. Producer đã bị fence nằm ở trạng thái lỗi fatal: gọi lại initTransactions() vẫn ném ProducerFencedException, chỉ còn cách close(). Tạo producer mới cùng id rồi initTransactions() sẽ lấy epoch mới và fence ngược instance kia, nên chỉ làm khi chắc chắn instance kia đã dừng.
 - transactional.id không liên quan đến partition; một id có thể ghi nhiều topic/partition.
 
 ### Ví dụ đời thực
-Service order chạy 2 replica (active/standby). Replica A GC pause 30s, orchestrator coi chết và start B. B initTransactions với cùng transactional.id, epoch tăng. A tỉnh dậy gửi record -> ProducerFencedException, A phải dừng producer và restart. Không có fencing, A và B cùng ghi -> duplicate order event.
+Service order chạy 2 replica (active/standby). Replica A GC pause 30s, orchestrator coi chết và start B. B initTransactions với cùng transactional.id, epoch tăng. A tỉnh dậy gửi record -> ProducerFencedException, A phải close producer và dừng hẳn; nếu A tự tạo producer mới cùng id rồi initTransactions() lại thì sẽ fence ngược B. Không có fencing, A và B cùng ghi -> duplicate order event.
 
 ### Trả lời mẫu khi phỏng vấn
-transactional.id là danh tính logic của producer transactional, broker lưu PID và epoch. Khi instance mới cùng id đăng ký, broker tăng epoch và fence instance cũ: mọi send/commit của cũ bị từ chối với ProducerFencedException. Vì vậy zombie sau failover không thể ghi tiếp. Cần id cố định theo vai trò (không per-pod) để fencing hoạt động. Idempotence đảm bảo trong cùng epoch không duplicate; fencing đảm bảo giữa các epoch. Đây là nền tảng EOS trong Kafka.
+transactional.id là danh tính logic của một producer transactional, khác với producer id mà broker cấp. Khi gọi initTransactions(), producer tìm transaction coordinator và gửi InitProducerId kèm transactional.id. Coordinator trả về PID cùng epoch; nếu id này đã có instance trước thì tăng epoch và abort transaction đang dở của instance cũ. Từ đó mọi request mang epoch cũ bị từ chối, instance cũ nhận ProducerFencedException. Nhờ vậy một zombie, ví dụ pod bị GC pause 30 giây rồi tỉnh dậy sau khi orchestrator đã chạy pod thay thế, không commit thêm được dữ liệu nào. Điều kiện để fencing chạy là id phải ổn định qua restart và duy nhất cho mỗi instance logic, thường lấy từ shard hoặc ordinal của StatefulSet như order-service-0. Nếu id sinh ngẫu nhiên mỗi lần khởi động thì instance mới không fence được instance cũ; còn hai instance cùng chạy chung một id thì instance khởi động sau sẽ fence instance kia. Với luồng read-process-write, từ Kafka 2.5 việc truyền consumer.groupMetadata() vào sendOffsetsToTransaction còn cho broker fence zombie theo generation của consumer group, nên không cần một transactional.id cho mỗi partition đầu vào. Gặp ProducerFencedException, tôi đóng producer và dừng chứ không retry, vì đó là lỗi không phục hồi được.
 
-> Senior tip: Nếu thấy ProducerFencedException trong log, đừng retry mù; đó là tín hiệu instance cũ phải dừng producer và restart cleanly.
+> Senior tip: Nếu thấy ProducerFencedException trong log, đừng retry mù; đó là tín hiệu instance này đã bị thay thế: close producer và dừng, đừng tự initTransactions() lại với cùng id khi instance thay thế còn chạy, nếu không hai bên sẽ fence nhau qua lại.
   `,
   follow: ['Giai đoạn initTransactions và abort transaction khi crash', 'Epoch fencing có bảo vệ consumer không?', 'Khi nào producer bị fence nhưng vẫn cần retry an toàn?'],
   tags: ['Kafka', 'transactional.id', 'zombie fencing', 'EOS', 'producer']
@@ -16332,7 +16332,7 @@ transactional.id là danh tính logic của producer transactional, broker lưu 
   topic: 'microservices',
   level: 'senior',
   q: 'sendOffsetsToTransaction trong Kafka: cách commit offset consumer vào cùng transaction producer để đảm bảo read-process-write tính nguyên tử?',
-  a: `**Tóm tắt:** sendOffsetsToTransaction gửi offset của consumer vào transaction producer đang mở, để commit transaction đồng thời commit offset; nếu transaction abort, offset không commit và consumer sẽ đọc lại. Đây là cơ chế EOS cho read-process-write trong Kafka.
+  a: `**Tóm tắt:** sendOffsetsToTransaction gửi offset của consumer vào transaction producer đang mở, để commit transaction đồng thời commit offset; nếu transaction abort, offset không được commit và consumer đọc lại sau khi seek về offset đã commit (hoặc sau restart/rebalance). Đây là cơ chế EOS cho read-process-write trong Kafka.
 
 ### Vấn đề
 Consumer đọc message từ topic input, xử lý, producer ghi output. Nếu commit offset trước khi producer commit, crash giữa chừng -> mất output. Nếu producer commit trước offset, crash -> duplicate output. Cần commit offset và output cùng transaction.
@@ -16340,36 +16340,54 @@ Consumer đọc message từ topic input, xử lý, producer ghi output. Nếu c
 ### Cơ chế
 Trong transaction producer, sau khi send output, gọi sendOffsetsToTransaction(offsets, consumerGroupMetadata). Broker ghi offset vào __consumer_offsets trong cùng transaction. Khi commitTransaction, cả output và offset commit. Khi abort, cả hai rollback.
 
-### Code Java (Spring Kafka)
+### Code Java (Kafka client thuần)
 ~~~java
-@KafkaListener(topics = "input")
-public void handle(ConsumerRecord<String,String> rec, Acknowledgment ack) {
+producer.initTransactions();
+while (running) {
+  ConsumerRecords<String, String> recs = consumer.poll(Duration.ofMillis(500));
+  if (recs.isEmpty()) continue;
   producer.beginTransaction();
-  producer.send(new ProducerRecord<>("output", rec.key(), transform(rec.value())));
-  Map<TopicPartition, OffsetAndMetadata> offs = Map.of(
-    new TopicPartition(rec.topic(), rec.partition()),
-    new OffsetAndMetadata(rec.offset() + 1));
-  producer.sendOffsetsToTransaction(offs, consumer.groupMetadata()); // ConsumerGroupMetadata của consumer đã đọc rec
-  producer.commitTransaction();
+  try {
+    Map<TopicPartition, OffsetAndMetadata> offs = new HashMap<>();
+    for (ConsumerRecord<String, String> rec : recs) {
+      producer.send(new ProducerRecord<>("output", rec.key(), transform(rec.value())));
+      offs.put(new TopicPartition(rec.topic(), rec.partition()),
+          new OffsetAndMetadata(rec.offset() + 1)); // offset KẾ TIẾP cần đọc
+    }
+    producer.sendOffsetsToTransaction(offs, consumer.groupMetadata()); // metadata kèm generation: broker fence zombie
+    producer.commitTransaction();
+  } catch (ProducerFencedException | OutOfOrderSequenceException | AuthorizationException e) {
+    producer.close(); // lỗi fatal: đóng producer, không abort/retry
+    throw e;
+  } catch (KafkaException e) {
+    producer.abortTransaction();
+    // abort KHÔNG lùi vị trí poll của consumer: phải seek về offset đã commit
+    Map<TopicPartition, OffsetAndMetadata> committed = consumer.committed(consumer.assignment());
+    for (TopicPartition tp : consumer.assignment()) {
+      OffsetAndMetadata om = committed.get(tp);
+      if (om != null) consumer.seek(tp, om.offset()); else consumer.seekToBeginning(List.of(tp));
+    }
+  }
 }
 ~~~
-Trong Spring Kafka, KafkaTransactionManager + @Transactional tự làm việc này nếu cấu hình transactionManager và consumer factory transactional.
+Trong Spring Kafka không cần tự viết vòng này: container có KafkaTransactionManager (Spring Boot tự cấu hình khi đặt spring.kafka.producer.transaction-id-prefix) sẽ mở transaction trước khi gọi listener, KafkaTemplate trong listener tham gia transaction đó, container tự gọi sendOffsetsToTransaction rồi commit; listener ném exception thì rollback và AfterRollbackProcessor seek lại. Phía bật transaction là producer factory (transactionIdPrefix), không phải consumer factory.
 
 ### Spring Kafka @Transactional DB + Kafka
-KafkaTransactionManager có thể chain với DataSourceTransactionManager (ChainedTransactionManager) để commit DB và Kafka cùng nhau, nhưng không phải 2PC thật: nếu một commit fail sau commit kia, không rollback được commit đã xong. Thực tế nên dùng outbox cho DB↔Kafka.
+Chain KafkaTransactionManager với DataSourceTransactionManager qua ChainedKafkaTransactionManager đã deprecated từ Spring Kafka 2.7 (lớp cha ChainedTransactionManager deprecated từ Spring Data Commons 2.5). Cách khuyến nghị: container dùng KafkaTransactionManager, listener gắn @Transactional với DataSourceTransactionManager; DB commit khi method kết thúc, rồi container mới commit Kafka (gồm offset). Cả hai đều không phải 2PC thật: Kafka commit fail sau khi DB đã commit thì DB không rollback được, record được giao lại nên phần ghi DB phải idempotent. Ghi DB rồi phát event (DB↔Kafka) thì nên dùng outbox.
 
 ### Pitfall
 - sendOffsetsToTransaction phải gọi với consumer group metadata đúng; sai -> offset không commit hoặc transaction fail.
-- Nếu producer transaction timeout (transaction.timeout.ms) trước khi commit, transaction abort và offset rollback -> consumer đọc lại (duplicate output nếu không idempotent).
+- Transaction mở quá transaction.timeout.ms (mặc định 60000 ms) bị coordinator abort: output và offset đều huỷ, lệnh commit sau đó lỗi, phải xử lý lại từ offset đã commit. Consumer read_committed không thấy output đã abort; chỉ consumer read_uncommitted hoặc side effect ngoài Kafka mới thấy trùng.
 - Consumer phải disable auto commit (enable.auto.commit=false) khi dùng transactional offset.
+- Consumer đọc output (và consumer đầu vào nếu input được ghi bằng transaction) phải đặt isolation.level=read_committed; mặc định read_uncommitted vẫn đọc được bản ghi đã abort.
 
 ### Ví dụ đời thực
-Pipeline transform event: consumer group "transformer" đọc input, ghi output và commit offset trong transaction. Crash sau send output nhưng trước commit -> transaction abort, offset rollback, consumer đọc lại và ghi lại output (idempotent downstream hoặc dedup). Không có sendOffsetsToTransaction, offset commit sớm -> mất event khi crash.
+Pipeline transform event: consumer group "transformer" đọc input, ghi output và commit offset trong transaction. Crash sau send output nhưng trước commit -> transaction abort, offset rollback, consumer đọc lại và ghi lại output trong transaction mới; downstream read_committed không thấy output đã abort, chỉ side effect ngoài Kafka mới cần idempotent/dedup. Không có sendOffsetsToTransaction, offset commit sớm -> mất event khi crash.
 
 ### Trả lời mẫu khi phỏng vấn
-sendOffsetsToTransaction là chìa khóa EOS read-process-write: nó ghi offset consumer vào transaction producer đang mở, nên commit transaction đồng thời commit offset và output. Abort thì cả hai rollback, consumer đọc lại. Cần disable auto commit và truyền đúng consumer group metadata. Với DB, KafkaTransactionManager chain không phải 2PC thật; cho DB↔Kafka nên dùng outbox. EOS chỉ bao trùm Kafka-Kafka, không bao trùm HTTP/DB bên ngoài.
+Bài toán là read-process-write: đọc topic input, xử lý, ghi ra topic output. Commit offset trước rồi mới ghi output thì crash ở giữa sẽ mất dữ liệu; ghi output trước rồi mới commit offset thì crash ở giữa sẽ sinh bản trùng. sendOffsetsToTransaction giải quyết bằng cách đưa offset của consumer vào chính transaction của producer: trong một transaction tôi send output, gọi sendOffsetsToTransaction với offset kế tiếp, tức offset cuối cộng một, kèm consumer.groupMetadata(), rồi commitTransaction. Commit thì output và offset cùng có hiệu lực; abort thì cả hai cùng bị huỷ. Có ba điểm tôi luôn kiểm tra. Một, consumer tắt enable.auto.commit, còn consumer phía sau đặt isolation.level=read_committed, nếu không vẫn đọc được bản ghi của transaction đã abort. Hai, abort không lùi vị trí poll trong bộ nhớ, nên với client thuần phải seek về offset đã commit; Spring Kafka làm sẵn qua AfterRollbackProcessor khi container có KafkaTransactionManager. Ba, phạm vi chỉ gói trong Kafka: nếu listener ghi thêm DB qua @Transactional thì DB commit trước, Kafka commit sau, không phải 2PC, nên phần ghi DB phải idempotent; còn bài toán ghi DB rồi phát event thì tôi dùng outbox.
 
-> Senior tip: EOS trong Kafka không phải "magic"; nó chỉ là commit offset cùng transaction producer. Mọi hệ thống ngoài Kafka vẫn cần idempotency/outbox.
+> Senior tip: EOS trong Kafka không phải "magic"; nó là commit offset cùng transaction producer, cộng với consumer read_committed ở phía đọc. Mọi hệ thống ngoài Kafka vẫn cần idempotency/outbox.
   `,
   follow: ['Cấu hình Spring Kafka transactional consumer/producer', 'ChainedTransactionManager và giới hạn 2PC', 'Khi transaction abort thì consumer xử lý duplicate thế nào?'],
   tags: ['Kafka', 'sendOffsetsToTransaction', 'EOS', 'offset', 'read-process-write']
@@ -16382,7 +16400,7 @@ sendOffsetsToTransaction là chìa khóa EOS read-process-write: nó ghi offset 
   a: `**Tóm tắt:** EOS Kafka (idempotent producer + transactions + isolation.level=read_committed) chỉ bảo đảm read-process-write trong Kafka: không duplicate trong cùng transaction và consumer chỉ thấy committed. Nó không bao trùm DB, HTTP, cache bên ngoài. Vì vậy vẫn cần outbox cho DB↔Kafka và idempotency ở consumer cho side effect ngoài Kafka.
 
 ### Phạm vi thật của EOS
-- Idempotent producer: retry không duplicate trong cùng session/epoch (trong retention).
+- Idempotent producer: retry không duplicate trong cùng session/epoch (broker loại trùng theo PID + sequence number trên từng partition).
 - Transactions: atomic multi-partition write + offset commit.
 - isolation.level=read_committed: consumer không đọc uncommitted/aborted.
 => Tất cả đều trong Kafka. Không có "exactly-once" cho DB insert + Kafka send.
@@ -16396,7 +16414,7 @@ Consumer ghi vào DB/cache/HTTP. EOS chỉ đảm bảo không duplicate Kafka m
 ### Chi phí
 - Latency: commit transaction thêm round-trip coordinator; throughput giảm.
 - Broker: transaction coordinator load; __transaction_state topic.
-- Consumer: read_committed thêm filtering overhead.
+- Consumer: read_committed chỉ đọc tới LSO (last stable offset) nên phải chờ transaction commit mới thấy bản ghi; transaction treo (producer chết giữa chừng) chặn consumer ở các partition mà transaction đó đã ghi, tới khi bị abort: khi instance mới cùng transactional.id gọi initTransactions(), hoặc khi hết transaction.timeout.ms; thêm chi phí lọc bản ghi đã abort.
 
 ### Cấu hình quan trọng
 - producer: enable.idempotence=true, transactional.id, acks=all, retries cao.
@@ -16407,7 +16425,7 @@ Consumer ghi vào DB/cache/HTTP. EOS chỉ đảm bảo không duplicate Kafka m
 Hệ thống thanh toán: service ghi payment DB + phát event. Dùng EOS Kafka cho consumer transform event (Kafka->Kafka) là đủ. Nhưng payment DB->event phải dùng outbox (Debezium) vì DB và Kafka không cùng transaction. Consumer downstream ghi ledger DB cần idempotency key (payment_id) để không double credit khi replay.
 
 ### Trả lời mẫu khi phỏng vấn
-EOS Kafka là "exactly-once" chỉ trong Kafka read-process-write: idempotent producer tránh duplicate retry, transaction atomic multi-partition + offset, read_committed ẩn uncommitted. Nó không bao trùm DB/HTTP/cache. Vì vậy kiến trúc thực tế: Kafka-Kafka dùng EOS; DB-Kafka dùng outbox (transactional outbox + CDC); consumer side effect ngoài Kafka dùng idempotency. Đây là phân biệt hay bị hỏi và hay bị hiểu sai.
+Tôi luôn tách bạch phạm vi của exactly-once trong Kafka. Nó gồm ba mảnh: idempotent producer để retry không tạo bản trùng trên một partition, transaction để ghi nhiều partition và commit offset nguyên tử, và consumer đặt isolation.level=read_committed để không thấy bản ghi của transaction đã abort. Ghép lại, nó chỉ bảo đảm luồng đọc từ Kafka, xử lý, ghi lại Kafka có hiệu lực đúng một lần. Ngay khi có hệ thống ngoài như database, HTTP hay cache, bảo đảm đó dừng lại. Ví dụ service thanh toán ghi bảng payment rồi send event: DB commit và Kafka send là hai hệ thống riêng, crash ở giữa là mất event. Chỗ đó tôi dùng transactional outbox: ghi event vào bảng outbox cùng transaction với payment, rồi Debezium đọc log thay đổi của DB hoặc một poller phát lên Kafka. Relay này mặc định là at-least-once nên consumer phía sau, như service ghi sổ cái, phải idempotent theo payment_id bằng unique constraint, để replay hay rebalance không cộng tiền hai lần. EOS cũng có giá: thêm round-trip tới transaction coordinator mỗi lần commit, và consumer read_committed phải chờ transaction commit mới đọc được. Nên kiến trúc tôi chọn là Kafka-Kafka dùng EOS, DB-Kafka dùng outbox, còn mọi side effect ngoài Kafka đều idempotent.
 
 > Senior tip: Nói "chúng tôi dùng Kafka EOS" trong phỏng vấn mà không nêu phạm vi và outbox/idempotency sẽ bị coi là hiểu sai.
   `,
