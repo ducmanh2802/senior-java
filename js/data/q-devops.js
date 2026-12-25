@@ -1669,7 +1669,7 @@ Ba probe có ba nhiệm vụ: startup che quá trình khởi động chậm, liv
     topic: 'devops',
     level: 'senior',
     q: 'Bật server.shutdown=graceful nhưng deploy vẫn Pod bị SIGKILL sau 30 giây và mất message Kafka. Giải thích trình tự tắt Pod trên K8s, Spring graceful shutdown không xử lý gì, và cấu hình đúng để không mất request lẫn message?',
-    a: `**Tóm tắt:** Tắt Pod là một chuỗi sự kiện chạy song song, không tuần tự: endpoint bị gỡ, preStop chạy, SIGTERM được gửi, hết grace period thì SIGKILL. {{server.shutdown=graceful}} chỉ lo phần HTTP: ngừng nhận request mới và chờ request đang chạy; nó không tự chờ executor tự tạo, tác vụ định kỳ, consumer Kafka hay thread non-daemon. Muốn không mất dữ liệu, phải drain từng thành phần ngay trong lúc context đóng (shutdown hook xong là JVM halt, không đợi thread non-daemon) và đặt tổng thời gian bé hơn {{terminationGracePeriodSeconds}}.
+    a: `**Tóm tắt:** Tắt Pod là một chuỗi sự kiện chạy song song, không tuần tự: endpoint bị gỡ, preStop chạy, SIGTERM được gửi, hết grace period thì SIGKILL. {{server.shutdown=graceful}} chỉ lo phần HTTP: ngừng nhận request mới và chờ request đang chạy; nó không tự chờ executor tự tạo, tác vụ định kỳ, việc listener Kafka đã đẩy sang thread khác hay thread non-daemon. Muốn không mất dữ liệu, phải drain từng thành phần ngay trong lúc context đóng (shutdown hook xong là JVM halt, không đợi thread non-daemon) và đặt tổng thời gian bé hơn {{terminationGracePeriodSeconds}}.
 
 ### Hiểu nhanh
 Tắt một Pod giống đóng cửa một cửa hàng. Bạn treo biển "sắp đóng cửa" để người dẫn đường ngừng đưa khách tới (gỡ endpoint), chờ vài phút cho chắc không còn ai được dẫn tới (preStop), phục vụ nốt khách đang ở trong (graceful shutdown của HTTP). Nhưng còn phải tắt bếp, kiểm két, ghi sổ (executor, tác vụ định kỳ, commit offset Kafka), và những việc này Spring không tự làm hết. Bảo vệ toà nhà khoá cửa đúng giờ (SIGKILL khi hết grace period) dù bạn đã xong hay chưa.
@@ -1679,41 +1679,48 @@ Tắt một Pod giống đóng cửa một cửa hàng. Bạn treo biển "sắp
 - **terminationGracePeriodSeconds**: tổng thời gian tính từ lúc Pod bắt đầu tắt (gồm cả preStop) tới khi bị SIGKILL, mặc định 30 giây.
 - **preStop hook**: lệnh hoặc HTTP call kubelet thực hiện trước khi gửi SIGTERM.
 - **timeout-per-shutdown-phase**: thời gian tối đa Spring chờ mỗi pha dừng các bean SmartLifecycle, mặc định 30 giây.
-- **SmartLifecycle**: interface cho bean có start/stop theo thứ tự (phase), như web server, Kafka listener container, và từ Spring Framework 6.1 cả {{ThreadPoolTaskExecutor}}.
+- **SmartLifecycle**: interface cho bean có start/stop theo thứ tự (phase), như web server, Kafka listener container, và từ Spring Framework 6.1 cả {{ThreadPoolTaskExecutor}}. Khi đóng context, phase cao dừng trước.
 - **Offset commit**: consumer Kafka ghi lại vị trí đã xử lý; lần sau đọc tiếp từ vị trí này.
 - **Rebalance**: Kafka chia lại partition giữa các consumer khi có consumer vào hoặc rời group.
 - **Non-daemon thread**: thread mà JVM đợi kết thúc rồi mới thoát, nhưng **chỉ** khi không ai yêu cầu tắt ({{main}} đã trả về, không có {{System.exit}} hay SIGTERM). Sau SIGTERM hoặc {{System.exit}}, JVM chạy các shutdown hook rồi halt ngay khi hook cuối cùng xong, không đợi thread non-daemon: việc đang dở bị cắt ngang tại chỗ, khối {{finally}} không chạy.
 
 ### Trình tự thực tế
 ~~~text
-t=0    API server đánh dấu Pod Terminating, bắt đầu gỡ khỏi EndpointSlice
-t=0    kubelet chạy preStop (sleep 10) - app vẫn phục vụ bình thường
-t=10   SIGTERM tới PID 1 (java)
-t=10   Spring: đóng cổng nhận request mới, chờ request đang chạy
-t=10   ReadinessState chuyển sang REFUSING_TRAFFIC
-t=10+  ContextClosedEvent, các bean SmartLifecycle dừng dần
-t=30   hết timeout-per-shutdown-phase (20 s), đóng context
+t=0    API server đánh dấu Pod Terminating, EndpointSlice đánh dấu Pod không ready
+t=0    kubelet chạy preStop (drain + sleep 10 s), app vẫn phục vụ bình thường
+t=10   SIGTERM tới PID 1 (java), shutdown hook của Spring Boot bắt đầu đóng context
+t=10   ReadinessState chuyển sang REFUSING_TRAFFIC, rồi tới ContextClosedEvent
+t=10   phase MAX-100: container Kafka xử lý nốt record, commit offset, đóng consumer
+t≈11   phase MAX-1024: Tomcat ngừng nhận request mới, chờ request đang chạy
+t≈12   phase MAX-2048: web server dừng hẳn
+t≈12   phase MAX/2 (Spring 6.2+): executor chờ task đang chạy, bỏ qua nếu bật await-termination
+t≈12   destroy bean: executor chạy nốt hàng đợi, tối đa 15 s
 t=60   hết terminationGracePeriodSeconds, SIGKILL nếu JVM còn sống
 ~~~
+MAX là {{Integer.MAX_VALUE}}; mỗi phase chờ tối đa {{timeout-per-shutdown-phase}} (20 s ở cấu hình mẫu), các mốc t≈ là khi mọi thứ dừng nhanh. Phase cao dừng trước: container Kafka ({{AbstractMessageListenerContainer.DEFAULT_PHASE}} = {{Integer.MAX_VALUE - 100}} ở spring-kafka 3.x/4.x, kể cả {{KafkaListenerEndpointRegistry}} chứa các {{@KafkaListener}}) dừng xong thì web server mới bắt đầu graceful ({{Integer.MAX_VALUE - 1024}}: {{WebServerGracefulShutdownLifecycle.SMART_LIFECYCLE_PHASE}} ở Boot 3.x, {{WebServerApplicationContext.GRACEFUL_SHUTDOWN_PHASE}} ở Boot 4), nên trong lúc Kafka dừng, cổng HTTP vẫn mở. Executor của Spring Framework 6.2+ ở phase {{Integer.MAX_VALUE / 2}} nên dừng sau cả web server (bản 6.1 ở {{Integer.MAX_VALUE}}, dừng trước cả Kafka). Phase quá hạn thì Spring (Framework 6.1+) log "Shutdown phase ... still running after timeout" rồi sang phase sau; việc dở vẫn chạy tới khi JVM halt.
+
 Hai nhánh gỡ endpoint và gửi SIGTERM **không đồng bộ**. Vì vậy luôn cần preStop sleep vài giây để kube-proxy/Ingress kịp quên Pod trước khi cổng đóng.
 
 ### Luồng tắt Pod từng bước (multi-side)
 ~~~seq
 title: Trình tự tắt Pod trên Kubernetes
-actors: API Server | Ingress/Proxy | Kubelet | Pod | Spring Boot
-API Server -> Ingress/Proxy:gỡ Pod khỏi EndpointSlice
-Ingress/Proxy --> API Server:cập nhật proxy (có độ trễ)
-Kubelet -> Pod:chạy preStop (sleep 10) — app vẫn phục vụ
-Pod -> Spring Boot:nhận SIGTERM
-Spring Boot -> Spring Boot:đóng cổng nhận request mới
-Spring Boot -> Spring Boot:chờ request in-flight (graceful)
-Spring Boot --> Pod:ContextClosedEvent, các bean SmartLifecycle dừng
-Pod --> Kubelet:thoát khi context đóng
-Kubelet -> Pod:SIGKILL nếu chưa xong sau grace period
+actors: API Server | Ingress/Proxy | Kubelet | Spring Boot | Kafka
+API Server -> Ingress/Proxy: Pod không còn ready trong EndpointSlice
+Ingress/Proxy --> API Server: cập nhật route (có độ trễ)
+Kubelet -> Spring Boot: preStop (drain + sleep 10 s), app vẫn phục vụ
+Kubelet -> Spring Boot: SIGTERM, shutdown hook bắt đầu đóng context
+Spring Boot -> Spring Boot: REFUSING_TRAFFIC, rồi ContextClosedEvent
+Spring Boot -> Kafka: phase MAX-100: xử lý nốt, commit offset, rời group
+Spring Boot -> Spring Boot: phase MAX-1024: Tomcat chờ request in-flight
+Spring Boot -> Spring Boot: destroy bean: executor chạy nốt hàng đợi
+Spring Boot --> Kubelet: JVM thoát khi context đóng xong
+Kubelet -> Spring Boot: SIGKILL nếu quá grace period
 ~~~
 
 ### Spring graceful shutdown làm gì
-- Tomcat/Jetty/Undertow ngừng nhận connection mới, đóng keep-alive, chờ request đang xử lý tối đa {{spring.lifecycle.timeout-per-shutdown-phase}} (mặc định 30 giây; vẫn nên khai báo rõ server.shutdown=graceful).
+- Web server chặn request mới rồi chờ request đang xử lý tối đa {{spring.lifecycle.timeout-per-shutdown-phase}} (mặc định 30 giây), ở phase {{Integer.MAX_VALUE - 1024}}, tức sau container Kafka. Hết hạn mà còn request thì phase sau dừng hẳn web server, Tomcat log "Graceful shutdown aborted with one or more requests still active".
+- Cách chặn tuỳ web server: Tomcat, Jetty và Reactor Netty ngừng nhận request mới ở tầng mạng; Undertow vẫn nhận connection mới nhưng trả 503 ngay. Connection keep-alive đang mở cũng làm cách từ chối khác đi. Boot 4 đã bỏ Undertow vì Undertow chưa tương thích Servlet 6.1.
+- {{server.shutdown}} mặc định là {{graceful}} từ Boot 3.4 (Boot 4 giữ nguyên); Boot 3.3 trở về trước mặc định {{immediate}}, phải tự khai báo {{server.shutdown=graceful}}.
 - Request dài hơn timeout bị cắt; client nhận lỗi kết nối hoặc 503. Với upload/report chạy hàng phút, phải chủ động trả 503 sớm hoặc tách sang async job.
 
 ### Những thứ Spring không tự xử lý
@@ -1722,10 +1729,12 @@ Kubelet -> Pod:SIGKILL nếu chưa xong sau grace period
 | {{ThreadPoolExecutor}} tự tạo | Không phải bean, không ai shutdown | Đăng ký bean, gọi {{shutdown()}} và {{awaitTermination()}} trong {{@PreDestroy}} |
 | {{ThreadPoolTaskExecutor}} | Mặc định gọi {{shutdownNow()}} lúc destroy: task còn trong queue bị bỏ, task đang chạy bị interrupt. Tới Spring Framework 6.0 (Boot ≤ 3.1) không chờ gì trước đó; từ 6.1 (Boot 3.2+) chờ ở phase stop tới khi không còn task nào đang chạy, tối đa {{timeout-per-shutdown-phase}}, nhưng không bảo đảm chạy hết queue | {{setWaitForTasksToCompleteOnShutdown(true)}} + {{setAwaitTerminationSeconds(20)}}; executor do Boot tự cấu hình thì dùng {{spring.task.execution.shutdown.await-termination=true}} kèm {{await-termination-period}} (chi tiết dưới bảng) |
 | {{@Scheduled}} | Task đang chạy có thể bị interrupt | Cấu hình scheduler chờ hoặc kiểm tra cờ shutdown trong task |
-| Kafka listener | Có thể còn record đang xử lý, commit sau khi context đóng | Dừng container chủ động, chờ record hiện tại, commit, rồi mới đóng pool |
+| Kafka listener | Container tự dừng có kiểm soát (chi tiết dưới bảng), nhưng không lo: việc listener đã đẩy sang thread khác (offset đã commit, việc chưa xong là mất), lô record chạy lâu hơn {{timeout-per-shutdown-phase}}, và JVM bị SIGKILL giữa chừng (record đã xử lý mà chưa commit sẽ bị xử lý lại) | Xử lý xong trong consumer thread rồi mới trả về; {{spring.kafka.listener.immediate-stop=true}} hoặc giảm {{max.poll.records}}; consumer idempotent |
 | Thread tự tạo, kể cả non-daemon | Sau SIGTERM, JVM không đợi nó: shutdown hook xong là halt, việc dở bị cắt ngang | Cho thread kiểm tra cờ dừng hoặc interrupt; trong {{@PreDestroy}} báo dừng rồi {{join(millis)}} để chờ có hạn. Đổi sang daemon không cứu được việc dở |
 
 Chi tiết dòng {{ThreadPoolTaskExecutor}}: với mặc định {{waitForTasksToCompleteOnShutdown=false}}, executor gọi {{shutdownNow()}} ở bước destroy bean, tức sau khi mọi phase stop đã xong. Tới Spring Framework 6.0, nó không chờ gì trước lời gọi đó. Từ 6.1, nó là bean SmartLifecycle nên ở phase stop chờ tới khi không còn task nào đang chạy, tối đa {{timeout-per-shutdown-phase}}, rồi mới tới {{shutdownNow()}}. Trong lúc chờ, worker vừa xong task vẫn lấy tiếp task trong queue ra chạy, nhưng phase kết thúc ngay khi số task đang chạy về 0 (ví dụ mọi worker xong task cùng một lúc), nên không có gì bảo đảm queue được chạy hết. Đặt {{await-termination=true}} (tức {{setWaitForTasksToCompleteOnShutdown(true)}}) thì executor gọi {{shutdown()}} thay cho {{shutdownNow()}} rồi chặn chờ tối đa {{await-termination-period}} tới khi mọi task, kể cả task trong queue, chạy xong. Bật cờ mà thiếu thời gian chờ thì executor không chặn chờ, và từ 6.1 còn bỏ luôn bước chờ ở phase stop; chờ hết hạn mà task chưa xong thì Spring chỉ log cảnh báo. Trong cả hai trường hợp, context vẫn đóng tiếp và task dở bị cắt khi JVM halt.
+
+Chi tiết dòng Kafka listener: khi context đóng, Spring gọi {{stop(Runnable)}} của container (với {{@KafkaListener}} thì qua {{KafkaListenerEndpointRegistry}}). Container đặt cờ dừng, đánh thức consumer nếu nó đang poll; consumer thread xử lý nốt các record còn lại của lần poll gần nhất (mặc định), hoặc chỉ record đang chạy nếu bật {{spring.kafka.listener.immediate-stop=true}} (chỉ áp dụng cho record listener), rồi commit offset đang chờ theo AckMode và đóng consumer. Khi container tự quản lý commit (mặc định), record chưa xử lý thì chưa commit, nên được giao cho consumer khác chứ không mất. Hạn chờ là {{timeout-per-shutdown-phase}}; {{ContainerProperties.shutdownTimeout}} (mặc định 10 s) là hạn của lời gọi chặn {{stop()}} khi bạn tự dừng container bằng code, không phải hạn của phase. Quá hạn thì Spring sang phase sau, consumer thread chạy tiếp tới khi JVM halt, record đã xử lý mà chưa commit sẽ bị giao lại. Với mặc định của Spring Kafka (container tự đặt {{enable.auto.commit=false}} nếu bạn không khai báo, AckMode BATCH commit sau khi listener trả về cho cả lô), tắt đột ngột chỉ gây xử lý trùng; message chỉ mất khi offset được commit trước khi việc thật xong, như khi listener đẩy việc sang executor rồi trả về ngay.
 
 ### Cấu hình mẫu
 ~~~yaml
@@ -1742,41 +1751,50 @@ server.shutdown=graceful
 spring.lifecycle.timeout-per-shutdown-phase=20s
 spring.task.execution.shutdown.await-termination=true
 spring.task.execution.shutdown.await-termination-period=15s
+spring.kafka.listener.immediate-stop=true
 ~~~
-Endpoint {{/internal/drain}} bật cờ để readiness trả {{OUT_OF_SERVICE}} và từ chối request mới, sau đó sleep phần còn lại. Nếu image không có {{sleep}} (distroless), dùng {{httpGet}} thay vì {{exec}}.
+Endpoint {{/internal/drain}} bật cờ để readiness trả {{OUT_OF_SERVICE}} nhưng vẫn phục vụ các request còn được route tới trong lúc Ingress/kube-proxy chưa cập nhật, sau đó sleep phần còn lại. Nếu image không có {{sleep}} (distroless), dùng {{httpGet}} thay vì {{exec}}.
 
 ### Canh thời gian
 {{terminationGracePeriodSeconds}} phải lớn hơn {{preStop + timeout-per-shutdown-phase + await-termination-period + buffer}}. {{timeout-per-shutdown-phase}} là hạn của **từng** phase stop (nhiều phase cùng phải chờ thì cộng dồn), còn executor bật await-termination chờ ở bước destroy bean, sau khi các phase đã xong, nên phải cộng riêng. Ví dụ preStop 10 s, Spring chờ 20 s, executor chờ 15 s, buffer 10 s thì cần 55 s, đặt 60 s. Nếu đặt grace 30 s mà preStop đã 20 s, app chỉ còn 10 s để tắt, rất dễ SIGKILL.
 
-Với Kafka, thời gian còn phụ thuộc rebalance và commit. Chia nhỏ batch, commit theo lô, dùng idempotent consumer; đừng tắt {{enable.auto.commit}} rồi quên commit thủ công.
+Phase Kafka cũng nằm trong tổng này: nó kéo dài bằng thời gian xử lý nốt lô poll cuối, cộng commit và đóng consumer. Để {{max.poll.records}} mặc định 500 mà mỗi record mất 100 ms thì một lô cần tới 50 s, vượt xa timeout 20 s: Spring sang phase sau khi lô còn dở, JVM halt cắt ngang lô, và với AckMode BATCH mọi record đã xử lý trong lô đó bị xử lý lại. Bật {{spring.kafka.listener.immediate-stop=true}} (phase chỉ còn chờ record đang chạy) hoặc giảm {{max.poll.records}} (lô ngắn lại) để phase này gói gọn trong buffer; nếu nó vẫn có thể chạm 20 s thì phải cộng thêm một {{timeout-per-shutdown-phase}} nữa.
 
 ### Cách kiểm chứng
-- Chạy load test liên tục trong lúc rolling update; yêu cầu 0 lỗi 5xx và không có message trùng.
-- Xem log có {{Commencing graceful shutdown}} và {{Graceful shutdown complete}}; nếu chỉ thấy dòng đầu rồi Pod biến mất, nhiều khả năng SIGKILL.
+- Chạy load test liên tục trong lúc rolling update; yêu cầu 0 lỗi 5xx và không có message trùng hay thiếu (đối soát theo eventId giữa topic và DB).
+- Xem log có {{Commencing graceful shutdown}} và {{Graceful shutdown complete}}; nếu chỉ thấy dòng đầu rồi Pod biến mất, nhiều khả năng SIGKILL. Có đủ hai dòng vẫn có thể bị SIGKILL ở phase sau HTTP (như executor trong ví dụ dưới), nên xem thêm exit code của container cũ: 137 là SIGKILL, 143 là JVM tự thoát sau SIGTERM.
 
 ### Lỗi hay gặp
 - preStop dùng {{sh -c sleep}} trên image distroless: không có shell, hook fail ngay, mất tác dụng che race.
 - Grace period để mặc định 30 giây trong khi preStop 10 giây và Spring chờ 30 giây: Pod bị SIGKILL, log chỉ có dòng "Commencing graceful shutdown" mà không có "complete". Cách tránh: cộng đủ preStop, timeout của Spring và buffer rồi mới đặt grace.
-- Commit offset trước khi xử lý xong (auto-commit hoặc tự commit sớm): bị SIGKILL giữa chừng thì message coi như đã đọc nhưng chưa xử lý, tức là mất. Cách tránh: commit sau khi xử lý (AckMode của Spring Kafka) và làm consumer idempotent để chịu được xử lý lại.
+- Commit offset trước khi xử lý xong (listener đẩy việc sang thread khác rồi trả về, hoặc tự commit sớm): bị SIGKILL giữa chừng thì message coi như đã đọc nhưng chưa xử lý, tức là mất. Cách tránh: commit sau khi xử lý (AckMode của Spring Kafka) và làm consumer idempotent để chịu được xử lý lại.
 
 ### Trả lời miệng 1 phút
-Khi Pod bị xoá, có hai nhánh chạy song song: control plane gỡ Pod khỏi EndpointSlice, còn kubelet chạy preStop rồi gửi SIGTERM; hết terminationGracePeriodSeconds mà JVM còn sống thì SIGKILL. server.shutdown=graceful chỉ lo HTTP: ngừng nhận request mới và chờ request đang chạy tới timeout-per-shutdown-phase. Nó không lo executor, task @Scheduled hay Kafka. ThreadPoolTaskExecutor từ Spring 6.1 tự chờ ở phase stop tới khi không còn task nào chạy, tối đa timeout-per-shutdown-phase, bản 6.0 trở về trước thì shutdownNow ngay, và cả hai đều không bảo đảm chạy hết hàng đợi. Pool và thread tự tạo thì không ai chờ: Spring Boot đóng context trong shutdown hook, hook xong là JVM halt, không đợi thread non-daemon. Với Kafka phải đảm bảo record đang xử lý xong và offset được commit trước khi đóng. Cấu hình của tôi: preStop khoảng 10 giây cho proxy kịp quên Pod, Spring timeout 20 giây, executor bật await-termination kèm 15 giây chờ để chạy hết hàng đợi, Kafka commit sau khi xử lý và consumer idempotent, grace period khoảng 60 giây, lớn hơn tổng các khoảng trên. Trade-off là rollout chậm hơn. Tôi kiểm chứng bằng load test trong lúc rolling update, yêu cầu 0 lỗi 5xx, không trùng hay mất message, và đếm SIGKILL sau release.
+Khi Pod bị xoá, có hai nhánh chạy song song: control plane gỡ Pod khỏi EndpointSlice, còn kubelet chạy preStop rồi gửi SIGTERM; hết terminationGracePeriodSeconds mà JVM còn sống thì SIGKILL. server.shutdown=graceful chỉ lo HTTP: ngừng nhận request mới và chờ request đang chạy tới timeout-per-shutdown-phase, không lo executor hay task @Scheduled. ThreadPoolTaskExecutor từ Spring 6.1 tự chờ ở phase stop tới khi không còn task nào chạy, tối đa timeout-per-shutdown-phase, bản 6.0 trở về trước thì shutdownNow ngay, và cả hai đều không bảo đảm chạy hết hàng đợi. Pool và thread tự tạo thì không ai chờ: Spring Boot đóng context trong shutdown hook, hook xong là JVM halt, không đợi thread non-daemon. Container Kafka dừng trước HTTP: xử lý nốt record, commit rồi đóng consumer; việc listener đẩy sang thread khác thì offset đã commit, tắt là mất. Cấu hình của tôi: preStop 10 giây cho proxy kịp quên Pod, Spring timeout 20 giây, executor bật await-termination kèm 15 giây chờ để chạy hết hàng đợi, Kafka xử lý đồng bộ, bật immediate-stop, consumer idempotent, grace period 60 giây, lớn hơn tổng các khoảng trên. Trade-off là rollout chậm hơn. Tôi kiểm chứng bằng load test trong lúc rolling update: 0 lỗi 5xx, không trùng hay mất message, và đếm SIGKILL sau release.
 
 ### Ví dụ đời thực
-Triệu chứng: mỗi lần rolling update service thanh toán (6 replica, maxSurge 1), monitoring ghi nhận 15–20 message Kafka bị mất (không có offset commit) và 3–5 request HTTP 503, dù đã bật {{server.shutdown=graceful}}. Log chỉ thấy "Commencing graceful shutdown" mà không có "Graceful shutdown complete".
+Triệu chứng: service thanh toán (Spring Boot 3.4, tức Spring Framework 6.2 và spring-kafka 3.3; 6 replica, maxSurge 1, đã bật {{server.shutdown=graceful}}). Mỗi lần deploy giờ cao điểm, Pod cũ bị SIGKILL ở giây 30 (exit code 137); đối soát cuối ngày thấy 400–900 giao dịch có event trên topic {{payment-completed}}, offset đã commit, nhưng không có bút toán; Ingress ghi thêm 3–5 lỗi 502. Log Pod có đủ "Commencing graceful shutdown" và "Graceful shutdown complete" ngay giây đầu, rồi im lặng tới lúc bị kill.
 
-Điều tra: {{terminationGracePeriodSeconds}} mặc định 30s; preStop không có; Spring {{timeout-per-shutdown-phase}} 30s. Khi Pod Terminating, SIGTERM đến ngay lập tức (t=0), Spring bắt đầu chờ request HTTP (t=0), nhưng Kafka listener container (SmartLifecycle phase mặc định) vẫn đang poll record. Record xử lý 15s, commit offset sau xử lý; lúc t=30s SIGKILL giết JVM, offset chưa commit → message bị redeliver sau rebalance.
+Điều tra:
+- Grace mặc định 30 s, không có preStop, {{timeout-per-shutdown-phase}} mặc định 30 s. Thread dump ở giây 20: {{SpringApplicationShutdownHook}} đang chờ trong {{DefaultLifecycleProcessor}}, 8 thread {{ledgerExecutor}} đang gọi core banking; HTTP và Kafka đã dừng xong.
+- Listener không tự ghi ledger mà submit sang {{ledgerExecutor}} ({{ThreadPoolTaskExecutor}} 8 thread, không cấu hình gì về shutdown) rồi trả về ngay; với AckMode BATCH mặc định, offset được commit khi bút toán còn nằm trong hàng đợi.
+- Đúng thứ tự phase: container Kafka ({{Integer.MAX_VALUE - 100}}) dừng trước, xong dưới 1 giây vì listener chỉ đẩy việc đi; Tomcat graceful ({{Integer.MAX_VALUE - 1024}}) xong ở giây 1; {{ledgerExecutor}} ({{Integer.MAX_VALUE / 2}}) dừng sau cùng, chờ tới khi không còn task nào chạy, tối đa 30 s, trong lúc đó worker vẫn lấy tiếp task trong hàng đợi.
+- Lúc SIGTERM hàng đợi đọng 660–740 task (33–37 giây việc), trong khi 8 thread, mỗi bút toán khoảng 400 ms, chỉ chạy được khoảng 600 task trong 30 giây. SIGKILL cắt 8 task đang chạy, phần còn lại trong hàng đợi mất luôn: mỗi Pod mất 70–150 bút toán.
+- Tomcat đóng cổng từ khoảng giây 0,5 trong khi Ingress còn gửi request tới Pod thêm 1–3 giây: các request POST đó nhận 502.
 
-Nguyên nhân gốc: grace period 30s < preStop (0) + Spring timeout (30s) + Kafka processing (15s) + rebalance buffer. Không có preStop làm Ingress/kube-proxy vẫn route request mới tới Pod đang tắt. Kafka listener không dừng graceful trước khi context đóng.
+Nguyên nhân gốc: offset được commit trước khi việc thật xong, nên thứ gì giết executor trước khi hàng đợi chạy hết cũng làm mất message: SIGKILL như ở đây, hoặc {{shutdownNow()}} lúc destroy nếu phase stop hết hạn trước. Grace 30 s ngắn hơn hàng đợi 33–37 s, và thiếu preStop.
 
-Cách xử lý: đặt {{terminationGracePeriodSeconds: 60}}; preStop httpGet {{/internal/drain}} (sleep 10s + set readiness OUT_OF_SERVICE); {{spring.lifecycle.timeout-per-shutdown-phase=20s}}; {{spring.task.execution.shutdown.await-termination=true}} + {{await-termination-period=15s}}; Kafka {{AckMode=RECORD}} (commit sau mỗi record), {{spring.kafka.listener.idle-event-interval=5s}} để detect idle; executor custom bean {{@PreDestroy shutdown()}}.
+Cách xử lý:
+- Bỏ hand-off: ghi ledger ngay trong consumer thread, ghi xong mới trả về. Topic có 48 partition nên tăng concurrency từ 1 lên 8 mỗi Pod, giữ nguyên 8 luồng gọi core banking; backlog giờ cao điểm nằm lại trong Kafka (bền) thay vì trong RAM.
+- {{spring.kafka.listener.ack-mode=record}} để nếu vẫn bị kill thì chỉ xử lý lại record đang chạy; {{spring.kafka.listener.immediate-stop=true}} để container dừng ngay sau record hiện tại, phase Kafka còn khoảng 1 giây; ledger có unique constraint trên eventId để consumer idempotent.
+- preStop httpGet {{/internal/drain}} (readiness OUT_OF_SERVICE rồi sleep 10 s), {{terminationGracePeriodSeconds: 60}}, {{spring.lifecycle.timeout-per-shutdown-phase=20s}}; executor còn lại (gửi thông báo) bật {{spring.task.execution.shutdown.await-termination=true}} kèm {{await-termination-period=15s}}.
 
-Kết quả đo được: chạy k6 200 RPS liên tục trong 10 lần rolling update: 0 lỗi 5xx, 0 message trùng/mất (đếm offset commit vs produce), log có đầy đủ "Commencing graceful shutdown" → "Graceful shutdown complete", rollout time 65s/replica (trước 45s nhưng có lỗi).
+Kết quả đo được: k6 200 RPS liên tục qua 10 lần rolling update giờ cao điểm: 0 lỗi 5xx, 0 SIGKILL (mỗi Pod tắt trong 12–15 giây, exit code 143), đối soát eventId giữa topic và ledger: 0 bút toán thiếu, 0 bút toán trùng. Đánh đổi: consumer lag giờ cao điểm lên khoảng 35 giây rồi tự về 0.
 
 ### Trả lời mẫu khi phỏng vấn
-Khi Pod bị xoá, có hai nhánh chạy song song: control plane gỡ Pod khỏi EndpointSlice, còn kubelet chạy preStop rồi gửi SIGTERM; hết terminationGracePeriodSeconds mà JVM còn sống thì SIGKILL. server.shutdown=graceful chỉ lo HTTP: ngừng nhận request mới và chờ request đang chạy tới timeout-per-shutdown-phase. Nó không lo executor, task @Scheduled hay Kafka. ThreadPoolTaskExecutor từ Spring 6.1 tự chờ ở phase stop tới khi không còn task nào chạy, tối đa timeout-per-shutdown-phase, bản 6.0 trở về trước thì shutdownNow ngay, và cả hai đều không bảo đảm chạy hết hàng đợi. Pool và thread tự tạo thì không ai chờ: Spring Boot đóng context trong shutdown hook, hook xong là JVM halt, không đợi thread non-daemon. Với Kafka phải đảm bảo record đang xử lý xong và offset được commit trước khi đóng. Cấu hình của tôi: preStop khoảng 10 giây cho proxy kịp quên Pod, Spring timeout 20 giây, executor bật await-termination kèm 15 giây chờ để chạy hết hàng đợi, Kafka commit sau khi xử lý và consumer idempotent, grace period khoảng 60 giây, lớn hơn tổng các khoảng trên. Trade-off là rollout chậm hơn. Tôi kiểm chứng bằng load test trong lúc rolling update, yêu cầu 0 lỗi 5xx, không trùng hay mất message, và đếm SIGKILL sau release.
+Khi Pod bị xoá, có hai nhánh chạy song song: control plane gỡ Pod khỏi EndpointSlice, còn kubelet chạy preStop rồi gửi SIGTERM; hết terminationGracePeriodSeconds mà JVM còn sống thì SIGKILL. server.shutdown=graceful chỉ lo HTTP: ngừng nhận request mới và chờ request đang chạy tới timeout-per-shutdown-phase, không lo executor hay task @Scheduled. ThreadPoolTaskExecutor từ Spring 6.1 tự chờ ở phase stop tới khi không còn task nào chạy, tối đa timeout-per-shutdown-phase, bản 6.0 trở về trước thì shutdownNow ngay, và cả hai đều không bảo đảm chạy hết hàng đợi. Pool và thread tự tạo thì không ai chờ: Spring Boot đóng context trong shutdown hook, hook xong là JVM halt, không đợi thread non-daemon. Container Kafka dừng trước HTTP: xử lý nốt record, commit rồi đóng consumer; việc listener đẩy sang thread khác thì offset đã commit, tắt là mất. Cấu hình của tôi: preStop 10 giây cho proxy kịp quên Pod, Spring timeout 20 giây, executor bật await-termination kèm 15 giây chờ để chạy hết hàng đợi, Kafka xử lý đồng bộ, bật immediate-stop, consumer idempotent, grace period 60 giây, lớn hơn tổng các khoảng trên. Trade-off là rollout chậm hơn. Tôi kiểm chứng bằng load test trong lúc rolling update: 0 lỗi 5xx, không trùng hay mất message, và đếm SIGKILL sau release.
 
-> Senior tip: Đo rollout thật bằng load test và đếm lỗi theo từng giây; đừng tin cảm giác "đã bật graceful". Với service thanh toán, tôi thường đặt grace 60 s, preStop 10 s, Spring timeout 20 s, và theo dõi SIGKILL trong 24 giờ sau release.`,
+> Senior tip: Đo rollout thật bằng load test và đếm lỗi theo từng giây; đừng tin cảm giác "đã bật graceful". Với service thanh toán, tôi thường đặt grace 60 s, preStop 10 s, Spring timeout 20 s, và theo dõi SIGKILL trong 24 giờ sau release. Với consumer Kafka, tôi đối soát theo eventId giữa topic và DB sau mỗi lần deploy, vì lag về 0 chỉ chứng minh offset đã commit, không chứng minh việc đã xong.`,
     follow: [
       'Kafka listener nên dừng trước hay sau khi web server ngừng nhận request? Vì sao?',
       'Sau SIGTERM, JVM có đợi thread non-daemon chạy xong không? Nếu Pod vẫn treo tới SIGKILL thì bạn tìm nguyên nhân thế nào?',
