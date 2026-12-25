@@ -2906,9 +2906,6 @@ Với audit log, tôi khuyên **truyền actor tường minh**: dữ liệu ki�
 2. **Chụp context bên trong lambda** (tức đã ở thread worker) thay vì trước lambda: chụp được context rỗng.
 3. **Quên {{CompletableFuture}} và {{parallelStream}}**: chúng không dùng executor của Spring.
 
-### Trả lời miệng 1 phút
-"SecurityContext và MDC đều nằm trong ThreadLocal, còn @Async chạy trên thread khác của pool nên mất user và traceId. Tôi xác minh bằng cách log tên thread và authentication ở hai phía. Cách sửa là một TaskDecorator chụp context ở thread gọi, khôi phục ở thread worker và luôn clear trong finally, vì pool tái sử dụng thread. Tôi tránh MODE_INHERITABLETHREADLOCAL vì nó chỉ copy lúc tạo thread nên rò context giữa các request. Riêng audit log, tôi truyền actorId tường minh vào tham số để không phụ thuộc ThreadLocal."
-
 ### Ví dụ đời thực
 Hệ thống duyệt khoản vay: khi nhân viên nhấn duyệt, service gọi {{@Async}} để ghi audit log không chặn giao diện. Sau kiểm toán, thấy hàng chục bản ghi audit có actor là {{anonymousUser}} hoặc NULL, không liên kết được request nào. Điều tra: log tên thread và authentication thấy thread HTTP là {{http-nio-8080-exec-7}} mang user "hoang", còn thread async là {{task-2}} có authentication null và log không có traceId. Nguyên nhân gốc: {{SecurityContext}} và MDC được lưu trong ThreadLocal, gắn với một thread; pool async chạy trên thread khác nên không thấy user và mã theo dõi của request gốc. Sửa: viết TaskDecorator chụp context ở thread gọi, khôi phục ở thread worker, luôn clear trong {{finally}}; thêm tham số actorId tường minh vào method ghi audit. Kết quả: actor audit đúng 100%, log async có traceId để nối với request trên Kibana.
 
@@ -3005,9 +3002,6 @@ public class OrderQueryService {
 1. **Tắt OSIV rồi "chữa cháy" bằng {{FetchType.EAGER}}**: N+1 chuyển sang mọi nơi load entity đó, tệ hơn.
 2. **Chỉ test với dữ liệu nhỏ**: 3 đơn thì N+1 vô hình.
 3. **Tắt OSIV mà không có test**: cả loạt endpoint ném LazyInitializationException sau deploy. Hãy tắt trên staging, chạy regression trước.
-
-### Trả lời miệng 1 phút
-"Cảnh báo open-in-view là manh mối chính. OSIV giữ EntityManager mở suốt request nên khi Jackson serialize entity, mỗi quan hệ lazy bắn thêm query, thành N+1 ẩn ngoài service. Tôi bật Hibernate statistics để đếm query: 101 query cho 50 đơn. Cách sửa: tắt open-in-view, tải dữ liệu cần trong service read-only bằng EntityGraph cho quan hệ ToOne, batch fetch cho collection, map sang DTO trước khi rời transaction. Cuối cùng thêm test đếm số query với dữ liệu đủ lớn để chặn tái phát."
 
 ### Ví dụ đời thực
 API danh sách đơn hàng {{GET /orders?size=50}}: ở dev chạy 40ms vì chỉ 3 đơn, nhưng production p95 900ms và HikariCP báo hết connection lúc cao điểm. Điều tra: bật Hibernate statistics, gọi API một lần, thấy 101 query (1 lấy đơn + 50 lấy khách hàng + 50 lấy danh mục), stack trace của câu SQL nằm trong Jackson khi serialize response. Nguyên nhân gốc: OSIV giữ EntityManager mở hết request, khi Jackson chạm quan hệ lazy ngoài transaction thì Hibernate bắn thêm query mỗi lần. Sửa: tắt {{spring.jpa.open-in-view=false}}, dùng {{@EntityGraph}} load kèm khách hàng, {{@BatchSize}} cho danh mục, map sang DTO trong transaction read-only. Kết quả: p95 xuống 85ms, pending connection về 0, số query mỗi request giảm từ 101 xuống 3.
@@ -3118,9 +3112,6 @@ public class InvoiceService {
 1. **Thêm {{synchronized}} lên method**: hết bug nhưng throughput sụt mạnh vì mọi request xếp hàng.
 2. **Đổi bean sang {{@Scope("prototype")}}**: prototype inject vào singleton vẫn chỉ được tạo **một lần**, bug còn nguyên.
 3. **Cache "tạm" trong {{HashMap}} field**: vừa race, vừa có thể làm hỏng cấu trúc map; dùng {{ConcurrentHashMap}} hoặc cache library.
-
-### Trả lời miệng 1 phút
-"Lỗi chỉ xuất hiện khi đông người là dấu hiệu race condition. Bean Spring mặc định là singleton, nên field currentInvoice và SimpleDateFormat được mọi request dùng chung. Tôi tái hiện bằng test 32 thread gọi song song và kiểm tra chủ hoá đơn. Cách sửa là đưa state vào biến cục bộ, thay SimpleDateFormat bằng DateTimeFormatter bất biến. Vì đây là lộ dữ liệu khách hàng, tôi còn phối hợp bảo mật để đánh giá phạm vi, và thêm rule tĩnh chặn field mutable trong singleton."
 
 ### Ví dụ đời thực
 Chức năng tải PDF hoá đơn: khoảng 1 hoá đơn mỗi 20.000 lại in tên và số tiền của khách khác, chỉ xảy ra khi hơn 50 request đồng thời, máy dev không bao giờ tái hiện. Điều tra: kiểm tra code thấy {{InvoiceService}} là bean singleton có field {{currentInvoice}} và {{SimpleDateFormat}} có thể thay đổi. Viết test 32 thread gọi song song 2.000 lần, thấy khoảng 0,3% kết quả sai người. Nguyên nhân gốc: tất cả request dùng chung một đối tượng service, field nằm trên heap bị ghi đè xen kẽ giữa các thread; {{SimpleDateFormat}} giữ một Calendar chung bên trong nên cũng bị race. Sửa: đưa state vào biến cục bộ, thay {{SimpleDateFormat}} bằng {{DateTimeFormatter}} bất biến. Kết quả: test đồng thời 0 sai, không còn khiếu nại hoá đơn sai người.
@@ -4380,9 +4371,6 @@ Chia ca: không ai làm 30 giờ liên tục; người mệt deploy nhầm còn 
 3. Tin rằng WAF rule là đủ rồi dừng vá.
 4. Không ghi lại tiến độ, đến thứ Hai không ai biết service nào đã xong.
 
-### Trả lời miệng 1 phút
-"Tôi chia bốn pha có người phụ trách. Đầu tiên kiểm kê trong vài giờ bằng dependency tree và quét image đang chạy thật, vì phụ thuộc bắc cầu là chỗ hay sót, ghi vào một bảng chung. Song song, giảm thiểu tạm cho service lộ Internet bằng WAF rule, cấu hình hoặc gỡ class lỗi và chặn egress. Rồi vá theo thứ tự rủi ro, ghi đè phiên bản trong BOM của Spring Boot và xác minh trong artifact. Cuối cùng tra log xem đã bị khai thác chưa, kể cả trước ngày công bố. Sau sự cố, tôi đưa SBOM và quét dependency vào CI để lần sau kiểm kê mất vài phút thay vì vài giờ."
-
 ### Ví dụ đời thực
 Tháng 12/2021, CVE-2021-44228 (Log4Shell) công bố, CVSS 10, mã khai thác công khai. Công ty có 38 service Java, không ai chắc dùng log4j-core hay không. Điều phối viên chia làm hai nhóm: nhóm A chạy {{mvn dependency:tree -Dincludes=org.apache.logging.log4j}} trên 38 repo và {{trivy image}} trên registry, nhóm B theo dõi WAF log. Kết quả: 6 service dùng log4j-core qua spring-boot-starter-log4j2, 2 service shade log4j vào jar riêng, 4 service chỉ có log4j-to-slf4j (không lỗi). WAF chặn mẫu jndi:ldap:// từ sáng hôm sau. Xử lý: gỡ {{JndiLookup.class}} khỏi jar, ghi đè {{log4j2.version=2.17.1}} trong BOM, rebuild, xác minh bằng {{unzip -l app.jar | grep log4j-core}}. 48 giờ sau 8 service đã vá. Áp SBOM vào mọi build và quét dependency trong CI; CVE sau kiểm kê trong 30 phút thay vì 4 tiếng.
 
@@ -4444,9 +4432,6 @@ Bài học: **dịch vụ "phụ" (NAT, log, transfer) mới là thứ tăng âm
 1. Đi thẳng vào mua Savings Plans/Reserved Instance: giảm giá cho cái đang lãng phí, khoá cam kết 1–3 năm.
 2. Chỉ nhìn EC2/RDS, bỏ qua EC2-Other (NAT, EBS, transfer) và CloudWatch.
 3. Tắt log/metric hàng loạt để tiết kiệm rồi mù khi có sự cố.
-
-### Trả lời miệng 1 phút
-"Tôi không đoán mà dùng Cost Explorer theo ngày, nhóm theo service rồi theo usage type để thấy chính xác hạng mục nào tăng và tăng từ ngày nào, rồi đối chiếu với lịch deploy. Khi chi phí tăng mà traffic không tăng, thủ phạm thường là NAT Gateway, CloudWatch Logs, data transfer giữa AZ hoặc tài nguyên bị bỏ quên. Ví dụ tải S3 qua NAT thì chuyển sang gateway endpoint miễn phí, log DEBUG thì về INFO và đặt retention. Sau đó tôi bật Budgets, Cost Anomaly Detection và tag theo team để lần sau phát hiện trong một ngày chứ không phải cuối tháng."
 
 ### Ví dụ đời thực
 Triệu chứng: hoá đơn AWS tháng 4 là 36.000 USD (tháng trước 12.000 USD) trong khi request chỉ tăng khoảng 15%. CFO yêu cầu giải trình trong 2 ngày.
@@ -4527,9 +4512,6 @@ await().atMost(Duration.ofSeconds(5))                    // Awaitility: tối đ
 2. Bật retry toàn bộ test vĩnh viễn: che cả race condition thật trong code production.
 3. Xoá test "vì flaky": đôi khi test flaky đang bắt một bug concurrency thật.
 
-### Trả lời miệng 1 phút
-"Test flaky là test cho kết quả khác nhau khi code không đổi, và nó làm team mất niềm tin vào CI, như tuần trước bug thật đã lọt. Tôi bật rerun của Surefire để report đánh dấu test flaky, rồi tái hiện bằng cách chạy lặp và xáo thứ tự. Nguyên nhân thường là state dùng chung giữa test, thời gian thật, sleep cố định với code async, thứ tự không xác định hoặc port/DB dùng chung. Tôi sửa bằng inject Clock, Awaitility, dọn dữ liệu mỗi test. Trong lúc chờ sửa, test bị cách ly có ticket, người sở hữu và hạn chót, không bấm re-run vô hạn."
-
 ### Ví dụ đời thực
 Triệu chứng: pipeline CI của service order đỏ ~25% (khoảng 20/80 build mỗi tuần), bấm "Re-run" thường xanh. Một tuần trước, bug tính phí thực bị merge vì người review nghĩ "lại flaky".
 Điều tra: bật {{mvn test -Dsurefire.rerunFailingTestsCount=2}} và tổng hợp JUnit XML 2 tuần, thấy {{OrderServiceTest.shouldExpireAtMidnight}} fail 12 lần và {{OrderAsyncTest.shouldMarkPaid}} fail 9 lần. Chạy lặp {{OrderServiceTest}} 50 lần thấy fail ~8% vào khoảng cuối ngày; chạy {{mvn test -Dsurefire.runOrder=random}} thấy {{OrderAsyncTest}} fail khi chạy sau test khác ghi cùng bảng DB.
@@ -4606,9 +4588,6 @@ Vụ 40 phút lỗi tuần trước: lỗi 30% thì burn rate là 300, alert nà
 2. Ngưỡng tĩnh không cửa sổ thời gian: chạm ngưỡng một lần cũng kêu.
 3. Gửi mọi alert vào cùng một kênh Slack, kể cả cảnh báo thông tin.
 4. Sợ xoá alert: "lỡ cần thì sao". Alert không ai hành động có hại hơn không có.
-
-### Trả lời miệng 1 phút
-"Alert rác dạy người trực lờ đi, nên alert thật bị bỏ qua. Tôi kiểm kê bốn tuần lịch sử: alert nào kêu mà không ai hành động thì xoá hoặc hạ thành ticket. Page chỉ dành cho triệu chứng ảnh hưởng người dùng, đo bằng SLO và burn rate nhiều cửa sổ, ví dụ burn rate 14,4 trong cả 1 giờ và 5 phút. Tôi gom nhóm và inhibit ở Alertmanager, mỗi page có runbook, và review alert mỗi tuần khi bàn giao on-call. Mục tiêu là vài page mỗi ca và gần như page nào cũng cần hành động."
 
 ### Ví dụ đời thực
 Triệu chứng: đội on-call nhận ~300 alert/tuần, >90% không cần làm gì, nhiều người tắt thông báo ban đêm. Tuần trước, API thanh toán lỗi 40 phút nhưng không ai phản ứng vì alert thật chìm giữa alert rác.
@@ -4690,9 +4669,6 @@ App ghi file log vào filesystem của container hoặc {{emptyDir}} không gi�
 1. {{rm}} file đang mở rồi tưởng đã xong.
 2. Chỉ đặt {{max-history}} mà không có {{total-size-cap}}: 7 ngày × 40 GB vẫn đầy.
 3. Quên kiểm tra inode ({{df -i}}): hàng triệu file nhỏ (file tạm, session) làm hết inode khi vẫn còn GB.
-
-### Trả lời miệng 1 phút
-"Xoá file đang được process mở thì Linux chỉ xoá tên, dữ liệu còn tới khi process đóng file, nên df vẫn 100%. Tôi dùng lsof +L1 tìm file đã xoá còn mở và truncate qua /proc/pid/fd, hoặc restart process. Rồi tìm vì sao log tới 40 GB: thường là một exception lặp lại không backoff, cộng với rolling policy không có total-size-cap, mà mặc định của Spring Boot là không giới hạn. Tôi đặt max-file-size, max-history, total-size-cap, sửa vòng lặp, alert theo tốc độ đầy. Trên Kubernetes thì log ra stdout và đặt giới hạn ephemeral-storage để một pod không làm đầy cả node."
 
 ### Ví dụ đời thực
 Triệu chứng: 02:00 sáng, service report trên VM báo {{java.io.IOException: No space left on device}}, không ghi được file tạm và trả lỗi cho request. On-call đã {{rm}} file log 40 GB nhưng {{df -h}} vẫn 100%.
@@ -4778,9 +4754,6 @@ Cập nhật tiếp: 21:15.
 2. Không khoá thay đổi: hai người cùng sửa, không biết thay đổi nào có tác dụng.
 3. Im lặng với stakeholder vì "chưa có gì để nói": im lặng làm lãnh đạo nhắn từng kỹ sư, gây nhiễu thêm.
 4. Ưu tiên tìm nguyên nhân trong khi khách vẫn lỗi.
-
-### Trả lời miệng 1 phút
-"Việc đầu tiên của tôi không phải debug mà là tạo trật tự. Tôi tuyên bố SEV1, nhận vai IC, giao người dẫn kỹ thuật, người lo giao tiếp và người ghi timeline, dồn về một kênh, và khoá thay đổi: mọi thao tác production phải báo trong kênh và được duyệt. Người không có vai rời call. Tôi ưu tiên giảm tác động: rollback, tắt flag, chuyển đối tác, vì hành động đảo ngược được thì làm ngay. Tôi cập nhật mỗi 30 phút theo mẫu tác động, đã làm, đang làm, lần cập nhật tiếp, để CEO và CSKH không phải hỏi từng người. Đóng sự cố khi chỉ số ổn định đủ lâu, rồi hẹn postmortem."
 
 ### Ví dụ đời thực
 Triệu chứng: 20:00 thứ Sáu, tỉ lệ thanh toán thành công giảm từ 99% xuống 60%. Trong 15 phút có 9 kỹ sư vào kênh, mỗi người debug một hướng; một người restart DB replica không báo ai; CSKH không biết trả lời khách; CEO nhắn riêng hỏi.
