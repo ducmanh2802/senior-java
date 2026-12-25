@@ -4833,6 +4833,8 @@ window.DATA_INDEX = {
     {"id":"lesson-devops-033","track":"devops","order":33,"title":"Build cache key: input nào làm cache hit/miss và reproducible build","level":"senior","minutes":40,"ex":2},
     {"id":"lesson-devops-034","track":"devops","order":34,"title":"Graceful shutdown theo từng request: completed, rejected, aborted và request nào retry được","level":"senior","minutes":45,"ex":2},
     {"id":"lesson-devops-035","track":"devops","order":35,"title":"Readiness vs liveness khi DB chậm: kiểm tra DB chạy nền, probe không chặn và bẫy liveness chết theo thread pool","level":"senior","minutes":40,"ex":1},
+    {"id":"lesson-devops-038","track":"devops","order":38,"title":"Docker image cho Spring Boot: multi-stage build va layered jar","level":"senior","minutes":45,"ex":1},
+    {"id":"lesson-devops-039","track":"devops","order":39,"title":"PodDisruptionBudget va kubectl drain","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-architecture-001","track":"architecture","order":1,"title":"Parking Lot: Strategy cho tính phí và Factory cho loại xe","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-architecture-002","track":"architecture","order":2,"title":"Elevator: State pattern và chiến lược điều phối","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-architecture-003","track":"architecture","order":3,"title":"Notification Service: Observer và nguyên tắc Open/Closed","level":"mid","minutes":25,"ex":1},

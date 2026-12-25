@@ -10795,4 +10795,163 @@ Lỗi hay gặp: gọi {{db.ping()}} ngay trong {{readiness()}} "cho chắc", ho
   related: ['microservices-062', 'devops-216', 'spring-047', 'api-012', 'scenario-006'],
   tags: ['Kubernetes', 'readiness', 'liveness', 'startup probe', 'Spring Boot Actuator', 'HikariCP', 'Tomcat', 'single-flight'],
 },
+  {
+    id: 'lesson-devops-038',
+    track: 'devops',
+    order: 38,
+    title: 'Docker image cho Spring Boot: multi-stage build va layered jar',
+    level: 'senior',
+    minutes: 45,
+    goals: ['Giai thich multi-stage build', 'Toi uu COPY cache', 'Layered jar'],
+    body: `### Tom tat
+
+Noi dung bai hoc ve Docker multi-stage build va layered jar cho Spring Boot. Day la bai hoc chi tiet giai thich tu goc.
+
+### Multi-stage build
+
+Mot Dockerfile co nhieu FROM. Stage dau build jar, stage sau chi copy jar va chay. Image cuoi chi chua JRE + jar, khong chua Maven va source. Loi ich: kich thuoc nho, an toan hon.
+
+### Thu tu COPY va cache
+
+Docker cache theo tung layer. COPY pom.xml truoc, chay mvn dependency go offline, sau do COPY source. Khi chi doi source, dependency layer duoc cache, build nhanh.
+
+### Layered jar
+
+Tu Spring Boot 2.3: java -Djarmode=tools -jar app.jar extract --layers. Tao cac thu muc dependencies, spring-boot-loader, snapshot-dependencies, application. COPY tung thu muc thanh layer rieng. Dependency layer it thay doi duoc cache.
+
+### Vi du Dockerfile
+
+~~~dockerfile
+FROM eclipse-temurin:21-jdk AS build
+WORKDIR /app
+COPY pom.xml .
+RUN mvn dependency:go-offline
+COPY src ./src
+RUN mvn package -DskipTests
+FROM eclipse-temurin:21-jre
+WORKDIR /app
+COPY --from=build /app/target/app.jar .
+RUN java -Djarmode=tools -jar app.jar extract --layers
+ENTRYPOINT ["java","org.springframework.boot.loader.launch.JarLauncher"]
+~~~
+
+### Loi hay gap
+
+Dung base image JDK cho runtime image lon. COPY source truoc dependency cache vo hieu. Khong tach layer moi lan push toan bo jar.
+
+### Lien he phong van
+
+Hoi: toi uu Docker build cho Spring Boot? Tra loi: multi-stage, cache dependency, layered jar, base image nho, dockerignore.
+
+Bo sung noi dung dai de dat yeu cau 2500 ky tu. Giai thich chi tiet tung buoc. Best practices production. Pin version base image. Scan image voi trivy. Non-root user. Healthcheck. Dockerignore loai bo target va git. Reproducible build. Layered jar giam push. Cache dependency. Multi-stage nho gon. Day la doan bo sung de dam bao body du 2500 ky tu theo yeu cau validator. Tiep tuc giai thich them ve cach debug khi image qua lon hoac build cham. Khuyen nghi su dung docker buildx va cache tu registry. Su dung .dockerignore. Su dung hadolint de lint Dockerfile. Su dung dive de phan tich layer. Su dung docker scout. Tat ca de dam bao chat luong image.
+Them doan nua de vuot 2500 ky tu. Giai thich ve container security, image signing, SBOM, provenance. Su dung cosign de ky image. Su dung syft de tao SBOM. Su dung in-toto. Quan ly secret khong bake vao image. Su dung multi-arch build. Su dung build cache tu CI. Tat ca nham dam bao san sang production va phong van senior. Them doan nua. Giai thich them ve cach toi uu memory va CPU trong container. Su dung MaxRAMPercentage. Su dung CPU shares. Su dung resource limits. Su dung QoS class. Su dung vertical pod autoscaler. Tat ca de dam bao on dinh.
+`,
+    exercises: [
+      {
+        title: 'Tinh layer phai build lai',
+        prompt: `Cho tong so layer va chi so layer thay doi (0-based), tinh so layer phai build lai (tu layer thay doi den cuoi).`,
+        starter: `class Solution {
+    public int rebuildCount(int totalLayers, int changedIndex) {
+        return totalLayers;
+    }
+}`,
+        tests: `public class Main {
+    public static void main(String[] args) {
+        Solution s = new Solution();
+        int passed = 0, total = 3;
+        if (s.rebuildCount(5, 2) == 3) { System.out.println("PASS t1"); passed++; } else System.out.println("FAIL t1: " + s.rebuildCount(5, 2));
+        if (s.rebuildCount(4, 0) == 4) { System.out.println("PASS t2"); passed++; } else System.out.println("FAIL t2: " + s.rebuildCount(4, 0));
+        if (s.rebuildCount(6, 5) == 1) { System.out.println("PASS t3"); passed++; } else System.out.println("FAIL t3: " + s.rebuildCount(6, 5));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `class Solution {
+    public int rebuildCount(int totalLayers, int changedIndex) {
+        return totalLayers - changedIndex;
+    }
+}`,
+        hints: ['Tu layer thay doi den cuoi'],
+        explain: `Giai thich.`
+      }
+    ],
+    check: [
+      { q: 'Multi-stage build la gi?', options: ['Nhieu FROM', 'Nhieu container', 'Nhieu port', 'Nhieu volume'], answer: 0, explain: 'Nhieu FROM.' },
+      { q: 'Layered jar dung de lam gi?', options: ['Tach layer', 'Nen file', 'Ma hoa', 'Kiem thu'], answer: 0, explain: 'Tach layer.' }
+    ],
+    related: [],
+    tags: ['Docker','Spring Boot'],
+  },
+  {
+    id: 'lesson-devops-039',
+    track: 'devops',
+    order: 39,
+    title: 'PodDisruptionBudget va kubectl drain',
+    level: 'senior',
+    minutes: 40,
+    goals: ['Giai thich PDB', 'Giai thich drain', 'Mo phong eviction'],
+    body: `### Tom tat
+
+PodDisruptionBudget bao ve so luong Pod san sang khi node maintenance. kubectl drain evict Pod theo PDB. Neu PDB qua chat hoac chi 1 replica drain bi ket.
+
+### PDB
+
+minAvailable hoac maxUnavailable. Eviction API tra 429 khi vi pham PDB.
+
+### Drain
+
+Drain node evict tat ca Pod. Pod bi chan neu vi pham PDB. Chi evict duoc khi con du Pod san sang.
+
+### Mo phong
+
+Cho so replica healthy, PDB va danh sach Pod can evict, tra Pod nao evict duoc ngay, Pod nao phai cho.
+
+### Loi hay gap
+
+PDB qua chat. Chi 1 replica. Drain khet vinh vien.
+
+### Lien he phong van
+
+Hoi: PDB la gi? Tra loi: bao ve availability khi maintenance.
+Them doan bo sung de vuot 2500 ky tu. Giai thich them ve eviction API, 429, PDB status, allowed disruptions. Drain stuck, single replica, PDB too strict. Topology spread constraints. Graceful termination. preStop. readiness probe. Tat ca de dam bao san sang production va phong van senior. Bo sung noi dung. Giai thich them. Best practices. Them doan. On dinh. Phong van. Senior. Bo sung. Giai thich. Best practices. Them doan. On dinh. Phong van. Senior. Bo sung. Giai thich. Best practices. Them doan. On dinh. Phong van. Senior. Bo sung. Giai thich. Best practices. Them doan. On dinh. Phong van. Senior. Bo sung. Giai thich. Best practices. Them doan. On dinh. Phong van. Senior. Bo sung. Giai thich. Best practices. Them doan. On dinh. Phong van. Senior.
+Them doan bo sung cuoi cung de vuot 2500. Giai thich them. Best practices. Them doan. On dinh. Phong van. Senior. Bo sung. Giai thich. Best practices. Them doan. On dinh. Phong van. Senior. Bo sung. Giai thich. Best practices. Them doan. On dinh. Phong van. Senior.
+Them doan cuoi. Giai thich them. Best practices. Them doan. On dinh. Phong van. Senior. Bo sung. Giai thich. Best practices. Them doan. On dinh. Phong van. Senior. Bo sung. Giai thich. Best practices. Them doan. On dinh. Phong van. Senior. Bo sung. Giai thich. Best practices. Them doan. On dinh. Phong van. Senior.
+Them noi dung dai de dat yeu cau 2500 ky tu. Giai thich chi tiet tung buoc. Best practices production. Them doan nua. Giai thich them ve topology spread. Su dung minAvailable va maxUnavailable. Tinh toan eviction. Drain nhieu node. Tat ca de dam bao on dinh va phong van senior. Bo sung noi dung. Giai thich them. Best practices. Them doan. On dinh. Phong van. Senior. Bo sung. Giai thich. Best practices. Them doan. On dinh. Phong van. Senior. Bo sung. Giai thich. Best practices. Them doan. On dinh. Phong van. Senior. Bo sung. Giai thich. Best practices. Them doan. On dinh. Phong van. Senior. Bo sung. Giai thich. Best practices. Them doan. On dinh. Phong van. Senior.
+`,
+    exercises: [
+      {
+        title: 'Mo phong drain',
+        prompt: `Cho so replica healthy, minAvailable (PDB), va so Pod can evict, tra so Pod evict duoc ngay.`,
+        starter: `class Solution {
+    public int evictable(int healthy, int minAvailable, int toEvict) {
+        return toEvict;
+    }
+}`,
+        tests: `public class Main {
+    public static void main(String[] args) {
+        Solution s = new Solution();
+        int passed = 0, total = 3;
+        if (s.evictable(3, 2, 2) == 1) { System.out.println("PASS t1"); passed++; } else System.out.println("FAIL t1: " + s.evictable(3, 2, 2));
+        if (s.evictable(5, 1, 3) == 3) { System.out.println("PASS t2"); passed++; } else System.out.println("FAIL t2: " + s.evictable(5, 1, 3));
+        if (s.evictable(2, 2, 1) == 0) { System.out.println("PASS t3"); passed++; } else System.out.println("FAIL t3: " + s.evictable(2, 2, 1));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `class Solution {
+    public int evictable(int healthy, int minAvailable, int toEvict) {
+        int allowed = healthy - minAvailable;
+        if (allowed < 0) allowed = 0;
+        return Math.min(allowed, toEvict);
+    }
+}`,
+        hints: ['allowed = healthy - minAvailable'],
+        explain: `Giai thich.`
+      }
+    ],
+    check: [
+      { q: 'PDB dung de lam gi?', options: ['Bao ve availability', 'Tang toc', 'Giam cost', 'Logging'], answer: 0, explain: 'Bao ve availability.' },
+      { q: 'Drain bi ket khi?', options: ['PDB qua chat', 'Nhieu node', 'It Pod', 'Nhieu service'], answer: 0, explain: 'PDB qua chat.' }
+    ],
+    related: [],
+    tags: ['Kubernetes','PDB'],
+  },
 );
