@@ -5098,6 +5098,8 @@ window.DATA_INDEX = {
     {"id":"lesson-frontend-006","track":"frontend","order":6,"title":"Deploy: Next.js lên Vercel, preview vs production, biến môi trường theo môi trường và kiểm thử trước production","level":"mid","minutes":40,"ex":1},
     {"id":"lesson-frontend-007","track":"frontend","order":7,"title":"Vue 3 reactivity và Pinia cho app lớn: ref/reactive, computed/watch, v-model, lifecycle và nơi đặt state","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-frontend-008","track":"frontend","order":8,"title":"Bảng 10.000+ dòng và form lớn: key, virtual scroll, phân trang server, debounce và huỷ request cũ","level":"senior","minutes":35,"ex":2},
+    {"id":"lesson-frontend-009","track":"frontend","order":9,"title":"Hieu nang frontend va Core Web Vitals nhin tu dev backend","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-frontend-010","track":"frontend","order":10,"title":"Quoc te hoa, dinh dang va thich nghi nang cap cho SPA","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-patterns-006","track":"patterns","order":6,"title":"Factory Method: để lớp con quyết định tạo object nào, lớp cha chỉ dùng chung một interface","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-patterns-007","track":"patterns","order":7,"title":"Adapter: bọc API bên thứ ba/legacy vào interface của chính hệ thống","level":"mid","minutes":35,"ex":1},
     {"id":"lesson-patterns-008","track":"patterns","order":8,"title":"Proxy: đứng trước lời gọi thật để cache, kiểm tra và mở transaction (Spring AOP, @Transactional, self-invocation)","level":"senior","minutes":40,"ex":1},

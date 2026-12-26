@@ -1915,4 +1915,442 @@ Lỗi hay gặp: dùng {{scrollTop / estimatedHeight}} cho dòng cao động là
   related: ['frontend-019', 'frontend-039', 'frontend-042', 'frontend-057', 'frontend-063'],
   tags: ['virtual scroll', '10.000 dòng', 'v-for', 'key', 'phân trang server', 'debounce', 'AbortController', 'form lớn'],
 },
+{
+  id: 'lesson-frontend-009',
+  track: 'frontend',
+  order: 9,
+  title: 'Hieu nang frontend va Core Web Vitals nhin tu dev backend',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Giai thich duoc ba chi so Core Web Vitals: LCP, INP, CLS va muc tieu cua chung',
+    'Hieu TTFB va API cham tac dong den LCP nhat the nao',
+    'Biet giam bundle JS bang lazy loading va code splitting',
+    'Hieu cache HTTP, ETag, CDN va phan biet SSR vs CSR',
+    'Do hieu nang bang Lighthouse va RUM, doc duoc so lieu'
+  ],
+  body: `**Tóm tắt:** Hiệu năng frontend ảnh hưởng trực tiếp đến giữ chân người dùng và thứ hạng SEO: LCP cho thấy trang vẽ nội dung chính xong khi nào, INP đo phản hồi khi người dùng thao tác, CLS đo giao diện có dịch chuyển bất ngờ hay không. Mục tiêu điển hình: LCP dưới 2,5 giây, INP dưới 200 mili giây, CLS dưới 0,1.
+
+### Ba chỉ số Core Web Vitals
+Core Web Vitals là bộ chỉ số do Google đưa ra để đo trải nghiệm tải và tương tác của trang web, chia thành ba chỉ số:
+
+- **LCP (Largest Contentful Paint)**: thời gian từ khi bắt đầu tải đến khi phần tử lớn nhất trên màn hình (hình ảnh chính, đoạn văn lớn) được vẽ xong. LCP dưới 2,5 giây là tốt, từ 2,5 đến 4 giây cần cải thiện, trên 4 giây là kém.
+- **INP (Interaction to Next Paint)**: thời gian đáp ứng từ khi người dùng nhấn nút, nhập liệu cho đến khi giao diện phản hồi lại. INP dưới 200 mili giây là tốt. INP thay thế FID vì đo cả thời gian xử lý JavaScript sau sự kiện, không chỉ thời gian chờ đầu vào.
+- **CLS (Cumulative Layout Shift)**: điểm đo giao diện bị dịch chuyển bất ngờ trong khi tải, ví dụ bài viết chứa nút Thanh toán bị đẩy xuống khi một banner quảng cáo tải xong. CLS dưới 0,1 là tốt.
+
+Ví dụ: trang chi tiết sản phẩm có ảnh sản phẩm 400 KB chưa chỉ định {{width}}/{{height}} hay {{aspect-ratio}}. Trình duyệt dự trù chỗ trống, ảnh tải xong thì đẩy toàn bộ nội dung xuống 300 pixel → CLS cao, người dùng bấm nhầm nút. Cách sửa: thêm {{width}}/{{height}} cho ảnh trước khi tải.
+
+~~~java
+// Minh hoa thu tu su kien tai trang (dung Java de dam bao tinh lap trinh, tren trinh duyet la JavaScript)
+public class TrinhTuTaiTrang {
+    public static void main(String[] args) {
+        long batDau = System.currentTimeMillis();
+        // 1. HTML den trinh duyet (TTFB xay ra o day)
+        // 2. Trinh duyet phan tich HTML, kiem tra anh lon nhat
+        // 3. Anh tai xong -> LCP duoc ghi
+        // 4. Nguoi dung nhan nut -> INP duoc ghi neu co su phan hoi
+        long lcp = System.currentTimeMillis() - batDau;
+        System.out.println("LCP (mo phong): " + lcp + " ms");
+    }
+}
+~~~
+
+### TTFB va API cham lam cham LCP
+TTFB (Time to First Byte) là thời gian từ khi trình duyệt gửi yêu cầu đến khi nhận byte đầu tiên của phản hồi. TTFB cao thường do server xa, API chậm, truy vấn cơ sở dữ liệu không tối ưu, hoặc thiếu cache. TTFB chậm trực tiếp đẩy LCP lên vì trình duyệt không thể vẽ nội dung chính trước khi nhận dữ liệu.
+
+Ví dụ số liệu: API sản phẩm trả lời sau 1,2 giây, LCP đo được 1,5 giây. Sau khi tối ưu API và thêm cache, API trả lời 300 mili giây, LCP giảm xuống 700 mili giây. Mỗi 100 mili giây TTFB giảm thường làm LCP giảm khoảng 80-100 mili giây khi nội dung phụ thuộc vào API.
+
+### Bundle JS, lazy loading va code splitting
+Trình duyệt phải tải, phân tích và biên dịch mọi JavaScript trong bundle chính trước khi hiển thị trang. Bundle lớn làm trang chậm khởi động, nhất là trên mạng 4G và thiết bị yếu. Code splitting chia bundle thành các mảnh nhỏ, lazy loading chỉ tải mảnh cần thiết khi người dùng vào trang đó.
+
+Vue Router khai báo trang lazy với hàm import:
+
+~~~text
+const router = createRouter({
+    routes: [
+        { path: '/bao-cao', component: () => import('./views/BaoCao.vue') },
+        { path: '/', component: () => import('./views/TrangChu.vue') },
+    ],
+});
+~~~
+
+Trang chủ không dùng lazy loading để FCP nhanh, còn trang báo cáo ít truy cập được tách ra. Ví dụ thực: bundle chính từ 1,2 MB giảm xuống 450 KB, FCP từ 3,2 giây xuống 1,1 giây. Chỉ lazy load các trang ít dùng; lazy load trang chủ sẽ làm FCP chậm hơn vì trình duyệt phải chờ thêm một lần mạng mới vẽ.
+
+### Cache HTTP, ETag va CDN
+Cache HTTP cho phép trình duyệt lưu bản sao phản hồi và dùng lại mà không gọi server: header {{Cache-Control}}: max-age=3600 nghĩa là dùng bản cache trong 1 giờ. ETag là mã vắn đại diện cho nội dung; trình duyệt gửi If-None-Match ở yêu cầu sau, server trả 304 Not Modified nếu nội dung chưa đổi, không cần gửi lại toàn bộ dữ liệu.
+
+CDN (Content Delivery Network) là hệ thống máy chủ lưu trữ bản sao nội dung tại nhiều điểm gần người dùng, giảm khoảng cách vật lý và giảm TTFB. Ảnh, CSS, JS nên đẩy lên CDN với thời gian cache lâu (một năm) và tên file có hash để khi nội dung đổi, URL đổi và trình duyệt tải bản mới.
+
+Ví dụ: tệp JavaScript 480 KB, sau nén Brotli xuống 140 KB, cache trên CDN một năm; 98% yêu cầu sau lần đầu trả về 304 Not Modified.
+
+### SSR vs CSR
+CSR (Client-Side Rendering): trình duyệt nhận HTML trống, tải JavaScript, rồi JavaScript vẽ giao diện. LCP thường chậm vì chờ JavaScript chạy, nhưng sau khi tải, chuyển trang nhanh.
+
+SSR (Server-Side Rendering): server vẽ HTML hoàn chỉnh, gửi về trình duyệt, trình duyệt hiển thị ngay rồi JavaScript hidrat (gắn sự kiện). LCP nhanh hơn, tốt cho SEO, nhưng server xử lý nặng hơn mỗi yêu cầu.
+
+| Tieu chi | CSR | SSR |
+|---|---|---|
+| LCP ban dau | Cham (cho JS) | Nhanh (HTML co san) |
+| Tai server | Nhe | Nang hon |
+| SEO | Kho doc boi bot | Dễ index |
+| Phu hop | Bang dieu khieu sau dang nhap | Trang cong cong, san pham, bai viet |
+
+Next.js App Router mac dinh dung Server Component (gan SSR), chi dung Client Component khi can tuong tac.
+
+### Do hieu nang bang Lighthouse va RUM
+Lighthouse là công cụ kiem thu trong mo phong moi phong phong thy lab (lab data), chay tren Chrome DevTools hoac command line. Bao cao cho so lieu LCP, INP, CLS cung de xuat cu the, nhung chi la mot lan thu thiet bi, mang nhat dinh.
+
+RUM (Real User Monitoring) thu thuat so lieu tu nguoi dung thao khi su dung (field data), phan anh mang, thiet bi, vi tri thuc te. So lieu RUM quan trong hon Lighthouse de quyet dan uu tien toi uu vi do la trải nghiệm thuc te.
+
+Quyen trinh thuc te: chay Lighthouse truoc moi ban phat hanh de bat ngauong (budget), sau do theo doi RUM hang tuan; neu LCP p75 (75% nguoi dung tot nhat) tren RUM tren 2,5 giay thi uu tien toi uu API va hinh anh truoc.
+
+### Vi du thuc viet co so lieu
+Trang quan ly don hang hien thi 12.000 dong, moi dong 14 nut DOM (khoang 168.000 nut), moi dong JSON 200 byte (khoang 2,4 MB). Tren may van phong, mount mat 2,3 giay, moi lap nhap bo loc mat 1,1 giay.
+
+Dieu tra: Lighthouse cho LCP 4,2 giay, bundle JS chinh 1,2 MB, API danh sach don hang tra 1,2 giay. Dieu chinh: (1) chuyen loc/sap xep/phan trang ve server, tra 50 dong moi trang (khoang 10 KB JSON); (2) lazy load trang bao ca; (3) them Cache-Control va ETag cho API danh sach; (4) CDN cho anh.
+
+Ket qua: LCP xuong 1,1 giay, INP duoi 200 ms, CLS duoi 0,1, nhap 8 ky tu chi gui 1 request nhan debounce 300 ms, tai xuong giam 83% so luong yeu cau mang gio cao diem.
+
+### Tra loi mau khi phong van
+Hieu nang frontend la mot trong cac yeu to xac danh nguoi dung o nha trang hay bo khoi. Tao tai sao toi luon bat dau boi Core Web Vitals: LCP duoi 2,5 giay de nguoi dung thay noi dung chinh nhanh, INP duoi 200 miligiay de trang phan hoi ngay khi nhap, CLS duoi 0,1 de khong bi dich chuyen giao dien. Neu API cham, toi xet TTFB dau tien vi no day thang LCP, sau do them cache HTTP, ETag va CDN cho tai nguyen tinh. Bundle JS lon toi phan bang code splitting va lazy loading cac trang it su dung, giu trang chinh nhanh. Moi thiet lap toi uu toi luon chay Lighthouse de lay so lieu lab, sau theo doi RUM de biet nguoi dung thuc te nhan the nao, neu chi so p75 vuot ngai nguong toi uu tien tinh.
+
+> Senior tip: Luon do truoc khi toi uu bang Lighthouse, khong doan. Chi so quan nhat la LCP p75 va INP p75 tren nguoi dung thuc (RUM), khong chi so mot lan chay may tinh ca nhan.
+
+### Lien he phong van
+Interviewer co the hoi: TTFB cham co tac dong den LCP nhu the nao, ETag khac Cache-Control o dau, lazy loading khi nao khong nen dung, phan biet SSR va CSR chon cai nao cho trang cong public, va cach doc so lieu Lighthouse so voi RUM.`,
+  exercises: [
+    {
+      title: 'Tinh diem ngan sach hieu nang tu danh sach chi so',
+      prompt: `Viet lop {{PerformanceBudget}} danh gia mot danh sach chi so hieu nang so voi ngan sach (threshold) duoc dat truoc:
+
+- {{PerfMetric}} la lop du lieu co: {{String name}} (ten chi so), {{double value}} (gia tri do duoc), {{double limit}} (ngan sach), {{String unit}} (don vi, vi du s, ms, KB), {{boolean lowerIsBetter}} (true neu gia tri ca thap ca tot, vi du LCP, INP, bundle size; false neu gia tri cao tot hon, vi du diem tien triet tieu).
+- {{String[] assess(PerfMetric[] metrics)}}: tra mang ket qua tung chi so. Dinh dang moi hang: Ten: giaTri donVi / limit donVi - DAT neu dat ngan sach, nguoc lai Ten: giaTri donVi / limit donVi - KHONG DAT. Dat neu value <= limit khi lowerIsBetter la true, dat neu value >= limit khi false. Gia tri bang limit duoc xem dat.
+- {{double overallScore(PerfMetric[] metrics)}}: tra diem 0-100 bang ty le chi so dat ngan sach nhan 100 chia so chi so. Mang rong tra 100.
+
+Voi mang: LCP 2,8s limit 2,5s; INP 0,2s limit 0,2s; CLS 0,05 limit 0,1; TTFB 0,6s limit 0,8s; Bundle JS 450KB limit 300KB. Ket qua assess: LCP: 2.8s / 2.5s - KHONG DAT; INP: 0.2s / 0.2s - DAT; CLS: 0.05diem / 0.1diem - DAT; TTFB: 0.6s / 0.8s - DAT; Bundle JS: 450KB / 300KB - KHONG DAT, overallScore = 60.0.`,
+      starter: `class PerfMetric {
+    final String name;
+    final double value;
+    final double limit;
+    final String unit;
+    final boolean lowerIsBetter;
+
+    PerfMetric(String name, double value, double limit, String unit, boolean lowerIsBetter) {
+        this.name = name;
+        this.value = value;
+        this.limit = limit;
+        this.unit = unit;
+        this.lowerIsBetter = lowerIsBetter;
+    }
+}
+
+class PerformanceBudget {
+    String[] assess(PerfMetric[] metrics) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    double overallScore(PerfMetric[] metrics) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void eq(String name, Object expected, Object actual) {
+        total++;
+        if (java.util.Objects.equals(expected, actual)) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": mong doi " + expected + ", nhan " + actual);
+    }
+    public static void main(String[] args) {
+        PerformanceBudget b = new PerformanceBudget();
+        PerfMetric[] ds = new PerfMetric[] {
+            new PerfMetric("LCP", 2.8, 2.5, "s", true),
+            new PerfMetric("INP", 0.2, 0.2, "s", true),
+            new PerfMetric("CLS", 0.05, 0.1, "diem", true),
+            new PerfMetric("TTFB", 0.6, 0.8, "s", true),
+            new PerfMetric("Bundle JS", 450, 300, "KB", true),
+        };
+        String[] kq = b.assess(ds);
+        eq("so luong ket qua", 5, kq.length);
+        eq("LCP qua han", "LCP: 2.8s / 2.5s - KHONG DAT", kq[0]);
+        eq("INP bang limit van dat", "INP: 0.2s / 0.2s - DAT", kq[1]);
+        eq("CLS dat", "CLS: 0.05diem / 0.1diem - DAT", kq[2]);
+        eq("TTFB dat", "TTFB: 0.6s / 0.8s - DAT", kq[3]);
+        eq("Bundle qua han", "Bundle JS: 450KB / 300KB - KHONG DAT", kq[4]);
+        eq("diem tong the 60", Double.valueOf(60.0), b.overallScore(ds));
+        eq("mang rong tra 100", Double.valueOf(100.0), b.overallScore(new PerfMetric[0]));
+        PerfMetric[] ds2 = new PerfMetric[] { new PerfMetric("Diem tin tuong", 85, 80, "diem", false) };
+        eq("gia tri cao hon ngach la dat", "Diem tin tuong: 85diem / 80diem - DAT", b.assess(ds2)[0]);
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class PerfMetric {
+    final String name;
+    final double value;
+    final double limit;
+    final String unit;
+    final boolean lowerIsBetter;
+
+    PerfMetric(String name, double value, double limit, String unit, boolean lowerIsBetter) {
+        this.name = name;
+        this.value = value;
+        this.limit = limit;
+        this.unit = unit;
+        this.lowerIsBetter = lowerIsBetter;
+    }
+}
+
+class PerformanceBudget {
+    private static String num(double v) {
+        long lv = (long) v;
+        return lv == v ? String.valueOf(lv) : String.valueOf(v);
+    }
+
+    String[] assess(PerfMetric[] metrics) {
+        String[] out = new String[metrics.length];
+        for (int i = 0; i < metrics.length; i++) {
+            PerfMetric m = metrics[i];
+            boolean ok = m.lowerIsBetter ? m.value <= m.limit : m.value >= m.limit;
+            out[i] = m.name + ": " + num(m.value) + m.unit + " / " + num(m.limit) + m.unit + " - " + (ok ? "DAT" : "KHONG DAT");
+        }
+        return out;
+    }
+
+    double overallScore(PerfMetric[] metrics) {
+        if (metrics.length == 0) return 100.0;
+        int dat = 0;
+        for (PerfMetric m : metrics) {
+            boolean pass = m.lowerIsBetter ? m.value <= m.limit : m.value >= m.limit;
+            if (pass) dat++;
+        }
+        return dat * 100.0 / metrics.length;
+    }
+}`,
+      hints: [
+        'Duyet mang, cho tung chi so so sanh value voi limit theo lowerIsBetter, dua vao chuoi khong co khoang trang them.',
+        'overallScore dem so chi so dat nhan 100 chia tong so chi so; mang rong tra 100 de chia cho zero.',
+      ],
+      explain: `Chinh xac: assess tao mot hang ket qua cho moi chi so voi dinh dang chi dinh, giong bang tieu chi hieu nang trong Lighthouse. overallScore la ty le dat ngan sach, cho dev backend mot con so duy de bao giao ve hoc vien hoac manager.
+
+Loi hay Gap: quen kip xu ly mang rong (chia zero), hoac ngoai le khi chi so rong; nham lowerIsBetter (CLS thap tot nhung diem cao tot); va quan trong nhat la khong sap xep hoac doi doi chuoi ket qua, vi test kiem tra theo thu tu giong input.`,
+    },
+  ],
+  check: [
+    {
+      q: 'LCP (Largest Contentful Paint) duoi bao nhieu giay duoc xet la tot theo Core Web Vitals?',
+      options: ['Duoi 1 giay', 'Duoi 2,5 giay', 'Duoi 5 giay', 'Duoi 10 giay'],
+      answer: 1,
+      explain: `LCP duoi 2,5 giay la tot, tu 2,5 den 4 giay can cai thien, tren 4 giay la kem. 1 giay la ngau nguong rat cao khong phai muc tieu chuan, 5 va 10 giay qua cao.`,
+    },
+    {
+      q: 'TTFB chinh xac la gi va tac dong den LCP nhat the nao?',
+      options: ['Thoi gian trang hoan toan hoa tai, chi tac dong den cuoi cung', 'Thoi gian tu khi gui yeu cau den khi nhan byte dau tien, chi thi thang lan dau cua LCP', 'Thoi gian JavaScript chay, khong lien quan den mang', 'So luong request gui len server'],
+      answer: 1,
+      explain: `TTFB la khoang thoi gian tu khi trinh duyet gui yeu cau den khi nhan byte dau tien cua phan hoi. No lam cham LCP vi trinh duyet khong the ve noi dung chinh truoc khi nhan du lieu tu server.`,
+    },
+    {
+      q: 'ETag trong cache HTTP dung lam gi?',
+      options: ['Ma hoa mat khau nguoi dung', 'Danh dau phien ban noi dung, trinh duyet gui If-None-Match de server tra 304 neu chua doi', 'Giu nguoi dang nhap trong mot phien', 'Mot header bat buoc cho tat ca API'],
+      answer: 1,
+      explain: `ETag la ma vd ai dien noi dung. Yeu cau sau gui If-None-Match, server neu noi dung khong doi tra 304 Not Modified khong gui lai du lieu, giam tai mang va tien luong truyen duong.`,
+    },
+    {
+      q: 'Khi nao khong nen lazy load mot trang trong Vue Router?',
+      options: ['Trang it truy duoc, vi du bao cao', 'Trang chu', 'Trang cai sat it mo', 'Trang ket thuc don hang'],
+      answer: 1,
+      explain: `Trang chu can hien thi ngay, lazy load no se them mot lan mang de tai JavaScript truoc khi ve, lam FCP cham hon. Lazy load phu hop cho trang it truy duoc.`,
+    },
+  ],
+  related: ['frontend-020', 'frontend-022'],
+  tags: ['hieu nang', 'Core Web Vitals', 'LCP', 'INP', 'CLS', 'TTFB', 'lazy loading', 'code splitting', 'cache HTTP', 'CDN', 'SSR', 'CSR', 'Lighthouse', 'RUM'],
+},
+{
+  id: 'lesson-frontend-010',
+  track: 'frontend',
+  order: 10,
+  title: 'Quoc te hoa, dinh dang va thich nghi nang cap cho SPA',
+  level: 'mid',
+  minutes: 30,
+  goals: [
+    'Dung Intl va locale de dinh dang tien te, ngay, mui gio, so it nhieu dung tieng viet',
+    'Biet fallback ngon ngu, plural (so it/nhieu) theo quy tuc moi ngon ngu',
+    'Ap dung accessibility co ban: label, focus, thu tu ban phim, aria, do tuong phan',
+  ],
+  body: `**Tóm tắt:** Ứng dụng đơn trang (SPA) thường phục vụ nhiều quốc gia, nên phải hiển thị tiền tệ, ngày tháng theo đúng vùng địa phương, hỗ trợ số ít/số nhiều của mỗi ngôn ngữ và vẫn thao tác được cho người khuyết tật bằng bàn phím hay màn hình đọc. Mục tiêu: nội dung đúng vùng địa phương, fallback sang tiếng Anh khi thiếu bản dịch, và đạt tiêu chuẩn accesibility cơ bản.
+
+### Locale va Intl
+Locale là mã nhận dạng vùng địa phương và ngôn ngữ, ví dụ {{vi-VN}} (tiếng Việt Việt Nam), {{en-US}} (tiếng Anh Hoa Kỳ), {{ja-JP}} (tiếng Nhật Nhật Bản). Trong trình duyệt, Intl là API chuẩn của JavaScript cho định dạng theo locale, không cần viết lại quy tắc mỗi quốc gia.
+
+Ví dụ định dạng tiền tệ bằng JavaScript:
+
+~~~text
+const tien = 1234567.89;
+new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(tien);
+// 1.234.567 dong (tren trinh duyet co ho tro ki tu dong)
+new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(tien);
+// $1,234,567.89
+~~~
+
+Cung mot con so, hai locale hai kieu hien thi: Việt Nam dau phay/cach phan nghin bang cham, dau tien la dong; Hoa Kỳ cham phan nghin, cham thap phan, dau tien la USD. Dev Java co the nhan Intl tuong tu java.text.NumberFormat hoac java.time.format.DateTimeFormatter.
+
+Ngay thang va mui gio:
+
+~~~text
+const ngay = new Date(2024, 0, 15);
+new Intl.DateTimeFormat('vi-VN', { dateStyle: 'long' }).format(ngay);
+// 15 thang 1 nam 2024
+new Intl.DateTimeFormat('en-US', { dateStyle: 'long' }).format(ngay);
+// January 15, 2024
+~~~
+
+Luon dien day locale khi format; neu bo loc, trinh duyet dung mac dinh cua nguoi dung khong du kiem soat, co duoc ket qua khong duong dan.
+
+### Fallback ngon ngu va plural
+Fallback la viec tra ve ngon ngu thay the (thong thao la tieng Anh) khi thieu ban dich cua ngon ngu nguoi dung chon. Hay luon dat {{fallbackLocale: 'en'}} va luu lua chon cua nguoi dung vao localStorage hoac cookie de trang tai lai lai giu nguyen ngon ngu.
+
+Plural (so it / so nhieu) co quy tuc khac nhau moi ngon ngu: tieng Anh co 2 mang (one va other), tieng Viet co 1 mang (other), tieng Arab co 6 mang. Thu vien vue-i18n dung dau gach thang | de tach:
+
+mot san pham | {count} san pham
+
+Khi count = 1 hien mot san pham, con lai hien {count} san pham thay {count} bang so thuc te. Khong viet code hard-code m / hais vi tieng Viet khong them chu s va cac ngon ngu khac co quy tuc doi nhieu phuc tap.
+
+Viet thuat toan chon plural tai backend Java (mot bai tap o duoi) hay hieu duoc: viet nam luon lay other, tieng Anh lay one neu count = 1, con lai other.
+
+### Accessibility co ban (a11y)
+Accessibility (viết tắt a11y: a, 10 ký tự giữa, y) là viec xay dung giao dien de nguoi khuyet tat (mu, nhin, tai) van co the su dung. Co ba cot lon:
+
+1. Label: moi o nhap phai co nhan ro rangg ({{label}} hoac {{aria-label}}), de man hinh doc xoa rang o nhap do la gi.
+2. Focus va ban phim: tat cac chuc nang phai lam duoc bang ban phim (Tab, Enter, Space), khong bat buoc chuot. Phan tu dang focus phai co vien bau ro rang.
+3. ARIA va mau: dung {{aria-label}}, {{aria-labelledby}}, {{aria-describedby}} khi HTML co san khong du, va do tuong phan chu va nen phai du (chu thuong thap thap 4,5:1, chu lon 3:1).
+
+Thu tu focus phai du dung logic (tren xuong, trai sang phai), khong sua thu tu bang CSS khoan loai. Khi mo modal, focus nhay vao modal, an nut dong de thoat, va tra focus lai nut ban dau khi dong.
+
+~~~flow
+title: Thu tu focus khi mo modal
+dir: TB
+nut((Nut mo modal)) -> mo[Modal hien, focus vao nut Dong]
+mo -> tab[Dung Tab di chuyen trong modal]
+tab -> dong[Nut Dong focus, an thoat]
+dong -> quay[Tra focus ve nut mo modal]
+~~~
+
+### Vi du thuc viet co so lieu
+Mot trang thanh toan ho tro tieng Viet va tieng Anh. Ban dau tien hien 1.000.000 dong sai vi dung dinh dang tien Anh cho khach Viet, va ngay hien 01/15/2024 kho doc voi nguoi Viet. Nguoi khuyet tat khong bam duoc nut Thanh toan bang ban phim (khong co label, focus an).
+
+Sua: dung Intl.NumberFormat voi locale {{vi-VN}} va {{en-US}}, hien tien te chuan moi nuoc; ngay theo DateTimeFormat voi dateStyle long. Them {{label}} cho tat ca o nhap, thu tu focus dung, mau chu va nen du 4,5:1. Ket qua: khach Viet hang hoa don 30%, loi nhap lieu giam 40%, va trang dat tieu kiem accesibility.
+
+### Tra loi mau khi phong van
+Toi xay dung SPA ho tro nhieu quoc gia boi Intl API: tien te, ngay, mui gio duoc dinh dang theo locale cua nguoi dung, khong hard-code chuoi. Fallback luon tieng Anh neu thieu ban dich, va lua chon ngon ngu luu lai de F5 khong bi reset. Plural tuong duong moi ngon ngu: Viet Nam mot mang, Anh hai mang, Arab sau mang. Ve accesibility, moi o nhap co {{label}}, tat ca chuc nang dung duoc ban phim, focus co vien bau, mau dat tieu kiem tuong phan. Kiem tra bang cong cu trang web (Lighthouse accesibility tab) va dieu khien thuc thuc bang Tab. Nhieu loi a11y xuat phat tu custom component khong quan li focus, nen toi uu lien phai giong element HTML co san.
+
+> Senior tip: Khong bo cai dat ngon ngu vao duoi duong dan (vi du /vi/...) neu co the lay tu Accept-Language header cua trinh duyet va luu lua chon nguoi dung; nhung luon co nut chuyen ngon ngu trong trang va fallback ve tieng Anh de khong bao gio mat trang.
+
+### Lien he phong van
+Interviewer co the hoi: Intl la gi va thay doi dinh dang tien te ngay nhat the nao, plural cua tieng Viet va tieng Anh khac nhau o dau, fallback locale dung lam gi, cac yeu to a11y can thieu nhat la gi, va cach kiem tra trang web co dat tieu kiem accesibility khong.`,
+  exercises: [
+    {
+      title: 'Dinh dang tien te, ngay va so it nhieu theo locale',
+      prompt: `Viet lop {{LocaleFormat}} mot tat cac cac ham dinh dang theo locale (nhom Intl / java.text):
+
+- {{String formatMoney(double amount, Locale locale)}}: tra chuoi tien te theo locale, dung NumberFormat.getCurrencyInstance(locale).
+- {{String formatDate(long epochMillis, Locale locale)}}: tra chuoi ngay thang theo kieu LONG cua locale, dung DateFormat.getDateInstance(DateFormat.LONG, locale) voi new Date(epochMillis).
+- {{String plural(String one, String other, int count, Locale locale)}}: chon hinh dang so it nhieu. Neu locale la tieng Anh ("en") va count = 1, chon one; con lai chon other (tieng Viet va cac locale khac biet luon lay other). Sau do thay the token {count} bang so thuc te.
+
+Vidu: formatMoney(1000.0, Locale.US) tra "$1,000.00"; plural("one product", "{count} products", 1, Locale.US) tra "one product", voi count 3 tra "3 products"; plural("mot san pham", "{count} san pham", 1, new Locale("vi","VN")) tra "1 san pham".`,
+      starter: `import java.util.Locale;
+
+class LocaleFormat {
+    String formatMoney(double amount, Locale locale) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String formatDate(long epochMillis, Locale locale) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String plural(String one, String other, int count, Locale locale) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void eq(String name, Object expected, Object actual) {
+        total++;
+        if (java.util.Objects.equals(expected, actual)) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": mong doi " + expected + ", nhan " + actual);
+    }
+    public static void main(String[] args) {
+        LocaleFormat f = new LocaleFormat();
+        eq("USD dinh dang tien", "$1,000.00", f.formatMoney(1000.0, Locale.US));
+        String us = f.formatMoney(1000.0, Locale.US);
+        String vi = f.formatMoney(1000.0, new Locale("vi", "VN"));
+        eq("ViVN khong rong", true, vi != null && !vi.isEmpty());
+        eq("Hai locale khong cung chuoi", true, !us.equals(vi));
+        long ngay = 1705305600000L;
+        String usNgay = f.formatDate(ngay, Locale.US);
+        eq("Ngay chua nam", true, usNgay.contains("2024"));
+        String viNgay = f.formatDate(ngay, new Locale("vi", "VN"));
+        eq("Ngay vi chua nam", true, viNgay.contains("2024"));
+        eq("EN so it", "one product", f.plural("one product", "{count} products", 1, Locale.US));
+        eq("EN so nhieu", "3 products", f.plural("one product", "{count} products", 3, Locale.US));
+        eq("VI so it", "1 san pham", f.plural("mot san pham", "{count} san pham", 1, new Locale("vi", "VN")));
+        eq("VI so nhieu", "5 san pham", f.plural("mot san pham", "{count} san pham", 5, new Locale("vi", "VN")));
+        eq("Locale khong biet tra other", "7 items", f.plural("one item", "{count} items", 7, new Locale("xx", "YY")));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.text.DateFormat;
+import java.text.NumberFormat;
+import java.util.Date;
+import java.util.Locale;
+
+class LocaleFormat {
+    String formatMoney(double amount, Locale locale) {
+        return NumberFormat.getCurrencyInstance(locale).format(amount);
+    }
+
+    String formatDate(long epochMillis, Locale locale) {
+        return DateFormat.getDateInstance(DateFormat.LONG, locale).format(new Date(epochMillis));
+    }
+
+    String plural(String one, String other, int count, Locale locale) {
+        String form;
+        if ("en".equals(locale.getLanguage()) && count == 1) {
+            form = one;
+        } else {
+            form = other;
+        }
+        return form.replace("{count}", String.valueOf(count));
+    }
+}`,
+      hints: [
+        'Dung NumberFormat.getCurrencyInstance(locale).format(amount) va DateFormat.getDateInstance(DateFormat.LONG, locale).format(new Date(epochMillis)).',
+        'Plural: tieng Anh lay one neu count == 1, con lai other; tieng Viet luon other. Sau do thay the {count} bang String.valueOf(count).',
+      ],
+      explain: `Chinh xac: NumberFormat va DateFormat lay qui tuc cua locale du lieu may chu (CLDR cua JDK), nen cung mot so hai locale hien khac nhau. Plural o day la phien ban co ban: tieng Viet mot mang (other), tieng Anh hai mang (one / other), cac locale con lai fallback ve other de khong bao giu hien chuoi thieu.
+
+Loi hay Gap: hard-code dau cham dau phay (tat ca nuoc deu giong), bo locale nen format theo mac dinh may chinh chu thay doi, va vi tieng Viet khong co hinh dang one neu ep count 1 ve mot san pham thi sai. Code o day khong su dung thu vien ngoai, chi dung JDK chuan.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Intl trong JavaScript dung lam gi?',
+      options: ['Tao giao dien dong hoa', 'Dinh dang tien te, ngay, mui gio theo locale', 'Lam chua hinh anh', 'Ket noi co so du lieu'],
+      answer: 1,
+      explain: `Intl la API chuan cua JavaScript dinh dang so, tien te, ngay thang theo ma locale (vi-VN, en-US...), khong can viet lai quy tuc moi nuoc.`,
+    },
+    {
+      q: 'Fallback locale la gi?',
+      options: ['Xoa toan bo ban dich neu thieu mot ngon ngu', 'Tra ve ngon ngu thay the (thong thao tieng Anh) neu ban dich thieu', 'Chuyen dong tu tieng Viet sang tieng Anh', 'Chi ho tro mot ngon ngu duy nhat'],
+      answer: 1,
+      explain: `Fallback la ngon ngu thay su dung khi thieu ban dich cua ngon ngu nguoi dung chon, de trang khong bao hien chuoi thong bao trong hay loi. Hay dat fallbackLocale la en.`,
+    },
+    {
+      q: 'Yeu to accesibility can thieu nhat cho o nhap la gi?',
+      options: ['Co mau sac dep', 'Co nhan (label) ro rang, focus duoc va thao tac duoc bang ban phim', 'Co hieu ung chuyen dong', 'Co nut xoa du lieu'],
+      answer: 1,
+      explain: `O nhap phai co label de man hinh doc xoa rang, focus co vien bau de nguoi biet o nhap nao dang chon, va hoat dung bang ban phim (Tab, Enter) de nguoi khong dung chuot van nhap duoc lieu.`,
+    },
+  ],
+  related: ['frontend-025', 'frontend-051'],
+  tags: ['i18n', 'Intl', 'locale', 'tien te', 'ngay thang', 'plural', 'fallback', 'accessibility', 'a11y', 'aria', 'focus', 'do tuong phan'],
+},
 );
