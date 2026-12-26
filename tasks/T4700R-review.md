@@ -1,6 +1,6 @@
 # T4700R — Fact-check nội dung mới của T4700
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-aws.js`
 
@@ -19,3 +19,4 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 - aws-091: xóa mạo hợp "Ngoại lệ kèm resource ARN trỏ tới GSI" và "ngoại lệ reason/ARN / ARN index" trong phần back-pressure, nhận biết/cách sửa và ví dụ đời thực, thay bằng lý do IndexWrite... (choke từ GSI).
 - validate.js → OK; check-owned: OK (js/data/q-aws.js).
 Status: DONE
+- 2026-12-26T15:32 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.
