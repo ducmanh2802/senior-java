@@ -3384,4 +3384,382 @@ In ra gì theo thứ tự?`,
 
 > Senior tip: finally chạy trước khi return/throw, nên không nên để logic thay đổi kết quả trong finally (ví dụ gán lại biến trả về) vì sẽ che mất lỗi. Dùng try-with-resources để đóng resource an toàn.`
 },
+{
+  id: 'qz-modern-007', topic: 'modern', level: 'senior',
+  q: `Đoạn code sau dùng record với component là mảng:
+~~~java
+record Order(String id, int[] items) {}
+
+Order a = new Order("A", new int[]{1, 2});
+Order b = new Order("A", new int[]{1, 2});
+
+System.out.println(a.equals(b));
+System.out.println(a.hashCode() == b.hashCode());
+~~~
+Hai dòng in ra gì?`,
+  options: [
+    'false rồi false',
+    'true rồi true',
+    'false rồi true',
+    'true rồi false'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Kết quả là false rồi false. record sinh equals/hashCode dựa trên component, nhưng với component là mảng thì so sánh mặc định là so sánh tham chiếu, không phải so sánh nội dung mảng.
+
+### Vì sao đúng
+record (Java 16) là kiểu dữ liệu thu gọn để chứa một tập giá trị. Compiler sinh cho bạn constructor chuẩn (canonical) nhận đủ component, các field private final, accessor tên đúng tên component (với Order là id() và items()), và equals/hashCode/toString dựa trên danh sách component.
+
+Với equals, compiler sinh logic kiểu: nếu đối tượng kia không là Order thì false; nếu cùng Order thì so sánh từng component bằng Objects.equals. Với String id, Objects.equals so sánh nội dung, nên hai Order có id "A" vẫn qua bước này. Với items là int[], Objects.equals(a, b) gọi a.equals(b), mà mảng Java không override equals nên nó là so sánh tham chiếu (==). Hai lệnh new int[]{1, 2} tạo hai mảng khác nhau trong bộ nhớ, dù nội dung giống nhau, nên equals trả false.
+
+Với hashCode, record tính hash từ component; với mảng, hashCode của mảng lấy từ tham chiếu (Object.hashCode), không tính nội dung. Hai mảng mới thường cho hai giá trị khác nhau, nên dòng thứ hai cũng in false. Lưu ý: hashCode chỉ là hằng số băm và có thể va chạm, nên "khác equals" không đồng nghĩa "khác hashCode" về mặt lý thuyết; nhưng với hai mảng riêng biệt trong ví dụ này giá trị hash khác nhau.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: nếu equals so sánh nội dung mảng thì mới true; record không sinh code kiểu Arrays.equals cho component là mảng.
+- **C sai**: equals false, nên không thể kết luận hashCode phải true; hashCode chỉ là hằng số băm, có va chạm, và ở đây hai mảng mới lại cho giá trị khác nhau.
+- **D sai**: equals true thì theo contract hashCode phải bằng nhau, nhưng đây không phải trường hợp; và hai mảng mới không equals.
+
+### Lỗi hay gặp / khi nào đau
+record chỉ đảm bảo tính bất biến của tham chiếu, không đảm bảo thành phần bên trong bất biến. Nếu component là mảng, ArrayList, Date... người học có thể sửa nội dung sau khi đã dùng object làm key của HashMap/HashSet, khiến key "lạc" và mất dữ liệu âm thầm. Đây là pitfall production điển hình, kể cả với record.
+
+Cách sửa: ưu tiên component bất biến và so sánh nội dung, ví dụ List<Integer> items (List override equals/hashCode theo nội dung), String, hoặc record lồng. Nếu buộc phải giữ mảng, tự override equals/hashCode/toString và dùng Arrays.equals/Arrays.hashCode; hoặc copy mảng khi tạo và khi truy cập (nhưng accessor trả mảng vẫn cho người ngoài sửa, nên trả bản sao hoặc dùng List). Đừng dùng record có component mutable làm key nếu nội dung có thể thay đổi.
+
+~~~java
+record Order(String id, List<Integer> items) {}
+// List equals/hashCode so sánh nội dung, nên hai Order cùng danh sách sẽ bằng nhau
+~~~
+
+### Trả lời mẫu khi phỏng vấn
+"Khi được hỏi record, mình nói record sinh equals/hashCode từ component, nhưng component là mảng thì equals của mảng là reference equality, nên hai record giống nội dung vẫn không bằng nhau. Mình sẽ tránh mảng trong record, dùng List hoặc tự override nếu thật sự cần, và luôn cảnh báo component mutable không làm record bất biến sâu."
+
+> Senior tip: record là "data carrier" chứ không phải cổng chặn mutable state; hãy nghĩ tới bản sao hoặc cùng bất biến khi thiết kế key, đặc biệt với HashMap/HashSet và cache.`
+},
+{
+  id: 'qz-modern-008', topic: 'modern', level: 'senior',
+  q: `Đoạn code sau:
+~~~java
+sealed interface Shape permits Circle, Square {}
+class Circle implements Shape {}
+class Square implements Shape {}
+~~~
+Điều gì đúng?`,
+  options: [
+    'A. Biên dịch được; Circle và Square tự động là final vì chúng là lớp con được permits.',
+    'B. Lỗi biên dịch: lớp con của một loại sealed phải được khai báo rõ final, sealed hoặc non-sealed; Circle và Square hiện không có modifier nào.',
+    'C. Biên dịch được, nhưng sau đó mọi class đều có thể implements Shape ngay cả khi không nằm trong permits.',
+    'D. Lỗi biên dịch vì interface sealed không thể có class làm lớp con; chỉ được dùng record.'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** B. sealed (Java 17) khép lại danh sách lớp con; mỗi lớp con phải khai báo final, sealed hoặc non-sealed, và phải nằm trong cùng package/module được phép.
+
+### Vì sao đúng
+sealed là cơ chế để một giao diện hoặc class có danh sách đóng các lớp con được phép. Dòng permits Circle, Square liệt kê hai lớp con. Quy tắc gồm ba phần: thứ nhất, lớp con phải khai báo final, sealed hoặc non-sealed; thứ hai, lớp con phải nằm cùng package với loại sealed nếu chương trình không dùng module (module không tên), hoặc cùng module nếu có module khai báo; thứ ba, nếu lớp con là sealed thì nó tiếp tục khép lại và phải có permits riêng, non-sealed mở lại cho lần sau, còn final không có lớp con. Record là implicitly final nên được phép mà không cần thêm modifier.
+
+Lý do thiết kế: compiler biết toàn bộ các biến thể có thể có, nên switch pattern trên một sealed loại là exhaustive — thiếu nhánh là build fail (liên hệ câu qz-modern-005). Sealed cũng giúp kiểm soát mở rộng: không ai tự ý thêm class implements Shape mà không sửa nguồn và biên dịch lại.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: không có cơ chế "tự động final" chỉ vì được liệt kê trong permits; cần modifier rõ ràng, trừ record vốn đã final. Thiếu modifier thì compiler báo lỗi tại lớp con.
+- **C sai**: sealed đúng là để chặn lớp con ngoài permits; chỉ những lớp trong permits (và lớp con của chúng nếu được phép) mới hợp lệ. Không có cơ chế "mọi class implements được lúc chạy".
+- **D sai**: sealed interface có thể có class hoặc record làm lớp con; record chỉ là một kiểu lớp con đặc biệt và đã implicitly final. Không có quy tắc "chỉ record".
+
+### Lưu ý thêm
+Nếu bỏ phần permits, compiler vẫn có thể suy ra danh sách từ các lớp con trực tiếp nằm cùng package/module và truy cập được, nhưng viết permits rõ ràng giúp người đọc và tránh phụ thuộc vào cách compiler suy ra. Khi thêm một lớp con mới, bạn phải sửa cả permits và modifier của nó, đồng thời kiểm tra các switch pattern có thể bị build fail nếu thiếu nhánh.
+
+> Senior tip: sealed kết hợp switch pattern là cặp mạnh cho state machine hoặc strategy (ví dụ phương thức thanh toán, trạng thái đơn hàng). Khi thêm trạng thái mới, việc compiler buộc bạn cập nhật switch là tính năng an toàn, không phải phiền phức.`
+},
+{
+  id: 'qz-modern-009', topic: 'modern', level: 'senior',
+  q: `~~~java
+Object o = "hello";
+if (o instanceof String s) {
+    System.out.println(s.length());
+}
+System.out.println(s.length());
+~~~
+Đoạn code này biên dịch được và chạy ra gì?`,
+  options: [
+    'A. Biên dịch được, in 5 rồi in 5, vì s là biến local sống cả method.',
+    'B. Biên dịch được, in 5 rồi ném NullPointerException ở dòng thứ hai vì s là null.',
+    'C. Lỗi biên dịch: biến s chỉ có phạm vi trong khối nơi pattern khớp, nên dùng s ngoài khối là lỗi.',
+    'D. Biên dịch được, in 5 rồi in 0 vì s được gán giá trị mặc định.'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** C. Pattern variable s chỉ sống trong phạm vi mà compiler chắc chắn nó đã được khớp; dùng s ngoài khối if là lỗi biên dịch, không phải lỗi runtime.
+
+### Vì sao đúng
+Pattern matching for instanceof (Java 16) cho phép khai báo biến ngay trong điều kiện: {{o instanceof String s}}. Nếu o là String thì s được gán giá trị đó; nếu o là null hoặc không phải String thì biểu thức false và s không được khởi tạo. Flow scoping quy định biến pattern chỉ có thể dùng ở những chỗ compiler chứng minh được "đã khớp": trong khối then của if, và trong các biểu thức điều kiện còn lại của cùng biểu thức nếu logic bảo đảm. Dòng {{System.out.println(s.length())}} sau khối không có bảo đảm s tồn tại, nên compiler báo lỗi (không tìm thấy symbol hoặc biến có thể chưa được khởi tạo).
+
+Điểm quan trọng: instanceof với null trả false và không ném NullPointerException. Nên nếu o là null, chương trình sẽ bỏ qua khối; nhưng ở đây lỗi là lỗi biên dịch do phạm vi, không phải lỗi runtime.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: s không phải local variable khai báo trước if; nó là pattern variable có phạm vi hẹp. Biến local không "sống cả method" nếu không được khai báo ở đó.
+- **B sai**: nếu s dùng được thì null làm instanceof false, không gán null vào s; và lỗi thực tế là lỗi biên dịch, không phải NPE. Không có cơ chế "s = null" tự động.
+- **D sai**: pattern variable không có giá trị mặc định; nếu không khớp thì biến không tồn tại trong phạm vi đó, không phải 0 hoặc null.
+
+### Cách dùng đúng
+Nếu cần dùng ngoài khối, gán sang biến khai báo trước:
+
+~~~java
+String s = null;
+if (o instanceof String str) {
+    System.out.println(str.length());
+    s = str;
+}
+System.out.println(s == null ? "not a string" : s.length());
+~~~
+
+Hoặc giữ logic ngay trong khối hoặc đẩy sang một helper method rõ ràng. Với switch pattern, biến pattern cũng chỉ sống trong nhánh tương ứng.
+
+> Senior tip: khi review code, thấy biến pattern dùng ngoài khối là dấu hiệu refactor sai; hãy giữ logic trong khối hoặc tách helper method, tránh việc khai báo biến trạng thái ngoài chỉ để "dùng lại".`
+},
+{
+  id: 'qz-modern-010', topic: 'modern', level: 'lead',
+  q: `~~~java
+static String kind(Object o) {
+    return switch (o) {
+        case Integer i -> "integer";
+        default -> "other";
+    };
+}
+System.out.println(kind(null));
+~~~
+Java 21, điều gì đúng?`,
+  options: [
+    'A. In "other" vì default bắt cả giá trị null.',
+    'B. In "integer" vì null được tự động coi là Integer rỗng.',
+    'C. Lỗi biên dịch vì switch không có nhánh case null.',
+    'D. Ném NullPointerException tại runtime: null không khớp pattern nào cũng không khớp default; muốn xử lý null phải thêm case null.'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** D. Với switch pattern trên kiểu tham chiếu, null không khớp bất kỳ pattern nào và cũng không khớp default; thiếu case null thì runtime ném NullPointerException.
+
+### Vì sao đúng
+Switch pattern (Java 21, đã ổn định) so sánh selector với từng nhánh theo kiểu và pattern. default là nhánh cho các trường hợp còn lại của các giá trị phù hợp, nhưng null không thuộc bất kỳ kiểu tham chiếu nào ở đây và ngôn ngữ không tự nối null vào default. Vì vậy kind(null) không vào nhánh Integer (null không phải Integer), không vào default, và switch ném NullPointerException. Cách xử lý là thêm nhánh {{case null}} rõ ràng, ví dụ {{case null -> "null";}}, hoặc kiểm tra null trước bằng if.
+
+Lưu ý: quy tắc này áp dụng cho switch expression và switch statement trên selector tham chiếu. Với selector nguyên thủy thì không thể là null, nên không có tình huống này. Với enum/String, null cũng cần nhánh case null nếu muốn xử lý tường minh.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: default không bao gồm null; đây là điểm gây nhầm lẫn vì với if/else, else thường bắt mọi trường hợp còn lại, nhưng switch pattern có quy tắc riêng.
+- **B sai**: null không bị autobox thành Integer và không có "Integer rỗng"; null là giá trị đặc biệt riêng.
+- **C sai**: thiếu case null không phải lỗi biên dịch, nhất là khi đã có default; nó là lỗi runtime khi selector là null. Nếu switch không có default và không exhaustive thì mới là lỗi biên dịch, nhưng ví dụ này có default.
+
+### Liên hệ thực tế
+Nếu API nhận Object hoặc dữ liệu JSON mà có thể là null, hãy validate ở biên hoặc thêm case null tường minh; đừng để NPE lọt vào sâu trong logic. Với switch expression, null cũng không khớp default, nên cùng quy tắc.
+
+> Senior tip: hãy coi null là dữ liệu đầu vào phải xử lý tường minh; case null giúp lỗi lộ ra ở nơi dễ hiểu thay vì một NPE random ở đâu đó.`
+},
+{
+  id: 'qz-modern-011', topic: 'modern', level: 'senior',
+  q: `~~~java
+String a = """
+    hi""";
+String b = """
+    hi
+    """;
+System.out.println(a.equals(b));
+System.out.println(a.length() + "," + b.length());
+~~~
+Kết quả là gì?`,
+  options: [
+    'A. false rồi 2,3',
+    'B. true rồi 2,3',
+    'C. false rồi 3,3',
+    'D. true rồi 3,3'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** A. Khối a không có newline cuối vì closing delimiter nằm cùng dòng với nội dung; khối b có newline cuối vì closing delimiter nằm trên dòng riêng. Nội dung khác nhau nên equals false, độ dài là 2 và 3.
+
+### Vì sao đúng
+Text block (Java 15) là cú pháp cho chuỗi nhiều dòng: mở bằng ba dấu kép, thường sau đó là một newline, đóng bằng ba dấu kép. Hai quy tắc then chốt:
+
+Thứ nhất, khoảng trắng thừa (incidental indentation) bị cắt. Compiler tìm số khoảng trắng nhỏ nhất trên các dòng có nội dung, kể cả dòng chứa closing delimiter, rồi bỏ số đó từ mỗi dòng. Trong ví dụ, cả hai dòng lề bốn spaces nên bị cắt bốn spaces, phần còn lại là nội dung thật.
+
+Thứ hai, newline cuối phụ thuộc vị trí closing delimiter. Nếu closing delimiter nằm trên dòng riêng (sau một newline), chuỗi kết thúc bằng một newline. Nếu closing delimiter nằm ngay sau nội dung trên cùng dòng, không có newline cuối. Với a, nội dung là "hi" và closing nằm cùng dòng, nên không có \\n cuối, độ dài 2. Với b, "hi" ở dòng riêng và closing ở dòng tiếp theo, nên nội dung là "hi\\n", độ dài 3. Vì nội dung khác nhau, equals false.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: a không có newline cuối nên không thể bằng b; nếu b có newline thì độ dài a phải là 2, không phải tình huống equals true với 2,3.
+- **C sai**: a.length() là 2 vì không có \\n cuối, không phải 3.
+- **D sai**: cả equals và độ dài đều sai theo lý giải trên.
+
+### Lỗi hay gặp / thực tế
+Text block không tự trim toàn bộ; nó chỉ cắt incidental indentation theo cách ở trên, và newline cuối phụ thuộc vị trí closing delimiter. Khi so sánh chuỗi hoặc lưu JSON/SQL, một newline thừa có thể làm equals/hashCode khác hoặc làm file output lệch định dạng. Cẩn thận khi copy text block từ code sinh ra, hoặc dùng .strip() nếu muốn cắt cả đầu và cuối; strip cũng cắt khoảng trắng, nên không phải lúc nào cũng muốn. Các escape \\n, \\", \\\\ vẫn dùng được trong text block, và có thể dùng \\s để giữ khoảng trắng cuối dòng; dấu \\ ở cuối dòng dùng để nối dòng mà không thêm newline.
+
+Ví dụ thực tế: một khối JSON viết trong code thường có newline cuối nếu closing delimiter để riêng. Nếu service của bạn so sánh payload hoặc hash nội dung, hãy chốt rõ có newline hay không, hoặc dùng .strip()/trim() một cách có ý định.
+
+### Trả lời mẫu khi phỏng vấn
+"Text block giúp viết SQL/JSON/HTML gọn và không cần nháy thoát. Nhưng phải nhớ hai thứ: indentation thừa bị cắt theo mức nhỏ nhất, và newline cuối phụ thuộc closing delimiter có trên dòng riêng hay không. Vì vậy khi cần chuỗi chính xác, mình kiểm tra bằng độ dài hoặc so sánh, hoặc strip một cách có ý định, thay vì đoán."
+
+> Senior tip: với text block dùng để so sánh hoặc hash, hãy chốt rõ có newline cuối hay không; khi đọc code cũ, in ra độ dài và ký tự cuối thay vì đoán.`
+},
+{
+  id: 'qz-modern-012', topic: 'modern', level: 'senior',
+  q: `~~~java
+var r = new Runnable() {
+    public void run() { System.out.println("run"); }
+};
+r.run();
+Runnable rr = r;
+~~~
+Điều gì đúng?`,
+  options: [
+    'A. Lỗi biên dịch: var không dùng được với anonymous class, phải khai báo kiểu tường minh.',
+    'B. Biên dịch được; var suy ra kiểu của anonymous class (một lớp con của Runnable), nên r.run() chạy và gán r vào Runnable hợp lệ.',
+    'C. Biên dịch được nhưng var suy ra kiểu Object, nên r.run() lỗi biên dịch.',
+    'D. Lỗi biên dịch vì anonymous class không có tên nên không có kiểu nào để var suy ra.'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** B. var suy ra kiểu của biểu thức khởi tạo; với anonymous class, kiểu đó là lớp ẩn (anonymous class) — một lớp con của Runnable — không phải Object và không phải Runnable.
+
+### Vì sao đúng
+var (Java 10) là suy luận kiểu cục bộ: compiler xem initializer và lấy kiểu static của biểu thức, không phải kiểu mà bạn "muốn". Với new Runnable() { ... }, biểu thức là một instance của anonymous class: lớp được sinh ra tại compile-time, implements Runnable (hoặc mở rộng superclass), có thể có field và method riêng. Kiểu của nó là kiểu anonymous class, một subtype của Runnable. Vì vậy r có kiểu đó, gọi được run() (và method riêng nếu có), và gán vào Runnable là hợp lệ vì quan hệ kế thừa. Dòng {{Runnable rr = r;}} biên dịch được.
+
+Điểm mấu chốt: anonymous class vẫn có kiểu, chỉ là kiểu đó không có tên trong source. var không cần tên để suy ra; nó dùng kiểu của biểu thức. Nếu bạn cần truyền r cho method nhận Runnable, kiểu anonymous vẫn chấp nhận vì là subtype.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: var dùng được với mọi biểu thức có kiểu, kể cả anonymous class; không cần kiểu tường minh.
+- **C sai**: kiểu suy ra không phải Object; nếu là Object thì r.run() không tồn tại và sẽ lỗi biên dịch, nhưng thực tế nó là lớp con của Runnable.
+- **D sai**: anonymous class không có tên trong source, nhưng compiler/JVM vẫn cấp cho nó một kiểu (anonymous class type) để suy ra; "không có tên" không đồng nghĩa "không có kiểu".
+
+### Lưu ý / khi nào dùng
+Nếu anonymous class có method riêng, r gọi được method đó (vì kiểu là anonymous class), nhưng một biến kiểu Runnable thì không gọi được. Nếu bạn cần kiểu rõ ràng cho API, hãy dùng kiểu tường minh hoặc tách anonymous class sang một lớp named. var không dùng cho field, tham số method, hay kiểu trả về; chỉ cho local variable (và một số chỗ như for-each, try-with-resources). So sánh nhanh: lambda gọn hơn khi chỉ cần hành vi, anonymous class phù hợp khi cần field/state hoặc nhiều method. Lưu ý lambda cần kiểu mục tiêu rõ ràng, nên {{var r = () -> ...}} lỗi biên dịch; anonymous class thì var suy ra được.
+
+> Senior tip: khi review, hãy đọc kiểu suy ra là kiểu biểu thức, không phải kiểu "ước đoán"; với anonymous class, kiểu thật là lớp con, và đó là lý do cả method riêng lẫn gán lên supertype đều hợp lệ.`
+},
+{
+  id: 'qz-modern-013', topic: 'modern', level: 'senior', multi: true,
+  q: `Cho ba danh sách:
+~~~java
+List<Integer> a = Stream.of(1, 2, 3).toList();
+List<Integer> b = Stream.of(1, 2, 3).collect(Collectors.toList());
+List<Integer> c = Stream.of(1, 2, 3).collect(Collectors.toUnmodifiableList());
+~~~
+Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'A. a.add(4) ném UnsupportedOperationException vì toList() trả về List không sửa được.',
+    'B. b.add(4) luôn ném lỗi vì Collectors.toList() cũng trả về List không sửa được.',
+    'C. c.add(4) ném UnsupportedOperationException, và nếu stream có element null thì collect(toUnmodifiableList()) ném NullPointerException.',
+    'D. cả a, b, c đều add được vì Stream.toList() vẫn trả ArrayList có thể sửa.'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** A và C đúng. Stream.toList() trả List không sửa được (add ném UnsupportedOperationException); Collectors.toUnmodifiableList() cũng trả List không sửa được và chặn null (NPE); Collectors.toList() trong thực tế trả ArrayList có thể sửa, nên B sai.
+
+### Vì sao đúng
+Stream.toList() (Java 16) thu gọn stream thành List và tài liệu nói List trả về không sửa được. Khi gọi add, implementation ném UnsupportedOperationException (kiểm tra trên JDK 17: add(4) ném lỗi này). Đây là cách ngắn gọn để có danh sách read-only mà không cần viết collector.
+
+Collectors.toUnmodifiableList() (Java 10) trả List không sửa được và từ chối element null: nếu stream có null, collector ném NullPointerException khi collect. Nó hữu ích khi bạn muốn danh sách bất biến có contract rõ, thay vì phụ thuộc implementation.
+
+Collectors.toList() (Java 8+) trả List mới; implementation hiện tại là ArrayList nên add được trong thực tế. Nhưng javadoc của nó nói không có guarantees về implementation type và mutability, nên không nên dùng nó khi bạn cần một contract bất biến; nếu cần bất biến, dùng toUnmodifiableList hoặc List.copyOf.
+
+### Vì sao các phương án còn lại sai
+- **B sai**: Collectors.toList() không bị chỉ định là bất biến; implementation hiện tại là ArrayList và add thành công. Dù không nên phụ thuộc, việc "luôn ném lỗi" là sai.
+- **D sai**: a là toList() không sửa được, nên add(4) ném lỗi; không phải ArrayList có thể sửa. b và c khác nhau: b mutable trong thực tế, c unmodifiable.
+
+### Lỗi hay gặp / thực tế
+Nhiều người dùng toList() rồi vẫn add vì "trong thực tế trông như ArrayList" — nhưng toList() được thiết kế read-only; nếu code cần sửa, hãy dùng collector mutable rõ ràng hoặc tạo danh sách mới. Ngược lại, nếu dùng Collectors.toList() rồi giả định bất biến, có thể vỡ khi implementation đổi. Hãy chọn theo intent: toList() cho read-only tiện, toUnmodifiableList/List.copyOf khi cần contract, Collectors.toList() khi thực sự cần mutable và biết nó không đảm bảo implementation.
+
+toList() không hứa chặn null; nếu cần chặn null, dùng toUnmodifiableList (hoặc kiểm tra trước). Với cache/HashMap, hãy chốt danh sách trả về có được sửa hay không để tránh người khác modify ngoài ý muốn.
+
+> Senior tip: khi review, hỏi "danh sách này có được sửa sau khi đưa vào cache/HashMap không?" — nếu không chắc, dùng toUnmodifiableList/List.copyOf để có contract rõ.`
+},
+{
+  id: 'qz-modern-014', topic: 'modern', level: 'senior',
+  q: `~~~java
+record Sale(String city, int amount) {}
+List<Sale> sales = List.of(
+    new Sale("HCM", 100),
+    new Sale("HN", 200),
+    new Sale("HCM", 300)
+);
+String r = sales.stream().collect(Collectors.teeing(
+    Collectors.counting(),
+    Collectors.summingInt(Sale::amount),
+    (count, sum) -> count + " đơn, tổng " + sum
+));
+System.out.println(r);
+~~~
+Kết quả và điều gì đúng về teeing?`,
+  options: [
+    'A. In "3 đơn, tổng 600"; nhưng stream bị duyệt hai lần, mỗi collector một lần.',
+    'B. In "600 tổng, 3 đơn"; thứ tự kết quả do teeing tự chọn, không phải hàm thứ ba.',
+    'C. In "3 đơn, tổng 600"; teeing duyệt stream một lần, hai collector cùng nhận các phần tử, rồi ghép kết quả bằng hàm thứ ba.',
+    'D. Lỗi biên dịch vì teeing cần ba collector, không phải hai collector plus một hàm.'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** C. Kết quả "3 đơn, tổng 600"; teeing chạy một lần duyệt, hai collector cùng nhận từng phần tử, rồi dùng hàm thứ ba ghép hai kết quả.
+
+### Vì sao đúng
+Collectors.teeing (Java 12) nhận hai collector downstream và một hàm ghép BiFunction. Nó tạo một collector tổng: mỗi phần tử được đưa vào cả hai collector (hai accumulator), đến khi hết stream thì hai collector có hai kết quả, và hàm ghép nhận chúng để tạo kết quả cuối. Trong ví dụ, counting đếm 3 phần tử, summingInt cộng 100+200+300 = 600, hàm ghép tạo "3 đơn, tổng 600". Việc một lần duyệt là điểm chính: nếu source đắt (câu query DB, đọc file, gọi HTTP), bạn không phải duyệt hai lần.
+
+Với parallel stream, mỗi collector có supplier/accumulator/combiner riêng và các partial result được merge; hàm ghép cuối vẫn được áp dụng để tạo kết quả. Nghĩa là teeing không chỉ dành cho sequential.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: teeing không duyệt hai lần; cả hai collector cùng tham gia một lần duyệt qua một collector tổng. Nếu source đắt, đây là lợi thế chính.
+- **B sai**: thứ tự kết quả do thứ tự argument và hàm ghép quyết định, không do teeing tự động hoán đổi; arguments (counting, summingInt) cho count trước, sum sau.
+- **D sai**: signature là teeing(Collector, Collector, BiFunction) — hai collector và một hàm ghép, không phải ba collector; ba collector sẽ lỗi overload/biên dịch.
+
+### Khi nào dùng / thay thế
+teeing hữu ích khi cần hai chỉ số khác loại từ cùng một nguồn (count + sum, min + max, danh sách + tổng). Nếu chỉ cần count/sum/min/max một cách gọn, IntSummaryStatistics hoặc Collectors.summarizingInt có thể đủ và dễ đọc; teeing phù hợp khi hai kết quả có kiểu khác nhau hoặc cần logic ghép riêng. Cũng nhớ hai collector phải nhận cùng kiểu phần tử; nếu không, compiler báo lỗi.
+
+> Senior tip: khi source là đắt hoặc có side effect, hãy hỏi "mình có duyệt hai lần không?" trước khi viết hai collector/loop; teeing hoặc một collector tổng hợp giúp tránh scan lặp.`
+},
+{
+  id: 'qz-modern-015', topic: 'modern', level: 'lead',
+  q: `~~~java
+static Optional<String> find(String id) { /* trả Optional<String> */ }
+Optional<String> o = Optional.of("a");
+Optional<Optional<String>> x = o.map(Quiz::find);
+Optional<String> y = o.flatMap(Quiz::find);
+~~~
+Phát biểu nào đúng?`,
+  options: [
+    'A. x và y giống nhau vì map tự nén Optional khi hàm trả Optional.',
+    'B. x là Optional<String>, y là Optional<Optional<String>> — map và flatMap bị đảo vai trò.',
+    'C. Cả hai đều lỗi biên dịch vì map/flatMap không nhận hàm trả Optional.',
+    'D. x là Optional<Optional<String>>, y là Optional<String>; dùng flatMap khi hàm trả Optional để tránh lồng, còn map dùng khi hàm trả giá trị thường.'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** D. map áp hàm và bọc kết quả vào Optional; nếu hàm trả Optional thì bạn được lồng Optional<Optional<T>>. flatMap áp hàm trả Optional và nén một lớp, trả Optional<U>.
+
+### Vì sao đúng
+Optional.map(Function<? super T, ? extends U>) áp hàm vào giá trị (nếu có) rồi bọc kết quả bằng Optional.ofNullable; nếu hàm trả null, kết quả là Optional.empty (kiểm tra trên JDK 17). Nếu hàm trả Optional<String>, thì U là Optional<String>, nên kết quả là Optional<Optional<String>> — map không nén theo nghĩa flatMap. Optional.flatMap(Function<? super T, ? extends Optional<? extends U>>) nhận hàm trả Optional, áp và trả thẳng Optional<U> (nén một lớp), nên y là Optional<String>. Nếu hàm flatMap trả null, implementation ném NullPointerException (kết quả không được null) — khác với map với null return (empty). Đây là lý do nên chọn flatMap cho hàm trả Optional.
+
+Cần nhớ: map phù hợp khi hàm trả giá trị thường (ví dụ map id -> name), flatMap phù hợp khi bước tiếp theo đã trả Optional (ví dụ tìm theo id rồi tìm trong bảng).
+
+### Vì sao các phương án còn lại sai
+- **A sai**: map không tự nén Optional; nếu hàm trả Optional, bạn có hai lớp. Đây là bug phổ biến khi gọi .orElse/... trên kết quả lồng.
+- **B sai**: đảo vai trò; map cho lớp ngoài, flatMap cho lớp trong.
+- **C sai**: cả hai đều nhận function; flatMap yêu cầu hàm trả Optional (đó là điểm khác biệt), map không yêu cầu.
+
+### Lỗi hay gặp / ví dụ
+Nếu có {{Optional<Customer> o = repo.find(id); Optional<Address> a = o.map(c -> repo.findAddress(c));}} thì a là Optional<Optional<Address>>; muốn Optional<Address> phải flatMap. Khi debug, nhìn dấu {{Optional<Optional<...>>}} trong kiểu là dấu hiệu dùng nhầm. Ngoài ra, đừng dùng Optional làm field hoặc trạng thái; dùng cho giá trị trả về có thể absent. Với giá trị bắt buộc, orElseThrow rõ ràng tốt hơn orElse(null).
+
+> Senior tip: khi review, thấy map với hàm trả Optional thì đề xuất flatMap; ngược lại, flatMap với hàm trả giá trị thường sẽ lỗi biên dịch, nên compiler giúp bạn rất nhiều nếu đọc kỹ kiểu.`
+},
+{
+  id: 'qz-modern-016', topic: 'modern', level: 'senior', multi: true,
+  q: `Một service xử lý 20.000 request đồng thời, phần lớn thời gian chờ I/O (gọi database, HTTP). Phát biểu nào đúng về virtual threads? (Chọn 2)`,
+  options: [
+    'A. Mỗi virtual thread bị gắn chặt với một OS thread và không thể chạy trên OS thread khác.',
+    'B. Virtual thread là thread do JVM quản lý, stack nằm trên heap nên tạo rất nhiều (vài chục nghìn) rẻ hơn so với thread OS.',
+    'C. Virtual threads giúp làm nhanh hơn công việc CPU-bound so với platform thread trên cùng số core.',
+    'D. Khi virtual thread bị chặn ở I/O, JVM thường nhả nó khỏi carrier thread để carrier chạy task khác.'
+  ],
+  answer: [1, 3],
+  explain: `**Tóm tắt:** B và D đúng. Virtual thread là thread nhẹ do JVM quản lý, stack trên heap nên tạo nhiều rẻ; khi chờ I/O, JVM thường unmount khỏi carrier thread để carrier chạy task khác. A sai vì virtual thread không bám một OS thread; C sai vì virtual thread không tăng parallelism CPU.
+
+### Vì sao đúng
+- **B**: virtual thread (bản preview ở JDK 19–20, ổn định từ JDK 21) là thread do JVM lập lịch, không phải OS thread. JVM map nhiều virtual thread lên một số ít carrier thread (luồng mang, do JVM dùng để chạy virtual thread). Stack của virtual thread nằm trên heap (tăng/giảm theo nhu cầu) thay vì một khối stack cố định của OS, nên tạo một virtual thread rẻ hơn nhiều; vài chục nghìn hoặc nhiều hơn là khả thi, trong khi từng platform thread (thread gắn với OS) thường chiếm stack cỡ 1 MB (tùy JVM/OS) và có giới hạn của OS.
+- **D**: Khi virtual thread bị chặn bởi I/O (như gọi socket, file trong nhiều trường hợp), JVM thường unmount nó khỏi carrier: carrier trả về luồng chạy task khác, và khi virtual thread được gỡ lại, JVM đưa nó vào hàng đợi để chạy trên một carrier. Cách này giúp một số ít carrier phục vụ hàng nghìn hoặc nhiều virtual thread đang chờ. Lưu ý "thường" vì có một số điểm chặn đặc biệt có thể giữ carrier (pinning) — đó là chủ đề riêng, không đi sâu ở đây.
+
+### Vì sao các phương án còn lại sai
+- **A sai**: virtual thread không bị gắn chặt với một OS thread; nó có thể chạy trên carrier khác qua các lần schedule. Việc "một virtual thread -> một OS thread" là mô tả của platform thread, không phải virtual thread.
+- **C sai**: virtual thread không tạo thêm luồng CPU; công việc CPU-bound vẫn bị giới hạn bởi số core, và virtual thread có thể thêm chi phí. Nó giúp tăng độ ồn ào (concurrency) cho việc chờ I/O, không tăng tốc việc tính toán.
+
+### Liên hệ thực tế
+Với 20.000 request I/O-bound, virtual thread giúp xử lý nhiều request block mà không cần 20.000 platform thread; nhưng bottleneck thường là connection pool/DB, không phải số thread. Nếu DB chỉ có 20 connections, 20.000 virtual thread vẫn phải chờ pool; hãy đặt limit và xử lý queue/backend load. Với CPU-bound (xử lý số lớn, mã hóa), virtual thread không giúp nhanh hơn; dùng số lượng gần số core hoặc công cụ phù hợp. Cũng nhớ ThreadLocal (bộ nhớ cục bộ theo thread): mỗi virtual thread có ThreadLocal riêng, tạo rất nhiều có thể tốn bộ nhớ; cân nhắc thiết kế không phụ thuộc ThreadLocal nhiều.
+
+### Trả lời mẫu khi phỏng vấn
+"Virtual thread là thread nhẹ do JVM quản lý, stack trên heap, nên có thể có rất nhiều; khi chờ I/O, JVM thường unmount khỏi carrier để chạy task khác. Nó giúp workload I/O-bound nhiều request, nhưng không tăng parallelism CPU và không bỏ qua giới hạn của connection pool. Mình sẽ dùng nó cho việc chờ I/O, còn CPU-bound thì vẫn can thiệp theo core."
+
+> Senior tip: virtual thread không phải "thêm thread OS"; hãy nhìn bottleneck thật (DB pool, external API, CPU) trước khi tăng số thread.`
+},
 );
