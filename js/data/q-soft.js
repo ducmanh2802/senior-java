@@ -10224,48 +10224,139 @@ Hai team: team Orders sở hữu order-service (provider), team Payments sở h�
   id: 'testing-072',
   topic: 'testing',
   level: 'lead',
-  q: 'Một test fail khoảng 1 lần trên 30 lần chạy mà không đổi code. Là lead, bạn tìm ra test nào, nguyên nhân là thời gian hay thứ tự chạy, và sửa ra sao mà không làm team mất niềm tin vào pipeline?',
-  a: `**Tóm tắt:** Test flaky (chập chờn) là **nợ kỹ thuật của cả team**, không phải lỗi của một người. Làm lead, tôi không cho "chạy lại cho xanh" làm pipeline xanh; tôi theo quy trình: đo tỉ lệ flaky theo từng test, cô lập test nghi ngờ, tái hiện một cách xác định (chạy ngược thứ tự, tắt song song, lặp nhiều lần), tìm nguyên nhân (thời gian, dữ liệu dùng chung, thứ tự chạy), sửa tận gốc và cách ly (quarantine) test flaky có hạn chót + người chịu trách nhiệm.
+  q: 'Một test integration fail khoảng 1 lần trên 30 lần chạy dù không ai đổi code, và dev đã bắt đầu bấm rerun cho xanh. Là lead, bạn điều tra riêng test đó thế nào: cần chạy lại bao nhiêu lần để tái hiện và để chứng minh đã sửa xong, thu bằng chứng gì, phân loại nguyên nhân ra sao, và nói gì với team để họ vẫn tin pipeline?',
+  a: `**Tóm tắt:** Tôi coi một test flaky là một sự cố nhỏ cần điều tra có phương pháp, không phải chuyện xui. Bốn việc: (1) tính trước số lần chạy: với tỉ lệ 1/30 phải chạy khoảng 90 lần mới có 95% cơ hội thấy đỏ, và sau khi sửa cũng cần chừng ấy lần xanh liên tiếp mới được nói "đã hết"; (2) thu bằng chứng từ chính các lần đỏ rồi so với các lần xanh; (3) phân loại nguyên nhân theo bằng chứng thay vì đoán; (4) cách ly test có owner và điều kiện thoát rõ ràng, kèm thông báo minh bạch để team thấy đỏ luôn có người xử lý.
 
-### Giải thích thuật ngữ
-- **Test flaky**: test đôi khi pass đôi khi fail mà không đổi code, làm pipeline mất độ tin cậy.
-- **Deterministic (xác định)**: cùng đầu vào cho cùng kết quả, mỗi lần chạy; ngược là không xác định.
-- **Quarantine (cách ly) test flaky**: tách test nghi ngờ ra job riêng để không chặn merge của các test khác.
-- **Change failure rate**: tỉ lệ thay đổi dẫn đến sự cố production, một trong các chỉ số DORA (ban đầu là bộ four keys, nay DORA dùng 5 chỉ số) đo chất lượng vận hành.
+### Bước 1: tính số lần chạy trước khi lặp
+Nếu mỗi lần chạy độc lập và xác suất đỏ là p = 1/30, xác suất thấy **ít nhất một** lần đỏ sau n lần là {{1 - (29/30)^n}}:
 
-### Cách tìm test nào gây flaky
-- CI hầu hết có báo cáo "test đỏ ngẫu nhiên theo từng test id" — lấy danh sách test fail nhiều lần nhất trên nhánh main trong 30 ngày.
-- Chạy lại test nghi ngờ khoảng 100 lần trên máy local: for i in $(seq 1 100); do mvn -q test -Dtest=OrderServiceIT; done — với tỉ lệ 1/30, 20 lần chỉ có khoảng 49% cơ hội thấy đỏ, 100 lần khoảng 97%; nếu đỏ ngẫu nhiên, đây là flaky thật, không phải do commit mới.
-- Chạy **ngược thứ tự** các test class trong suite: nếu test A pass khi chạy trước B nhưng fail khi chạy sau B ⇒ test phụ thuộc trạng thái của nhau (dữ liệu dùng chung, static field, DB không làm sạch).
-- Tắt chạy song song (forkCount của Surefire mặc định đã là 1; nếu pom ghi cứng forkCount lớn hơn thì phải sửa ngay trong pom, vì -DforkCount=1 không ghi đè được giá trị đó; hoặc tắt parallel execution của JUnit): nếu flaky biến mất ⇒ race giữa các test dùng chung tài nguyên (port, file, bảng DB).
+| Số lần chạy | Xác suất thấy ít nhất một lần đỏ |
+|---|---|
+| 10 | 29% |
+| 20 | 49% |
+| 30 | 64% |
+| 50 | 82% |
+| 89 | 95% |
+| 136 | 99% |
 
-### Nguyên nhân thường gặp và cách sửa
-| Nguyên nhân | Dấu hiệu | Cách sửa |
-| Thời gian thật | fail vào cuối tháng, lúc chạy backup, hoặc khi máy chậm | inject {{Clock}}, dùng {{Clock.fixed}}, đừng dùng {{Instant.now()}} thẳng trong logic |
-| Dữ liệu dùng chung | email/mã cố định trong nhiều test | sinh giá trị duy nhất (UUID) mỗi test, xóa bảng sau mỗi test |
-| Thứ tự chạy | fail khi chạy sau test cụ thể | mỗi test tự tạo/xoá dữ liệu, dùng transaction rollback thay cho {{@DirtiesContext}} (dựng lại context, chậm) |
-| Sleep chờ bất đồng bộ | fail khi hệ thống chậm | {{Awaitility}} chờ điều kiện có timeout, không dùng {{Thread.sleep}} |
+- Công thức ngược: {{n ≥ ln(1 - C) / ln(1 - p)}} với C là độ tin cậy. C = 95% và p = 1/30 cho n ≥ 88,4, tức 89 lần. Chạy 20 lần không thấy đỏ thì gần như tung đồng xu, chưa kết luận được gì.
+- **Chứng minh đã sửa** là bài toán ngược: 0 lần đỏ trong n lần chỉ cho phép nói, với độ tin cậy 95%, tỉ lệ thật nhỏ hơn khoảng 3/n ("quy tắc số 3"). 90 lần xanh nghĩa là dưới 3,3%, vừa đủ để nói "đã khác 1/30"; muốn khẳng định dưới 1% cần khoảng 300 lần xanh.
+- **Khuếch đại trước khi lặp**: giới hạn CPU của container chạy test ({{docker run --cpus=1}}), thu nhỏ thread pool, bật chạy song song, đổi seed thứ tự mỗi vòng. Đẩy tỉ lệ đỏ từ 3,3% lên 20% thì chỉ cần 14 lần để thấy đỏ với 95%, và mỗi lần xanh sau khi sửa cũng nặng ký hơn.
+- **Bẫy**: lặp một method 100 lần trên máy dev không chứng minh gì nếu nguyên nhân nằm ngoài method đó (lớp chạy trước trong cùng JVM, khung giờ, tải của runner). Vòng lặp phải tái tạo điều kiện của CI: cùng module, cùng cấu hình fork và song song, mỗi vòng một seed.
 
-### Quy trình xử lý làm lead (5 bước)
-1. **Đo**: theo dõi tỉ lệ flaky từng test trên CI.
-2. **Tái hiện**: chạy lại khoảng 100 lần, xác nhận ngẫu nhiên.
-3. **Cách ly (quarantine)**: gắn nhãn {{flaky}}, chạy ở job riêng, không chặn merge, nhưng **có ticket và người chịu trách nhiệm**.
-4. **Hạn chót**: 7 ngày để sửa; quá hạn thì xoá test và viết lại ở tầng thấp hơn, ổn định hơn.
-5. **Sửa tận gốc** theo bảng nguyên nhân ở trên; cấm dùng retry để làm pipeline xanh (chỉ cho phép retry tách ra job riêng và cảnh báo khi tỉ lệ retry tăng).
+~~~bash
+# 90 vòng chạy cả module (suite đã bật ClassOrderer/MethodOrderer Random), mỗi vòng một seed;
+# vòng nào đỏ thì seed của nó cho phép chạy lại đúng thứ tự đó
+for seed in $(seq 1 90); do
+  ./mvnw -q -pl payout-service verify -Djunit.jupiter.execution.order.random.seed=$seed > run-$seed.log 2>&1 || echo "RED seed=$seed"
+done | tee red-runs.txt
+~~~
+
+### Bước 2: thu bằng chứng từ lần đỏ và so với lần xanh
+Một lần đỏ chỉ có giá trị khi nó kể được bối cảnh. Với mỗi lần chạy, đỏ lẫn xanh, tôi gom:
+- **Khi nào, ở đâu**: timestamp UTC, ngày trong tháng, runner, image, số CPU, múi giờ, locale.
+- **Chạy cùng ai**: seed thứ tự, các lớp test đã chạy trước trong cùng JVM fork, có bật song song hay không.
+- **Chạy bao lâu**: thời lượng test lúc đỏ so với lúc xanh; đỏ kèm thời lượng dài bất thường thường là chờ hoặc timeout.
+- **Thông điệp lỗi chính xác**: lệch đúng một ngày, "expected 1 but was 2" hay null, mỗi kiểu chỉ về một hướng khác nhau.
+- **Log ứng dụng** có tên thread và mốc mili giây, bật mức DEBUG riêng cho vùng code nghi ngờ trong job cách ly.
+
+Extension nhỏ ghi lại "hiện trường" mỗi khi test đỏ, đăng ký cho cả suite (qua {{@ExtendWith}} trên lớp cha hoặc auto-detection):
+
+~~~java
+public class FlakyEvidence implements BeforeAllCallback, TestWatcher {
+    // lớp test đã chạy trong CÙNG JVM: manh mối cho lỗi do thứ tự hoặc trạng thái chia sẻ
+    private static final Deque<String> HISTORY = new ConcurrentLinkedDeque<>();
+
+    @Override public void beforeAll(ExtensionContext ctx) {
+        HISTORY.addLast(ctx.getRequiredTestClass().getSimpleName());
+        while (HISTORY.size() > 20) HISTORY.pollFirst();
+    }
+
+    @Override public void testFailed(ExtensionContext ctx, Throwable cause) {
+        String seed = ctx.getConfigurationParameter("junit.jupiter.execution.order.random.seed")
+                         .orElse("không đặt");   // seed mặc định chỉ log ở mức CONFIG, nên CI phải tự đặt
+        System.err.printf("FLAKY-EVIDENCE test=%s at=%s thread=%s seed=%s tz=%s locale=%s cpus=%d before=%s cause=%s%n",
+            ctx.getUniqueId(), Instant.now(), Thread.currentThread().getName(), seed,
+            ZoneId.systemDefault(), Locale.getDefault(),
+            Runtime.getRuntime().availableProcessors(), HISTORY, cause);
+    }
+}
+~~~
+
+### Bước 3: phân loại theo bằng chứng, không theo cảm giác
+Đặt các lần đỏ cạnh các lần xanh rồi hỏi lần lượt từng câu; câu nào trả lời "có" thì dừng ở đó và kiểm chứng bằng một thí nghiệm có kiểm soát:
+
+~~~flow
+title: Phân loại một test flaky từ bằng chứng
+dir: TB
+s((Các lần đỏ và lần xanh))
+q1{Đỏ dồn vào một khung giờ, ngày?}
+q2{Seed hoặc lớp chạy trước lặp lại được?}
+q3{Chỉ đỏ trên một runner, image?}
+q4{Tỉ lệ tăng khi giới hạn CPU?}
+t[Thời gian, múi giờ]
+o[Thứ tự, trạng thái chia sẻ]
+e[Môi trường CI]
+r[Async, race: nghi cả code production]
+x[Làm lần đỏ sau kể nhiều hơn]
+s -> q1
+q1 -> t: có
+q1 -> q2: không
+q2 -> o: có
+q2 -> q3: không
+q3 -> e: có
+q3 -> q4: không
+q4 -> r: có
+q4 -> x: không
+~~~
+- Thí nghiệm kiểm chứng phải lật được kết quả: cố định Clock thì hết đỏ, chạy đúng cặp lớp với đúng seed thì đỏ 100%, chạy trên image đó thì đỏ. Chưa lật được thì mới chỉ là giả thuyết.
+- Nhánh cuối nguy hiểm nhất: test chỉ là nơi race lộ ra sớm nhất, còn lỗi có thể đang xảy ra trên production với cùng tỉ lệ.
+
+### Bước 4: cách ly có owner và điều kiện thoát
+- Chuyển test sang job không chặn merge **nhưng vẫn chạy**, ví dụ 30 vòng mỗi đêm trong điều kiện khuếch đại. Cách ly mà ngừng chạy là vứt bằng chứng đi.
+- Owner là người hiểu code được test (team sở hữu service), không phải người xui xẻo thấy nó đầu tiên.
+- Điều kiện thoát ghi sẵn trong ticket: nguyên nhân gốc được giải thích bằng bằng chứng, cộng n vòng xanh liên tiếp trong đúng điều kiện từng làm đỏ. "Chạy local thấy ổn" không phải điều kiện thoát.
+- Nếu test bảo vệ luồng quan trọng (tiền, phân quyền), giữ một test xác định ở tầng thấp hơn trong job chặn merge suốt thời gian cách ly, để không thủng lưới an toàn.
+
+### Bước 5: nói với team thế nào
+Niềm tin vào pipeline đến từ việc "đỏ luôn có nghĩa và luôn có người xử lý", không phải từ việc pipeline luôn xanh. Tôi gửi một thông báo ngắn ngay khi cách ly:
+
+~~~text
+[Flaky] PayoutNotificationIT
+Đã biết: đỏ 14/420 lần trên main trong 3 tuần (3,3%), không gắn với commit nào.
+Chưa biết: nguyên nhân. Giả thuyết đang kiểm: race giữa luồng @Async và commit (đỏ tăng mạnh khi giới hạn CPU).
+Đang làm: chuyển sang job không chặn merge, vẫn chạy 30 vòng mỗi đêm. Owner: Minh.
+Cập nhật tiếp: thứ Năm. Gặp test đỏ lạ khác thì báo vào thread này, đừng rerun cho xanh.
+~~~
+- Tách rõ điều đã biết và chưa biết, kèm số liệu; không nói "chắc do môi trường" khi chưa có bằng chứng.
+- Đóng vòng: khi tìm ra nguyên nhân thì kể lại, cả khi lỗi nằm ở test, và nói thẳng khi lỗi nằm ở code production.
+- Không âm thầm bật retry cho test đó: team sẽ học rằng đỏ là tiếng ồn.
 
 ### Ví dụ đời thực
-Bộ test 2000 case, khoảng 19% đỏ ngẫu nhiên trên main. Triệu chứng: team gộp nhiều commit vào một PR để tránh chờ CI; 3 lần build đỏ bị bỏ qua vì "do môi trường". Điều tra: test {{PromotionServiceIT}} fail 1/25 chạy; chạy ngược thứ tự thì fail 100% vì test trước tạo khách hàng email cố định promo@example.com và unique constraint va chạm khi chạy song song. Nguyên nhân: dữ liệu dùng chung + chạy song song. Sửa: email sinh theo promo-<UUID>@example.com mỗi test, xóa bảng sau mỗi test, dùng singleton Testcontainers PostgreSQL. Kết quả đo được: tỉ lệ đỏ ngẫu nhiên từ 19% xuống dưới 1,5%, change failure rate từ 14% xuống 7%, team tin vào pipeline lại.
+Team đối soát thanh toán gồm 7 dev (Spring Boot 3.3, PostgreSQL, Kafka). **Triệu chứng:** {{PayoutNotificationIT}} đỏ 14/420 lần chạy trên main trong 3 tuần (3,3%, đúng khoảng 1/30), dev bắt đầu rerun theo phản xạ. **Điều tra:** 14 lần đỏ không dồn vào khung giờ nào, rải đủ 4 runner, không tương quan với seed hay lớp chạy trước; thông điệp luôn là "expected 1 notification but was 0", thời lượng bình thường. Chạy riêng lớp đó 150 vòng trên máy dev: 1 lần đỏ; giới hạn container còn 1 CPU: 9/150 (6%), tức nhạy với lịch thread. Log có thread và mili giây cho thấy listener đọc bản ghi payout lúc 10:41:07.112 trên thread task-3, còn transaction commit lúc 10:41:07.115:
+
+~~~seq
+title: Vì sao PayoutNotificationIT đỏ khoảng 1/30
+actors: PayoutService | PostgreSQL | Listener
+PayoutService -> PostgreSQL: INSERT payout (chưa commit)
+PayoutService -> Listener: publishEvent, @Async chạy ngay
+Listener -> PostgreSQL: SELECT payout theo id
+PostgreSQL --> Listener: không thấy dòng nào
+PayoutService -> PostgreSQL: COMMIT, trễ hơn 3 ms
+note PayoutService..Listener: AFTER_COMMIT: listener chỉ chạy sau bước 5
+~~~
+**Nguyên nhân:** event được publish trong transaction và xử lý bằng {{@EventListener}} cộng {{@Async}}, nên listener có thể chạy trước commit. Đây là bug production thật: đối chiếu log tháng trước, 0,4% payout không gửi thông báo, khoảng 1.100 khách. **Xử lý:** chuyển sang {{@TransactionalEventListener}} (phase mặc định AFTER_COMMIT) kết hợp {{@Async}}. **Kết quả đo được:** 150 vòng với 1 CPU không còn lần đỏ nào (nếu chưa sửa, xác suất may mắn như vậy chỉ khoảng 0,01%); 30 ngày sau không khách nào thiếu thông báo. Test cách ly 4 ngày rồi về job chặn merge, và thông báo "test đúng, code sai" làm team ngừng rerun test đỏ lạ.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi một test fail khoảng 1 lần trên 30 lần chạy mà không đổi code, tôi coi đó là flaky test — nợ kỹ thuật của cả team, không phải lỗi của một người. Là lead, tôi theo quy trình 5 bước: đầu tiên đo tỉ lệ flaky của từng test trên CI để biết test nào đỏ thường nhất; thứ hai chạy lại test nghi ngờ khoảng 100 lần để xác nhận flaky thật, không phải do commit mới; thứ ba nếu vẫn nghi ngờ, chạy ngược thứ tự suite và tắt chạy song song để phát hiện test phụ thuộc dữ liệu dùng chung hoặc thứ tự chạy; thứ tư cách ly test flaky vào job riêng, gắn ticket và người chịu trách nhiệm, không để chặn merge; thứ năm đặt hạn chót 7 ngày để sửa, quá hạn thì xoá test và viết lại ở tầng ổn định hơn. Tôi cấm dùng retry để làm pipeline xanh vì đó chỉ che triệu chứng. Ví dụ thực tế: test fail 1/25 do hai test dùng email cố định và unique constraint va chạm khi chạy song song; tôi sinh email duy nhất mỗi test và xóa bảng sau mỗi test, tỉ lệ flaky giảm từ 19% xuống dưới 1,5%."
+"Với một test đỏ khoảng 1 trên 30 lần, tôi điều tra như một sự cố nhỏ chứ không bấm rerun. Đầu tiên tôi tính số vòng: xác suất thấy ít nhất một lần đỏ sau n vòng là 1 trừ 29/30 mũ n, nên cần khoảng 90 vòng mới có 95% cơ hội tái hiện; ngược lại, sau khi sửa, 0 lần đỏ trong n vòng chỉ chứng minh tỉ lệ dưới khoảng 3 chia n. Vì thế tôi khuếch đại lỗi trước: giới hạn CPU, bật song song, mỗi vòng một seed. Song song, tôi gom bằng chứng của cả lần đỏ lẫn lần xanh: thời điểm, runner, seed, lớp chạy trước, thời lượng, thông điệp lỗi; rồi phân loại: dồn theo giờ là thời gian, lặp lại theo seed là thứ tự, chỉ một runner là môi trường, tăng khi thiếu CPU là race và phải nghi cả code production. Test được cách ly nhưng vẫn chạy mỗi đêm, có owner và điều kiện thoát bằng số vòng xanh trong điều kiện từng làm đỏ. Với team, tôi viết rõ điều đã biết, chưa biết, ai xử lý, khi nào cập nhật. Lần gần nhất, test đó bắt được listener chạy trước commit làm 0,4% payout mất thông báo."
 
-> Senior tip: nếu một test fail khoảng 1/20 lần, đừng chạy lại cho đến khi xanh — hãy tìm tầng không xác định (thời gian, thứ tự, dữ liệu dùng chung, race). Nguyên tắc cốt lõi: cùng một commit phải cho cùng một kết quả, mỗi lần chạy.`,
+> Senior tip: Ghi vào ticket con số "n vòng xanh liên tiếp trong điều kiện từng làm đỏ", đừng ghi "chạy local thấy ổn". Và luôn khuếch đại xác suất lỗi trước khi lặp: đưa tỉ lệ từ 1/30 lên 1/5 thì số vòng cần để thấy đỏ với 95% giảm từ 89 xuống 14, nghĩa là cả vòng điều tra lẫn vòng kiểm chứng đều ngắn đi hơn 6 lần.`,
   follow: [
-    'Bạn có cho phép retry trong CI không, và khi nào retry là chấp nhận được?',
-    'Làm sao phát hiện test phụ thuộc thứ tự chạy mà không phải chạy ngược cả suite hàng ngày?',
-    'Khi nào bạn quyết định xoá một test flaky thay vì sửa nó?'
+    'Test chỉ đỏ trên CI, chưa từng đỏ trên máy dev dù đã chạy 500 lần: bạn thu hẹp khác biệt giữa hai môi trường thế nào?',
+    'Khi bằng chứng chỉ ra flaky là race thật trong code production, bạn ưu tiên sửa và báo cáo với PO, khách hàng thế nào?',
+    'Bạn lưu lịch sử từng lần chạy test (JUnit XML, runner, seed, thời lượng) ở đâu để lần điều tra sau không bắt đầu từ số 0?'
   ],
-  tags: ['flaky-test', 'leadership', 'CI/CD', 'determinism', 'test-process', 'lead'],
+  tags: ['flaky-test', 'investigation', 'reproduction', 'probability', 'quarantine', 'communication', 'lead'],
 },
 {
   id: 'behavioral-084',
@@ -10663,86 +10754,104 @@ Một dịch vụ thông báo đơn hàng viết WebFlux (Spring Boot 3.2) gửi
   id: 'testing-076',
   topic: 'testing',
   level: 'lead',
-  q: 'Bộ test của bạn chạy song song nhiều lớp test, đôi khi fail khoảng 1 lần/30 chạy mà không đổi code. Bạn phát hiện flaky do thứ tự chạy và trạng thái chia sẻ giữa các lớp test ra sao, và sửa sao cho mỗi test độc lập, chạy lại cho ra cùng kết quả?',
-  a: `**Tóm tắt:** Test flaky do thứ tự chạy và trạng thái chia sẻ xảy ra khi test A để lại trạng thái (dữ liệu, biến static, consumer group id) mà test B phụ thuộc vào. Khi chạy song song nhiều lớp test (JUnit parallel execution), các test ghi vào cùng database, cùng Kafka topic, cùng consumer group id ⇒ fail ngẫu nhiên. Sửa bằng cách mỗi test tự tạo dữ liệu độc lập, không dùng biến static/trạng thái chung, và dùng transaction rollback hoặc dọn dẹp sau mỗi test.
+  q: 'Bạn phải đưa bộ 4.600 test Spring Boot (PostgreSQL, Kafka) từ 46 phút chạy tuần tự xuống dưới 12 phút bằng chạy song song mà không sinh thêm flaky. Là lead, bạn thiết kế cấu hình JUnit 5, {{@ResourceLock}}/{{@Isolated}}, cách xử lý trạng thái chia sẻ (static, singleton, Spring context cache, database) và Testcontainers theo fork thế nào?',
+  a: `**Tóm tắt:** Chạy song song an toàn là thuộc tính phải thiết kế cho bộ test, không phải một công tắc. Tôi dùng hai tầng: **fork** (nhiều JVM, mỗi fork có PostgreSQL và Kafka riêng) để cô lập vật lý, và **thread trong fork** (class chạy song song, method trong class tuần tự theo thứ tự ngẫu nhiên có seed) để tận dụng CPU. Với mỗi trạng thái chia sẻ, thứ tự ưu tiên là **cô lập** (dữ liệu riêng mỗi test, database riêng mỗi fork), rồi mới **khoá** ({{@ResourceLock}} READ/READ_WRITE), cuối cùng mới **cách ly** ({{@Isolated}}), vì mỗi khoá là một đoạn chạy tuần tự kéo tụt tốc độ.
 
-### Flaky do chạy song song các lớp test
-- Test A tạo đơn hàng với mã cố định OD-1 và consumer group id order-group trong database/Kafka dùng chung.
-- Test B chạy song song đọc đơn OD-1 hoặc dùng group id order-group ⇒ offset bị chia sẻ, message của test này bị consumer của test kia lấy ⇒ fail lung tung.
-- Nguyên nhân: trạng thái chia sẻ (database chung, Kafka topic/group id, biến static), không phải logic sai.
+### Hai tầng song song và cái giá của từng tầng
+| Tiêu chí | Fork (nhiều JVM) | Thread trong một JVM (JUnit parallel) |
+|---|---|---|
+| Cấu hình | Surefire {{forkCount}}, {{reuseForks}}; Gradle {{maxParallelForks}} | {{junit.jupiter.execution.parallel.*}} |
+| Bị chia sẻ | Không chia sẻ static, singleton, Spring context cache, container | Chia sẻ tất cả những thứ đó |
+| Chi phí | Mỗi fork tự khởi động JVM và Spring context, RAM nhân theo số fork | Rẻ, nhưng trạng thái chung phải an toàn |
+| Chọn số lượng theo | RAM: mỗi fork kéo theo một bộ container | CPU |
 
-### Phát hiện bằng JUnit parallel execution + randomized order
-Chạy nhiều lớp test song song và xáo trộn thứ tự test trong mỗi lớp:
+### Cấu hình JUnit làm điểm khởi đầu
+~~~text
+# src/test/resources/junit-platform.properties
+junit.jupiter.execution.parallel.enabled=true
+# class chạy song song, method trong một class chạy tuần tự
+junit.jupiter.execution.parallel.mode.classes.default=concurrent
+junit.jupiter.execution.parallel.mode.default=same_thread
+# độ song song mặc định: strategy=dynamic, factor 1, tức bằng số CPU mà JVM thấy
+# thứ tự ngẫu nhiên để lộ phụ thuộc ẩn; CI truyền -Djunit.jupiter.execution.order.random.seed=<số build> và in ra log
+junit.jupiter.testclass.order.default=org.junit.jupiter.api.ClassOrderer$Random
+junit.jupiter.testmethod.order.default=org.junit.jupiter.api.MethodOrderer$Random
+~~~
+
+Ba chi tiết hay bị hiểu sai (tôi đã chạy thử trên JUnit 6.0.3, API giống JUnit 5.x):
+- Lớp có **MethodOrderer** (qua {{@TestMethodOrder}} hay mặc định toàn cục như trên, kể cả Random) chạy các method của nó trên **cùng một thread** dù {{mode.default=concurrent}}, trừ khi có {{@Execution(CONCURRENT)}}. JUnit cố ý làm vậy để thứ tự có nghĩa.
+- **Seed chỉ tái hiện được thứ tự khi chạy tuần tự.** Khi song song, {{ClassOrderer}} chỉ quyết định thứ tự xếp hàng, class không chắc bắt đầu đúng thứ tự đó, nên lỗi do hai class chạy cùng lúc không "replay" được bằng seed. Tôi giữ một job nightly tuần tự có seed để săn phụ thuộc thứ tự; lỗi tranh chấp thì sửa bằng cô lập hoặc khoá.
+- {{@Execution(SAME_THREAD)}} trên một class **không** có nghĩa là độc quyền: class chỉ chạy trên thread của node cha và vẫn chồng thời gian với class khác (trong thử nghiệm, nó chạy cùng lúc hai class khác). Muốn độc quyền phải dùng {{@Isolated}} hoặc một khoá chung.
+
+### Trạng thái chia sẻ: static, singleton và Spring context cache
+- **Static và cấu hình toàn JVM** ({{TimeZone.setDefault}}, {{Locale.setDefault}}, {{System.setProperty}}, cache static): bỏ static, inject {{Clock}}/{{ZoneId}}; chưa bỏ được thì khoá bằng {{Resources.TIME_ZONE}}, {{Resources.LOCALE}}, {{Resources.SYSTEM_PROPERTIES}}. **Singleton bean giữ trạng thái**: làm bean stateless (testing-103 đi sâu phần này).
+- **Spring context cache là static trong mỗi JVM** (mặc định tối đa 32 context, LRU, chỉnh bằng {{spring.test.context.cache.maxSize}}). Hai class cùng cấu hình chạy song song dùng chung một context: chung bean, chung mock {{@MockitoBean}}; Spring reset mock sau mỗi test, nên stub của class này có thể bị xoá đúng lúc class kia đang dùng. Lỗi "ApplicationContext ... no longer active" thường do context bị đẩy khỏi cache hoặc bị {{@DirtiesContext}} đóng ở thread khác.
+- Tài liệu Spring Framework khuyên không chạy song song test dùng {{@DirtiesContext}}, {{@MockitoBean}}/{{@MockitoSpyBean}} (hay {{@MockBean}}/{{@SpyBean}} của Boot), {{@TestMethodOrder}} (trừ khi chỉ song song ở mức class), hoặc đổi trạng thái hệ thống dùng chung. Vì mock chỉ bị chia sẻ giữa các class dùng chung một biến thể context, tôi chỉ tuần tự hoá đúng nhóm đó.
+- Spring Framework 6.x (Boot 3.x): context nằm trong cache vẫn chạy Kafka listener, {{@Scheduled}} ở nền và có thể "ăn" message của test khác. Spring Framework 7.0 (Boot 4.x) mặc định tạm dừng context không dùng ({{spring.test.context.cache.pause}}, mặc định ON_CONTEXT_SWITCH), nhưng khi song song nhiều context cùng đang chạy, nên mỗi biến thể context vẫn cần topic và group id riêng.
+
+### Khoá đúng chỗ: READ, READ_WRITE và khoá theo biến thể context
+~~~java
+// Nhiều test chỉ ĐỌC múi giờ mặc định: các khoá READ vẫn chạy song song với nhau
+@ResourceLock(value = Resources.TIME_ZONE, mode = ResourceAccessMode.READ)
+class InvoicePdfTest { /* ... */ }
+
+// Test ĐỔI múi giờ mặc định (code cũ chưa inject ZoneId): READ_WRITE chờ mọi test READ xong
+@ResourceLock(Resources.TIME_ZONE)
+class LegacyReportTest {
+    private TimeZone saved;
+    @BeforeEach void useVietnamTime() {
+        saved = TimeZone.getDefault();
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Ho_Chi_Minh"));
+    }
+    @AfterEach void restore() { TimeZone.setDefault(saved); }
+    @Test void printsLocalDate() { /* ... */ }
+}
+
+// Các class dùng chung một context có @MockitoBean: tuần tự với nhau, song song với phần còn lại
+@ResourceLock("spring-ctx:payment-mocks")
+class RefundControllerTest { /* ... */ }
+
+// Đổi cấu hình cả JVM (Locale, System property): không chia nhỏ được
+@Isolated
+class GlobalConfigTest { /* ... */ }
+~~~
+- Khoá chỉ có tác dụng khi **mọi** test liên quan cùng khai báo: một test đọc múi giờ mà quên khai báo READ vẫn chạy đúng lúc {{LegacyReportTest}} đang đổi nó. Khoá là băng dán tạm; đích đến là inject {{Clock}}/{{ZoneId}}.
+- Khoá được lấy trước {{@BeforeEach}}, nên phần chuẩn bị và dọn dẹp cũng nằm trong vùng khoá.
+
+### Cô lập dữ liệu theo hai tầng, Testcontainers theo fork
+1. **Vật lý giữa các fork**: mỗi fork một PostgreSQL và một Kafka singleton; hoặc một PostgreSQL chung (ví dụ service container của CI) với mỗi fork một database {{orders_it_N}}, N lấy từ {{surefire.forkNumber}} (Surefire thay giá trị từ 1 tới forkCount vào argLine hoặc system property; Gradle có {{org.gradle.test.worker}}, duy nhất theo worker nhưng không chắc liên tiếp).
+2. **Logic trong một fork**: các class trong fork chạy song song trên cùng database, nên mỗi test tự tạo dữ liệu riêng (id ngẫu nhiên, hoặc tenant riêng nếu ứng dụng multi-tenant) và chỉ assert trên dữ liệu của mình. Truncate theo test chỉ an toàn khi không ai khác dùng database đó, điều gần như không bao giờ đúng ở đây. Schema riêng cho từng class cũng không nên: mỗi class một cấu hình datasource là một context riêng, mất context cache.
 
 ~~~java
-@TestMethodOrder(MethodOrderer.Random.class)
-class OrderRepositoryTest {
-    @Test void a_creates_order_with_fixed_code() {
-        repo.save(Order.of("OD-1", 100L));
-    }
+// Container là static nên mỗi JVM fork có đúng MỘT PostgreSQL; fork khác không thấy dữ liệu của fork này
+abstract class IntegrationTestBase {
+    static final PostgreSQLContainer PG = new PostgreSQLContainer("postgres:16-alpine"); // Testcontainers 2.x
+    static { PG.start(); }   // khởi động một lần cho cả fork; Ryuk dọn container khi JVM thoát
 
-    @Test void b_reads_order_code_OD1() {
-        assertThat(repo.findById("OD-1")).isPresent();
+    @DynamicPropertySource
+    static void datasource(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", PG::getJdbcUrl);
+        registry.add("spring.datasource.username", PG::getUsername);
+        registry.add("spring.datasource.password", PG::getPassword);
     }
 }
 ~~~
-- Chạy 5–10 lần: nếu test chỉ đỏ ở một số thứ tự hoặc khi chạy song song ⇒ có dependency thứ tự/trạng thái.
-- Để tái hiện ổn định, tạm đổi sang @TestMethodOrder(MethodOrderer.OrderAnnotation.class) rồi dùng @Order gán đúng thứ tự đã fail (với MethodOrderer.Random, @Order bị bỏ qua), chạy lại nhiều lần.
-- Code trên chỉ xáo thứ tự method trong một lớp; để lộ phụ thuộc giữa các lớp, bật trong junit-platform.properties: {{junit.jupiter.execution.parallel.enabled=true}}, {{junit.jupiter.execution.parallel.mode.classes.default=concurrent}} và {{junit.jupiter.testclass.order.default=org.junit.jupiter.api.ClassOrderer$Random}}; đặt seed tường minh bằng {{junit.jupiter.execution.order.random.seed}} (ví dụ theo số build, in ra log CI) để chạy lại đúng thứ tự đã fail.
-
-### Sửa: mỗi test độc lập
-1. Mỗi test tự tạo dữ liệu (ID duy nhất bằng UUID, timestamp), không dùng mã cứng chung.
-2. Không dùng biến static, static state, ThreadLocal chia sẻ giữa các test.
-3. Mỗi test dùng Kafka consumer group id duy nhất (UUID), topic duy nhất, để offset không bị chia sẻ.
-4. Thay @DirtiesContext (xoá context ⇒ chậm) bằng transaction rollback (@Transactional trên test), truncate sau mỗi test, hoặc dùng Testcontainers container dùng chung nhưng tách schema/table mỗi test. Lưu ý rollback chỉ áp cho code chạy trên thread của test; dữ liệu do Kafka listener, @Async hay request HTTP thật (RANDOM_PORT) ghi thì phải truncate.
-5. Dọn tài nguyên ngoài (file, Kafka topic, Redis key) trong @AfterEach.
-
-Ví dụ đã sửa:
-
-~~~java
-@TestMethodOrder(MethodOrderer.Random.class)
-class OrderRepositoryTest {
-    @Test void creates_order_with_unique_code() {
-        String code = "OD-" + UUID.randomUUID();
-        repo.save(Order.of(code, 100L));
-        assertThat(repo.findById(code)).isPresent();
-    }
-
-    @Test void reads_order_it_created_itself() {
-        String code = "OD-" + UUID.randomUUID();
-        repo.save(Order.of(code, 200L));
-        assertThat(repo.findById(code).get().getAmount()).isEqualTo(200L);
-    }
-}
-~~~
-
-### Quy trình xử lý flaky (lead)
-1. Đo: theo dõi tỉ lệ flaky theo từng test id trong CI.
-2. Tái hiện: chạy test fail khoảng 100 lần (tỉ lệ 1/30 thì 20 lần chỉ có khoảng 49% cơ hội thấy đỏ), bật parallel + random order, nếu đỏ thì xác nhận thứ tự/trạng thái.
-3. Cô lập: gắn nhãn flaky, chạy job riêng, không chặn merge; có ticket và chủ nhiệm.
-4. Sửa tận gốc: làm test độc lập theo 5 nguyên tắc trên.
-5. Hạn chót: 7 ngày để sửa; quá hạn xoá test quarantine và viết lại ở tầng thấp hơn, ổn định hơn.
-
-### Bẫy hay gặp
-- Dùng @TestMethodOrder/@Order để ép thứ tự: che giấu dependency, không sửa root cause. Chỉ dùng tạm để tái hiện.
-- @DirtiesContext trên mỗi test: khởi động lại Spring context ⇒ suite chậm gấp nhiều lần. Thay bằng rollback/truncate.
-- Test chia sẻ file/Redis/Kafka topic/group id: dùng tên duy nhất mỗi test (UUID).
-- Chạy lại test fail mà không sửa (retry): che triệu chứng, mất tín hiệu cảnh báo. Nếu phải retry do hạ tầng, tách sang job riêng và cảnh báo khi tỉ lệ retry tăng.
+- Testcontainers 1.x viết {{PostgreSQLContainer<?>}} ở {{org.testcontainers.containers}}; bản 2.x bỏ generic, chuyển sang {{org.testcontainers.postgresql}}. Không dùng {{@Container}} ở đây vì extension dừng container sau mỗi class.
+- Rào chắn: mỗi {{@Isolated}} hoặc {{@ResourceLock}} mới phải có lý do trong review và ticket gỡ; ArchUnit hoặc Checkstyle cấm cổng cố định, {{@DirtiesContext}} mới, field static không final và {{Thread.sleep}} trong code test.
 
 ### Ví dụ đời thực
-Bộ test integration 600 case của hệ thống đặt hàng, chạy song song nhiều lớp test, khoảng 1/5 lần chạy CI có test fail ngẫu nhiên. Điều tra: tôi bật parallel execution + random order và thấy test OrderStatusTest chỉ fail khi chạy cùng lúc hoặc sau OrderCreateTest — vì OrderCreateTest tạo đơn mã OD-100 cố định và dùng consumer group id order-group, OrderStatusTest cũng tạo đơn OD-100 rồi kiểm tra trạng thái và dùng cùng group id ⇒ chạy sau thì trùng khoá với bản ghi OD-100 cũ chưa được dọn, chạy cùng lúc thì offset bị chia sẻ. Nguyên nhân: dữ liệu cố định và group id chia sẻ. Cách xử lý: (1) mỗi test sinh mã đơn bằng UUID, (2) mỗi test dùng consumer group id duy nhất (UUID), (3) thay @DirtiesContext bằng @Transactional rollback sau mỗi test, (4) dọn Kafka topic và Redis key trong @AfterEach với tên duy nhất. Kết quả: thời gian suite từ 18 phút xuống 7 phút (bỏ @DirtiesContext), tỉ lệ fail ngẫu nhiên dưới 1%, và mọi test fail đều tái hiện được ở máy local.
+Đội 22 dev làm nền tảng logistics, monorepo Maven, 4.600 test (3.700 unit, 900 integration với PostgreSQL và Kafka qua Testcontainers), CI tuần tự 46 phút trên runner 8 vCPU, 32 GB. **Đo:** bật song song ở job nightly không chặn merge, 3 seed mỗi đêm trong một tuần: 64 class đỏ ít nhất một lần (27 đếm cả bảng hoặc dùng email cố định, 15 dùng {{@MockBean}} trên 4 biến thể context chung, 10 đổi TimeZone/Locale/System property, 7 dùng WireMock cổng cố định 8089, 5 giữ cache static). **Thiết kế:** forkCount 4, mỗi fork một PostgreSQL và một Kafka singleton; trong fork, class song song, method tuần tự ngẫu nhiên; builder sinh id ngẫu nhiên, assert theo dữ liệu tự tạo; 15 class mock gom còn 3 biến thể context, mỗi biến thể một {{@ResourceLock}}; 10 class múi giờ tạm khoá {{Resources.TIME_ZONE}}, sau đó 8 class chuyển sang inject {{Clock}}/{{ZoneId}}; WireMock dùng cổng động; cache static thành field instance; chỉ còn 4 class {{@Isolated}}. **Kết quả sau 6 tuần:** CI từ 46 xuống 11 phút (p95 13 phút), RAM đỉnh 21 GB trên 32 GB, tỉ lệ build đỏ không liên quan code khi chạy song song từ 7,8% (tuần đầu) xuống 0,3% trên 520 build; job tuần tự nightly vẫn giữ để săn phụ thuộc thứ tự.
 
 ### Trả lời mẫu khi phỏng vấn
-Flaky test do thứ tự chạy và trạng thái chia sẻ xảy ra khi test A để lại trạng thái (dữ liệu, biến static, Kafka consumer group id) mà test B phụ thuộc. Khi chạy song song nhiều lớp test, các test ghi vào cùng database, cùng topic, cùng group id ⇒ fail ngẫu nhiên. Tôi phát hiện bằng JUnit parallel execution + randomized order (@TestMethodOrder(MethodOrderer.Random.class)): nếu test chỉ fail ở một số thứ tự hoặc khi chạy song song, đã tìm được dependency. Sửa tận gốc bằng cách mỗi test tự tạo dữ liệu có ID duy nhất (UUID), dùng consumer group id duy nhất, không dùng biến static/trạng thái chung, thay @DirtiesContext bằng rollback transaction hoặc truncate sau mỗi test, và dọn tài nguyên ngoài trong @AfterEach. Ví dụ thực tế: bộ 600 test có 1/5 lần fail ngẫu nhiên; sau khi sửa, suite từ 18 phút xuống 7 phút, tỉ lệ fail dưới 1%, và mọi test fail đều tái hiện được local. Tránh dùng retry để che flaky vì đó làm mất tín hiệu cảnh báo.
+"Tôi coi chạy song song là việc thiết kế bộ test chứ không phải bật một cờ. Tôi dùng hai tầng: fork để cô lập vật lý, mỗi JVM có PostgreSQL và Kafka singleton riêng; và thread trong fork với cấu hình class chạy song song, method trong class tuần tự theo thứ tự ngẫu nhiên, seed lấy theo số build để chạy lại được. Trước khi bật, tôi kiểm kê trạng thái chia sẻ: static và cấu hình toàn JVM như TimeZone, bean singleton có trạng thái, Spring context cache vốn dùng chung giữa các class cùng cấu hình kể cả mock, và dữ liệu trong database. Thứ tự ưu tiên là cô lập trước: dữ liệu riêng mỗi test, assert trên dữ liệu mình tạo, database riêng mỗi fork; rồi mới khoá bằng ResourceLock với READ và READ_WRITE, ví dụ khoá theo từng biến thể context có MockitoBean; cuối cùng mới đến Isolated. Tôi lưu ý thêm: seed không tái hiện được lỗi tranh chấp khi chạy song song, nên vẫn giữ một job tuần tự hằng đêm. Ở dự án gần nhất, 4.600 test từ 46 phút xuống 11 phút, tỉ lệ đỏ do song song còn 0,3%."
 
-> Senior tip: test flaky là nợ kỹ thuật của cả team. Nếu một test fail khoảng 1/20 lần, đừng chạy lại cho đến khi xanh — hãy tìm tầng không xác định (thứ tự, dữ liệu dùng chung, group id) và sửa. Nguyên tắc: cùng một commit phải cho cùng một kết quả.`,
-
-follow: [
-    'Bạn cấu hình CI chạy nhiều lớp test song song hay chỉ chạy song song khi nghi ngờ flaky?',
-    'Làm sao bạn phân biệt flaky do thứ tự/trạng thái với flaky do thời gian (sleep/Clock)?',
-    'Khi nào bạn chấp nhận xoá một test flaky thay vì sửa?'
+> Senior tip: Đo phần thời gian của suite nằm trong vùng tuần tự (class {{@Isolated}}, thời gian chờ khoá). Theo định luật Amdahl, chỉ cần 10% chạy tuần tự thì với 16 luồng tăng tốc tối đa cũng chỉ 6,4 lần; vì vậy mỗi khoá thêm vào phải kèm ticket gỡ, và ưu tiên gỡ khoá chiếm nhiều thời gian nhất trước khi nghĩ đến thêm runner.`,
+  follow: [
+    'Trên runner 8 vCPU, 32 GB có Testcontainers, bạn chọn số fork và số thread mỗi fork thế nào, đo gì để biết đã quá tải?',
+    'Seed cố định không tái hiện được lỗi chỉ xảy ra khi hai class chạy cùng lúc: bạn điều tra loại lỗi này bằng cách nào?',
+    'Khi nào bạn chọn mỗi fork một container, khi nào dùng một PostgreSQL chung với mỗi fork một database?'
   ],
-  tags: ['flaky-test', 'test-order', 'parallel-test', 'JUnit', 'determinism', 'leadership'],
+  tags: ['parallel-test', 'JUnit', 'ResourceLock', 'Isolated', 'test-isolation', 'Testcontainers', 'Spring-TestContext', 'lead'],
 },
 {
   id: 'testing-077',
@@ -11306,65 +11415,130 @@ Tôi dùng Pact khi hai team phát triển consumer và provider độc lập. C
   id: 'testing-084',
   topic: 'testing',
   level: 'lead',
-  q: 'Flaky test do thời gian và thứ tự chạy: là lead, bạn tìm nguyên nhân và sửa triệt để thế nào trong pipeline lớn (hàng nghìn test, nhiều team)?',
-  a: `**Tóm tắt:** Flaky test (test chập chờn, lúc pass lúc fail mà không đổi code) do thời gian và thứ tự thường đến từ: dùng giờ thật ({{LocalDateTime.now()}}), chia sẻ trạng thái (DB, static, file), và phụ thuộc thứ tự chạy. Lead phải **đo** (dashboard flaky score), **cô lập** (quarantine có deadline), rồi **sửa gốc** bằng Clock injection và isolation — không che bằng retry.
+  q: 'Bộ test của team đỏ chập chờn vì thời gian: đỏ ở build chạy sau nửa đêm (UTC hoặc giờ của khách), đỏ dồn vào tuần khách ở Úc đổi giờ DST, đỏ khi runner chậm vì {{Thread.sleep}}, và test cuối của class chạy lâu nhận 401 vì token hết hạn giữa chừng. Là lead, bạn sửa tận gốc (Clock, múi giờ, Awaitility, timeout, token và cache) và dựng rào chắn để flaky do thời gian không quay lại thế nào?',
+  a: `**Tóm tắt:** Flaky do thời gian gần như luôn có một trong hai gốc: code hoặc test tự đọc "bây giờ" và múi giờ của máy đang chạy, hoặc test giả định một việc sẽ xong (hay còn hiệu lực) trong một khoảng thời gian thật. Tôi biến "bây giờ" thành tham số (inject {{Clock}} và {{ZoneId}} nghiệp vụ; test dùng Clock cố định hoặc tua được, Ticker giả cho cache) và chỉ chờ theo điều kiện, timeout chỉ là lưới chống treo. Ở vai lead, tôi ghim các ranh giới nguy hiểm (nửa đêm UTC, nửa đêm giờ khách, ngày đổi giờ DST) bằng test có ngày cố định và dựng rào chắn tự động để lỗi không quay lại.
 
-### Phân loại flaky do thời gian và thứ tự
-- **Giờ thật**: code gọi {{LocalDateTime.now()}}, {{System.currentTimeMillis()}}; test chạy sát nửa đêm hoặc timeout 1 giây ⇒ fail ngẫu nhiên.
-- **Chia sẻ trạng thái**: hai test cùng ghi một bảng, một email cố định, một consumer group ⇒ test A để lại rác, test B đọc nhầm.
-- **Phụ thuộc thứ tự**: test B chỉ pass nếu test A chạy trước (A tạo dữ liệu B cần). Đổi thứ tự (hoặc chạy song song) ⇒ B fail.
-- **Lịch thread**: {{@Scheduled}}, {{@Async}}, sleep 100ms chờ việc xong ⇒ race.
+### Năm kiểu flaky do thời gian và dấu vết của từng kiểu
+Lịch sử build thường đã chỉ ra kiểu lỗi trước khi mở code:
 
-### Tìm nguyên nhân trong pipeline lớn
-1. **Dashboard flaky score**: chạy lại (rerun) test fail trên main; test nào pass ở lần rerun mà fail lần đầu ⇒ flaky. Tính điểm theo 30 ngày.
-2. **Chạy random order**: JUnit 5 {{@TestMethodOrder(MethodOrderer.Random.class)}}, hoặc đặt mặc định cho cả suite qua {{junit.jupiter.testmethod.order.default}} và {{junit.jupiter.testclass.order.default}} (thứ tự lớp, JUnit 5.8+) trong {{junit-platform.properties}} để lộ phụ thuộc thứ tự; khi cần tái hiện, cố định seed bằng {{junit.jupiter.execution.order.random.seed}}.
-3. **Phân biệt hạ tầng vs code**: fail do runner/network (infra) tách khỏi fail do logic test.
+| Kiểu | Dấu vết trong lịch sử build |
+|---|---|
+| Hai múi giờ ngầm định (máy chạy test và khách) | Đỏ trong một khung giờ cố định mỗi ngày, lệch đúng 1 ngày |
+| Vượt nửa đêm giữa chừng | Rất hiếm, chỉ ở build chạy sát 00:00 (UTC hoặc giờ khách) |
+| Ngày đổi giờ DST | Dồn vào vài ngày quanh ngày đổi giờ, lệch đúng 1 giờ |
+| Chờ async bằng {{Thread.sleep}}, timeout chặt | Đỏ khi runner tải cao, thời lượng test sát ngưỡng |
+| Hết hạn giữa chừng (token, cache, TTL) | Chỉ các test cuối của class chạy lâu đỏ, 401 hoặc cache miss |
 
-### Sửa gốc
+### Một nguồn "bây giờ" duy nhất
+- Spring Boot không tự tạo bean {{Clock}}: khai báo một bean trả về {{Clock.systemUTC()}}. Múi giờ lấy từ dữ liệu nghiệp vụ, không từ {{ZoneId.systemDefault()}}: "hôm nay của phòng khám" là {{LocalDate.now(clock.withZone(clinic.zone()))}}.
+- Luồng cần thời gian trôi (hết hạn, nhắc lịch) dùng Clock tua được. Bản dưới đây giữ chung trạng thái giữa các bản {{withZone()}}; nếu không, code gọi {{clock.withZone(...)}} sẽ nhận một bản sao không trôi theo khi test tua:
+
 ~~~java
-// 1) Clock injection: không dùng giờ thật
-class OrderService {
-    private final Clock clock;
-    OrderService(Clock clock) { this.clock = clock; }
-    boolean isExpired(Order o) {
-        return o.createdAt.plusDays(3).isBefore(LocalDateTime.now(clock));
-    }
-}
-// test: clock cố định ⇒ không flaky
-// OrderService svc = new OrderService(Clock.fixed(ts, ZoneOffset.UTC));
+final class MutableClock extends Clock {
+    private final AtomicReference<Instant> now;   // dùng chung giữa các bản withZone()
+    private final ZoneId zone;
 
-// 2) Awaitility thay sleep: chờ điều kiện, không chờ mù
-Awaitility.await().atMost(5, SECONDS)
-    .untilAsserted(() -> assertThat(repo.count()).isEqualTo(1));
+    MutableClock(Instant start, ZoneId zone) { this(new AtomicReference<>(start), zone); }
+    private MutableClock(AtomicReference<Instant> now, ZoneId zone) { this.now = now; this.zone = zone; }
+
+    void advance(Duration d) { now.updateAndGet(t -> t.plus(d)); }   // tua thời gian, không ngủ
+    @Override public Instant instant() { return now.get(); }
+    @Override public ZoneId getZone() { return zone; }
+    @Override public Clock withZone(ZoneId z) { return new MutableClock(now, z); }
+}
+~~~
+- Bean {{@Primary}} trong {{@TestConfiguration}} sống trong context được cache, dùng chung giữa các class: đặt lại thời điểm trong {{@BeforeEach}}; chạy song song thì các class tua clock chung một {{@ResourceLock}}.
+
+### DST: chốt "1 ngày" hay "24 giờ" rồi ghim bằng test
+- Sydney năm 2026: ngày 05/04 lúc 03:00 lùi về 02:00 (ngày dài 25 giờ), ngày 04/10 lúc 02:00 nhảy lên 03:00 (ngày 23 giờ). Việt Nam không có DST, nên dev ở Việt Nam không bao giờ tự gặp lỗi này trên máy mình.
+- {{plusDays(1)}} giữ giờ địa phương (nhắc lúc 9 giờ sáng hôm trước), {{plusHours(24)}} giữ đúng 24 giờ thực (hạn token, SLA tính theo giờ). Chọn cái nào là quyết định nghiệp vụ: tôi chốt với PO và ghi vào tiêu chí chấp nhận.
+- Giờ không tồn tại (02:30 ngày 04/10) được java.time đẩy thành 03:30; giờ lặp hai lần (02:30 ngày 05/04) mặc định lấy offset sớm hơn (+11:00), muốn lần sau thì gọi {{withLaterOffsetAtOverlap()}}. Job chạy lúc 02:30 giờ khách cần test riêng hai ngày đó.
+
+~~~java
+class ReminderPolicy {
+    private final Clock clock;
+    ReminderPolicy(Clock clock) { this.clock = clock; }
+    // Nghiệp vụ: nhắc trước 1 NGÀY theo lịch phòng khám, giữ nguyên giờ địa phương
+    ZonedDateTime remindAt(ZonedDateTime appointment) { return appointment.minusDays(1); }
+    boolean isDue(ZonedDateTime appointment) { return !ZonedDateTime.now(clock).isBefore(remindAt(appointment)); }
+}
+
+@Test
+void reminderStaysAt9amAcrossDstEnd() {
+    ZoneId sydney = ZoneId.of("Australia/Sydney");   // 05/04/2026: 03:00 lùi về 02:00
+    ZonedDateTime appointment = ZonedDateTime.of(2026, 4, 5, 9, 0, 0, 0, sydney);
+    Clock beforeReminder = Clock.fixed(Instant.parse("2026-04-03T21:59:59Z"), sydney); // 08:59:59 ngày 04/04 giờ Sydney
+    ReminderPolicy policy = new ReminderPolicy(beforeReminder);
+    // nếu ai đổi sang minusHours(24), kết quả thành 10:00 và dòng này đỏ ngay, bất kể test chạy ngày nào
+    assertEquals(ZonedDateTime.of(2026, 4, 4, 9, 0, 0, 0, sydney), policy.remindAt(appointment));
+    assertEquals(Duration.ofHours(25), Duration.between(policy.remindAt(appointment), appointment));
+    assertFalse(policy.isDue(appointment));
+}
 ~~~
 
-### Quy trình lead ở quy mô team
-| Bước | Làm gì | Metric |
-|---|---|---|
-| Đo | Dashboard flaky score 30 ngày | flaky rate < 1% |
-| Cô lập | {{@Tag("flaky")}} + job riêng, ticket owner + deadline 7 ngày | quarantine resolution time |
-| Sửa gốc | Clock injection, UUID data, isolation | flaky rate giảm |
-| Văn hoá | Cấm retry che, reward fix gốc | change failure rate |
+### Async và timeout trên CI chậm
+~~~java
+// Chờ theo điều kiện: xanh ngay khi SMS đã gửi; atMost rộng không tốn gì khi test đúng
+await().atMost(Duration.ofSeconds(20)).pollInterval(Duration.ofMillis(50))
+       .untilAsserted(() -> assertEquals(SmsStatus.SENT, smsRepo.status(appointmentId)));
+~~~
+- {{atMost}} chỉ bị dùng hết khi test thật sự hỏng, nên đặt rộng cho runner chậm (mặc định của Awaitility là 10 giây, poll 100 ms).
+- Khẳng định phủ định ("lịch đã huỷ thì không gửi SMS") cũng không chờ bằng sleep; {{during(...)}} của Awaitility chỉ chứng minh "không xảy ra trong N giây" mà tốn trọn N giây. Tốt hơn là chờ tín hiệu xác định (job báo đã xử lý xong lô chứa lịch đã huỷ) rồi mới assert 0 SMS.
+- Timeout của JUnit chỉ là lưới chống treo, không phải điều kiện đúng sai:
 
-### Bẫy hay gặp
-- **Retry che triệu chứng**: cấu hình retry tự động ⇒ test xanh giả, bug thật lọt.
-- **Quarantine vĩnh viễn**: test bị cô lập nhưng không ai sửa ⇒ mất độ phủ âm thầm.
-- **Sửa bằng sleep dài hơn**: chỉ giảm tần suất, không hết flaky.
+~~~text
+# src/test/resources/junit-platform.properties
+junit.jupiter.execution.timeout.default=5 m
+junit.jupiter.execution.timeout.mode=disabled_on_debug
+# JUnit 5.12+: in thread dump ngay trước khi ngắt test bị timeout, biết nó kẹt ở đâu
+junit.jupiter.execution.timeout.threaddump.enabled=true
+~~~
+
+### Token và cache hết hạn giữa chừng
+- Token TTL 5 phút tạo một lần trong {{@BeforeAll}} bị từ chối sau khoảng 6 phút (cộng clock skew mặc định 60 giây của {{JwtTimestampValidator}} trong Spring Security), nên class chạy lâu hơn thế trên runner chậm thì các test cuối nhận 401. Tạo token trong {{@BeforeEach}} hoặc ngay trong test. Test "token hết hạn bị từ chối" không ngủ 6 phút: cho validator dùng Clock của ứng dụng ({{setClock(clock)}}) rồi tua MutableClock.
+- Caffeine đọc thời gian qua {{Ticker}} (nano giây): test truyền {{ticker(fakeNanos::get)}} với một {{AtomicLong}}, tua đúng khoảng {{expireAfterWrite}} là {{getIfPresent}} trả về null.
+- TTL của Redis do server đếm, Clock trong JVM không điều khiển được: test chỉ kiểm tra TTL đã đặt đúng (đọc lại bằng {{getExpire}}), không ngủ chờ key biến mất.
+
+### Rào chắn để lỗi không quay lại
+~~~java
+@Test
+void productionCodeReadsTimeOnlyThroughClock() {
+    JavaClasses classes = new ClassFileImporter()
+        .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
+        .importPackages("com.clinic");
+    noClasses()
+        .should().callMethod(LocalDate.class, "now")      // chỉ chặn bản KHÔNG tham số
+        .orShould().callMethod(LocalDateTime.class, "now")
+        .orShould().callMethod(ZonedDateTime.class, "now")
+        .orShould().callMethod(Instant.class, "now")
+        .orShould().callMethod(System.class, "currentTimeMillis")
+        .because("thời gian phải đi qua Clock được inject")
+        .check(classes);
+}
+~~~
+- {{callMethod}} không kèm kiểu tham số chỉ khớp bản không tham số, nên {{LocalDate.now(clock)}} vẫn hợp lệ. Ngược lại, rule cấm sleep trong code test phải ghi kiểu, {{callMethod(Thread.class, "sleep", long.class)}}, thêm bản {{Duration.class}} (Java 19+) và {{TimeUnit.class}}; thiếu kiểu tham số thì rule vẫn xanh mà không chặn gì.
+- Hai job hằng đêm chạy cả suite ở {{Pacific/Kiritimati}} (UTC+14) và {{Pacific/Pago_Pago}} (UTC-11), truyền {{-Duser.timezone}} qua argLine vì JVM chỉ đọc múi giờ mặc định một lần. Kiritimati lệch ngày với UTC từ 10:00 đến 23:59 UTC, Pago Pago từ 00:00 đến 10:59 UTC, nên chạy lúc nào cũng có một job "lệch ngày".
+- Test biên parameterized với Clock cố định: 23:59:59 UTC, 00:00 giờ khách, hai ngày đổi giờ của thị trường, 31/12, 29/02/2028.
 
 ### Ví dụ đời thực
-Team 15 dev, 3000 test, flaky 12% (360/3000 test từng vừa fail vừa pass trên cùng commit trong 30 ngày), CI 18 phút. Điều tra: top flaky là OrderServiceIT (email cố định trùng unique), PaymentKafkaIT (consumer group id cứng), ReportE2E (sleep chờ async), InvoiceDueDateTest (gọi {{LocalDate.now()}}, đỏ mỗi khi job chạy qua nửa đêm UTC). Xử lý: dashboard + quarantine 7 ngày, Clock injection, UUID email/group, Awaitility thay sleep, cấm retry. Sau 8 tuần: flaky 12% → 0.8%, CI 18 → 7 phút, change failure rate 14% → 6%.
+Đội 9 dev ở Đà Nẵng làm hệ thống đặt lịch, nhắc lịch bằng SMS cho 40 phòng khám nha khoa ở Sydney (Spring Boot 3.3, PostgreSQL, 2.300 test); CI chạy trên runner UTC, máy dev ở UTC+7. **Triệu chứng:** từ 02/03 đến 12/04/2026 có 37 build đỏ không liên quan đến commit, dev quen tay rerun. **Điều tra** (gom các lần đỏ theo giờ, ngày, thông điệp lỗi):
+1. 19 lần: {{AppointmentSlotTest}}, {{InvoiceDateTest}} đỏ ở build chạy từ 13:00 UTC (20:00 giờ Việt Nam, nửa đêm ở Sydney khi đang là UTC+11), lệch đúng 1 ngày: test lấy "hôm nay" bằng {{LocalDate.now()}} theo múi giờ máy, code tính theo giờ Sydney. Sáng hôm sau rerun thì xanh.
+2. 7 lần: {{ReminderPolicyTest}} đỏ trong hai ngày 03 và 04/04 (test cũ tạo lịch hẹn "ngày mai", "ngày kia" từ giờ thật), lệch đúng 1 giờ vì code dùng {{minusHours(24)}}. Trên production, SMS cho mọi lịch hẹn ngày 05/04 đã gửi lúc 10:00 thay vì 09:00.
+3. 8 lần: 23 chỗ {{Thread.sleep(800)}} chờ SMS gửi qua {{@Async}}; runner tải cao gửi mất tới 1,4 giây.
+4. 3 lần: {{BookingApiIT}} nhận 401 ở các test cuối: token tạo trong {{@BeforeAll}}, TTL 5 phút, class chạy 6,5 phút.
+
+**Xử lý:** bean {{Clock}} cộng múi giờ lưu theo phòng khám, thay 46 lời gọi {{now()}} không tham số rồi bật rule ArchUnit; chốt với PO nhắc theo giờ phòng khám, đổi sang {{minusDays(1)}}, ghim test vào 05/04 và 04/10; 17 sleep chờ việc xảy ra đổi sang Awaitility, 6 sleep chứng minh "không gửi SMS" đổi sang chờ job báo xong lô; token theo từng test; hai job nightly UTC+14 và UTC-11. **Kết quả đo được:** 8 tuần sau, 0 build đỏ do thời gian trên 610 build; suite nhanh hơn khoảng 12 giây (bỏ 18,4 giây ngủ cố định, các lần chờ theo điều kiện thường xong sau vài trăm mili giây); job UTC+14 bắt thêm 2 chỗ in ngày bằng múi giờ mặc định trong hoá đơn PDF trước khi lên production.
 
 ### Trả lời mẫu khi phỏng vấn
-Là lead, tôi không sửa flaky bằng retry, vì retry chỉ biến tín hiệu thành tiếng ồn. Việc đầu tiên là đo: dashboard đánh dấu test vừa fail vừa pass trên cùng commit trong 30 ngày, kèm phân loại do hạ tầng hay do code. Với flaky do thời gian và thứ tự, tôi bật random order cho cả suite bằng MethodOrderer.Random và ClassOrderer.Random để lộ test phụ thuộc nhau, cố định seed khi cần tái hiện. Test nghi ngờ được quarantine bằng @Tag flaky, có ticket, owner và hạn 7 ngày. Sửa gốc thì theo từng loại: giờ thật thay bằng Clock inject vào service, test dùng Clock.fixed; dữ liệu dùng chung như email hay consumer group thay bằng UUID; sleep thay bằng Awaitility chờ điều kiện; mỗi test tự dọn dữ liệu của nó. Về văn hoá, tôi cấm retry che lỗi và ghi nhận người sửa tận gốc. Ví dụ: 3000 test, flaky rate 12%; sau 8 tuần còn 0.8%, CI từ 18 xuống 7 phút, change failure rate từ 14% xuống 6%. Nguyên tắc: flaky là nợ của cả team, hệ thống quan trọng hơn cá nhân.
+"Với flaky do thời gian, tôi đọc lịch sử build trước: đỏ theo khung giờ cố định và lệch đúng một ngày là hai múi giờ ngầm định; đỏ quanh ngày đổi giờ và lệch đúng một giờ là DST; đỏ khi runner tải cao là chờ bằng sleep; chỉ test cuối của class đỏ với 401 là token hết hạn giữa chừng. Cách sửa chung là biến 'bây giờ' thành tham số: inject Clock và ZoneId nghiệp vụ; test dùng Clock cố định, hoặc Clock tua được khi cần thời gian trôi, Ticker giả cho cache, và cho bộ kiểm tra JWT dùng chung Clock đó. Với DST, tôi chốt với PO 'một ngày' nghĩa là plusDays hay 24 giờ, rồi ghim test vào đúng ngày đổi giờ của thị trường. Với async, tôi chờ theo điều kiện bằng Awaitility; timeout của JUnit chỉ là lưới chống treo. Cuối cùng là rào chắn: ArchUnit cấm now không tham số và Thread.sleep trong test, cộng job hằng đêm ở UTC+14 và UTC-11. Ở dự án đặt lịch cho phòng khám ở Sydney, cách này đưa 37 build đỏ do thời gian trong 6 tuần về 0, và lộ ra một lỗi thật: SMS nhắc lịch gửi trễ một giờ vào ngày đổi giờ."
 
-> Senior tip: Đừng mở chiến dịch sửa cả 360 test flaky cùng lúc. Fix top 10 test flaky có impact cao nhất (chạy nhiều, chặn pipeline lâu) — một nhóm nhỏ test thường gây phần lớn nỗi đau pipeline.
-`,
+> Senior tip: Tôi đưa vào checklist review một câu hỏi cho mọi test dính đến thời gian: "test này còn xanh không nếu chạy lúc 23:59:59 UTC ngày 31/12, vào ngày đổi giờ của khách, trên runner chậm gấp 10 lần, ở múi giờ UTC+14?". Trong 8 tuần sau đợt sửa, câu hỏi này chặn 5 PR mang lỗi thời gian mới ngay ở review, trước khi chúng kịp thành test đỏ chập chờn trên CI.`,
   follow: [
-    'Bạn phân biệt flaky do hạ tầng (runner, network) và do code test thế nào trên dashboard?',
-    'Khi nào nên quarantine một test, và ai chịu trách nhiệm sửa?',
-    'Bạn đo và theo dõi flaky rate ra sao để biết có tiến bộ?',
+    'Job {{@Scheduled}} chạy lúc 02:30 hằng ngày theo giờ khách: vào ngày giờ đó không tồn tại hoặc lặp lại hai lần, bạn muốn nó chạy mấy lần, và test điều đó thế nào mà không chờ đến ngày đổi giờ thật?',
+    'Một Clock tua được là bean dùng chung trong Spring context đã cache: nó gây flaky thế nào khi các class test chạy song song, và bạn thiết kế lại ra sao?',
+    'Hệ thống lưu thời điểm ở cột {{timestamp}} không có múi giờ trong PostgreSQL, còn JVM của các service chạy ở múi giờ khác nhau: bạn phát hiện và sửa lỗi lệch giờ này thế nào?'
   ],
-  tags: ['flaky-test', 'time', 'ordering', 'Clock', 'Awaitility', 'quarantine', 'leadership'],
+  tags: ['flaky-test', 'Clock', 'time-zone', 'DST', 'Awaitility', 'token-expiry', 'ArchUnit', 'lead'],
 },
 {
   id: 'testing-085',
