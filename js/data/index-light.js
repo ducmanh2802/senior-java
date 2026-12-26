@@ -4460,6 +4460,8 @@ window.DATA_INDEX = {
     {"id":"lesson-concurrency-044","track":"concurrency","order":44,"title":"Structured concurrency lồng nhau (nested scopes): cha tạo con, con tạo cháu, một lỗi ở bất kỳ tầng nào phải unwind cả cây — mô phỏng trên Java 17 bằng pool riêng mỗi scope","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-concurrency-045","track":"concurrency","order":45,"title":"ReentrantLock + Condition: producer-consumer bằng await/signal, không dùng BlockingQueue","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-concurrency-046","track":"concurrency","order":46,"title":"ReentrantReadWriteLock: khóa đọc-ghi cho workload đọc nhiều, và khi KHÔNG nên dùng","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-concurrency-047","track":"concurrency","order":47,"title":"ThreadLocal trong thread pool: rò dữ liệu giữa request và cách dọn dẹp","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-concurrency-048","track":"concurrency","order":48,"title":"Timeout budget: phân bổ thời gian cho các bước con trong một request","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-spring-001","track":"spring","order":1,"title":"IoC và DI: container quản lý object","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-spring-002","track":"spring","order":2,"title":"AOP và proxy: lời gọi nội bộ bỏ qua advice","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-spring-003","track":"spring","order":3,"title":"@Transactional: propagation và rollback","level":"senior","minutes":35,"ex":1},

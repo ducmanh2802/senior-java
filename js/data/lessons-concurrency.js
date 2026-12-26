@@ -12585,5 +12585,275 @@ class ReadWriteCache {
     ],
     related: ['concurrency-002'],
     tags: ['ReentrantReadWriteLock', 'read lock', 'write lock', 'read-heavy', 'cache', 'snapshot'],
+  },
+  {
+    id: 'lesson-concurrency-047',
+    track: 'concurrency',
+    order: 47,
+    title: 'ThreadLocal trong thread pool: rò dữ liệu giữa request và cách dọn dẹp',
+    level: 'senior',
+    minutes: 30,
+    goals: [
+      'Hiểu ThreadLocal lưu dữ liệu theo thread, không theo request',
+      'Nhận ra rò dữ liệu (context leak) khi dùng thread pool',
+      'Viết được mẫu set/clear trong finally để không rò sang request sau',
+    ],
+    body: `### Tóm tắt
+ThreadLocal lưu giá trị theo thread, không theo request. Trong thread pool, thread được tái sử dụng, nên nếu không clear() sau khi xử lý xong, request sau có thể đọc được context của request trước (rò dữ liệu) hoặc giữ reference gây rò bộ nhớ.
+
+### Vấn đề
+Một web server dùng thread pool 20 thread. Request A đặt userId vào ThreadLocal. Thread xử lý A xong nhưng không remove. Request B dùng lại thread đó, đọc userId và thấy userId của A.
+
+### Cách làm đúng
+Luôn set context ở đầu task và remove trong finally, kể cả khi task ném exception.
+
+~~~java
+ThreadLocal<String> CTX = new ThreadLocal<>();
+void handle(Request r) {
+    CTX.set(r.userId);
+    try {
+        process(r);
+    } finally {
+        CTX.remove();
+    }
+}
+~~~
+
+### Vì sao thread pool làm chuyện này khó
+Mỗi request thường được xử lý trên một thread lấy từ pool, không phải thread riêng cho request. Pool giữ thread sống để tránh chi phí tạo thread; thread đó có thể chạy hàng nghìn request liên tiếp. ThreadLocal (dưới hood là ThreadLocalMap gắn trong mỗi Thread) lưu giá trị theo key của chính thread, nên giá trị của request A còn sót khi thread được đưa vào pool để chạy request B. remove() xóa entry trong map của thread; nếu không xóa, entry và object nó trỏ tới (session, security context, parser, buffer) còn được thread giữ cho tới khi thread thoát — với pool dài đời thì đó là rò bộ nhớ thật, không chỉ là dính data.
+
+Cần phân biệt hai loại rò:
+- Rò dữ liệu (context leak): request B đọc nhầm giá trị của A (userId, traceId, tenant). Không gây OOM nhưng gây lỗi logic khó truy vết, đặc biệt khi log gộp nhiều request.
+- Rò bộ nhớ: entry ThreadLocal giữ object lớn (hoặc object giữ object lớn) trong map của thread tái sử dụng. Nếu value là classloader của một plugin hoặc thư viện, thread pool có thể giữ classloader đó suốt đời, gây leak classloader và OOM sau nhiều lần deploy/refresh.
+
+### Vì sao remove() trong finally và không chỉ set(null)
+set(null) có thể để lại entry với value null tùy implementation và version JDK; remove() xóa hẳn entry, nhẹ hơn và chắc hơn. Nên dùng remove() trong finally. Nếu cần giữ ngữ cảnh của caller trên thread do ứng dụng tạo (không phải pool), hãy lưu giá trị cũ rồi khôi phục, thay vì remove() làm mất ngữ cảnh cũ; với request thread trong pool thì mặc định rỗng, remove() là đúng. InheritableThreadLocal chỉ sao chép khi tạo thread mới; thread trong pool được tạo sớm nên không nhận context của request hiện tại và không tự cập nhật khi cha đổi. Vì vậy đừng dựa vào InheritableThreadLocal cho pool; hãy truyền context tường minh hoặc bọc executor (TaskDecorator, Context Propagation).
+
+ThreadLocal không an toàn theo nghĩa đồng bộ; nó chỉ tách dữ liệu theo thread. Hai thread dùng key khác nhau vẫn an toàn; cùng key trên cùng thread thì cùng value. Vấn đề không phải race mà là thời gian sống của entry so với vòng đời request.
+
+### Lỗi hay gặp
+- Quên remove() trong nhánh exception.
+- Dùng InheritableThreadLocal với pool: thread con kế thừa nhưng không cập nhật khi thread cha thay đổi.
+- Lưu object lớn trong ThreadLocal rồi không remove.
+
+### Ví dụ đời thực
+Service xử lý 1000 request/giây trên pool 50 thread. Sau khi thêm logging traceId bằng ThreadLocal, QA thấy traceId của request trước xuất hiện trong log của request sau. Nguyên nhân: filter set traceId nhưng không remove trong finally. Sửa: remove trong finally.
+
+### Trả lời mẫu khi phỏng vấn
+ThreadLocal gắn giá trị với thread chứ không với request. Với thread pool, thread được tái dùng, nên nếu tôi set context mà không dọn, request sau đọc được context của request trước: log sai traceId, security context sai, hoặc giữ object lớn suốt đời thread. Tôi luôn set context ở đầu nhiệm vụ và remove trong finally, kể cả khi task ném exception, để entry không còn trong ThreadLocalMap của thread. Với context cần truyền qua pool, tôi không dùng InheritableThreadLocal vì nó chỉ có tác dụng khi tạo thread mới; thay vào đó bọc executor để chụp ngữ cảnh lúc submit và phục hồi trong task con, hoặc dùng công cụ context propagation của framework. Nếu value là object nặng, tôi cũng theo dõi kích thước entry và đảm bảo mọi đường ra, kể cả lỗi, đều dọn.
+
+> Senior tip: Trong Spring, MDC (SLF4J) dùng ThreadLocal; request filter phải clear MDC trong finally.
+
+### Liên hệ phỏng vấn
+`,
+    exercises: [
+      {
+        title: 'TaskRunner set context và clear trong finally',
+        prompt: `Viết lớp TaskRunner với method run(Callable, String): set context, chạy task, remove trong finally. Kèm ScopedContext.`,
+        starter: `import java.util.concurrent.Callable;
+
+class ScopedContext {
+    static final ThreadLocal<String> CTX = new ThreadLocal<>();
+    static void set(String v) { CTX.set(v); }
+    static String get() { return CTX.get(); }
+    static void clear() { CTX.remove(); }
+}
+
+class TaskRunner {
+    String run(Callable<String> task, String contextValue) throws Exception {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name);
+    }
+    public static void main(String[] args) throws Exception {
+        TaskRunner r = new TaskRunner();
+        String res1 = r.run(() -> ScopedContext.get(), "user-42");
+        check("context-available", "user-42".equals(res1));
+        check("cleared-after", ScopedContext.get() == null);
+        try { r.run(() -> { throw new RuntimeException("boom"); }, "ctx"); } catch (Exception e) {}
+        check("cleared-on-exception", ScopedContext.get() == null);
+        String res4 = r.run(() -> "ok", "x");
+        check("result-returned", "ok".equals(res4));
+        System.out.println("RESULT " + passed + "/" + total);
+        System.exit(0);
+    }
+}`,
+        reference: `import java.util.concurrent.Callable;
+
+class ScopedContext {
+    static final ThreadLocal<String> CTX = new ThreadLocal<>();
+    static void set(String v) { CTX.set(v); }
+    static String get() { return CTX.get(); }
+    static void clear() { CTX.remove(); }
+}
+
+class TaskRunner {
+    String run(Callable<String> task, String contextValue) throws Exception {
+        ScopedContext.set(contextValue);
+        try {
+            return task.call();
+        } finally {
+            ScopedContext.clear();
+        }
+    }
+}`,
+        hints: ['set trước try, remove trong finally', 'return task.call() trong try'],
+        explain: 'Set context ở đầu, chạy task, remove trong finally kể cả exception.',
+      },
+    ],
+    check: [
+      { q: 'ThreadLocal lưu dữ liệu theo cái gì?', options: ['Request', 'Thread', 'Class', 'JVM'], answer: 1, explain: 'ThreadLocal lưu theo thread, không theo request.' },
+      { q: 'Vì sao rò dữ liệu trong thread pool?', options: ['Thread bị kill', 'Thread tái sử dụng nhưng context không remove', 'GC chậm', 'Classloader'], answer: 1, explain: 'Thread pool tái sử dụng thread; không remove thì request sau đọc context cũ.' },
+      { q: 'Cách an toàn?', options: ['Không dùng ThreadLocal', 'set trong try, remove trong finally', 'Dùng static field', 'Tăng pool size'], answer: 1, explain: 'try/finally đảm bảo remove kể cả exception.' },
+    ],
+    related: ['concurrency-002'],
+    tags: ['ThreadLocal', 'context leak', 'thread pool', 'finally'],
+  },
+  {
+    id: 'lesson-concurrency-048',
+    track: 'concurrency',
+    order: 48,
+    title: 'Timeout budget: phân bổ thời gian cho các bước con trong một request',
+    level: 'senior',
+    minutes: 30,
+    goals: [
+      'Hiểu timeout budget: tổng thời gian cho request phân bổ cho các bước con',
+      'Viết được cơ chế kiểm tra deadline còn lại trước mỗi bước',
+      'Hủy các bước còn lại khi hết budget',
+    ],
+    body: `### Tóm tắt
+Timeout budget là tổng thời gian cho một request, phân bổ cho các bước con (gọi DB, gọi service A, gọi service B). Mỗi bước kiểm tra deadline còn lại; nếu hết budget thì hủy các bước còn lại thay vì để request treo.
+
+### Vấn đề
+Request có SLA 200ms. Bước 1 (DB) mất 180ms, bước 2 và 3 chưa chạy. Nếu vẫn gọi với timeout 100ms mỗi bước, tổng có thể 380ms.
+
+### Cách làm
+Tính deadline = now + budget. Trước mỗi bước, kiểm tra remaining = deadline - now. Nếu remaining <= 0, throw TimeoutException.
+
+~~~java
+class Budget {
+    private final long deadlineNanos;
+    Budget(long budgetMs) { deadlineNanos = System.nanoTime() + budgetMs * 1_000_000; }
+    long remainingMs() { return (deadlineNanos - System.nanoTime()) / 1_000_000; }
+    void check() { if (remainingMs() <= 0) throw new TimeoutException("budget exhausted"); }
+}
+~~~
+
+### Vì sao budget tổng quan trọng hơn timeout từng bước
+Timeout của từng bước bảo vệ một dependency, không bảo vệ SLA của request. Nếu DB được cho 2s, service A 2s, service B 2s và chúng chạy tuần tự, request có thể mất 6s dù mỗi bước đều trong timeout. Client hoặc gateway có timeout 2s sẽ đóng cửa sớm, backend vẫn chạy tiếp, rồi client retry — load tăng, SLA tệ hơn. Budget (deadline chung) buộc mỗi bước chỉ dùng phần còn lại: bước 1 dùng 180ms trong 200ms thì bước 2/3 chỉ có ~20ms, nên phải hủy hoặc trả partial.
+
+Ba thứ dễ sai:
+- Tính sai baseline: dùng thời gian trung bình để chia budget, nhưng p99/p999 của tổng là tổng của phân phối; một bước chậm thường xuyên làm sụt SLA. Nên đặt budget dựa trên p99 muốn có và để dư buffer cho hop tiếp theo.
+- Bỏ quên cancellation: hết budget không có nghĩa thread bước con tự dừng. Nếu nó đang block I/O, cần interrupt/cancel tương thích (hoặc không chờ nó xong trong request) và side effect phải idempotent hoặc rollback. Cancel là yêu cầu, không phải lời hứa tuyệt đối.
+- Không truyền deadline xuống: downstream vẫn nghĩ mình có timeout riêng và chạy lâu hơn budget của cha. Truyền deadline còn lại (gRPC metadata, HTTP header, hoặc context) để nó cũng tự dừng; nếu không, bạn chỉ kiểm soát được phía mình.
+
+Với retry: mỗi lần retry nên dùng phần budget còn lại, không reset timeout. Nếu không đủ cho một lần nữa thì fail nhanh và báo, thay vì đẩy request qua nhiều lần retry làm SLA tệ hơn.
+
+### Lỗi hay gặp
+- Mỗi bước dùng timeout cố định, không trừ thời gian đã dùng.
+- Không cancel bước con đang chạy khi hết budget.
+- Đo thời gian bằng currentTimeMillis thay vì nanoTime.
+
+### Ví dụ đời thực
+API tổng hợp gọi 3 downstream với SLA 300ms. Bước 1 mất 250ms. Budget còn 50ms. Bước 2 và 3 bị hủy, trả partial response. Client hiển thị dữ liệu có sẵn.
+
+### Trả lời mẫu khi phỏng vấn
+Timeout budget là deadline chung cho một request, không phải bunches timeout riêng cho từng bước. Mỗi bước kiểm tra remaining trước khi chạy; nếu hết budget thì hủy các bước còn lại hoặc trả partial thay vì để request treo. Tôi dùng System.nanoTime để đo khoảng thời gian, không dùng currentTimeMillis, vì nanoTime không đi theo hệ thời gian và phù hợp để đo thời lượng. Trong microservices, tôi cũng truyền deadline còn lại xuống downstream (gRPC metadata, HTTP header hoặc context) để các service cùng tôn trọng một SLA, và mỗi lần retry chỉ được dùng phần budget còn lại. Nếu không đủ cho một lần retry, tôi fail nhanh, ghi log và báo thay vì reset timeout rồi kéo dài request vượt SLA.
+
+> Senior tip: Trong microservices, truyền budget qua header (X-Timeout-Remaining) để downstream cũng tôn trọng budget.
+
+### Liên hệ phỏng vấn
+`,
+    exercises: [
+      {
+        title: 'Budget kiểm tra deadline',
+        prompt: `Viết lớp Budget với constructor, remainingMs, check. Viết BudgetRunner.run(Callable, Budget).`,
+        starter: `import java.util.concurrent.Callable;
+import java.util.concurrent.TimeoutException;
+
+class Budget {
+    private final long deadlineNanos;
+    Budget(long budgetMs) {
+        deadlineNanos = System.nanoTime() + budgetMs * 1_000_000L;
+    }
+    long remainingMs() {
+        throw new UnsupportedOperationException("TODO");
+    }
+    void check() throws TimeoutException {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class BudgetRunner {
+    String run(Callable<String> task, Budget budget) throws Exception {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name);
+    }
+    public static void main(String[] args) throws Exception {
+        BudgetRunner r = new BudgetRunner();
+        Budget b1 = new Budget(1000);
+        String res1 = r.run(() -> "ok", b1);
+        check("enough-budget", "ok".equals(res1));
+        Budget b2 = new Budget(0);
+        try { Thread.sleep(5); } catch (Exception e) {}
+        boolean threw = false;
+        try { r.run(() -> "ok", b2); } catch (TimeoutException e) { threw = true; }
+        check("exhausted-throws", threw);
+        Budget b3 = new Budget(100);
+        check("remaining-positive", b3.remainingMs() > 0);
+        Budget b4 = new Budget(1000);
+        boolean ok = true;
+        try { b4.check(); } catch (Exception e) { ok = false; }
+        check("check-ok", ok);
+        System.out.println("RESULT " + passed + "/" + total);
+        System.exit(0);
+    }
+}`,
+        reference: `import java.util.concurrent.Callable;
+import java.util.concurrent.TimeoutException;
+
+class Budget {
+    private final long deadlineNanos;
+    Budget(long budgetMs) {
+        deadlineNanos = System.nanoTime() + budgetMs * 1_000_000L;
+    }
+    long remainingMs() {
+        return (deadlineNanos - System.nanoTime()) / 1_000_000L;
+    }
+    void check() throws TimeoutException {
+        if (remainingMs() <= 0) throw new TimeoutException("budget exhausted");
+    }
+}
+
+class BudgetRunner {
+    String run(Callable<String> task, Budget budget) throws Exception {
+        budget.check();
+        return task.call();
+    }
+}`,
+        hints: ['remainingMs = (deadline - now)/1e6', 'check throw nếu <= 0', 'run gọi check trước task.call()'],
+        explain: 'Budget lưu deadline; remainingMs tính thời gian còn lại; check throw khi hết; runner kiểm tra trước khi chạy.',
+      },
+    ],
+    check: [
+      { q: 'Timeout budget là gì?', options: ['Timeout mỗi bước', 'Tổng thời gian request phân bổ cho bước con', 'Retry count', 'Thread pool size'], answer: 1, explain: 'Tổng thời gian cho request phân bổ cho các bước con.' },
+      { q: 'Vì sao dùng nanoTime?', options: ['Dễ đọc', 'Độ phân giải cao hơn currentTimeMillis', 'Thread-safe', 'Không overflow'], answer: 1, explain: 'nanoTime có độ phân giải cao, phù hợp đo khoảng thời gian ngắn.' },
+      { q: 'Khi hết budget?', options: ['Retry', 'Hủy các bước còn lại', 'Tăng timeout', 'Bỏ qua'], answer: 1, explain: 'Hủy các bước còn lại để không vi phạm SLA.' },
+    ],
+    related: ['concurrency-004'],
+    tags: ['timeout budget', 'deadline', 'SLA', 'nanoTime'],
   }
 );
