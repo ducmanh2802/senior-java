@@ -32,5 +32,4 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã sửa dấu đầy đủ cho 4 id: api-081, api-082, api-083, api-084 (q, a, follow). Giữ nguyên id, topic, level, tags, code, thuật ngữ tiếng Anh. Các đáp án đã có **Tóm tắt:**, ### Trả lời mẫu khi phỏng vấn, > Senior tip: nên không bổ sung thêm mục.
-Reviewed-by: kilo (T3164R)
+api-081..api-084 đã có dấu đầy đủ và đạt chuẩn (find-nodiac báo 0 dòng). Không cần sửa.
