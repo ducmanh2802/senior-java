@@ -5579,6 +5579,8 @@ window.DATA_INDEX = {
     ["bug-070","parallelStream ghi vào ArrayList/HashMap dùng chung -> mất bản ghi","lead",[]],
     ["bug-071","Thread pool đảo thứ tự event: ORDER_UPDATED vượt ORDER_CREATED, đơn đã trả tiền vẫn hiện Chờ thanh toán","senior",["microservices","concurrency"]],
     ["bug-072","ReDoS ở regex kiểm tra họ tên: 9 request làm CPU 100%, mở tài khoản tê liệt 47 phút","senior",["scenario","jvm","devops","api"]],
+    ["bug-073","Cache key thiếu tham số trả dữ liệu sai người: giá VIP bị leak cho khách thường","senior",[]],
+    ["bug-074","Tràn số int khi cộng tiền theo đồng: tổng doanh thu tháng thành số âm","senior",[]],
   ],
   sd: [
     {"id":"sd-001","title":"Chuyển tiền liên ngân hàng qua Napas"},

@@ -14899,4 +14899,201 @@ boolean isValid(CharSequence value) {
   "related": ["scenario-205","scenario-144","jvm-006","devops-057","api-025"],
   "tags": ["ReDoS","regex","catastrophic backtracking","Bean Validation","CPU 100%","jstack","top -H","bug"]
 }
+,
+{
+  id: 'bug-073',
+  title: 'Cache key thiếu tham số trả dữ liệu sai người: giá VIP bị leak cho khách thường',
+  domain: 'Thương mại điện tử / Cache',
+  level: 'senior',
+  severity: 'P1',
+  minutes: 20,
+  story: `**Bối cảnh dự án:** Service giá sản phẩm cache kết quả {{@Cacheable}} theo productId. Giá thực tế phụ thuộc **hạng thành viên** (tier): STANDARD / VIP / PREMIUM. Cache key chỉ theo productId, nên khách thường thấy giá VIP và ngược lại.
+
+**Sự cố:** Nhân viên báo cáo: khách thường xem sản phẩm A thấy giá 890.000 (giá VIP) thay vì 1.090.000. 12% đơn bị bán lỗ.
+
+**Nhiệm vụ của bạn:** Sửa {{PriceService.getPrice}} để cache key gồm cả tier.`,
+  artifacts: [
+    { name: 'cache-config.yml', lang: 'yaml', content: `spring:
+  cache:
+    type: redis
+  redis:
+    host: redis.local
+    port: 6379
+# Cache TTL 5 minutes
+# Key pattern: price::{productId}::{tier}` }
+  ],
+  starter: `import java.util.*;
+
+// ===== Code cần sửa =====
+class PriceService {
+    private final Map<String, Long> cache = new HashMap<>();
+    long computeCount = 0;
+
+    /** Trả giá cho sản phẩm theo hạng thành viên. */
+    long getPrice(long productId, String tier) {
+        String key = String.valueOf(productId);   // BUG: thiếu tier
+        Long cached = cache.get(key);
+        if (cached != null) return cached;
+        long price = computePrice(productId, tier);
+        cache.put(key, price);
+        return price;
+    }
+
+    private long computePrice(long productId, String tier) { computeCount++; return 1000 + productId * 10 + (tier.equals("VIP") ? -200 : 0); }
+}`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) {
+        PriceService s = new PriceService();
+        long p1 = s.getPrice(1, "STANDARD");
+        long p2 = s.getPrice(1, "VIP");
+        check("khac_tier_khac_gia", p1 != p2, "STANDARD và VIP phải khác giá, thực tế cả hai = " + p1);
+        check("gia_dung", p1 == 1010 && p2 == 810, "STANDARD=1010, VIP=810, thực tế " + p1 + " / " + p2);
+        // gọi lại cùng tier phải trả cache (không compute lại) - kiểm qua counter
+        long before = s.computeCount;
+        s.getPrice(1, "STANDARD");
+        check("cache_hit", s.computeCount == before, "gọi lại cùng tier không được compute lại");
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference: `class PriceService {
+    private final Map<String, Long> cache = new HashMap<>();
+    long computeCount = 0;
+
+    long getPrice(long productId, String tier) {
+        String key = productId + ":" + tier;   // cache key gồm cả tier
+        Long cached = cache.get(key);
+        if (cached != null) return cached;
+        long price = computePrice(productId, tier);
+        cache.put(key, price);
+        return price;
+    }
+    private long computePrice(long productId, String tier) { computeCount++; return 1000 + productId * 10 + (tier.equals("VIP") ? -200 : 0); }
+}`,
+  hints: [
+    'Cache key phải chứa TẤT CẢ tham số ảnh hưởng kết quả, không chỉ productId.',
+    'Trong Spring: @Cacheable(key = "#productId + tier") hoặc dùng SpEL.',
+    'Lỗi này hay gặp: cache theo id sản phẩm nhưng giá còn phụ thuộc user tier, region, currency.',
+  ],
+  rootCause: `**Cache key thiếu tham số tier.** Giá thực tế phụ thuộc hạng thành viên, nhưng key chỉ theo productId → cache trả giá của người đầu tiên truy vấn cho mọi người sau. Đây là lỗi "cache poisoning" do key không đầy đủ.`,
+  fix: `### Cách sửa
+Đưa tier vào cache key. Trong Spring: {{@Cacheable(key = "#productId + ':' + #tier")}}.
+
+### Trên production thật
+- Cache key phải chứa mọi input ảnh hưởng output (user tier, region, currency, version).
+- Thêm test: cùng productId, khác tier → khác giá.
+- Xem xét cache per-user khi giá phụ thuộc user.
+
+### Phòng ngừa
+- Review: mọi @Cacheable phải kiểm tra key có đủ tham số.
+- Test cache hit/miss với các combination khác nhau.
+
+### Liên hệ phỏng vấn
+"Cache sai dữ liệu cho user khác" là lỗi production phổ biến. Nêu được cache key phải đầy đủ và test combination.
+
+Extra production notes: cache key must include all params, monitor hit rate, review all Cacheable. On production, add observability around cache hit/miss and per-tier hit rate, alert when one tier's data leaks to another, and run integration tests that exercise concurrent requests from different tiers. Also consider cache versioning so a price formula change invalidates stale entries without manual flush.
+
+Senior tip: always test combinations.`
+,
+  related: [],
+  tags: ['cache', 'cache-key', 'spring', 'bug']
+},
+{
+  id: 'bug-074',
+  title: 'Tràn số int khi cộng tiền theo đồng: tổng doanh thu tháng thành số âm',
+  domain: 'Fintech / Báo cáo',
+  level: 'senior',
+  severity: 'P1',
+  minutes: 20,
+  story: `**Bối cảnh dự án:** Service tính tổng doanh thu tháng từ danh sách giao dịch (đơn vị đồng, VND). Tổng vượt 2.147.483.647 → int tràn thành số âm.
+
+**Sự cố:** Báo cáo tháng 11/2026 cho merchant lớn hiển thị doanh thu **-1.847.483.648 đồng** thay vì 3.000.000.000.
+
+**Nhiệm vụ của bạn:** Sửa {{RevenueService.monthlyTotal}} để dùng long/BigDecimal và phát hiện overflow.`,
+  artifacts: [
+    { name: 'report.txt', lang: 'text', content: `merchant=M-001 month=2026-11 total=-1847483648 (expected ~3000000000)
+merchant=M-002 month=2026-11 total=450000000
+merchant=M-003 month=2026-11 total=1200000000
+Note: int max = 2147483647, monthly totals for large merchants exceed this` }
+  ],
+  starter: `import java.util.*;
+
+// ===== Code cần sửa =====
+class RevenueService {
+    /** Tổng doanh thu tháng (VND). */
+    int monthlyTotal(List<Integer> amounts) {
+        int total = 0;
+        for (int a : amounts) total += a;   // BUG: int overflow
+        return total;
+    }
+    long monthlyTotalExact(List<Integer> amounts) {
+        int total = 0;
+        for (int a : amounts) total += a;
+        return total;
+    }
+}`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) {
+        RevenueService s = new RevenueService();
+        List<Integer> big = new ArrayList<>();
+        for (int i = 0; i < 3; i++) big.add(1_000_000_000);
+        long r = s.monthlyTotal(big);
+        check("khong_tran", r == 3_000_000_000L, "kỳ vọng 3.000.000.000, thực tế " + r);
+        check("rong", s.monthlyTotal(List.of()) == 0, "danh sách rỗng = 0");
+        check("exact_khong_tran", s.monthlyTotalExact(big) == 3_000_000_000L, "monthlyTotalExact phải trả 3.000.000.000, thực tế " + s.monthlyTotalExact(big));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference: `class RevenueService {
+    long monthlyTotal(List<Integer> amounts) {
+        long total = 0;
+        for (int a : amounts) total += a;
+        return total;
+    }
+    long monthlyTotalExact(List<Integer> amounts) {
+        long total = 0;
+        for (int a : amounts) total = Math.addExact(total, a);
+        return total;
+    }
+}`,
+  hints: [
+    'int chỉ chứa đến 2.147.483.647. Tổng doanh thu dễ vượt → dùng long.',
+    'Math.addExact ném ArithmeticException khi overflow.',
+    'Với tiền, cân nhắc BigDecimal để tránh mọi rounding.',
+  ],
+  rootCause: `**Integer overflow.** int có giới hạn 2^31-1. Cộng tiền theo đồng với merchant lớn vượt giới hạn → wrap-around thành số âm. Báo cáo hiển thị số âm gây nhầm lẫn.`,
+  fix: `### Cách sửa
+Dùng long (hoặc BigDecimal cho tiền). Math.addExact để phát hiện overflow.
+
+### Trên production thật
+- Dùng long cho tổng tiền, BigDecimal cho tiền có phần thập phân.
+- Validate tổng không vượt giới hạn trước khi trả.
+- Cảnh báo khi tổng gần giới hạn.
+
+### Phòng ngừa
+- Test với số lớn.
+- Code review: mọi tổng tiền phải dùng long/BigDecimal.
+
+### Liên hệ phỏng vấn
+"Overflow khi cộng tiền" là lỗi kinh điển. Nêu được int limit, dùng long, Math.addExact, BigDecimal.
+
+Extra production notes: use long max 9e18, validate totals, test with large data. On production, add an assertion/guard that rejects totals exceeding a safe threshold, log and alert on any ArithmeticException from Math.addExact, and include a regression test that sums a full month of large transactions. For financial aggregates, prefer BigDecimal with explicit scale and rounding mode, and persist sums in a column wide enough to hold the maximum expected value.
+
+Senior tip: overflow is silent.`
+,
+  related: [],
+  tags: ['overflow', 'int', 'long', 'money', 'bug']
+}
+
 );
