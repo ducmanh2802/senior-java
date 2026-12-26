@@ -5523,6 +5523,8 @@ window.DATA_INDEX = {
     ["lab-review-029","review","PR \"Job đối soát cuối ngày bằng @Scheduled\"","senior"],
     ["lab-review-030","review","PR \"Consumer Kafka xử lý sự kiện thanh toán\"","senior"],
     ["lab-review-031","review","PR \"API tìm kiếm khách hàng cho back-office\"","senior"],
+    ["lab-review-032","review","PR \"Cache phí vận chuyển trong-process bằng ConcurrentHashMap.computeIfAbsent\"","senior"],
+    ["lab-review-033","review","PR \"Job gửi xác nhận đơn hàng cho khách\"","senior"],
   ],
   bugs: [
     ["bug-001","Ví điện tử: khách rút được tiền hai lần","senior",["scenario"]],

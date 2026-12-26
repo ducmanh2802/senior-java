@@ -7175,5 +7175,356 @@ public interface CustomerRepository extends JpaRepository<Customer, Long> {
     ],
     tags: ['code-review', 'spring-security', 'sql-injection', 'pagination', 'dto', 'n-plus-one', 'branch-scoping', 'pull-request'],
   },
+  {
+    id: 'lab-review-032',
+    category: 'review',
+    title: 'PR "Cache phí vận chuyển trong-process bằng ConcurrentHashMap.computeIfAbsent"',
+    level: 'senior',
+    scenario: `Bạn là Senior trong team Order của một sàn thương mại điện tử (Spring Boot 3.3, Java 21, PostgreSQL 15, Redis 7, 4 pod sau load balancer, múi giờ Asia/Ho_Chi_Minh). Chưa từng có cache trong-process; team đang dùng Redis cho trang sản phẩm. Một dev mid mở PR thêm cache phí vận chuyển theo mã bưu chính + hạng khách hàng + bucket trọng lượng + mức dịch vụ, với ý định giảm call sang Pricing Service (chỉ hỗ trợ 150 request/giây). Sự cố phát hiện sau merge: p99 của API tính phí tăng từ khoảng 180ms lên khoảng 9s trong 20 phút, có request ném IllegalStateException "Recursive update of entry with computed value", nhiều thread http-nio-8080-exec-* bị kẹt trong Pricing Service (mỗi call 200-400ms), một số khách thấy phí khác với giá app, và RAM mỗi pod tăng khoảng 600MB trong 2 giờ (cache có khoảng 500.000 khóa và không giới hạn). Hệ thống có 4 pod, cao điểm 12.000 đơn/giây; Pricing Service đang ổn định nhưng chậm. Tech lead nhờ bạn review PR này trước khi deploy sang staging và production.`,
+    artifacts: [
+      { name: 'PR-9101.md', lang: 'text', content: `PR #9101  feat(order): in-process cache cho phí vận chuyển
+Author: minh.tran   Reviewers: you, lead.hoang   Base: develop
 
-);
+## What
+- ShippingFeeService.feeFor(postalCode, tier, weightBucket, serviceLevel) dùng ConcurrentHashMap.computeIfAbsent(key, ...) để gọi Pricing Service một lần cho mỗi khóa.
+- Mỗi pod giữ cache riêng, không chia sẻ giữa pod.
+- Key gồm 4 thành phần; không có TTL, không giới hạn kích thước.
+- Có 2 lần gọi computeIfAbsent lồng nhau: feeForTierOnly gọi feeFor trong mapping function.
+
+## Why
+Giảm số request lên Pricing Service từ khoảng 12.000/giây xuống khoảng 2.000/giây.
+
+## Notes
+- Spring Boot 3.3, Java 21, 4 pod
+- CI xanh: unit test 1 luồng, 1 key, mock Pricing trả 3 option
+- P99 mục tiêu: dưới 300ms` },
+      { name: 'ShippingFeeService.java', lang: 'java', content: `@Service
+public class ShippingFeeService {
+
+    private final PricingClient pricingClient;
+    private final ConcurrentHashMap<String, List<ShippingOption>> feeCache = new ConcurrentHashMap<>(); // line 6
+
+    public List<ShippingOption> feeFor(String postalCode, String tier, String weightBucket, String serviceLevel) { // line 9
+        String key = postalCode + '|' + tier + '|' + weightBucket + '|' + serviceLevel; // line 10
+        List<ShippingOption> options = feeCache.computeIfAbsent(key, k -> { // line 11
+            List<ShippingOption> loaded = pricingClient.calculate(postalCode, tier, weightBucket, serviceLevel); // line 12 - HTTP 200-400ms
+            loaded.sort(Comparator.comparing(ShippingOption::cost)); // line 13
+            return loaded; // line 14 - list trả về do Pricing Client tạo, không immutable
+        }); // line 15
+        options.add(new ShippingOption("COD_FEE", new BigDecimal("20000"))); // line 16 - sửa list đang nằm trong cache
+        return options;
+    }
+
+    public List<ShippingOption> feeForTierOnly(String tier) { // line 20
+        String key = "ALL|" + tier + "|ALL|ALL"; // line 21
+        return feeCache.computeIfAbsent(key, k -> feeFor("00000", tier, "ALL", "ALL")); // line 22 - gọi lại trong mapping
+    }
+}` },
+      { name: 'jstack-1.txt', lang: 'text', content: `JNI global refs: 42, weak refs: 3
+
+"http-nio-8080-exec-17" #42 prio=5 os_prio=0 cpu=1204.31ms elapsed=90.12s tid=0x00007f2a1c80a000 nid=0x1f3 waiting on condition [0x00007f2a3c000000]
+   java.lang.Thread.State: RUNNABLE
+	at sun.net.www.protocol.http.HttpURLConnection$HttpInputStream.read(HttpURLConnection.java:1)
+	at com.acme.pricing.PricingClient.calculate(PricingClient.java:88)
+	at java.util.concurrent.ConcurrentHashMap.computeIfAbsent(ConcurrentHashMap.java:1)
+	at com.acme.order.ShippingFeeService.lambda$feeFor$0(ShippingFeeService.java:12)
+	at java.util.concurrent.ConcurrentHashMap.computeIfAbsent(ConcurrentHashMap.java:1)
+	at com.acme.order.ShippingFeeService.feeFor(ShippingFeeService.java:11)
+	...
+
+"http-nio-8080-exec-23" #57 prio=5 os_prio=0 cpu=980.02ms elapsed=90.44s tid=0x00007f2a1d12b000 nid=0x2a7 waiting on condition [0x00007f2a3d000000]
+   java.lang.Thread.State: TIMED_WAITING (parking)
+	at jdk.internal.misc.Unsafe.park(Native Method)
+	at java.util.concurrent.locks.LockSupport.park(LockSupport.java:1)
+	at java.util.concurrent.ConcurrentHashMap.computeIfAbsent(ConcurrentHashMap.java:1)
+	at com.acme.order.ShippingFeeService.feeFor(ShippingFeeService.java:11)
+	at com.acme.order.OrderController.fee(OrderController.java:64)
+	...
+
+"http-nio-8080-exec-31" #63 prio=5 os_prio=0 cpu=880.10ms elapsed=90.77s tid=0x00007f2a1d99c000 nid=0x341 runnable
+   java.lang.Thread.State: RUNNABLE
+	at com.acme.order.ShippingFeeService.feeForTierOnly(ShippingFeeService.java:22)
+	at java.util.concurrent.ConcurrentHashMap.computeIfAbsent(ConcurrentHashMap.java:1)
+	at com.acme.order.ShippingFeeService.lambda$feeForTierOnly$0(ShippingFeeService.java:22)
+	at java.util.concurrent.ConcurrentHashMap.computeIfAbsent(ConcurrentHashMap.java:1)
+	at com.acme.order.ShippingFeeService.feeFor(ShippingFeeService.java:11)
+	...
+` },
+      { name: 'app-log.txt', lang: 'text', content: `2027-02-03T10:12:07.412+07:00 INFO  c.a.o.ShippingFeeService - cache key 700000|GOLD|2-5|STANDARD loaded latency=412ms size=502311
+2027-02-03T10:12:07.831+07:00 ERROR c.a.o.ShippingFeeService - IllegalStateException: Recursive update of entry with computed value key=ALL|GOLD|ALL|ALL
+2027-02-03T10:12:08.001+07:00 INFO  c.a.o.OrderController - GET /api/orders/918273/fee latency=9021ms
+2027-02-03T10:12:08.010+07:00 WARN  c.a.o.ShippingFeeService - cache size=502311 target<=5000
+2027-02-03T10:12:08.104+07:00 INFO  c.a.o.OrderController - GET /api/orders/918274/fee latency=8870ms
+2027-02-03T10:12:08.230+07:00 ERROR c.a.o.ShippingFeeService - IllegalStateException: Recursive update of entry with computed value key=ALL|SILVER|ALL|ALL` },
+    ],
+    questions: [
+      'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor), kèm dòng code và hậu quả trên production.',
+      'Giải thích tại sao mapping function của computeIfAbsent không được gọi HTTP và tại sao gọi computeIfAbsent lồng trong mapping nguy hiểm; đề xuất bản sửa cho đúng (giá trị bất biến, load ngoài compute, TTL, giới hạn kích thước, negative cache, fallback khi Pricing lỗi).',
+      'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+    ],
+    hints: [
+      'Đọc theo thứ tự rủi ro: computeIfAbsent giữ khóa bin trong lúc mapping chạy; HTTP 200-400ms làm các thread cùng bin chờ, p99 nhảy; mapping gọi computeIfAbsent lại trên cùng map là vi phạm ràng buộc, gây IllegalStateException "Recursive update" (một số tương tác có thể deadlock); list mutable được cache rồi add() mỗi lần gọi, nên mọi request dùng chung list bị sửa; không TTL/giới hạn → 500k khóa và RAM phình; lỗi Pricing không được lưu cache nên mỗi request retry call.',
+      'ConcurrentHashMap.computeIfAbsent chỉ an toàn khi mapping function ngắn, đơn giản, không I/O chậm và không cập nhật map này. Giá trị cache phải bất biến (List.copyOf/record) và mọi biến thể phí phải được tính trước khi cache. Nên dùng Caffeine LoadingCache/AsyncLoadingCache hoặc CompletableFuture single-flight với load trên executor riêng; cache key đủ 4 thành phần, có TTL và maximumSize; negative cache ngắn cho khóa chưa có; khi Pricing lỗi thì fallback last-known snapshot hoặc 503 + Retry-After, không đè lỗi lên cache.',
+      'Về test: nhiều thread cùng key với WireMock chậm 500ms phải chỉ 1 lần gọi Pricing và không exception; test giá trị bất biến (sửa list trả về thì cache không đổi); test TTL và size cap; test negative cache; test Pricing treo/ lỗi với timeout và circuit breaker; test 4 pod và invalidation khi quy tắc đổi. Khen phần ý định giảm tải, nhưng yêu cầu refactor trước merge.',
+    ],
+    answer: `**Tóm tắt:** PR có 3 blocker: mapping function của computeIfAbsent gọi HTTP blocking (200-400ms) trong khi giữ khóa bin, nên nhiều thread chờ và p99 ~9s; gọi computeIfAbsent lồng trong mapping (feeForTierOnly) vi phạm ràng buộc "không cập nhật map này" nên ném IllegalStateException "Recursive update of entry with computed value" (một số tương tác có thể deadlock); giá trị cache là list mutable do Pricing Client trả về và code add() vào nó mỗi lần gọi, nên mọi request dùng chung một list bị sửa, phí nhảy và dữ liệu bẩn. Major: không TTL/giới hạn kích thước → khoảng 500.000 khóa và RAM +600MB/pod; không cache negative và không xử lý lỗi Pricing; không có invalidation khi quy tắc đổi. Minor: metrics hit/miss và log quá nhiều. Không approve; đề xuất không I/O trong computeIfAbsent, giá trị bất biến, Caffeine/async loading single-flight, TTL + cap, negative cache ngắn, fallback/circuit breaker.
+
+### Nguyên nhân gốc
+
+ConcurrentHashMap.computeIfAbsent thực hiện một lượt nguyên tử: nó khoá bin (bucket) tương ứng rồi gọi mapping function trong suốt thời gian đó. Các thread khác cùng bin phải chờ; thread khác bin có thể đi tiếp, nhưng nếu load rất cao thì đa số request đều rơi vào vài bin nóng. Mapping function chậm 200-400ms nghĩa là khóa bin bị giữ 200-400ms mỗi lần miss; với 12.000 đơn/giây và cache miss do key mới/lần đầu, p99 tăng vọt và thread pool Tomcat cạn.
+
+Ngoài ra, docs của ConcurrentHashMap nói rõ mapping function phải ngắn, đơn giản và không được cập nhật các mappings khác của map này. Nếu mapping gọi computeIfAbsent lại trên cùng map (feeForTierOnly gọi feeFor), nó là cập nhật đệ quy; JDK ném IllegalStateException "Recursive update of entry with computed value". Với nhiều bin khác nhau, thứ tự khoá có thể tạo deadlock, nên coi đây là không an toàn tuyệt đối.
+
+Cuối cùng, giá trị được cache là List<ShippingOption> trả từ Pricing Client, không immutable. Dòng 16 add() vào list đó thay đổi chính object đang nằm trong cache cho mọi thread và mọi lần gọi sau. Mỗi lần feeFor có thể thêm một phần tử COD_FEE, nên list phình và dữ liệu lệch; nếu list có cấu trúc phân cấp, caller sửa cũng làm bẩn cache dùng chung.
+
+### Dẫn chứng
+
+- PR-9101.md: "dùng ConcurrentHashMap.computeIfAbsent(key, ...) để gọi Pricing Service một lần cho mỗi khóa", "không có TTL, không giới hạn kích thước", "feeForTierOnly gọi feeFor trong mapping function".
+- ShippingFeeService.java:11-15: mapping function gọi pricingClient.calculate (đường HTTP 200-400ms) rồi return list; dòng 16 options.add(...) sửa list đang cache; dòng 22 gọi feeFor bên trong computeIfAbsent.
+- jstack-1.txt: exec-17 và exec-23 đang trong PricingClient.calculate/computeIfAbsent; exec-31 có stack feeForTierOnly → feeFor → computeIfAbsent (đệ quy). Ba thread cùng lúc giữ chờ cho thấy ảnh hưởng đa thread, không chỉ một request.
+- app-log.txt: 10:12:07.412 load 412ms cho key 700000|GOLD|2-5|STANDARD; 10:12:07.831 ném IllegalStateException cho key=ALL|GOLD|ALL|ALL; 10:12:08.001 request 918273 mất 9021ms; 10:12:08.010 request 918274 mất 8870ms; cache size=502311 với target<=5000. Các con số này khớp với mô tả p99 ~9s và RAM +600MB/pod.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | ShippingFeeService 11-15 | Mapping function gọi HTTP blocking trong khi giữ khóa bin của ConcurrentHashMap | Thread chờ, thread pool cạn, p99 ~9s; request người dùng treo |
+| Blocker | ShippingFeeService 22 | computeIfAbsent lồng trong mapping trên cùng map | IllegalStateException "Recursive update of entry with computed value"; một tương tác có thể deadlock |
+| Blocker | ShippingFeeService 14-16 | Cache list mutable rồi options.add() mỗi lần gọi | Mọi request dùng chung list bị sửa, phí và số item lệch; dữ liệu bẩn lan sang các request khác |
+| Major | PR-9101 Notes + ShippingFeeService 6 | Không TTL, không maximumSize | Khoảng 500.000 khóa, RAM +600MB/pod trong 2 giờ; cache phình vô hạn |
+| Major | ShippingFeeService 11-15 | Lỗi Pricing không được cache negative; mỗi request retry HTTP | Khi Pricing chậm/lỗi, thundering herd về Pricing; không có tắt dòng |
+| Major | PR-9101 | Không invalidation khi quy tắc phí đổi | Khách thấy phí cũ sau khi Pricing cập nhật; cần version/TTL |
+| Minor | ShippingFeeService 12, app-log | Log key đầy đủ và kích thước cache; không metric hit/miss | Khó khai thác sự cố; log có thể phình và lộ dữ liệu vận chuyển |
+
+### Cách sửa đề xuất
+
+Tách I/O ra khỏi khoá cache: dùng Caffeine LoadingCache (hoặc CompletableFuture single-flight) để mỗi khóa chỉ load một lần, các thread khác chờ cùng kết quả; giá trị cache là danh sách bất biến (List.copyOf) và đã bao gồm mọi thành phần phí (gộp COD_FEE vào snapshot trước khi cache). Ví dụ dạng Caffeine:
+
+~~~java
+private final LoadingCache<String, List<ShippingOption>> cache = Caffeine.newBuilder()
+    .maximumSize(50_000)
+    .expireAfterWrite(Duration.ofMinutes(10))
+    .build(key -> {
+        List<ShippingOption> loaded = pricingClient.calculate(/* 4 tham số */);
+        List<ShippingOption> snapshot = new ArrayList<>(loaded);
+        snapshot.add(new ShippingOption("COD_FEE", new BigDecimal("20000")));
+        return List.copyOf(snapshot); // bất biến, không add lại sau khi cache
+    });
+~~~
+
+Nếu muốn giữ ConcurrentHashMap: dùng computeIfAbsent chỉ để tạo CompletableFuture, I/O chạy trên executor riêng, xóa future khi lỗi; caller chờ kết quả hoặc trả về CompletableFuture theo ngữ cảnh. Tuyệt đối không gọi computeIfAbsent/compute/merge lại trên cùng map trong mapping.
+
+Thêm TTL theo nhu cầu (ví dụ 5-10 phút) và maximumSize (ví dụ 50.000); key nên có version/ngày của quy tắc để đổi phí không phải xoá toàn bộ. Negative cache: khóa chưa có kết quả thì lưu một danh sách rỗng với TTL rất ngắn (ví dụ 30 giây) để tránh gọi lặp lại; không cache lỗi thời gian. Khi Pricing lỗi hoặc treo: circuit breaker + timeout ngắn, fallback last-known snapshot theo tier/region nếu có, nếu không thì trả 503 có Retry-After; đừng để request chờ vô hạn. Nếu cần nhất quán giữa các pod, dùng Redis hoặc broadcast version thay vì tin mỗi pod có cùng cache.
+
+### Phòng ngừa
+
+- Checklist review: không I/O chậm trong computeIfAbsent/compute/merge; mapping phải ngắn và không cập nhật map đó; giá trị cache bất biến; có TTL và giới hạn kích thước; có negative cache; có fallback và metric.
+- Ưu tiên công cụ có single-flight và xử lý lỗi sẵn (Caffeine) thay vì tự viết kết hợp map + HTTP.
+- Đo hit/miss, latency load, memory, lỗi Pricing; load test 4 pod với key mới và key nóng.
+- Khi quy tắc phí đổi, dùng version trong key hoặc event broadcast; không chờ TTL chậm nếu cần tức thì.
+
+### Test cần thêm trước khi approve
+
+- Test concurrency: 100 thread cùng key, WireMock delay 500ms; assert Pricing gọi 1 lần, không exception, thời gian trong ngưỡng.
+- Test không đệ quy: gọi feeForTierOnly nhiều thread đồng thời, assert không IllegalStateException và chỉ 1 load cho key phụ.
+- Test bất biến: lấy list từ cache, add/sửa item, gọi lại và assert dữ liệu gốc không đổi; assert COD_FEE nằm trong snapshot và không nhân đôi.
+- Test TTL/size: TTL ngắn hết hạn thì load lại; maximumSize bị chặn thì evict theo chính sách của Caffeine.
+- Test negative cache: mã bưu chính lạ lần 1 gọi Pricing, lần 2 không gọi (trong TTL ngắn).
+- Test Pricing lỗi/treo: timeout cắt, circuit breaker mở, fallback last-known hoặc 503; assert không thundering herd.
+- Test 4 pod: mỗi pod cache riêng, quy tắc đổi có version/invalidate đúng.
+
+### Cách viết comment review
+
+- Blocker: "Mapping function gọi HTTP 200-400ms trong khi giữ khóa bin của ConcurrentHashMap, nên thread chờ và p99 ~9s. Đưa load ra khỏi computeIfAbsent (Caffeine/CompletableFuture single-flight)."
+- Blocker: "feeForTierOnly gọi computeIfAbsent lồng trên cùng map, gây IllegalStateException Recursive update (có thể deadlock). Bỏ lần gọi lồng, xử lý tier riêng hoặc load gộp."
+- Blocker: "Cache list mutable rồi add() mỗi lần gọi, mọi request dùng chung list bị sửa. Trả List.copyOf/record bất biến và tính COD_FEE trước khi cache."
+- Major: "Không TTL/maximumSize → 500k khóa và RAM +600MB/pod. Thêm expireAfterWrite và maximumSize; có version key khi quy tắc đổi."
+- Major: "Lỗi Pricing không cache negative và không fallback, gây thundering herd. Thêm negative cache ngắn, timeout, circuit breaker, fallback/503."
+- Khen phần ý định giảm tải và key đủ 4 thành phần; đề nghị pair về cơ chế cache của Caffeine trước khi sửa tiếp.
+
+> Senior tip: Khi review bất kỳ cache nào dùng map nguyên tử, mình hỏi ba câu: mapping function có I/O chậm không, có cập nhật lại map đó không, giá trị có immutable không. Ba câu này bắt được phần lớn sự cố treo, lỗi Recursive update và dữ liệu bẩn trong cache. Thêm hai thói quen: luôn có TTL/giới hạn kích thước, và luôn có đường fallback khi nguồn dữ liệu lỗi. Cache mà không biết hit rate và độ phình của nó thì chỉ là rủi ro chờ xảy ra.`,
+    rubric: [
+      'Chỉ ra mapping function gọi HTTP blocking trong khi giữ khóa bin → thread chờ, p99 ~9s',
+      'Chỉ ra computeIfAbsent lồng trên cùng map → IllegalStateException Recursive update/deadlock',
+      'Chỉ ra cache list mutable rồi add() → mọi request dùng chung list bị sửa',
+      'Chỉ ra không TTL/maximumSize → 500k khóa, RAM +600MB/pod',
+      'Chỉ ra lỗi Pricing không cache negative/fallback → thundering herd',
+      'Đề xuất bản sửa: load ngoài compute, giá trị bất biến, TTL/cap, negative cache, fallback/circuit breaker',
+      'Đề xuất test: concurrency, bất biến, TTL/size, negative, Pricing lỗi, 4 pod',
+    ],
+    tags: ['code-review', 'cache', 'concurrenthashmap', 'computeifabsent', 'deadlock', 'immutability', 'caffeine', 'ttl', 'negative-cache', 'circuit-breaker', 'pull-request'],
+  },
+  {
+    id: 'lab-review-033',
+    category: 'review',
+    title: 'PR "Job gửi xác nhận đơn hàng cho khách"',
+    level: 'senior',
+    scenario: `Bạn là Senior trong team Order của một sàn thương mại điện tử (Spring Boot 3.3, Java 21, PostgreSQL 15, SMTP provider, 3 pod sau load balancer, múi giờ Asia/Ho_Chi_Minh). Hệ thống có khoảng 18.000 đơn mới/ngày; job gửi email "đơn hàng đã được xác nhận" cho đơn PAID, yêu cầu tối đa một email cho mỗi đơn. Một dev mid mở PR thêm job chạy mỗi 10 phút bằng @Scheduled(fixedRate = 600000), không có ShedLock, quét theo LIMIT/OFFSET 500 và gửi email có retry 2 lần. Sau 2 ngày: khách với đơn 88412 nhận 3 email giống hệt; đơn 91077 (tạo lúc 10:14) không nhận email đến 10:41; job chạy khoảng 31 phút nên lượt kế tiếp chồng lên lượt cũ; mail provider backlog khoảng 40.000; bảng notification có khoảng 1,2 triệu dòng, trong đó 8.000 dòng trùng theo (order_id, type). Tech lead nhờ bạn review trước khi deploy production ngày mai.`,
+    artifacts: [
+      { name: 'PR-9301.md', lang: 'text', content: `PR #9301  feat(order): job gửi email xác nhận đơn hàng
+Author: quan.phan   Reviewers: you, lead.minh   Base: develop
+
+## What
+- @Scheduled(fixedRate = 600000) gọi OrderNotificationJob.run()
+- Truy vấn Order not notified theo LIMIT/OFFSET 500
+- Gửi email qua MailClient, retry 2 lần khi lỗi
+- Lưu Notification(order_id, ORDER_CONFIRMED) SAU khi gửi
+- Đã thêm unique constraint notification(order_id, type)
+
+## Why
+Gửi email xác nhận đơn hàng tự động cho khách, tránh phải làm tay.
+
+## Notes
+- Spring Boot 3.3, Java 21, PostgreSQL 15, 3 pod
+- CI xanh: unit test 1 pod, 1 đơn, mail giả lập
+- ~18.000 đơn/ngày; job dự kiến chạy 5-10 phút
+- Chưa test 3 pod, dữ liệu chen vào giữa lượt, mail treo` },
+      { name: 'OrderNotificationJob.java', lang: 'java', content: `@Component
+public class OrderNotificationJob {
+
+    private final OrderRepository orderRepository;
+    private final MailClient mailClient;
+    private final NotificationRepository notificationRepository;
+
+    @Scheduled(fixedRate = 600_000) // line 9 - không ShedLock; 3 pod cùng bắn
+    public void run() { // line 10
+        int page = 0; // line 11
+        while (true) { // line 12
+            List<Order> orders = orderRepository.findNotNotified(page * 500, 500); // line 13 - LIMIT/OFFSET
+            if (orders.isEmpty()) break; // line 14
+            for (Order order : orders) { // line 15
+                sendWithRetry(order); // line 16
+            } // line 17
+            page++; // line 18
+        } // line 19
+    } // line 20
+
+    private void sendWithRetry(Order order) { // line 23
+        for (int attempt = 1; attempt <= 2; attempt++) { // line 24
+            try { // line 25
+                mailClient.sendConfirmation(order); // line 26 - gửi email
+                notificationRepository.save(new Notification(order.getId(), "ORDER_CONFIRMED", attempt)); // line 27 - lưu SAU khi gửi
+                return; // line 28
+            } catch (Exception e) { // line 29
+                log.warn("Gửi thất bại order={} attempt={}", order.getId(), attempt, e); // line 30
+                sleep(2_000); // line 31
+            } // line 32
+        } // line 33
+    } // line 34
+}` },
+      { name: 'OrderRepository.java', lang: 'java', content: `@Repository
+public interface OrderRepository extends JpaRepository<Order, Long> {
+
+    @Query("select o from Order o where o.notified = false order by o.id asc limit :limit offset :offset") // line 4
+    List<Order> findNotNotified(@Param("offset") int offset, @Param("limit") int limit);
+}` },
+      { name: 'mail-log.txt', lang: 'text', content: `2027-02-10T10:02:11.220+07:00 INFO  mail.provider - order=88412 to=anh@example.com subject="Đơn hàng đã được xác nhận" message-id=<a1f0@mail> status=SENT
+2027-02-10T10:12:14.902+07:00 INFO  mail.provider - order=88412 to=anh@example.com subject="Đơn hàng đã được xác nhận" message-id=<b2e1@mail> status=SENT
+2027-02-10T10:22:29.410+07:00 WARN  mail.provider - order=88412 to=anh@example.com attempt=2 timeout after 30000ms
+2027-02-10T10:22:31.771+07:00 INFO  mail.provider - order=88412 to=anh@example.com subject="Đơn hàng đã được xác nhận" message-id=<c3d2@mail> status=SENT
+2027-02-10T10:14:02.000+07:00 INFO  order.created - order=91077 status=PAID
+2027-02-10T10:41:55.110+07:00 INFO  mail.provider - order=91077 to=bin@example.com subject="Đơn hàng đã được xác nhận" message-id=<d4e3@mail> status=SENT` },
+      { name: 'job-log.txt', lang: 'text', content: `2027-02-10T10:00:00.100+07:00 INFO  c.a.o.OrderNotificationJob - pod=order-notify-7f9c-1 start page=0 offset=0
+2027-02-10T10:00:00.104+07:00 INFO  c.a.o.OrderNotificationJob - pod=order-notify-7f9c-2 start page=0 offset=0
+2027-02-10T10:00:00.105+07:00 INFO  c.a.o.OrderNotificationJob - pod=order-notify-7f9c-3 start page=0 offset=0
+2027-02-10T10:02:11.220+07:00 INFO  c.a.o.OrderNotificationJob - pod=7f9c-1 sent order=88412 attempt=1
+2027-02-10T10:10:00.200+07:00 INFO  c.a.o.OrderNotificationJob - pod=7f9c-1 next run start page=0 offset=0 (lượt trước chạy 10 phút, chưa thấy 31 phút)
+2027-02-10T10:12:14.902+07:00 INFO  c.a.o.OrderNotificationJob - pod=7f9c-2 sent order=88412 attempt=1 page=14 offset=7000
+2027-02-10T10:14:02.000+07:00 INFO  order.created - order=91077 status=PAID
+2027-02-10T10:20:00.300+07:00 INFO  c.a.o.OrderNotificationJob - pod=7f9c-1 still running page=24 offset=12000; pod=7f9c-2 start page=0 offset=0; pod=7f9c-3 start page=0 offset=0
+2027-02-10T10:22:31.771+07:00 INFO  c.a.o.OrderNotificationJob - pod=7f9c-3 sent order=88412 attempt=2 page=18 offset=9000
+2027-02-10T10:31:00.000+07:00 INFO  c.a.o.OrderNotificationJob - pod=7f9c-1 run 10:00-10:31 completed pages=37; 91077 chưa tới cuối trang
+2027-02-10T10:41:55.110+07:00 INFO  c.a.o.OrderNotificationJob - pod=7f9c-1 sent order=91077 attempt=1 page=200 offset=100000
+2027-02-10T10:41:56.000+07:00 INFO  c.a.o.OrderNotificationJob - notification rows=1200000 duplicates=8000` },
+    ],
+    questions: [
+      'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor), kèm dòng code và hậu quả trên production.',
+      'Giải thích tại sao @Scheduled không khoá phân tán và tại sao OFFSET kém an toàn khi dữ liệu thay đổi giữa lượt; đề xuất bản sửa (ShedLock hoặc FOR UPDATE SKIP LOCKED, keyset pagination, ghi ý định trước khi gửi, fixedDelay, trạng thái/retry).',
+      'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+    ],
+    hints: [
+      'Đọc theo thứ tự rủi ro: 3 pod cùng @Scheduled không khoá → cùng gửi; OFFSET là vị trí cố định, dòng mới chen cuối/giữa làm cửa sổ thay đổi → bỏ sót hoặc đọc lại; retry gửi khi provider timeout là gửi lại mơ hồ, và lưu Notification SAU khi gửi nên crash giữa hai bước vẫn trùng; unique chỉ có ích khi ghi ý định TRƯỚC khi gửi và xử lý lỗi constraint; fixedRate chồng lượt nếu job chạy > 10 phút; thiếu cảnh báo backlog/job lâu.',
+      'Dùng ShedLock (lockAtMostFor lớn hơn thời gian chạy tối đa, ví dụ PT45M) hoặc claim hàng bằng SELECT ... FOR UPDATE SKIP LOCKED; keyset pagination theo id (WHERE id > lastId ORDER BY id LIMIT 500) và lưu checkpoint xuống DB sau mỗi batch; ghi Notification PENDING/IDEMPOTENT với unique (order_id, type) trước khi gửi, commit, gửi ngoài transaction, rồi cập nhật SENT/FAILED; fixedDelay thay fixedRate; mỗi batch một transaction, tách SMTP khỏi transaction; retry có backoff/jitter và số lần tối đa, xử lý ambiguous timeout bằng kiểm tra intent/provider trước khi gửi lại.',
+      'Test: 2 pod đồng thời chỉ gửi 1 lần; mail provider chậm/timeout, kill pod giữa chừng; chèn đơn mới giữa lúc quét; restart; unique constraint bị vi phạm; job chạy lâu hơn chu kỳ; assert không trùng/không bỏ sót và cảnh báo kích hoạt. Khen phần có unique constraint, nhưng yêu cầu refactor trước merge.',
+    ],
+    answer: `**Tóm tắt:** PR có 3 blocker: không khoá phân tán nên 3 pod cùng @Scheduled gửi trùng; OFFSET là vị trí cố định nên khi có đơn mới chen vào (đầu/cuối) cửa sổ kết quả thay đổi → bỏ sót hoặc đọc lại; retry sau timeout mơ hồ và lưu Notification SAU khi gửi nên trùng hoặc mất dấu, unique constraint không được dùng trước khi gửi. Major: fixedRate chồng lượt khi job ~31 phút, không checkpoint/state, không cảnh báo backlog/job lâu, không xử lý ambiguous timeout. Minor: log có email/đơn và thiếu metric. Không approve; đề xuất ShedLock hoặc FOR UPDATE SKIP LOCKED, keyset pagination theo id, ghi ý định unique trước khi gửi, fixedDelay, trạng thái/retry, outbox/provider idempotency.
+
+### Nguyên nhân gốc
+
+Spring @Scheduled là scheduler trong từng ứng dụng: mỗi pod đều có scheduler riêng và đều bắn đúng mốc. Không có ShedLock/leader election thì cả 3 pod chạy cùng một job, mỗi pod quét từ offset 0, nên cùng một đơn bị xử lý nhiều lần. Đây là lỗi phân tán cơ bản: thứ tự chạy trên nhiều node không do @Scheduled sắp xếp.
+
+LIMIT/OFFSET phân trang theo vị trí trong kết quả, không theo khóa ổn định. Khi dữ liệu thay đổi giữa các trang (đơn mới có id lớn hơn nếu ORDER BY desc, hoặc chen giữa), vị trí 500 ứng với một dòng khác, nên có thể bỏ sót dòng mới hoặc đọc lại dòng cũ. Với ORDER BY id asc, đơn mới nằm cuối; lượt đang chạy có thể không tới chân trong thời gian chạy 31 phút, nên đơn 91077 chờ đến 10:41. Nếu dùng desc hoặc backfill, dòng mới đẩy cửa sổ và làm dòng cũ bị đọc lại. OFFSET không phải cơ chế "đã xử lý tới đâu"; cần keyset theo id hoặc checkpoint bền vững.
+
+Về email: SMTP/provider là side effect ngoài PostgreSQL, không rollback được. Gửi rồi lưu Notification có cửa sổ crash: email đã đi nhưng lưu lỗi → lần sau gửi lại; gửi thất bại nhưng provider thực tế đã nhận (timeout mơ hồ) → retry lại trùng. Unique (order_id, type) chỉ chống trùng nếu ghi bản ghi ý định TRƯỚC khi gửi và xử lý lỗi constraint đúng cách; lưu sau khi gửi thì không.
+
+### Dẫn chứng
+
+- PR-9301.md: "@Scheduled(fixedRate = 600000)" không có ShedLock; "Lưu Notification(...) SAU khi gửi"; "Đã thêm unique constraint notification(order_id, type)" nhưng không nói dùng nó khi nào.
+- OrderNotificationJob.java:9-19: fixedRate, vòng lặp OFFSET, không khoá; dòng 26-27 gửi rồi mới save; dòng 29-33 retry 2 lần mà không kiểm tra intent/provider.
+- OrderRepository.java:4: order by o.id asc limit/offset; không keyset, không checkpoint.
+- mail-log.txt: 10:02:11 88412 message-id a1f0 SENT; 10:12:14 88412 b2e1 SENT; 10:22:29 timeout attempt=2 rồi 10:22:31 c3d2 SENT; 10:14:02 91077 PAID; 10:41:55 91077 d4e3 SENT. Ba message-id khác nhau cho cùng một đơn cho thấy ba lần gửi thật.
+- job-log.txt: 10:00:00 ba pod cùng start page=0 offset=0; 10:12:14 7f9c-2 gửi 88412 ở page=14 offset=7000; 10:20:00 7f9c-1 còn page=24 offset=12000 khi 7f9c-2/7f9c-3 start lại; 10:31:00 lượt 10:00-10:31 xong 37 trang nhưng 91077 chưa tới; 10:41:55 gửi 91077 ở page=200 offset=100000; cuối cùng notification rows=1.200.000 duplicates=8.000. Các con số này khớp với triệu chứng 3 email/88412, chờ 27 phút cho 91077 và 8.000 dòng trùng.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | OrderNotificationJob 9-19 | Không ShedLock/leader election, 3 pod cùng @Scheduled | Cả 3 pod quét từ offset 0, gửi trùng email cho cùng đơn |
+| Blocker | OrderRepository 4, OrderNotificationJob 11-18 | OFFSET theo vị trí, không keyset/checkpoint; dữ liệu chen vào | Bỏ sót đơn mới trong lượt (91077 chờ đến 10:41); với desc/backfill có thể đọc lại dòng cũ |
+| Blocker | OrderNotificationJob 26-27 | Gửi email rồi mới save Notification; crash giữa hai bước | Email đã đi nhưng không có bản ghi → lần sau gửi trùng; hoặc save lỗi rồi gửi lại |
+| Blocker | OrderNotificationJob 24-33 | Retry 2 lần không kiểm tra intent/provider, timeout mơ hồ | Gửi lại khi provider đã nhận → trùng; không có backoff/jitter |
+| Major | OrderNotificationJob 9, 10 | fixedRate chồng lượt khi job ~31 phút | Hai lượt chạy cùng lúc trong cùng pod, tăng tải và gửi trùng |
+| Major | PR-9301 | Unique constraint không được dùng trước khi gửi, không xử lý lỗi constraint | Trùng vẫn có thể xảy ra; nếu dùng sai thì lỗi làm dừng lượt |
+| Major | job-log/mail-log | Không có alert/metric cho job chạy lâu, backlog, số trùng | Nhận lúc khách đã thấy 3 email, backlog 40.000 |
+| Minor | mail-log/job-log | Log email/đơn, không log intent/attempt rõ ràng | Rò rỉ dữ liệu cá nhân, khó điều tra |
+
+### Cách sửa đề xuất
+
+Chọn một trong hai mô hình: ShedLock cho toàn job (lockAtMostFor PT45M > 31 phút, lockAtLeastFor PT1M, provider JDBC/Redis) để chỉ một pod chạy; hoặc bảng job queue với SELECT ... FOR UPDATE SKIP LOCKED để nhiều pod claim hàng khác nhau, mỗi hàng một transaction. Với ShedLock vẫn phải đảm bảo job không chồng lượt trong cùng pod: dùng fixedDelay (chờ sau khi lượt trước xong) hoặc scheduler riêng.
+
+Quét theo keyset: WHERE o.id > :lastId AND o.notified = false ORDER BY o.id ASC LIMIT 500, sau mỗi batch lưu lastId/ checkpoint xuống DB (hoặc cập nhật trạng thái đơn) để lượt restart không từ đầu. Không dùng OFFSET cho dữ liệu lớn thay đổi liên tục.
+
+Gửi email có idempotency: trong cùng transaction với đơn, ghi Notification(order_id, 'ORDER_CONFIRMED', status=PENDING, attempt=0) với unique (order_id, type); nếu constraint vi phạm thì coi như đã có ý định và bỏ qua. Commit intent, rồi gửi email ngoài transaction (hoặc qua outbox worker), sau đó cập nhật SENT/FAILED với attempt/next_retry_at. Nếu provider hỗ trợ idempotency key, truyền key ổn định theo (order_id, type); nếu timeout mơ hồ, kiểm tra intent/provider trước khi gửi lại. Retry có backoff tăng dần + jitter, tối đa N lần, sau đó FAILED để alert.
+
+Tách transaction khỏi SMTP: transaction ngắn cho ghi/cập nhật, gửi ở ngoài; hoặc outbox table trong transaction và worker gửi. fixedDelay, batch size vừa phải, timeout mail rõ ràng, metric job duration/backlog/duplicates/retry, alert khi vượt ngưỡng. Nếu cần nhiều pod và không muốn ShedLock, dùng SKIP LOCKED claim để mỗi đơn chỉ một pod xử lý.
+
+### Phòng ngừa
+
+- Mọi tác dụng phụ ra ngoài DB (email, SMS, API) phải có idempotency key/unique intent; coi luồng là at-least-once và thiết kế để trùng an toàn.
+- Job định kỳ nhiều pod: khoá phân tán hoặc claim hàng; luôn có timeout và cảnh báo duration/backlog.
+- Test với dữ liệu chen vào giữa lượt, kill pod, provider timeout, restart; theo dõi duplicate/miss.
+- Không dùng OFFSET cho bảng lớn/dịch chuyển; keyset + checkpoint.
+
+### Test cần thêm trước khi approve
+
+- Test 2 pod đồng thời: mail giả lập chậm, assert mỗi đơn chỉ 1 email và 1 notification intent.
+- Test crash giữa send và save: giả lập provider SENT nhưng save lỗi, chạy lại, assert không gửi thứ hai nhờ intent/unique.
+- Test timeout mơ hồ: provider timeout nhưng thực tế đã nhận, assert không gửi trùng (kiểm tra intent/provider).
+- Test chèn đơn mới giữa lúc quét (id mới, cả desc/asc), assert keyset không bỏ sót/đọc lại; so sánh đếm expected vs sent.
+- Test job chạy > chu kỳ: fixedDelay/overlap, assert không 2 lượt cùng lúc; ShedLock test 3 pod.
+- Test unique constraint vi phạm: xử lý như đã xử lý, không ném ra làm dừng lượt.
+- Test alert/metric: job 31 phút và backlog 40.000 kích cảnh báo.
+
+### Cách viết comment review
+
+- Blocker: "Không ShedLock, 3 pod cùng fixedRate → cùng gửi. Thêm ShedLock lockAtMostFor PT45M hoặc claim FOR UPDATE SKIP LOCKED."
+- Blocker: "OFFSET theo vị trí, không keyset/checkpoint; đơn 91077 mới chen cuối nên lượt 31 phút không tới. Dùng WHERE id > lastId ORDER BY id LIMIT 500 và checkpoint DB."
+- Blocker: "Gửi rồi save Notification; crash giữa hai bước trùng. Ghi intent PENDING unique trước khi gửi, commit, gửi ngoài transaction, cập nhật SENT/FAILED."
+- Major: "fixedRate chồng lượt khi job 31 phút; dùng fixedDelay hoặc scheduler riêng, cảnh báo duration/backlog."
+- Major: "Retry không kiểm tra intent/provider; timeout mơ hồ vẫn gửi trùng. Thêm idempotency key, backoff/jitter, tối đa N lần, FAILED + alert."
+- Khen đã có unique constraint và tách job riêng; đề nghị pair về idempotency/outbox trước khi merge.
+
+> Senior tip: Với job tác dụng phụ ra ngoài hệ thống, mình luôn hỏi ba câu: chỉ một pod chạy không, quet theo khóa ổn định hay vị trí, và có bản ghi ý định unique trước khi gửi không. Ba câu này bắt được phần lớn sự cố trùng email, bỏ sót đơn và restart mất checkpoint. Thêm hai thói quen: dùng fixedDelay thay fixedRate cho job có thể chạy dài, và luôn có metric/backlog + alert để biết job đang chậm chứ không phải khách gửi email trùng.`,
+    rubric: [
+      'Chỉ ra không ShedLock/3 pod cùng @Scheduled → gửi trùng',
+      'Chỉ ra OFFSET không keyset/checkpoint → bỏ sót/đọc lại khi dữ liệu chen',
+      'Chỉ ra gửi email rồi save Notification, crash giữa hai bước → trùng/mất dấu',
+      'Chỉ ra retry không idempotency, timeout mơ hồ → gửi trùng',
+      'Chỉ ra fixedRate chồng lượt khi job 31 phút',
+      'Đề xuất ShedLock/SKIP LOCKED, keyset + checkpoint, intent unique trước khi gửi, fixedDelay, trạng thái/retry',
+      'Đề xuất test: 2 pod, crash, timeout mơ hồ, chèn đơn, overlap, unique/alert',
+    ],
+    tags: ['code-review', 'scheduled', 'shedlock', 'offset-pagination', 'keyset', 'idempotency', 'outbox', 'email', 'retry', 'duplicate', 'pull-request'],
+  },
+
+);``
