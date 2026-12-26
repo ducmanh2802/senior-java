@@ -5555,6 +5555,8 @@ window.DATA_INDEX = {
     ["lab-review-031","review","PR \"API tìm kiếm khách hàng cho back-office\"","senior"],
     ["lab-review-032","review","PR \"Cache phí vận chuyển trong-process bằng ConcurrentHashMap.computeIfAbsent\"","senior"],
     ["lab-review-033","review","PR \"Job gửi xác nhận đơn hàng cho khách\"","senior"],
+    ["lab-review-034","review","PR \"Payout ra ngân hàng qua TechPay\": retry không idempotent và retry cả lỗi 422","senior"],
+    ["lab-review-035","review","PR \"UserProfileCache trong singleton @Component\": HashMap chung, check-then-act và cache không bao giờ hết hạn","senior"],
   ],
   bugs: [
     ["bug-001","Ví điện tử: khách rút được tiền hai lần","senior",["scenario"]],

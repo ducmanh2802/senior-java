@@ -7527,4 +7527,375 @@ Tách transaction khỏi SMTP: transaction ngắn cho ghi/cập nhật, gửi �
     tags: ['code-review', 'scheduled', 'shedlock', 'offset-pagination', 'keyset', 'idempotency', 'outbox', 'email', 'retry', 'duplicate', 'pull-request'],
   },
 
-);``
+  {
+    id: 'lab-review-034',
+    category: 'review',
+    title: 'PR "Payout ra ngân hàng qua TechPay": retry không idempotent và retry cả lỗi 422',
+    level: 'senior',
+    scenario: `Bạn là Senior trong team **Payments** của một ví điện tử (Spring Boot 3.3, Java 21, PostgreSQL 15, 6 pod sau load balancer). Một dev mid mở PR để gửi tiền cho khách (payout) qua API đối tác TechPay: batch payout ngày 18/03/2027 có ~12.400 giao dịch, cao điểm ~300 payout/phút; mỗi payout có payoutId (PO-xxxx), số tài khoản ngân hàng khách, số tiền và mã ngân hàng. PR thêm @Retryable 3 lần cho lệnh POST /v1/transfers, retry cả Exception (kể cả 422), không có Idempotency-Key, timeout connect/read 2000ms (p99 TechPay ~8s) và log body gồm số tài khoản, số tiền. CI xanh (unit test mock partner, timeout và 500 retry pass). Trước khi merge, team chạy rehearsal trên staging với 12.400 payout giả và tái hiện: một payout bị trừ tiền 2 lần ở TechPay, một payout lỗi 422 bị retry 3 lần vô ích, batch trễ. Tech lead nhờ bạn review và đề xuất cách sửa trước khi chạy lại batch.`,
+    artifacts: [
+      { name: 'PR-9101.md', lang: 'text', content: `PR #9101  feat(payout): payout to customer bank account via partner TechPay
+Author: minh.doan   Reviewers: you, lead.pham   Base: release/2027.03
+
+## What
+- Batch payout ngày 18/03/2027: 12.400 payout, mỗi payout có payoutId (PO-xxxx), accountNumber, amount, bankCode
+- PayoutService.payout(...) -> PartnerPayoutClient.payout(...) -> POST /v1/transfers
+- PartnerPayoutClient: @Retryable(maxAttempts=3, backoff=@Backoff(delay=1000), retryFor=Exception.class)
+- Không gửi Idempotency-Key
+- SimpleClientHttpRequestFactory: connect 2000ms, read 2000ms
+- Log request body (accountNumber, amount, bankCode) và response
+- Catch PartnerException, log error, rethrow
+
+## Why
+TechPay đôi khi chậm (p99 ~8s) hoặc trả 5xx; retry để tăng thành công. Batch chạy 12.400 payout, cao điểm ~300/phút.
+
+## Notes
+- Spring Boot 3.3, Java 21, PostgreSQL 15, API TechPay
+- CI xanh: unit test mock partner, timeout + 500 retry pass
+- 422 "beneficiary account locked" vẫn retry vì dev nghĩ partner tự mở khóa sau ~1s
+- Không có unique constraint/state trên payout theo request id
+- Staging rehearsal 18/03 10:12 tái hiện duplicate và 422 retry` },
+      { name: 'PayoutClient.java', lang: 'java', content: `@Service
+public class PartnerPayoutClient {
+
+    private final RestClient restClient;
+
+    public PartnerPayoutClient() {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(2000); // line 8 - quá ngắn so p99 ~8s
+        factory.setReadTimeout(2000);    // line 9 - quá ngắn
+        this.restClient = RestClient.builder()
+                .baseUrl("https://api.techpay.vn/v1")
+                .defaultHeader("Content-Type", "application/json")
+                .requestFactory(factory)
+                .build();
+    }
+
+    @Retryable(maxAttempts = 3, backoff = @Backoff(delay = 1000), retryFor = Exception.class) // line 17
+    public PayoutResponse payout(PayoutRequest req) { // line 18
+        log.info("PAYOUT request: {}", req); // line 19 - body gồm accountNumber, amount
+        PayoutResponse resp = restClient.post() // line 20
+                .uri("/transfers")
+                .body(req)
+                .retrieve()
+                .body(PayoutResponse.class); // line 24
+        log.info("PAYOUT response: {}", resp); // line 25
+        return resp;
+    }
+}
+
+public record PayoutRequest(String payoutId, String accountNumber, long amount, String bankCode) {}
+public record PayoutResponse(String payoutId, String transferId, String status) {}` },
+      { name: 'bank-payouts.log', lang: 'text', content: `2027-03-18T10:12:04.400+07:00 INFO  techpay.transfer - transferId=PAY-7781 payoutId=PO-55120 account=0123456789 amount=24500000 bank=TECHBANK status=CREATED
+2027-03-18T10:12:06.500+07:00 INFO  techpay.transfer - transferId=PAY-7782 payoutId=PO-55120 account=0123456789 amount=24500000 bank=TECHBANK status=CREATED
+2027-03-18T10:12:09.100+07:00 WARN  techpay.transfer - payoutId=PO-55121 account=99887766 amount=3200000 bank=SACOMBANK status=REJECTED code=422 reason=beneficiary account locked
+2027-03-18T10:12:10.100+07:00 WARN  techpay.transfer - payoutId=PO-55121 account=99887766 amount=3200000 bank=SACOMBANK status=REJECTED code=422 reason=beneficiary account locked
+2027-03-18T10:12:11.100+07:00 WARN  techpay.transfer - payoutId=PO-55121 account=99887766 amount=3200000 bank=SACOMBANK status=REJECTED code=422 reason=beneficiary account locked
+2027-03-18T10:12:20.000+07:00 INFO  techpay.batch - batch=PO-BATCH-0918 accepted=12400 duplicateSuspect=86 permanentReject=42
+
+# Sao kê TechBank kỳ 2027-03-18 (extract):
+# PAY-7781 | 2027-03-18 10:12:04 | 24,500,000 | 0123456789 | success
+# PAY-7782 | 2027-03-18 10:12:06 | 24,500,000 | 0123456789 | success` },
+      { name: 'app-payout.log', lang: 'text', content: `2027-03-18T10:12:03.110+07:00 INFO  c.e.p.PartnerPayoutClient - PAYOUT request: payoutId=PO-55120 accountNumber=0123456789 amount=24500000 bankCode=TECHBANK
+2027-03-18T10:12:05.110+07:00 ERROR c.e.p.PartnerPayoutClient - PAYOUT timeout after 2000ms for PO-55120 (attempt 1/3)
+2027-03-18T10:12:06.110+07:00 INFO  c.e.p.PartnerPayoutClient - PAYOUT request: payoutId=PO-55120 accountNumber=0123456789 amount=24500000 bankCode=TECHBANK
+2027-03-18T10:12:06.900+07:00 INFO  c.e.p.PartnerPayoutClient - PAYOUT response: transferId=PAY-7782 status=SUCCESS for PO-55120
+2027-03-18T10:12:09.100+07:00 ERROR c.e.p.PartnerPayoutClient - PAYOUT rejected 422 for PO-55121 (attempt 1/3): beneficiary account locked
+2027-03-18T10:12:10.100+07:00 ERROR c.e.p.PartnerPayoutClient - PAYOUT rejected 422 for PO-55121 (attempt 2/3): beneficiary account locked
+2027-03-18T10:12:11.100+07:00 ERROR c.e.p.PartnerPayoutClient - PAYOUT rejected 422 for PO-55121 (attempt 3/3): beneficiary account locked
+2027-03-18T10:12:20.000+07:00 INFO  c.e.p.PayoutBatch - batch=PO-BATCH-0918 done=12400 duplicates=86 permanentFail=42` },
+    ],
+    questions: [
+      'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor), kèm dòng code và hậu quả trên production.',
+      'Giải thích tại sao retry POST payout không an toàn khi thiếu Idempotency-Key, tại sao 422 không nên retry, và đề xuất luồng đúng: key ổn định, trạng thái PENDING/SENT/FAILED, lookup trước retry, phân loại lỗi, timeout, đối soát.',
+      'Bạn yêu cầu thêm test nào trước khi approve (timeout mơ hồ, 422, 500, crash giữa gửi và lưu, đối soát)? Bạn sẽ viết comment review cho tác giả thế nào?',
+    ],
+    hints: [
+      'Đọc theo thứ tự rủi ro: trừ tiền 2 lần (24.500.000 VND cho PO-55120) → retry 422 vĩnh viễn → timeout 2s quá ngắn so p99 8s → log lộ tài khoản/số tiền → không có trạng thái/unique/đối soát.',
+      'POST /transfers tạo side effect; chỉ retry khi idempotent. Timeout mơ hồ: request đã đến và TechPay đã tạo PAY-7781 nhưng response mất, retry tạo PAY-7782. Idempotency-Key phải do client sinh và giữ nguyên giữa các retry; nếu API không hỗ trợ, tự dedup bằng unique + lookup.',
+      '422 là lỗi xác thực/dữ liệu vĩnh viễn, retry không đổi kết quả; chỉ retry timeout/5xx/429 có Retry-After, backoff tăng dần + jitter, tối đa 3 lần. Timeout lấy từ p99 (ví dụ connect 3s/read 10s) hoặc async + poll. Luôn ghi trạng thái trước khi gửi và đối soát với sao kê.',
+    ],
+    answer: `**Tóm tắt:** PR có 2 blocker: (1) POST /v1/transfers là thao tác tạo side effect nhưng không có Idempotency-Key, rồi @Retryable 3 lần retry cả Exception; khi request đầu bị timeout sau khi TechPay đã tạo PAY-7781, retry thứ hai tạo PAY-7782 cho cùng payout PO-55120, trùng 24.500.000 VND (bank-payouts.log và sao kê chứng minh). (2) retry cả lỗi 422 "beneficiary account locked" (lỗi vĩnh viễn, không retry được) đã làm PO-55121 bị gọi 3 lần, tốn 2 request thừa và làm batch trễ; batch log ghi 86 duplicateSuspect và 42 permanentReject. Major: timeout 2000ms quá ngắn so p99 ~8s nên biến lỗi chậm thành timeout mơ hồ, tăng tải retry; log body lộ số tài khoản/số tiền; không có trạng thái/unique constraint/đối soát. Không approve; đề xuất idempotency key ổn định, phân loại lỗi retry được, timeout theo p99, trạng thái PENDING/SENT/FAILED và đối soát hằng ngày.
+
+### Nguyên nhân gốc
+
+- **Thao tác không idempotent:** POST /v1/transfers tạo một giao dịch ở TechPay. Client chỉ biết "chưa gửi" khi connection lỗi ngay trước khi gửi; nhưng khi read timeout 2000ms, request có thể đã đến và TechPay đã tạo PAY-7781, chỉ mất response. Không có Idempotency-Key, TechPay không có gì để nhận ra lần thứ hai là cùng một intent, nên tạo PAY-7782. Đây là lý do cổng thanh toán yêu cầu key ổn định do client sinh ra (thường là payoutId hoặc UUID persisted trước khi gửi).
+- **Phân loại lỗi sai:** 422 (beneficiary account locked) là lỗi xác thực/dữ liệu vĩnh viễn: request đã được server xử lý và từ chối, retry không đổi kết quả, chỉ tốn request và thời gian. Timeout/5xx/429 mới là lỗi tạm thời hoặc mơ hồ, và chỉ retry khi operation idempotent hoặc có key. retryFor = Exception.class phủ cả 4xx.
+- **Timeout quá ngắn:** p99 TechPay ~8s, cấu hình connect/read 2000ms nên nhiều request chậm bị coi là timeout mơ hồ; mỗi cái có thể tạo duplicate sau retry. Timeout phải lấy từ p99 (ví dụ connect 3000ms/read 10000ms) hoặc chuyển payout thành job async + poll trạng thái.
+- **Không có trạng thái/dedup/đối soát:** không bảng payout theo request id, không unique, không trạng thái PENDING/SENT/FAILED, không đối soát với sao kê TechBank. Khi retry/trùng hoặc crash, hệ thống không biết giao dịch nào đã tồn tại, nên không thể cứu mà chỉ tạo thêm.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- PR-9101.md:7-11: @Retryable(... retryFor = Exception.class), "Không gửi Idempotency-Key", timeout 2000/2000, log body; PR-9101.md:19 ghi nhận 422 vẫn retry.
+- PayoutClient.java:8-9: connect/read 2000ms; :17 @Retryable(... retryFor = Exception.class); :19 log body; :20-24 POST /transfers; không có header Idempotency-Key ở bất kỳ dòng nào.
+- bank-payouts.log: PAY-7781 và PAY-7782 cùng payoutId=PO-55120, account=0123456789, amount=24500000, tạo lúc 10:12:04.400 và 10:12:06.500; 422 cho PO-55121 ở 09.100, 10.100, 11.100.
+- app-payout.log: timeout 10:12:05.110 (attempt 1/3), request lại 10:12:06.110 (attempt 2), response PAY-7782 SUCCESS 10:12:06.900; 422 cho PO-55121 ở 09.100/10.100/11.100 (attempt 1/3, 2/3, 3/3).
+- Sao kê TechBank: PAY-7781 và PAY-7782 cùng 24,500,000 VND vào 0123456789 cùng ngày → trùng 24.500.000 VND cho PO-55120.
+- Batch log: batch=PO-BATCH-0918 accepted=12400 duplicateSuspect=86 permanentReject=42.
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | PR-9101.md:7-11, PayoutClient.java:17-24 | POST /v1/transfers không Idempotency-Key nhưng @Retryable 3 lần retryFor=Exception.class | Timeout mơ hồ sau khi TechPay đã tạo PAY-7781 → retry tạo PAY-7782, trùng 24.500.000 VND cho PO-55120 |
+| Major | PR-9101.md:19, PayoutClient.java:17 | Retry cả 422 "beneficiary account locked" (lỗi vĩnh viễn) | PO-55121 bị gọi 3 lần, 2 request thừa; batch log 42 permanentReject; trễ batch, che lỗi thật |
+| Major | PayoutClient.java:8-9 | Timeout connect/read 2000ms so p99 ~8s | Nhiều request chậm thành timeout mơ hồ → tăng retry/duplicate, không phân biệt lỗi chậm với lỗi chết |
+| Major | PR-9101.md:10, PayoutClient.java:19 | Log body gồm accountNumber, amount | Rò rỉ dữ liệu nhạy cảm vào log/ELK; khó tuân thủ chính sách bảo mật |
+| Major | PR-9101.md:20, toàn PR | Không có trạng thái/unique constraint/đối soát | Không biết giao dịch nào đã tồn tại; crash/retry trùng hoặc mất, không cứu được |
+| Minor | PR-9101.md:5-11 | Thiếu xử lý lỗi phân loại, không có alert/duplicate | Khó phát hiện sớm; 86 duplicateSuspect và 42 permanentReject chỉ thấy sau khi batch xong |
+
+### Cách sửa
+
+1. **Idempotency key ổn định:** trước khi gửi, tạo/persist một key cho payout (dùng payoutId hoặc UUID lưu kèm trạng thái PENDING), gửi header {{Idempotency-Key: <key>}} (tên header theo API TechPay; nếu API không hỗ trợ, dùng reference/lookup do mình kiểm soát). Key phải giống nhau cho mọi retry của cùng payout, không sinh lại mỗi lần.
+2. **Trạng thái trước khi gửi:** ghi payout PENDING + idempotency key vào DB (unique payout_id/request_id) trong transaction ngắn, commit, rồi gọi TechPay ngoài transaction. Sau khi có response, cập nhật SENT + transferId; lỗi tạm thời → FAILED/PENDING + retry; lỗi 4xx vĩnh viễn → FAILED + alert. Nếu crash giữa gửi và update, lần chạy sau xem PENDING cũ và **tra cứu TechPay theo key/reference** trước khi retry; nếu đã có thì cập nhật SENT, nếu không thì mới gửi.
+3. **Phân loại lỗi:** retry chỉ lỗi tạm thời (connect/read timeout, 5xx, 429 có Retry-After) và chỉ khi operation idempotent/có key; không retry 400/401/403/404/422. Dùng exponential backoff + jitter, tối đa 3 lần, rồi FAILED + alert. Nếu TechPay hỗ trợ idempotency, bật retry cho POST có key; nếu không, không retry POST.
+4. **Timeout:** đặt theo p99 (ví dụ connect 3000ms/read 10000ms) hoặc dùng job async + poll; không 2000ms. Giữ connect ngắn hơn read, có tổng thời gian giới hạn.
+5. **Log/đối soát:** mask số tài khoản (chỉ 4 số cuối), không log body đầy đủ; log payoutId/transferId/key. Thêm unique index trên (payout_id, idempotency_key) và job đối soát hằng ngày: đọc sao kê TechBank, so với bảng payout, báo cáo duplicate/missing, tự chuyển trạng thái hoặc tạo ticket hoàn tiền.
+
+~~~java
+@Service
+@RequiredArgsConstructor
+public class PartnerPayoutClient {
+
+    private final RestClient restClient;
+
+    public PayoutResponse payout(PayoutRequest req, String idempotencyKey) {
+        return restClient.post()
+                .uri("/transfers")
+                .header("Idempotency-Key", idempotencyKey)
+                .body(req)
+                .retrieve()
+                .body(PayoutResponse.class);
+    }
+}
+~~~
+
+- Gọi method này từ một service có trạng thái PENDING/SENT/FAILED và retry riêng chỉ cho lỗi retryable; đừng gắn @Retryable trên method gọi ngoài transaction.
+- Khi timeout mơ hồ: gọi lookup theo idempotencyKey trước; nếu TechPay trả "đã tồn tại" thì lấy transferId và cập nhật SENT, không gửi lại.
+- Nếu TechPay không hỗ trợ lookup/key: dùng bảng outbox unique (payout_id) và đối soát; chấp nhận ở mức at-least-once với cơ chế dedup ở phía nhận.
+
+### Phòng ngừa
+
+- Mọi API tạo giao dịch tiền phải có idempotency key bắt buộc và unique constraint; coi luồng là at-least-once, thiết kế để trùng an toàn.
+- Retry framework chỉ được cấu hình theo loại lỗi và độ idempotent của operation; thêm test cho timeout mơ hồ, 422, 500, 429.
+- Timeout lấy từ p99 có đo lường, không mặc định 2000ms; có metric timeout/retry/duplicate và alert.
+- Đối soát payout với sao kê định kỳ, unique index, trạng thái rõ ràng; runbook xử lý duplicate/hoàn tiền.
+- Review checklist: POST tạo tài nguyên có key không? retry có thuộc 4xx không? timeout có p99 không? log có dữ liệu nhạy cảm không?
+
+### Test cần thêm trước khi approve
+
+- Test timeout mơ hồ: mock TechPay tạo PAY-7781 rồi không response; assert retry dùng lại key và chỉ có 1 PAY trong hệ thống TechPay (mock idempotency).
+- Test 422: assert không retry, chỉ 1 request, trạng thái FAILED + alert.
+- Test 500: assert retry có backoff/jitter và tối đa 3 lần.
+- Test crash sau khi TechPay tạo giao dịch nhưng trước khi update DB: chạy lại, assert không duplicate nhờ lookup/key.
+- Test đối soát: dữ liệu có duplicate/missing, assert báo cáo và trạng thái.
+
+### Cách viết comment review
+
+- Blocker: "POST /v1/transfers không Idempotency-Key nhưng retry 3 lần; timeout sau khi TechPay đã tạo PAY-7781 → PAY-7782 trùng 24.500.000 VND. Bắt buộc key ổn định + trạng thái PENDING/SENT/FAILED + lookup trước retry."
+- Major: "retryFor=Exception.class retry 422 vĩnh viễn; PO-55121 bị gọi 3 lần. Phân loại retryable/non-retryable, không retry 4xx."
+- Major: "timeout 2000ms quá ngắn so p99 8s → false timeout; tăng theo p99 hoặc async + poll."
+- Minor: "log body gồm accountNumber/amount; mask tài khoản và không log đầy đủ."
+- Khen phần có log transferId và unit test retry pass; đề nghị pair 30 phút về idempotency/outbox/đối soát.
+
+> Senior tip: Với mọi lệnh tạo giao dịch ra ngoài, mình luôn hỏi ba câu: request có idempotent key không, lỗi nào retry được, và tôi biết giao dịch đã tồn tại chưa nếu response mất. Ba câu này bắt được phần lớn sự cố trừ tiền/double payout. Thêm hai thói quen: retry chỉ khi operation an toàn và phân loại 4xx/5xx rõ ràng, và đối soát định kỳ với đối tác thay vì tin vào lần gọi cuối cùng.`,
+    rubric: [
+      'Chỉ ra POST /v1/transfers không Idempotency-Key nhưng retry 3 lần → duplicate PAY-7781/PAY-7782, trùng 24.500.000 VND',
+      'Chỉ ra retryFor=Exception.class retry 422 vĩnh viễn → PO-55121 gọi 3 lần, 2 request thừa',
+      'Chỉ ra timeout 2000ms quá ngắn so p99 ~8s → false timeout mơ hồ',
+      'Chỉ ra log body gồm accountNumber/amount → rò rỉ dữ liệu nhạy cảm',
+      'Chỉ ra không có trạng thái/unique constraint/đối soát → không biết giao dịch đã tồn tại',
+      'Đề xuất bản sửa: idempotency key ổn định, trạng thái PENDING/SENT/FAILED, lookup trước retry, phân loại lỗi, timeout p99, đối soát',
+      'Đề xuất test: timeout mơ hồ, 422, 500, crash giữa gửi/lưu, đối soát',
+    ],
+    tags: ['code-review', 'payment', 'payout', 'retry', 'idempotency', 'timeout', 'error-handling', 'logging', 'reconciliation', 'pull-request'],
+  },
+
+  {
+    id: 'lab-review-035',
+    category: 'review',
+    title: 'PR "UserProfileCache trong singleton @Component": HashMap chung, check-then-act và cache không bao giờ hết hạn',
+    level: 'senior',
+    scenario: `Bạn là Senior trong team **Profile** của một sàn thương mại điện tử (Spring Boot 3.3, Java 21, PostgreSQL 15, 6 pod sau load balancer). Một dev mid mở PR thêm UserProfileCache @Component singleton để cache profile theo userId, nhằm giảm tải DB khi peak 800 QPS đọc profile. PR dùng HashMap<Long, UserProfile> không lock, check-then-act (get rồi put), không TTL/maximumSize/eviction, @Scheduled(fixedRate = 300000) duyệt keySet() để log size, và snapshot() trả nguyên map ra ngoài. CI xanh (unit test 1 thread, mock repository). Sau 3 ngày production: heap ~1.8GB/pod (~900k entry/pod), có ConcurrentModificationException lúc refresh, profile cũ vẫn được trả sau khi user đổi tên, và nhiều request đọc cùng profile load DB lặp lại. Tech lead nhờ bạn review trước khi merge.`,
+    artifacts: [
+      { name: 'PR-8802.md', lang: 'text', content: `PR #8802  feat(profile): add in-memory UserProfileCache
+Author: hoa.nguyen   Reviewers: you, lead.minh   Base: release/2027.03
+
+## What
+- @Component UserProfileCache với Map<Long, UserProfile> cache = new HashMap<>()
+- get(userId): cache.get -> null thì repository.findById -> cache.put
+- @Scheduled(fixedRate = 300000) refresh(): log cache.size() và duyệt keySet()
+- snapshot() trả cache ra ngoài
+- Không TTL, không maximumSize, không eviction, không invalidate khi update
+- Unit test 1 thread, mock repository, CI xanh
+
+## Why
+Giảm tải DB cho API đọc profile khi peak 800 QPS.
+
+## Notes
+- Spring Boot 3.3, Java 21, PostgreSQL 15, 6 pod
+- CI xanh: unit test 1 thread
+- 3 ngày production: heap 1.8GB/pod, ~900k entry/pod, CME lúc refresh, profile cũ vẫn trả` },
+      { name: 'UserProfileCache.java', lang: 'java', content: `@Component
+public class UserProfileCache {
+
+    private final UserProfileRepository repository;
+    private final Map<Long, UserProfile> cache = new HashMap<>(); // line 5
+
+    public UserProfileCache(UserProfileRepository repository) {
+        this.repository = repository;
+    }
+
+    @Scheduled(fixedRate = 300000)
+    public void refresh() { // line 11
+        log.info("cache size={}", cache.size()); // line 12
+        for (Long id : cache.keySet()) { // line 14 - duyệt keySet
+            // TODO: nạp lại từ DB nếu cần
+        }
+    }
+
+    public UserProfile get(Long userId) { // line 19
+        UserProfile p = cache.get(userId); // line 20
+        if (p == null) { // line 21
+            p = repository.findById(userId).orElseThrow(); // line 22
+            cache.put(userId, p); // line 23
+        }
+        return p;
+    }
+
+    public Map<Long, UserProfile> snapshot() { // line 28
+        return cache; // line 29 - expose map mutable
+    }
+
+    public void invalidate(Long userId) { // line 32
+        cache.remove(userId); // line 33 - không được gọi ở đây
+    }
+}
+
+class UserProfile {
+    private Long id;
+    private String displayName;
+    private String email;
+    // getters/setters
+}` },
+      { name: 'profile-cache.log', lang: 'text', content: `2027-03-11T14:02:11.220+07:00 WARN  c.e.p.UserProfileCache - ConcurrentModificationException: null
+java.util.HashMap$HashIterator.next(HashMap.java:...)
+at c.e.p.UserProfileCache.refresh(UserProfileCache.java:14)
+2027-03-11T14:03:02.000+07:00 INFO  c.e.p.UserService - update profile userId=482131 displayName=An -> An Nguyen (commit 14:03:02.400)
+2027-03-11T14:03:06.500+07:00 INFO  c.e.p.ProfileController - GET /api/v1/profiles/482131 -> displayName=An (stale)
+2027-03-11T14:04:10.000+07:00 INFO  c.e.p.UserProfileCache - cache miss userId=777001 thread=pipeline-1
+2027-03-11T14:04:10.000+07:00 INFO  c.e.p.UserProfileCache - cache miss userId=777001 thread=pipeline-2
+2027-03-11T14:04:10.150+07:00 INFO  c.e.p.UserProfileCache - loaded userId=777001 displayName=B (read before commit 14:04:10.200) thread=pipeline-1
+2027-03-11T14:04:10.300+07:00 INFO  c.e.p.UserProfileCache - loaded userId=777001 displayName=B Updated (commit 14:04:10.200) thread=pipeline-2
+2027-03-11T14:04:10.400+07:00 INFO  c.e.p.UserProfileCache - put userId=777001 (overwrites B Updated with B)
+2027-03-11T14:05:00.000+07:00 INFO  c.e.p.ProfileController - GET /api/v1/profiles/777001 -> displayName=B (stale)
+2027-03-11T14:20:00.000+07:00 ERROR c.e.p.UserProfileCache - pod=profile-3 heap=1.8GB/2GB entries=~900000 OOM risk, restart` },
+      { name: 'db-profile-queries.log', lang: 'text', content: `2027-03-11T14:04:10.150+07:00 INFO  HikariPool - profile query userId=777001 (thread=pipeline-1) duration=150ms
+2027-03-11T14:04:10.300+07:00 INFO  HikariPool - profile query userId=777001 (thread=pipeline-2) duration=300ms
+2027-03-11T14:03:06.500+07:00 INFO  HikariPool - profile query userId=482131 duration=40ms
+# metrics 2027-03-11 14:00-15:00:
+# profile reads=2.4M, duplicate loads=180k, DB profile queries/min=38000 (expected ~12000)
+# heap after 3 days: 1.8GB/2GB per pod, ~900000 entries/pod, GC overhead 18%
+# pod=profile-3 restart at 14:20:00 due to OOM risk` },
+    ],
+    questions: [
+      'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor), kèm dòng code và hậu quả trên production.',
+      'Giải thích tại sao HashMap + check-then-act không an toàn khi nhiều thread, tại sao không invalidate/TTL/size gây dữ liệu cũ và OOM, và đề xuất bản sửa (Caffeine/AsyncCache, invalidate sau commit, DTO bất biến, không expose map, metric/test).',
+      'Bạn yêu cầu thêm test nào trước khi approve (concurrency, update/read cạnh tranh, refresh/put, size/eviction, snapshot)? Bạn sẽ viết comment review cho tác giả thế nào?',
+    ],
+    hints: [
+      'Đọc theo thứ tự rủi ro: stale data (482131 thấy "An" sau khi commit "An Nguyen"; 777001 thấy "B" sau "B Updated") → duplicate load/DB tải → CME lúc refresh → heap 1.8GB/pod và OOM → snapshot() expose map → test 1 thread không bắt được.',
+      'HashMap không thread-safe: get/put/resize đồng thời có thể đọc entry cũ/mất, duyệt keySet fail-fast với ConcurrentModificationException. check-then-act (get rồi put) không atomic: 2 thread cùng miss → 2 query; load trước commit rồi put sau → last writer wins, stale "trở lại". Không single-flight.',
+      'Dùng Caffeine có maximumSize/expireAfterWrite/refreshAfterWrite (hoặc AsyncCache/single-flight), invalidate sau commit (afterCommit/AFTER_COMMIT), trả DTO bất biến hoặc Map.copyOf, không expose map thô; bỏ full-scan @Scheduled hoặc snapshot keys; thêm metric/load test/concurrency test.',
+    ],
+    answer: `**Tóm tắt:** PR thêm cache in-memory trong singleton @Component bằng HashMap không lock; check-then-act không atomic → hai thread cùng miss sẽ load DB 2 lần (duplicate load 180k theo metrics) và nếu một thread đọc bản cũ rồi put sau, nó ghi đè bản mới → profile cũ "trở lại" vô thời hạn (user 777001). Không invalidate/TTL/size/eviction → heap 1.8GB/pod (~900k entry/pod) và nguy cơ OOM; refresh duyệt keySet trong khi thread khác put → ConcurrentModificationException; snapshot() trả map mutable cho caller. Unit test 1 thread không bắt được. Fix: Caffeine có maximumSize/expireAfterWrite/refreshAfterWrite (hoặc AsyncCache/single-flight), invalidate sau commit, trả DTO bất biến/copies, không expose map, metric và test concurrency.
+
+### Nguyên nhân gốc
+
+- **HashMap không thread-safe:** get/put/resize đồng thời trên cùng một map có thể đọc entry cũ hoặc mất entry, và duyệt bằng iterator fail-fast với ConcurrentModificationException khi có put ở thread khác. Java 8+ không đảm bảo "không treo" nhưng dữ liệu có thể hỏng/lost; không có synchronization hay volatile đảm bảo visibility.
+- **check-then-act không atomic:** get(userId) rồi if null rồi put(userId, p) là hai thao tác riêng, có thể xen kẽ. Hai thread cùng miss → cả hai gọi repository.findById và cả hai put; cuối cùng cùng dữ liệu nếu không đổi, nhưng nếu có update song song thì thread load bản cũ có thể put sau thread load bản mới → stale "resurrection". Cũng không có single-flight để gộp load.
+- **Không invalidate khi update:** service cập nhật DB nhưng cache không remove/put mới; request sau trả bản cũ. Nếu có invalidate, phải làm sau commit (afterCommit/AFTER_COMMIT) để không xoá cache trước khi commit và tránh race với load đang đi.
+- **Không TTL/maximumSize/eviction:** entry tăng theo user/ID và không bao giờ rút; sau 3 ngày ~900k entry/pod, heap 1.8GB/2GB, GC overhead 18%, nguy cơ OOM/restart. Đây là memory leak chủ động bởi code.
+- **Refresh duyệt keySet không an toàn:** @Scheduled chạy trong thread riêng, duyệt keySet trong khi request khác put → CME; full-scan này cũng không nạp lại dữ liệu (TODO), nên vừa lỗi vừa không có tác dụng.
+- **Expose map mutable:** snapshot() trả chính cache; caller có thể put/remove/iterate map dùng chung, phá encapsulation và tạo thêm race. UserProfile cũng là object mutable; nếu caller sửa field, ảnh hưởng cache.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- PR-8802.md:5-10: HashMap, check-then-act, @Scheduled duyệt keySet, snapshot trả cache, không TTL/maximumSize/eviction/invalidate, unit test 1 thread; PR-8802.md:18 ghi 3 ngày production heap 1.8GB/pod/~900k entry/CME/profile cũ.
+- UserProfileCache.java:5: {{new HashMap<>()}} dùng chung; :11-17: @Scheduled refresh duyệt keySet tại :14; :19-26: get → cache.get, nếu null load rồi put (check-then-act); :28-30: snapshot() trả cache; :32-34: invalidate() tồn tại nhưng không được gọi ở update.
+- profile-cache.log: CME 14:02:11.220 ở UserProfileCache.java:14; update 482131 commit 14:03:02.400 nhưng GET 14:03:06.500 trả "An"; miss/put 777001 14:04:10.000-10.400, pipeline-1 đọc "B" trước commit 10.200 rồi put 10.400 ghi đè "B Updated"; GET 14:05:00 trả "B"; pod-3 heap 1.8GB/2GB/~900k entry ở 14:20:00.
+- db-profile-queries.log: hai query userId=777001 (10.150, 10.300) cho cùng miss; 38.000 query/phút so kỳ vọng ~12.000; heap 1.8GB/2GB/pod, ~900k entry/pod, GC 18%, pod-3 restart 14:20:00.
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | UserProfileCache.java:19-26 | check-then-act trên HashMap không thread-safe, không single-flight | 2 thread cùng miss → 2 query/load; load cũ rồi put sau → ghi đè bản mới, profile cũ vô thời hạn (777001) |
+| Blocker | UserProfileCache.java:5, 28-30 | HashMap dùng chung + snapshot() trả map mutable | Data race/CME; caller sửa map/cache; mất encapsulation |
+| Major | UserProfileCache.java:5 | Không TTL/maximumSize/eviction | ~900k entry/pod, heap 1.8GB/2GB, GC 18%, OOM/restart pod-3 |
+| Major | UserProfileCache.java:11-17 | @Scheduled duyệt keySet khi thread khác put | ConcurrentModificationException 14:02:11.220; refresh không hiệu quả (TODO) |
+| Major | PR-8802.md:5-10, UserProfileCache.java:32-34 | Không invalidate khi update; invalidate không được gọi | 482131 vẫn thấy "An" sau commit "An Nguyen"; 777001 vẫn thấy "B" sau "B Updated" |
+| Minor | PR-8802.md:10,17, UserProfileCache.java:19-26 | Unit test 1 thread, không concurrency/load test | Không phát hiện race/CME/lost update/stale; CI xanh trong khi production lỗi |
+
+### Cách sửa
+
+1. **Dùng cache có kiểm soát:** Caffeine {{Cache<Long, UserProfileView>}} với maximumSize (ví dụ 200.000), expireAfterWrite (ví dụ 10 phút) và refreshAfterWrite (ví dụ 5 phút), nạp bằng {{cache.get(userId, loader)}}; loader trả DTO bất biến từ DB. Caffeine xử lý concurrency/loading đúng và tự eviction. Nếu load DB chậm, dùng AsyncCache/loading cache trên executor riêng hoặc single-flight, tránh chặn thread request; đừng chứa I/O chậm trong khóa nhẹ.
+2. **Invalidate sau commit:** trong service update, sau transaction commit (TransactionSynchronization.afterCommit hoặc @TransactionalEventListener(AFTER_COMMIT)) gọi cache.invalidate(userId); hoặc key gồm version/updatedAt. Tuyệt đối không put snapshot cũ sau commit. Nếu không invalidate, dùng TTL ngắn (ví dụ 1-2 phút) làm chốt an toàn.
+3. **Trả DTO/copy:** dùng record {{UserProfileView}} bất biến; {{snapshot()}} trả {{Map.copyOf(cache)}} hoặc bỏ hẳn; không expose map thô. Nếu cần snapshot cho đọc, copy và ghi rõ caller không sửa được.
+4. **Bỏ full-scan @Scheduled:** nếu cần refresh/warm, dùng Caffeine refreshAfterWrite hoặc job theo key cụ thể; nếu buộc duyệt, snapshot keys/iterate một cách an toàn, nhưng tốt nhất không duyệt toàn bộ.
+5. **Metric/alert/test:** hit/miss, load time, eviction, entries, heap; load test 800 QPS; test concurrency (100 thread/latch) và update/read cạnh tranh; theo dõi duplicate loads.
+
+~~~java
+private final Cache<Long, UserProfileView> cache = Caffeine.newBuilder()
+        .maximumSize(200_000)
+        .expireAfterWrite(Duration.ofMinutes(10))
+        .refreshAfterWrite(Duration.ofMinutes(5))
+        .build();
+
+public UserProfileView get(Long userId) {
+    return cache.get(userId, id -> repository.findById(id)
+            .map(this::toView)
+            .orElseThrow(() -> new UserProfileNotFoundException(id)));
+}
+~~~
+
+- {{toView}} trả record bất biến, không trả entity có lazy relation; caller không sửa được object trong cache.
+- Trong service update: lưu DB, commit, sau commit invalidate theo userId; nếu cache dùng key version thì không cần invalidate nhưng phải đảm bảo version mới.
+- Nếu buộc giữ ConcurrentHashMap: chỉ dùng computeIfAbsent cho derivation nhẹ/đồng bộ, không gọi DB chậm trong mapping; hoặc tạo CompletableFuture single-flight và xóa khi lỗi; không check-then-act thủ công.
+
+### Phòng ngừa
+
+- Cache luôn bounded + TTL; không dùng HashMap/HashTable dùng chung trong singleton; không expose collection thô.
+- Mọi write path phải invalidate sau commit (hoặc version key), có test update/read cạnh tranh.
+- Dùng library cache có eviction/loading đúng; nếu tự làm, có single-flight, timeout, xử lý lỗi và không block quá mức.
+- Metric/alert cho hit rate, eviction, load time, entries, heap; load test và concurrency test trong CI.
+- Review checklist: map nào dùng chung? có lock/atomic không? invalidate ở đâu? TTL/size? object cache có mutable? test 1 thread có đủ không?
+
+### Test cần thêm trước khi approve
+
+- Test concurrency: 100 thread cùng miss 1 key, latch đồng bộ, assert repository chỉ gọi 1 lần (nếu single-flight) hoặc hành vi hợp lý, không CME/lost update.
+- Test update/read cạnh tranh: commit mới, đọc ngay → không thấy bản cũ (invalidate afterCommit hoặc TTL); tái hiện tình huống load cũ put sau.
+- Test refresh/put: thread refresh duyệt trong khi thread khác put → không CME (hoặc bỏ refresh).
+- Test size/eviction: đặt maximumSize nhỏ, đưa nhiều entry, assert eviction và heap ổn định.
+- Test snapshot: caller sửa map/DTO trả về → không ảnh hưởng cache (copy/immutable).
+- Test load 800 QPS: đo DB profile queries, p99, heap, eviction; so với baseline không cache.
+
+### Cách viết comment review
+
+- Blocker: "check-then-act trên HashMap không thread-safe; 2 thread miss → 2 query, load cũ put sau → stale vô thời hạn (777001). Dùng Caffeine/AsyncCache + single-flight, invalidate sau commit."
+- Blocker: "snapshot() trả HashMap thô; caller sửa cache. Trả DTO bất biến/Map.copyOf hoặc bỏ snapshot."
+- Major: "Không TTL/maximumSize/eviction → ~900k entry/pod, 1.8GB/2GB, OOM. Thêm maximumSize/expireAfterWrite/refreshAfterWrite."
+- Major: "refresh duyệt keySet khi có put → CME 14:02:11.220; bỏ full-scan hoặc snapshot keys."
+- Minor: "Unit test 1 thread; thêm concurrency/update/load/size test."
+- Khen ý tưởng giảm tải DB và có invalidate(); đề nghị pair 45 phút về cache/concurrency/invalidation trước khi merge.
+
+> Senior tip: Với cache trong singleton, mình kiểm tra bốn điểm theo thứ tự: collection nào dùng chung và có an toàn không, thao tác get/put có atomic/single-flight không, invalid point có sau commit không và giá trị cache có mutable không. Bốn điểm này bắt được phần lớn stale data, duplicate load và CME. Thêm hai thói quen: luôn có giới hạn kích thước/TTL để không biến cache thành memory leak, và test nhiều thread/latch thay vì chỉ unit test 1 thread — CI xanh với một thread là bằng chứng yếu rất nhiều.`,
+    rubric: [
+      'Chỉ ra check-then-act trên HashMap không thread-safe, không single-flight → 2 query/load và stale resurrection (777001)',
+      'Chỉ ra snapshot() trả HashMap thô/mutable → caller sửa cache, mất encapsulation',
+      'Chỉ ra không TTL/maximumSize/eviction → ~900k entry/pod, heap 1.8GB/2GB, OOM/restart',
+      'Chỉ ra @Scheduled duyệt keySet khi có put → ConcurrentModificationException 14:02:11.220',
+      'Chỉ ra không invalidate khi update (invalidate không gọi) → 482131/777001 thấy dữ liệu cũ',
+      'Đề xuất bản sửa: Caffeine/AsyncCache, maximumSize/expireAfterWrite/refreshAfterWrite, invalidate sau commit, DTO bất biến/Map.copyOf, không expose map',
+      'Đề xuất test: concurrency 100 thread, update/read cạnh tranh, refresh/put, size/eviction, snapshot, load 800 QPS',
+    ],
+    tags: ['code-review', 'cache', 'concurrency', 'hashmap', 'check-then-act', 'caffeine', 'stale-data', 'memory-leak', 'oom', 'singleton', 'pull-request'],
+  },
+
+);
