@@ -7345,6 +7345,746 @@ Lỗi hay gặp: chỉ kiểm tra version mà quên eventId (hoặc ngược l�
   ],
   related: ['architecture-109', 'architecture-069', 'architecture-027'],
   tags: ['CQRS', 'read model', 'eventual consistency', 'outbox', 'projection lag', 'idempotent', 'versioning'],
-}
+},
+{
+  id: 'lesson-architecture-025',
+  track: 'architecture',
+  order: 25,
+  title: 'Modular monolith: ranh giới module theo bounded context, API công khai và kiểm tra kiến trúc tự động',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Phân biệt monolith lộn xộn, modular monolith và microservices; nêu rõ khi nào modular monolith đủ và khi nào tách service có bằng chứng',
+    'Định nghĩa module theo bounded context, phân biệt API công khai với phần internal, và viết luật phụ thuộc một chiều không vòng',
+    'Giải thích cách Spring Modulith và ArchUnit kiểm tra kiến trúc, kể cả cách xử lý vi phạm cũ bằng freeze rồi giảm dần',
+    'Thiết kế luồng gọi đồng bộ và event trong module, gồm event bền, at-least-once và consumer idempotent',
+  ],
+  body: `**Tóm tắt:** Modular monolith là một **deployable** (một thứ được build, đóng gói và triển khai như một ứng dụng duy nhất) nhưng bên trong chia thành các **module** theo **bounded context** — phạm vi nghiệp vụ có dữ liệu và luật riêng của nó. Mỗi module chỉ được gọi module khác qua **API công khai** (những lớp/package khai báo để ngoài), không đọc bảng, entity hay lớp nội bộ của module khác, và không được tạo **vòng phụ thuộc** (A dùng B, B dùng A). Spring Modulith là thư viện của Spring giúp quy ước package thành module và kiểm tra luật đó tự động bằng test trong CI (hàm {{ApplicationModules.verify()}}), đồng thời hỗ trợ event bền giữa module. Nhiều hệ thống chạy rất lâu ở mức này; tách thành microservices chỉ nên làm khi có lý do đo được (scale khác biệt, nhịp deploy khác, yêu cầu cô lập) và sau khi ranh giới trong monolith đã ổn định.
+
+### Vì sao monolith không có nghĩa là một khối code không rõ ràng
+
+Hai thứ dễ bị lẫn: **monolith** là cách triển khai (một ứng dụng, một bộ process, thường một database chính), còn **modular monolith** là cách tổ chức mã bên trong nó. Một monolith lộn xộn vẫn là monolith nhưng không có ranh giới: mọi package gọi mọi package, mọi module đọc bảng của mọi module, thêm tính năng ở đây sửa code ở đây. Khi đó deploy một thay đổi có thể làm hỏng module xa, và mỗi lần deploy là rủi ro toàn hệ thống.
+
+Microservices là cách triển khai khác: mỗi nghiệp vụ lớn trở thành một service riêng, có process và thường có database riêng, giao tiếp qua HTTP/gRPC hoặc message. Ưu tiên được quảng bá là độc lập deploy, scale riêng, cô lập lỗi và team độc lập. Cái giá cũng rất thật: mạng thay cho gọi hàm, dữ liệu phải nhất quán cuối cùng, phải theo dõi nhiều service, phải xử lý lỗi phần trăm, version API, migration dữ liệu, và on-call phức tạp hơn nhiều. Với team nhỏ/vừa và tải chưa chênh lệch lớn, chi phí này thường lớn hơn lợi ích.
+
+Hình dung: một công ty xây chung một toà nhà có nhiều phòng (monolith). Modular là mỗi phòng có chủ, chỉ mở cửa qua bãi xe/điểm giao dịch công bố, không đi xuyên tường phòng khác. Microservices là nhiều toà riêng với shipper và hẹn giờ giữa toà: linh hoạt theo từng toà nhưng giao hàng và phối hợp dễ lỗi hơn. Quy tắc thực dụng: bắt đầu modular monolith, đo, rồi tách đúng phần cần.
+
+### Module theo bounded context, không theo tầng
+
+**Bounded context** (bối cảnh bị chặn) là một ranh giới nghiệp vụ: trong đó một mô hình thuật ngữ có nghĩa cố định. Ví dụ "đơn hàng" trong kho hàng (món còn, nhập kho) có thể khác nghĩa "đơn hàng" trong thanh toán (số tiền, phương thức, trạng thái thanh toán). Đừng ép một model duy nhất cho cả hai; hãy cho mỗi bounded context một model và một mô hình dữ liệu của nó.
+
+Chia code theo **nghiệp vụ/module**, không theo tầng (controller/service/repository). Cách cũ "controller/, service/, repository/" toàn cục khiến mọi module đều nhìn thấy mọi tầng và dễ gọi chéo. Cách tốt:
+
+~~~text
+order/
+  api/          // API công khai của module order: DTO/interface/port để ngoài
+  internal/     // implementation, entity JPA, repository nội bộ
+payment/
+  api/
+  internal/
+notification/
+  api/
+  internal/
+~~~
+
+Quy ước: **package con trực tiếp** của package gốc ứng dụng là module (đây là quy ước của Spring Modulith); package con bên trong module (internal) là phần không công khai. Chỉ package gốc của module (api) được các module khác dùng. Đây là quy ước package, không phải khẳng định ngôn ngữ: Java package-private ngăn truy cập trong cùng package nhưng không ngăn package khác trong cùng project, và Spring có thể ghi bean vào đây. Vì vậy ranh giới phải được **kiểm tra bằng công cụ**, không chỉ bằng quy ước.
+
+Mỗi module nên **sở hữu dữ liệu của mình**. Module order không nên JOIN bảng của payment; nó gọi API hoặc phát event. Nếu hai module cần cùng một dữ liệu, xem lại có thật sự cùng một bounded context hay không, hoặc tạo một module dữ liệu dùng chung (shared kernel) một cách có ý thức — shared kernel là kỹ thuật, không phải mặc định.
+
+~~~flow
+title: Phụ thuộc module hợp lệ theo một chiều
+dir: TB
+order[Module order] -> payment[Module payment]: qua payment.api
+payment -> notification[Module notification]: qua notification.api
+notification -> infra[Module infra]: shared kernel
+~~~
+
+### Giao tiếp: gọi API công khai và event trong module
+
+Hai kênh chính:
+- **Gọi đồng bộ qua API công khai**: order gọi {{payment.api.charge(...)}} để lấy kết quả ngay. Ưu điểm: caller biết kết quả, có thể dùng trong cùng transaction nếu cùng database; nhược điểm: phụ thuộc sẵn sàng của module đó, và chuỗi gọi dai dễ tăng latency.
+- **Event**: order lưu thay đổi và phát {{OrderPlaced}}; payment/notification lắng nghe để cập nhật/ghi nhận. Ưu điểm: giảm phụ thuộc thời gian và cho phép thêm consumer mới; nhược điểm: giao tiếp bất đồng, cần xử lý trùng, thứ tự, lag và **nhất quán cuối cùng** (eventual consistency: hệ thống có thể khác nhau vài miligiây đến vài giây, sau đó mới giống nhau).
+
+Event **trong bộ nhớ** của một process mất khi app crash ngay sau commit. Với việc quan trọng (gửi tiền, đổi tồn kho, xác nhận đơn) cần cơ chế bền: ghi event/outbox cùng transaction với thay đổi nghiệp vụ, rồi relay publish; hoặc dùng Event Publication Registry của Spring Modulith (đánh dấu event đã phát bền, retry khi thiếu). Event vẫn có thể đến trùng (at-least-once: ít nhất một lần, có thể nhiều hơn), nên consumer phải **idempotent** (xử lý nhiều lần chỉ một lần): key eventId, upsert theo version, hoặc bảng xử lý đã thấy. Đây là nội dung bài CQRS/read model; ở đây chỉ cần nhớ: tách đồng bộ/bất đồng là lựa chọn, không phải event tốt hơn mặc định.
+
+~~~seq
+title: Order phát event, payment và notification lắng nghe
+actors: Order | DB | Relay | Payment | Notification
+Order -> DB: ghi đơn và outbox
+DB --> Order: commit xong
+Relay -> DB: poll outbox chua gui
+DB --> Relay: OrderPlaced eventId version
+Relay -> Payment: publish OrderPlaced
+Relay -> Notification: publish OrderPlaced
+Payment -> Payment: ghi nhận idempotent
+Notification -> Notification: ghi nhận idempotent
+~~~
+
+### Kiểm soát phụ thuộc: API công khai, nội bộ và cấm vòng
+
+Luật cốt lõi:
+1. Module A chỉ gọi B qua API công khai của B (package {{b.api}}). Không dùng {{b.internal}}, không query bảng/bảng view của B.
+2. Phụ thuộc là một chiều: order -> payment. Nếu payment cũng cần order, hãy xem lại: có thể là cùng bounded context, cần event/định nghĩa lại, hoặc tách thành module dùng chung; tuyệt đối không để A -> B -> A.
+3. Không vòng: A -> B -> C -> A khiến việc build/deploy không có điểm bắt đầu ổn định, khiến test riêng lẻ khó, và che giấu sự phụ thuộc thật. Vòng thường xuất hiện khi hai module cùng cần một thứ; cách sửa là đưa thứ chung xuống module thấp hơn (shared kernel/infra) hoặc chuyển sang event/port.
+4. Persistence nằm trong module: entity/JPA repository của B là internal; module A dùng DTO/port trả về từ API. Đừng "chỉ là entity để đọc" vì một cột mới ở B đổi schema sẽ vỡ A.
+
+Công cụ kiểm tra:
+- **ArchUnit** (thu viện test, không chạy production): đọc bytecode và khai báo luật, ví dụ class trong {{..order..}} không được dependOn class trong {{..payment.internal..}} và không có cycle giữa package. Chạy trong CI, vi phạm thì build fail. Có {{FreezingArchRule}} để ghi nhận vi phạm cũ, chỉ chặn vi phạm mới và giảm dần — hữu ích với codebase cũ.
+- **Spring Modulith** {{ApplicationModules.verify()}}: theo quy ước package, nhận diện module, kiểm tra phụ thuộc và vòng; báo lỗi khi vi phạm. Cùng tinh thần, ít cấu hình hơn ArchUnit nếu đã theo quy ước package. Modulith còn hỗ trợ test module riêng ({{@ApplicationModuleTest}}), quan sát sự kiện và xuất tài liệu module.
+- **Multi-module Maven/Gradle**: ranh giới build cứng hơn; module Maven chỉ thấy dependency khai báo. Nặng hơn và cần di chuyển code, nhưng rất mạnh khi ranh giới ổn định.
+
+Chọn: dự án nhỏ/mới → Modulith + ArchUnit là đủ; đã có nhiều module và luật phức tạp → multi-module build + ArchUnit. Quan trọng hơn công cụ là **quy ước và review**: một API công khai nhỏ, có DTO, có bản vì sao tồn tại; package internal không được export ngoài module.
+
+### Spring Modulith ở mức nguyên lý
+
+Spring Modulith không phải một microservices framework; nó là công cụ cho **monolith module**: xác định module theo package, kiểm tra luật, hỗ trợ event bền và test. Điểm cần hiểu:
+- **Phát hiện module**: theo cấu trúc package của application (mỗi package con trực tiếp là module). Vì vậy tên package và vị trí code là một phần thiết kế, không chỉ chi tiết.
+- **Kiểm tra**: {{ApplicationModules.verify()}} soi phụ thuộc giữa module và báo vi phạm (vòng, truy cập internal, theo quy ước). Chạy trong test/CI. Nếu đã có vi phạm, dùng cơ chế freeze để không phình thêm rồi giảm dần.
+- **Event bền**: Spring Modulith có cơ chế ghi nhận publication event (Event Publication Registry) để event không mất khi crash; vẫn là at-least-once, consumer idempotent. Đây là cách làm "event trong module" đáng tin hơn event in-memory.
+- **Test**: {{@ApplicationModuleTest}} khởi động một module với stub cho phụ thuộc, giúp test nhanh và cô lập; nó không thay thế test tích hợp end-to-end.
+- **Tài liệu/giám sát**: Modulith có thể sinh tài liệu kiến trúc và theo dõi sự kiện; dùng để làm ranh giới hiện ra, không chỉ nằm trong đầu.
+
+Nếu project không dùng Spring, nguyên lý y hệt: quy ước package/module + test đọc bytecode/dependency graph (kiểu ArchUnit) + event bền. Spring Modulith tiện khi đã ở Spring Boot; không bắt buộc phải dùng nó để có modular monolith.
+
+### Khi nào modular monolith đủ, khi nào tách service
+
+Đừng tách vì "hiện đại". Hãy trả lời bằng số liệu và ràng buộc:
+
+| Dấu hiệu | Hướng |
+|---|---|
+| Một module tải cao gấp nhiều lần các module khác, cần scale độc lập | Tách module đó nếu ranh giới ổn |
+| Team riêng cần deploy độc lập thường xuyên, deploy monolith gây rủi ro hoặc chờ nhau | Tách khi có squad sở hữu và vận hành |
+| Yêu cầu cô lập mạnh (bảo mật, compliance, dữ liệu nhạy cảm) hoặc hạ tầng/ngôn ngữ khác thật sự cần | Tách/giữ ở service với ràng buộc rõ |
+| Tải, latency, xử lý lỗi khác biệt lớn đã đo | Tách phần đó |
+| Team nhỏ, tải như nhau, cùng database, cùng release | Giữ modular monolith |
+
+Chi phí microservice phải tính: network/latency, khiếu nại/retry/idempotency, saga/outbox khi nhiều service, quan sát (log/metrics/trace), deployment/CI-CD, migration dữ liệu, version API, on-call, test end-to-end, chi phí chạy hai hệ thống trong lúc chuyển. Một service mới có người trực? Có dashboard/SLO? Có cách rollback? Nếu thiếu, giữ module.
+
+Ví dụ định lượng: hệ thống 120k dòng, 8 dev, 3–4 deploy/tuần, mọi module tải gần như bằng nhau. Đo chỉ module notification p99 cao gấp 8 lần vì gửi push giờ cao điểm. Kết luận tốt: giữ modular monolith, bật {{ApplicationModules.verify()}}/ArchUnit, tách notification thành service với 3 dev, dashboard/SLO riêng; 5 module còn lại không đổi. Sau một quý: 1 service thay vì 7 "để hiện đại", on-call một rotation, chi phí hạ tầng giảm ước tính 30% so với 7 service, notification scale độc lập 10 instance giờ cao điểm. Con số 30% là ước tính, phải đo lại; điều quan trọng là chỉ tách phần có bằng chứng.
+
+### Ví dụ đời thực
+
+Một fintech nhỏ chạy monolith Java/Spring, package chia theo tầng. Module Billing thêm cột {{discount_percent}} vào bảng {{orders}} (JPA entity) để tính giảm giá; module Pricing đọc entity {{Order}} của Billing trực tiếp để tính phí. Test riêng từng module pass, nhưng sau deploy Billing, Pricing tính phí sai cho 4.000 đơn trong 2 giờ. Nguyên nhân gốc: không có ranh giới kiểm tra, và Pricing phụ thuộc persistence của Billing; thêm cột làm mapping/business rule lệch.
+
+Xử lý: (1) Chia lại package theo nghiệp vụ: billing, pricing, order, payment, mỗi module có api và internal. (2) Tạo {{PricingPort}}/{{PricingApi}} trả DTO tự có, không expose entity JPA; Billing mapping entity sang DTO ở api. (3) Thêm ArchUnit/Modulith verify trong CI: domain/persistence không import module khác internal; không cycle. (4) Cấm JOIN chéo bảng trong query của module; nếu cần dữ liệu khác, gọi API/event. (5) Refactor từng module theo PR nhỏ, characterization test trước. (6) Giữ {{FreezingArchRule}} nếu còn vi phạm cũ, giảm dần.
+
+Kết quả: sau 6 tháng verify xanh, deploy Billing không còn làm Pricing lỗi, thêm tính năng Loyalty chỉ cần module mới và event (khoảng 3 ngày thay vì 2 tuần sửa 4 module), onboarding dev mới hiểu ranh giới trong khoảng 30 phút. Đánh đổi: phải viết DTO/mapping và một số luồng qua event, thêm chậm ban đầu; nhưng deploy và test cô lập tốt hơn. Nếu không có verify và review ranh giới, refactor này sẽ mất dần.
+
+### Lỗi hay gặp
+- Chia package theo tầng rồi gọi "module" trong đầu, nhưng code vẫn chéo.
+- Coi package-private là ranh giới đủ; framework/test có thể truy cập, và package khác vẫn gọi được.
+- Xoay vòng phụ thuộc bằng "để sau" hoặc bỏ qua verify, rồi coi modular monolith là việc đã xong.
+- Đăng entity/JPA của module khác qua API "cho nhanh"; schema/business rule của bên này lây sang bên kia.
+- Dùng event để tránh mọi phụ thuộc đồng bộ, kể cả khi caller cần kết quả ngay; event không trả giá trị và có lag.
+- Tin event in-memory là bền; crash sau commit là mất xử lý.
+- Tách microservice khi chưa đo, rồi giữ dữ liệu/domain trùng, hai nguồn sự thật.
+- Không có người vận hành/SLO/rollback cho service mới; chỉ chuyển code, không chuyển trách nhiệm.
+
+### Liên hệ phỏng vấn
+
+Trả lời mẫu: "Tôi chọn modular monolith khi team chưa có lý do đo được để chịu chi phí phân tán. Tôi chia theo bounded context, mỗi module có API công khai nhỏ và phần internal riêng, dữ liệu do module sở hữu, module khác gọi API hoặc nhận event, không JOIN chéo. Ranh giới phải được kiểm tra tự động: ArchUnit hoặc Spring Modulith ApplicationModules.verify() trong CI, cấm vòng và truy cập internal; với codebase cũ tôi freeze vi phạm cũ rồi giảm dần. Spring Modulith ở mức nguyên lý giúp quy ước package, verify, event bền và test module; nó không thay thế quyết định ranh giới. Tôi chỉ tách service khi có số liệu: scale khác biệt, nhịp deploy khác, yêu cầu cô lập thật, hoặc team độc lập sở hữu trọn vòng đời — và phải có on-call, dashboard/SLO, cách rollback. Tôi từng gặp monolith 300k dòng chia theo tầng: deploy Loan làm sập Card; sửa bằng package theo nghiệp vụ, API/DTO, verify CI; sau 6 tháng 0 vi phạm, deploy độc lập, thêm module 3 ngày. Tôi tránh tách sớm vì sửa ranh giới sai qua mạng và migration dữ liệu đắt hơn refactor trong monolith."
+
+> Senior tip: câu hỏi kiểm tra không phải "modular monolith có tốt hơn microservices không" mà là "ranh giới của bạn được kiểm tra bằng gì, vi phạm gần nhất là gì, và bạn đo gì để biết nên tách?". Nếu không có verify và số liệu, modular chỉ là cách đặt tên package. Khi tách, hãy làm Strangler Fig với routing/đối soát, không big-bang.`,
+  exercises: [
+    {
+      title: 'Kiểm tra đồ thị phụ thuộc module: cấm vòng và chỉ dùng API công khai',
+      prompt: `Viết {{ModuleGraph}} để kiểm tra ranh giới module trong một modular monolith. Graph có module và phụ thuộc; mỗi phụ thuộc ghi rõ package mà module này dùng của module đích.
+
+- {{addModule(String module, Set<String> apiPackages)}}: đăng ký module và tập package công khai của nó (ví dụ {{Set.of("billing.api")}}).
+- {{dependsOn(String from, String to, String packageUsed)}}: ghi phụ thuộc từ dùng packageUsed của to.
+- {{violations()}}: trả danh sách chuỗi mô tả vi phạm, sắp xếp theo thứ tự từ điển, không có phần tử trùng:
+  - module được tham chiếu nhưng chưa đăng ký → câu chứa "Module không tồn tại" và tên module;
+  - package dùng không nằm trong tập API công khai của to → câu chứa "Truy cập nội bộ" và package;
+  - có vòng A → B → ... → A → mỗi vòng một dòng "Vòng phụ thuộc: ..." dạng chuẩn hóa, bắt đầu bằng module tên nhỏ nhất theo từ điển và kết thúc bằng vòng lại đầu.
+
+Nguyên tắc: phụ thuộc hợp lệ chỉ khi packageUsed là một trong tập API công khai của to. Một module có thể có nhiều API package. Không cần xử lý đa luồng.`,
+      starter: `import java.util.*;
+
+class ModuleGraph {
+    private static final class Edge {
+        final String to;
+        final String packageUsed;
+        Edge(String to, String packageUsed) {
+            this.to = to;
+            this.packageUsed = packageUsed;
+        }
+    }
+
+    private final Map<String, Set<String>> publicApi = new LinkedHashMap<>();
+    private final Map<String, List<Edge>> edges = new LinkedHashMap<>();
+
+    void addModule(String module, Set<String> apiPackages) {
+        publicApi.put(module, new LinkedHashSet<>(apiPackages));
+        edges.putIfAbsent(module, new ArrayList<>());
+    }
+
+    void dependsOn(String from, String to, String packageUsed) {
+        edges.computeIfAbsent(from, k -> new ArrayList<>()).add(new Edge(to, packageUsed));
+    }
+
+    List<String> violations() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void contains(String haystack, String needle) {
+        if (haystack == null || !haystack.contains(needle)) throw new AssertionError("thiếu: " + needle + " trong: " + haystack);
+    }
+    public static void main(String[] args) {
+        check("graph sạch không vi phạm", () -> {
+            ModuleGraph g = new ModuleGraph();
+            g.addModule("order", Set.of("order.api"));
+            g.addModule("payment", Set.of("payment.api"));
+            g.addModule("notification", Set.of("notification.api"));
+            g.dependsOn("order", "payment", "payment.api");
+            g.dependsOn("payment", "notification", "notification.api");
+            g.dependsOn("order", "notification", "notification.api");
+            eq(List.of(), g.violations());
+        });
+        check("vòng ba module bị phát hiện", () -> {
+            ModuleGraph g = new ModuleGraph();
+            g.addModule("a", Set.of("a.api"));
+            g.addModule("b", Set.of("b.api"));
+            g.addModule("c", Set.of("c.api"));
+            g.dependsOn("a", "b", "b.api");
+            g.dependsOn("b", "c", "c.api");
+            g.dependsOn("c", "a", "a.api");
+            List<String> v = g.violations();
+            eq(1, v.size());
+            contains(v.get(0), "Vòng phụ thuộc");
+            contains(v.get(0), "a -> b -> c -> a");
+        });
+        check("truy cập package nội bộ bị báo", () -> {
+            ModuleGraph g = new ModuleGraph();
+            g.addModule("billing", Set.of("billing.api"));
+            g.addModule("pricing", Set.of("pricing.api"));
+            g.dependsOn("billing", "pricing", "pricing.internal");
+            List<String> v = g.violations();
+            eq(1, v.size());
+            contains(v.get(0), "Truy cập nội bộ");
+            contains(v.get(0), "pricing.internal");
+        });
+        check("module chưa đăng ký bị báo", () -> {
+            ModuleGraph g = new ModuleGraph();
+            g.addModule("order", Set.of("order.api"));
+            g.dependsOn("order", "ghost", "order.api");
+            List<String> v = g.violations();
+            eq(1, v.size());
+            contains(v.get(0), "Module không tồn tại");
+            contains(v.get(0), "ghost");
+        });
+        check("cùng một phụ thuộc trùng không tạo vi phạm trùng", () -> {
+            ModuleGraph g = new ModuleGraph();
+            g.addModule("order", Set.of("order.api"));
+            g.addModule("payment", Set.of("payment.api"));
+            g.dependsOn("order", "payment", "payment.api");
+            g.dependsOn("order", "payment", "payment.api");
+            eq(List.of(), g.violations());
+        });
+        check("tự phụ thuộc là vòng", () -> {
+            ModuleGraph g = new ModuleGraph();
+            g.addModule("a", Set.of("a.api"));
+            g.dependsOn("a", "a", "a.api");
+            List<String> v = g.violations();
+            eq(1, v.size());
+            contains(v.get(0), "Vòng phụ thuộc");
+            contains(v.get(0), "a -> a");
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class ModuleGraph {
+    private static final class Edge {
+        final String to;
+        final String packageUsed;
+        Edge(String to, String packageUsed) {
+            this.to = to;
+            this.packageUsed = packageUsed;
+        }
+    }
+
+    private final Map<String, Set<String>> publicApi = new LinkedHashMap<>();
+    private final Map<String, List<Edge>> edges = new LinkedHashMap<>();
+
+    void addModule(String module, Set<String> apiPackages) {
+        publicApi.put(module, new LinkedHashSet<>(apiPackages));
+        edges.putIfAbsent(module, new ArrayList<>());
+    }
+
+    void dependsOn(String from, String to, String packageUsed) {
+        edges.computeIfAbsent(from, k -> new ArrayList<>()).add(new Edge(to, packageUsed));
+    }
+
+    List<String> violations() {
+        List<String> result = new ArrayList<>();
+        Set<String> modules = new TreeSet<>(publicApi.keySet());
+
+        for (String from : modules) {
+            for (Edge e : edges.getOrDefault(from, List.of())) {
+                if (!publicApi.containsKey(e.to)) {
+                    result.add("Module không tồn tại: " + e.to + " (bị tham chiếu từ " + from + ")");
+                    continue;
+                }
+                if (!publicApi.get(e.to).contains(e.packageUsed)) {
+                    result.add("Truy cập nội bộ: " + from + " dùng " + e.packageUsed + " của module " + e.to
+                            + "; API công khai là " + publicApi.get(e.to));
+                }
+            }
+        }
+
+        Map<String, List<String>> adj = new LinkedHashMap<>();
+        for (String m : modules) {
+            Set<String> targets = new LinkedHashSet<>();
+            for (Edge e : edges.getOrDefault(m, List.of())) targets.add(e.to);
+            adj.put(m, new ArrayList<>(targets));
+        }
+
+        Set<String> cycleTexts = new LinkedHashSet<>();
+        Map<String, Integer> color = new HashMap<>();
+        List<String> path = new ArrayList<>();
+        for (String start : modules) {
+            if (color.getOrDefault(start, 0) == 0) searchCycle(start, adj, color, path, cycleTexts);
+        }
+        for (String c : cycleTexts) result.add("Vòng phụ thuộc: " + c);
+
+        result.sort(String::compareTo);
+        return result;
+    }
+
+    private void searchCycle(String node, Map<String, List<String>> adj, Map<String, Integer> color,
+                            List<String> path, Set<String> cycleTexts) {
+        color.put(node, 1);
+        path.add(node);
+        for (String next : adj.getOrDefault(node, List.of())) {
+            int c = color.getOrDefault(next, 0);
+            if (c == 1) {
+                int start = path.indexOf(next);
+                List<String> cycle = new ArrayList<>(path.subList(start, path.size()));
+                cycle.add(next);
+                cycleTexts.add(canonical(cycle));
+            } else if (c == 0) {
+                searchCycle(next, adj, color, path, cycleTexts);
+            }
+        }
+        path.remove(path.size() - 1);
+        color.put(node, 2);
+    }
+
+    private String canonical(List<String> cycle) {
+        List<String> nodes = new ArrayList<>(cycle.subList(0, cycle.size() - 1));
+        int min = 0;
+        for (int i = 1; i < nodes.size(); i++) {
+            if (nodes.get(i).compareTo(nodes.get(min)) < 0) min = i;
+        }
+        List<String> rotated = new ArrayList<>();
+        for (int i = 0; i < nodes.size(); i++) rotated.add(nodes.get((min + i) % nodes.size()));
+        return String.join(" -> ", rotated) + " -> " + rotated.get(0);
+    }
+}`,
+      hints: [
+        'Xử lý hai loại vi phạm riêng: kiểm tra tồn tại/module internal trước, rồi vòng phụ thuộc. Đừng gộp vào một vòng lặp duy nhất nếu khó theo dõi trạng thái.',
+        'Vòng dùng DFS 3 màu (trắng/đen/xám) hoặc đỉnh đang trên đường. Khi gặp đỉnh xám trên đường, cắt đoạn từ đỉnh đó đến hết đường là một vòng; chuẩn hóa bằng cách xoay danh sách để module tên nhỏ nhất đứng đầu.',
+        'Ghi cờ edges trùng hoặc dùng set đích khi dựng đồ thị để vòng bị đếm nhiều lần; cuối cùng sort danh sách vi phạm để kết quả ổn định.',
+      ],
+      explain: `Lỗi hay gặp: chỉ kiểm tra vòng hai node (A -> B -> A) mà bỏ qua vòng ba, bốn; hoặc ghi mọi chu trình tìm thấy nên một vòng ba bị báo ba lần. Cách chắc: DFS 3 màu trên đồ thị đích duy nhất (bỏ duplicate) và chuẩn hóa chu trình theo module nhỏ nhất, rồi dedupe.
+
+Về truy cập nội bộ: tập API công khai phải là dữ liệu thật, không suy ra từ tên package bằng chuỗi. Nếu module có nhiều package public (ví dụ {{billing.api}} và {{billing.dto}}), contains phải kiểm cả tập, không chỉ một. Module chưa đăng ký là lỗi cấu hình, không được phép coi là public rỗng.
+
+Đừng dùng {{package-private}} làm ranh giới duy nhất: Java chỉ giới hạn trong package, còn framework/test/Reflect có thể tiếp cận; ranh giới giữa các package khác phải do quy ước + công cụ CI giữ. Trong hệ thống thật, ArchUnit/Modulith kiểm bytecode/dependency thay vì nhờ convention.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Khi nào là tách module ra service là quyết định hợp lý thay vì giữ modular monolith?',
+      options: [
+        'Khi có số liệu cho thấy module đó cần scale/deploy/cô lập khác biệt rõ ràng và đã có đội vận hành, SLO, rollback',
+        'Khi team muốn dùng ngôn ngữ mới cho công việc',
+        'Khi codebase đã có nhiều package theo tầng',
+        'Khi số lượng câu hỏi trong ngân hàng tăng',
+      ],
+      answer: 0,
+      explain: 'Tách service chi phí vận hành và phối hợp thật; lý do hợp lý phải đo được (scale, nhịp deploy, cô lập, team độc lập). Đổi ngôn ngữ, có package theo tầng hay tăng số câu hỏi không tự tạo lý do.',
+    },
+    {
+      q: 'Trong modular monolith, module Billing muốn đọc dữ liệu của Pricing. Cách đúng nhất?',
+      options: [
+        'Trực tiếp query bảng/domain entity của Pricing vì cùng database',
+        'Gọi API công khai hoặc nhận event của Pricing; bảng/entity của Pricing là internal',
+        'Copy toàn bộ bảng Pricing vào Billing rồi quên',
+        'Dùng reflection để gọi mọi method của Pricing',
+      ],
+      answer: 1,
+      explain: 'Dữ liệu thuộc bounded context của Pricing; truy cập trực tiếp tạo coupling và vỡ khi schema/rule đổi. API/event giữ ranh giới; copy bảng tạo hai nguồn sự thật, reflection là coupling ngầm.',
+    },
+    {
+      q: 'Vì sao event in-memory sau commit có rủi ro mất xử lý?',
+      options: [
+        'Vì event luôn trùng',
+        'Vì app crash ngay sau commit có thể mất event chưa phát, nên cần outbox/Event Publication Registry bền và consumer idempotent',
+        'Vì event không thể có payload',
+        'Vì event chỉ chạy trong thread chính',
+      ],
+      answer: 1,
+      explain: 'DB commit xong nhưng event chưa ra ngoài là cửa sổ lỗi. Outbox/registry bền cho phép publish lại; tại-lần-nhất-hơn một lần trùng nên consumer phải idempotent.',
+    },
+    {
+      q: 'Cách xử lý vi phạm kiến trúc cũ đúng với tinh thần là gì?',
+      options: [
+        'Xoá hết module cũ trong một big-bang',
+        'Dùng FreezingArchRule/verify để chặn vi phạm mới, ghi nhận vi phạm cũ, giảm dần kèm kế hoạch và người chịu trách nhiệm',
+        'Tắt test kiến trúc mãi mãi',
+        'Chỉ ghi quy tắc trong wiki',
+      ],
+      answer: 1,
+      explain: 'Codebase cũ thường nhiều vi phạm; freeze ngăn phình thêm và cho giảm theo sprint. Tắt test/ghi wiki không ngăn vi phạm mới và không có kế hoạch giảm.',
+    },
+  ],
+  related: ['architecture-018', 'architecture-021', 'architecture-006'],
+  tags: ['modular monolith', 'Spring Modulith', 'bounded context', 'architecture test', 'dependency rule'],
+},
+{
+  id: 'lesson-architecture-026',
+  track: 'architecture',
+  order: 26,
+  title: 'Strangler fig: chuyển dần nghiệp vụ sang service mới bằng routing theo khoá ổn định và đối soát',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Giải thích strangler fig và tại sao thường tốt hơn big-bang rewrite; nêu các giai đoạn từ shadow, routing đến cutover và tắt cũ',
+    'Thiết kế router chọn monolith/service theo khoá ổn định và tỉ lệ phần trăm, giải thích vì sao random mỗi request gây lệch trạng thái',
+    'Mô tả shadow traffic, dual write/rủi ro, đối soát (reconciliation) và cách xử lý lệch dữ liệu một cách có kiểm soát',
+    'Lập kế hoạch rollback, gate tăng tỉ lệ và việc tắt/xóa module cũ, gồm rủi ro side effect và hai nguồn sự thật',
+  ],
+  body: `**Tóm tắt:** Strangler fig (tên gọi từ cây leo: cây này dần lấn át cây gốc rồi cây gốc chết) là cách chuyển dần nghiệp vụ từ hệ thống cũ sang hệ thống mới. Hai hệ thống cùng chạy, một **router** (cầu chuyển tiếp) quyết định request nào đi về cũ, request nào đi về mới; tỉ lệ mới tăng dần theo thời gian, có đối soát dữ liệu, có lùi lại, rồi tắt đường cũ. Khác với big-bang rewrite (viết lại toàn bộ rồi đổi một lượt), strangler fig cho phép thử, đo, lùi ở từng bước. Điều kiện chính: khoá ổn định (user/tenant/session) để cùng khoá đi cùng hướng trong một cấu hình; routing theo tỉ lệ phần trăm; shadow traffic (chuyển bản sao traffic để so sánh mà không ảnh hưởng người dùng); đối soát (reconciliation); và rollback. Đừng dual-write dữ liệu sang hai hệ thống nếu không cần và chưa hiểu rõ lỗi; ưu tiên một nguồn sự thật, event/outbox và đối soát.
+
+### Vì sao không big-bang rewrite
+
+Big-bang rewrite: viết lại hệ thống (hoặc một phần lớn) trong một thời gian, rồi deploy một lượt. Rủi ro: chưa rõ nghiệp vụ thật, dữ liệu và quy trình ngoại lệ bị bỏ sót, người dùng chịu hậu quả khi sai, và không có chỗ lùi nếu thất bại. Nhiều dự án rewrite lớn thất bại vì tổ chức, không vì code.
+
+Strangler fig đổi cách: giữ cũ chạy, làm mới từng phần, chuyển traffic dần, đo, rồi hủy phần cũ. Cây leo leo vào cây gốc, chiếm ánh sáng và dần thay thế cấu trúc cũ; cây gốc không bị đập một lượt. Đánh đổi: phải duy trì hai hệ thống (hoặc hai đường code) trong một thời gian, router, đối soát, migration, và đôi khi hai lần kiểm thử. Với thay đổi nhỏ hoặc cửa sổ ngắn, rewrite nhỏ/big-bang có thể rẻ hơn; strangler fig là công cụ cho phần lớn, không phải tuyệt đối.
+
+### Chọn giới hạn và xây song song
+
+Chọn **bounded context** để tách, không chọn "tất cả thanh toán" một cách mù quáng. Tiêu chí: module có luật/data riêng, tải hoặc nhịp deploy khác biệt, hoặc rủi ro cô lập. Với mỗi phần, viết **hợp đồng** trước (API/event: request, response, lỗi, version, idempotency) và một **ACL (anti-corruption layer)** — lớp chuyển đổi giữa model cũ và model mới, để hệ thống mới không phụ thuộc schema/term của hệ thống cũ. ACL là bộ biến đổi/đối chiếu, không phải "cho phép gọi thẳng".
+
+Chiến lược dữ liệu thường dùng **expand-contract** (mở rộng rồi thu nhỏ): thêm cột/bảng mới và để đọc/ghi cũ mới cùng chạy đúng; backfill dữ liệu cũ; chuyển đọc/ghi; sau đó bỏ cột/đường cũ. Không drop cột ngay khi còn người/code dùng. Trong lúc chuyển, schema phải tương thích ngược (cũ đọc được dữ liệu mới, mới đọc được dữ liệu cũ) nếu cần.
+
+Bật **feature flag** (cờ tính năng) cho từng bước (shadow, 1%, 10%, 100%) và cho kill switch. Flag nên đổi được không deploy, có audit, và trả về version cấu hình để biết request dùng bản nào.
+
+### Routing theo khoá ổn định
+
+Router nhận request, lấy **khoá ổn định** (userId, tenantId, hoặc một id nghiệp vụ ổn định cho tính năng), rồi quyết định target. Vì sao khoá ổn định: nếu random mỗi request, cùng người/user có thể bị chia giữa cũ và mới, làm cart, giỏ hàng, phiên, tồn kho, khóa hoặc lịch sử bị tách; hai lần gọi liên tiếp có thể thấy dữ liệu khác nhau. Dùng hash ổn định của khoá (ví dụ hash(khoá + route) lấy 0–99) so với phần trăm: dưới percent → mới, còn lại → cũ. Cùng khoá + cùng cấu hình → cùng target, ổn định qua request.
+
+Vài điểm quan trọng:
+- Khoá phải ổn định thật: không dùng requestId (mỗi request mới), không dùng thời gian, không dùng giá trị có thể đổi. Nếu business cần sticky theo phiên, dùng id phiên/khách đã tạo.
+- Tỉ lệ phần trăm nên là số nguyên 0–100 cho mỗi route/tính năng; 0% toàn cũ, 100% toàn mới. Có thể override theo tenant/user để canary thủ công hoặc xử lý khẩn.
+- Khi đổi cấu hình, tăng **version cấu hình**; request trong hành trình nên dùng bản cấu hình đã bắt đầu (không đổi target giữa chừng) và có thể kiểm tra version khi cần. Đổi từ 0 sang 100 không được "né" bằng random hay thứ tự request.
+- Với nhiều target (n service), consistent hashing (hash ổn định + vòng/hash ring) giúp thêm/bớt node chỉ di chuyển một phần nhỏ khoá; với chỉ hai target, hash tuyến tính theo 0–99 là đủ và dễ giải thích.
+- Route theo khoá, không theo "nhiều nhất tải" cho từng request: nếu không có số liệu real-time và chịu được rung, hash ổn định đơn giản hơn và dễ đối soát.
+
+### Shadow traffic
+
+Shadow (mirror) gửi một bản sao request sang hệ thống mới, thường là read (GET/query), để so sánh kết quả mà không trả lời người dùng. Ưu điểm: phát hiện khác biệt map/format/logic sớm, không ảnh hưởng chuyển đổi. Bẫy: hệ thống mới có thể có **side effect** (gửi email, trừ kho, ghi log có tiền, gọi thanh toán). Shadow write mù quáng có thể gây hai lần ghi/đơn trùng. Vì vậy:
+- Shadow read an toàn hơn; shadow write chỉ khi new dùng mode dry-run, idempotency key, sandbox, hoặc không có side effect bên ngoài; nếu không chắc thì không shadow write.
+- So sánh đúng: không chỉ so chuỗi JSON; so business result (số tiền, tồn kho, trạng thái, danh sách ổn định) và đo diff rate, latency, error, timeout, retry.
+- Ghi log diff đủ để điều tra (khoá, requestId, input, response old/new) nhưng che dữ liệu nhạy cảm.
+- Shadow không thay thế test tích hợp và load test; nó chỉ so sánh hành vi trên traffic thật.
+
+### Đối soát (reconciliation) và nhất quán
+
+Đối soát là việc so sánh/đồng bộ hai nguồn để phát hiện và sửa chênh lệch. Có thể là so toàn bộ (full reconcile) định kỳ hoặc so theo mẫu/keys (incremental). Ví dụ: số đơn, tổng tiền theo ngày/ngày giao, tồn kho, số lần thanh toán, trạng thái. Đo bằng khóa nghiệp vụ, không chỉ count: sum, min/max, hash của bản ghi, đếm theo trạng thái. Với tiền, dùng đơn vị tiền nhỏ (minor units) và cùng quy tắc làm tròn; không so số thực (float).
+
+Dual write (ghi cả hai) nghe tiện nhưng nguy hiểm: hai hệ thống không có transaction chung; một thành công một thất bại → lệch; retry/trùng → ghi hai lần. Nếu buộc phải dual write, hãy dùng outbox/event một phía, consumer idempotent, và đối soát; hoặc chọn một nguồn sự thật và đẩy event sang bên kia. Exactly-once end-to-end thường không thực tế; hãy thiết kế at-least-once + idempotency và coi đối soát là lưới an toàn.
+
+Khi lệch: phân loại (mapping/format, lag, lỗi tạm, lỗi nghiệp vụ), sửa theo thứ tự: chặn/giảm traffic nếu ảnh hưởng người dùng, replay từ event/log với idempotency, chạy repair script có kiểm soát, đối soát lại. Không sửa tay mù quáng mà không log/audit/rollback. Đặt alert theo mức lệch và độ tuổi chênh lệch, không chỉ cảnh báo khi quá lớn.
+
+### Cutover theo tỉ lệ, rollback, tắt module cũ
+
+Tăng dần theo bậc (1% → 5% → 25% → 50% → 100%), mỗi bậc có cửa sổ quan sát và tiêu chí dừng (error rate, p99, business metrics, diff rate). Canary/override cho nhóm nhỏ trước. Rollback = router quay về cũ; để làm được, hệ thống cũ phải còn dữ liệu/đọc được dữ liệu mới nếu đã ghi, và không có side effect mới không thể đảo. Nếu mới đã ghi dữ liệu, cần sync/rollback plan và idempotency; "quay về URL" không tự hết tác động.
+
+Sau khi ổn định: giữ old trong thời gian đọc-only/đối soát lâu hơn kỳ vọng, rồi tắt đường old (flag off), xóa code/queue/topic/cột không dùng, archive log. Đừng để "tạm" hai hệ thống mãi: chi phí và rủi ro tích lũy. Đo lại sau cutover (sự cố, chi phí, tốc độ sửa lỗi) và cập nhật ADR/quy trình.
+
+### Khi nào không dùng / bẫy
+- Thay đổi nhỏ, một bảng, một quy trình: big-bang nhỏ hoặc sửa trực tiếp có thể rẻ hơn; strangler thêm router/dual chạy.
+- Chưa đo/từng bounded context: tách cả hệ thống, chạy hai nguồn sự thật.
+- Shadow write có side effect thật (thanh toán, email, kho) mà không dry-run/idempotency.
+- Chỉ so happy path; bỏ qua timeout, retry, partial failure, thứ tự, dữ liệu rác, đồng hồ/timezone.
+- Dual write không idempotency/outbox; coi "hai lần ghi" là thường quy.
+- Rollback không có vì đã xóa dữ liệu cũ hoặc đã side effect không đảo.
+- Đổi cấu hình giữa chừng không version, request bị kẹt target cũ/mới không giải thích được.
+- Không có người/SLO/cost cho hai hệ thống trong giai đoạn chuyển.
+
+### Ví dụ đời thực
+
+Một sàn thương mại 2 triệu đơn/tháng (khoảng 67.000/ngày), monolith xử lý thanh toán cho nhiều phương thức. Nhóm muốn tách một phương thức/địa phương sang service mới vì quy trình duyệt và rủi ro khác. Làm:
+
+1. Chạy shadow read 100% trong 3 ngày: router gửi copy read sang mới, người dùng vẫn dùng cũ; so sánh kết quả. Gặp 0,2% lệch do map/trạng thái, sửa mapping, chạy lại cho đến diff 0 trên mẫu lớn.
+2. Bật 1% ghi theo khoá user/tenant (khoảng 670 đơn/ngày) với idempotency key; không dual write. Đối soát hằng đêm: đếm/tổng theo trạng thái; chênh lệch 0 sau retry/repair. Quan sát lỗi xác thực, latency, tuân thủ.
+3. Tăng 10% → 25% → 50% với cửa sổ 1–2 ngày/bậc; nếu lỗi xác thực vượt ngưỡng đã chốt (ví dụ trên 0,5%) hoặc p99 vượt ngưỡng, rollback router về cũ và điều tra. Rollback thử nghiệm trước ở môi trường giống.
+4. Ở 100% trong 2 tuần, old chỉ đọc/đối soát; sau đó tắt đường old, xóa code/queue cũ, giữ audit/archive.
+
+Số liệu minh hoạ: p99 read ổn định, lỗi ghi không tăng, 0 chênh lệch chưa xử lý sau đối soát, thời gian rollback thử dưới 5 phút. Điểm quan trọng không phải con số mà là có shadow, đối soát, gate và rollback thật; nếu thiếu một trong bốn, chưa nên tăng tỉ lệ.
+
+### Lỗi hay gặp
+- Random mỗi request hoặc dùng requestId làm khoá: user bị tách giữa cũ/mới, trùng đơn/cart.
+- Shadow write thực sự gây side effect; không có dry-run/idempotency.
+- Chỉ so response ở đường thành công, bỏ qua lỗi/timeout/retry.
+- Dual write không idempotency/outbox, rồi tưởng đã "đồng bộ".
+- Rollback lý thuyết nhưng không có dữ liệu/side effect cũ để quay lại.
+- Đổi tỉ lệ liên tục không gate, không quan sát business.
+- Giữ hai hệ thống vô thời hạn, không kế hoạch xóa cũ.
+- Không so khóa nghiệp vụ/danh sách/đơn vị tiền, chỉ so số dòng.
+
+### Liên hệ phỏng vấn
+
+Trả lời mẫu: "Tôi dùng strangler fig khi cần đổi hệ thống nhưng không thể ngừng hoạt động. Tôi chọn bounded context, viết hợp đồng và ACL, rồi bật router theo khoá ổn định và tỉ lệ phần trăm. Tôi chạy shadow read trước, so sánh business result và diff rate; nếu cần ghi, tôi dùng idempotency và một nguồn sự thật, không dual write mù quáng. Sau đó tăng tỉ lệ theo bậc với gate error/p99/business, và luôn có rollback quay về cũ; nếu đã ghi dữ liệu mới, tôi có kế hoạch sync và đối soát. Khi đủ ổn định tôi tắt đường cũ và dọn code/queue/cột. Tôi từng chuyển một phương thức thanh toán: shadow read 3 ngày với 0,2% lệch do mapping, sau đó 1% ghi khoảng 670 đơn/ngày, đối soát hằng đêm chênh 0, ramp đến 100%, rollback thử dưới 5 phút. Điểm học được: routing theo khoá, không random; đối soát theo khóa nghiệp vụ; và không tắt cũ khi chưa chứng minh được rollback."
+
+> Senior tip: câu hỏi kiểm tra không phải "strangler fig có tốt hơn rewrite không" mà là "bạn đang chạy hai hệ thống bao lâu, ai đối soát, diff rate và rollback thực tế sao?". Nếu không có khoá ổn định, shadow an toàn, đối soát theo khóa và rollback đã thử, thì đó là big-bang có vỏ bọc. Và đừng giữ hai đường chạy vĩnh viễn: đặt mốc xóa cũ ngay từ đầu.`,
+  exercises: [
+    {
+      title: 'Router theo khoá ổn định và tỉ lệ phần trăm, có override và version cấu hình',
+      prompt: `Viết {{TrafficRouter}} cho một router chuyển tiếp. Nhiệm vụ: cùng khoá + cùng cấu hình luôn ra cùng target, đổi cấu hình phải rõ ràng và có thể kiểm tra version.
+
+- {{setPercent(String route, int percent)}}: đặt tỉ lệ 0–100 (0 → toàn cũ, 100 → toàn mới) cho route. Ngoài 0–100 phải ném {{IllegalArgumentException}}.
+- {{setOverride(String key, String target)}} / {{clearOverride(String key)}}: override theo khoá thắng trước mọi tỉ lệ.
+- {{route(String key, String route)}}: nếu khoá có override trả override; nếu không, lấy percent của route (mặc định 0), tính bucket ổn định 0–99 từ khoá (dùng {{stableBucket}}), bucket < percent → "service", ngược lại → "monolith".
+- {{configVersion()}}: trả version cấu hình; mỗi lần setPercent/setOverride/clearOverride tăng 1, còn route không đổi.
+
+{{stableBucket(String key)}} phải deterministic (ví dụ FNV-1a rồi mod 100), không dùng random/time. Không cần xử lý đa luồng.`,
+      starter: `import java.util.*;
+
+class TrafficRouter {
+    private final Map<String, String> overrides = new LinkedHashMap<>();
+    private final Map<String, Integer> percents = new LinkedHashMap<>();
+    private long configVersion = 0;
+
+    TrafficRouter() {}
+
+    void setPercent(String route, int percent) {
+        if (percent < 0 || percent > 100) throw new IllegalArgumentException("percent phải 0..100");
+        percents.put(route, percent);
+        configVersion++;
+    }
+
+    void setOverride(String key, String target) {
+        overrides.put(key, target);
+        configVersion++;
+    }
+
+    void clearOverride(String key) {
+        overrides.remove(key);
+        configVersion++;
+    }
+
+    long configVersion() {
+        return configVersion;
+    }
+
+    private static int stableBucket(String key) {
+        int hash = 0x811c9dc5;
+        for (int i = 0; i < key.length(); i++) {
+            hash ^= key.charAt(i);
+            hash *= 0x01000193;
+        }
+        return ((hash & 0x7fffffff) % 100 + 100) % 100;
+    }
+
+    String route(String key, String route) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("0 percent route all to monolith", () -> {
+            TrafficRouter r = new TrafficRouter();
+            r.setPercent("orders", 0);
+            for (String k : List.of("u1", "u2", "u3")) eq("monolith", r.route(k, "orders"));
+        });
+        check("100 percent route all to service", () -> {
+            TrafficRouter r = new TrafficRouter();
+            r.setPercent("orders", 100);
+            for (String k : List.of("u1", "u2", "u3")) eq("service", r.route(k, "orders"));
+        });
+        check("same key maps to same target for the same config", () -> {
+            TrafficRouter r = new TrafficRouter();
+            r.setPercent("orders", 50);
+            String a = r.route("user-42", "orders");
+            String b = r.route("user-42", "orders");
+            eq(a, b);
+        });
+        check("two routers with the same config agree on a key list", () -> {
+            TrafficRouter a = new TrafficRouter();
+            a.setPercent("orders", 70);
+            TrafficRouter b = new TrafficRouter();
+            b.setPercent("orders", 70);
+            for (int i = 0; i < 100; i++) eq(a.route("key-" + i, "orders"), b.route("key-" + i, "orders"));
+        });
+        check("override beats percentage at 0 and 100", () -> {
+            TrafficRouter r = new TrafficRouter();
+            r.setPercent("orders", 0);
+            r.setOverride("u1", "service");
+            eq("service", r.route("u1", "orders"));
+            r.setPercent("orders", 100);
+            r.setOverride("u2", "monolith");
+            eq("monolith", r.route("u2", "orders"));
+            eq("service", r.route("u1", "orders"));
+            r.clearOverride("u2");
+            eq("service", r.route("u2", "orders"));
+        });
+        check("changing percent reroutes deterministically", () -> {
+            TrafficRouter r = new TrafficRouter();
+            r.setPercent("orders", 100);
+            eq("service", r.route("k1", "orders"));
+            r.setPercent("orders", 0);
+            eq("monolith", r.route("k1", "orders"));
+        });
+        check("percent outside 0..100 is rejected", () -> {
+            TrafficRouter r = new TrafficRouter();
+            boolean ok = false;
+            try { r.setPercent("orders", 101); } catch (IllegalArgumentException e) { ok = true; }
+            if (!ok) throw new AssertionError("101 phải bị từ chối");
+            ok = false;
+            try { r.setPercent("orders", -1); } catch (IllegalArgumentException e) { ok = true; }
+            if (!ok) throw new AssertionError("-1 phải bị từ chối");
+        });
+        check("configVersion increments on config changes and not on routing", () -> {
+            TrafficRouter r = new TrafficRouter();
+            long v0 = r.configVersion();
+            r.setPercent("orders", 50);
+            long v1 = r.configVersion();
+            r.route("k", "orders");
+            if (r.configVersion() != v1) throw new AssertionError("route không được đổi version");
+            r.setOverride("k", "monolith");
+            if (r.configVersion() != v1 + 1) throw new AssertionError("setOverride phải tăng version");
+            r.clearOverride("k");
+            if (r.configVersion() != v1 + 2) throw new AssertionError("clearOverride phải tăng version");
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class TrafficRouter {
+    private final Map<String, String> overrides = new LinkedHashMap<>();
+    private final Map<String, Integer> percents = new LinkedHashMap<>();
+    private long configVersion = 0;
+
+    TrafficRouter() {}
+
+    void setPercent(String route, int percent) {
+        if (percent < 0 || percent > 100) throw new IllegalArgumentException("percent phải 0..100");
+        percents.put(route, percent);
+        configVersion++;
+    }
+
+    void setOverride(String key, String target) {
+        overrides.put(key, target);
+        configVersion++;
+    }
+
+    void clearOverride(String key) {
+        overrides.remove(key);
+        configVersion++;
+    }
+
+    long configVersion() {
+        return configVersion;
+    }
+
+    private static int stableBucket(String key) {
+        int hash = 0x811c9dc5;
+        for (int i = 0; i < key.length(); i++) {
+            hash ^= key.charAt(i);
+            hash *= 0x01000193;
+        }
+        return ((hash & 0x7fffffff) % 100 + 100) % 100;
+    }
+
+    String route(String key, String route) {
+        String overridden = overrides.get(key);
+        if (overridden != null) return overridden;
+        int percent = percents.getOrDefault(route, 0);
+        return stableBucket(key) < percent ? "service" : "monolith";
+    }
+}`,
+      hints: [
+        'Thứ tự quyết định: override trước, rồi percent. Mặc định percent 0 (monolith) khi route chưa cấu hình.',
+        'Bucket phải tính từ khoá, không từ request/thread/time; hai router cùng cấu hình phải cho kết quả giống nhau cho cùng khoá.',
+        'Mỗi thay đổi cấu hình (kể cả override) tăng version; route không được tăng. Đây là cách phát hiện request dùng cấu hình cũ/mới khi debug.',
+      ],
+      explain: `Lỗi hay gặp: dùng Math.random() hoặc hash theo request/time nên cùng khoá đổi target giữa các lần gọi; so sánh percent bằng <= mà không kiểm tra 0/100; quên override thắng; cho route chưa cấu hình mặc định service; tăng version trong route (không có ý nghĩa) hoặc không tăng khi sửa override; không validate percent nên 101/% âm làm logic lệch.
+
+Về ổn định: FNV-1a ở đây là ví dụ; điều kiện là deterministic và không phụ thuộc môi trường. String.hashCode cũng deterministic theo contract Java, nhưng một hàm FNV-1a rõ ràng hơn cho học tập. Với nhiều target, hãy dùng consistent hashing/hash ring để thêm/bớt target không dời toàn bộ khoá; với hai target, percent 0–100 là đủ. Trong hệ thống thật, cấu hình nên có version/immutable snapshot để request trong hành trình không đổi target giữa chừng, và override nên có expiration/audit để không "cố thủ" mãi.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao router nên chọn theo khoá ổn định thay vì random mỗi request?',
+      options: [
+        'Để cùng user/tenant luôn cùng target trong một cấu hình, tránh tách cart/phiên/lịch sử giữa cũ và mới',
+        'Để giảm số request ghi vào log',
+        'Để service mới luôn nhận 100% traffic ngay',
+        'Để bỏ được đối soát dữ liệu',
+      ],
+      answer: 0,
+      explain: 'Khoá ổn định + hash deterministic tạo sticky theo cấu hình. Random mỗi request làm trạng thái bị tách, trùng lặp và khó đối soát; log/100% traffic/đổi đối soát không phải lý do.',
+    },
+    {
+      q: 'Cách an toàn hơn khi bắt đầu dùng shadow traffic?',
+      options: [
+        'Shadow write thật để kiểm tra tốc độ',
+        'Shadow read (bản sao read, không trả lời user) và so sánh business result; shadow write chỉ khi dry-run/idempotency/sandbox và không có side effect ngoài',
+        'Bật shadow 100% ghi ngay để đo lỗi',
+        'Chỉ so chuỗi JSON, bỏ qua side effect',
+      ],
+      answer: 1,
+      explain: 'Shadow read ít rủi ro; shadow write có thể gây trùng/gửi email/thao tác kho. So chuỗi JSON bỏ sót khác biệt business và side effect.',
+    },
+    {
+      q: 'Điều gì cần thiết để rollback an toàn sau khi hệ thống mới đã ghi dữ liệu?',
+      options: [
+        'Chỉ cần đổi URL về cũ',
+        'Hệ thống cũ còn đọc được dữ liệu mới (hoặc có sync/repair), side effect đã ghi có thể đảo hoặc có kế hoạch, và router/cấu hình trả về được',
+        'Xoá dữ liệu mới để không lệch',
+        'Tăng tỉ lệ mới lên 100% trước khi rollback',
+      ],
+      answer: 1,
+      explain: 'Rollback không chỉ đổi target; dữ liệu và side effect phải nhất quán. Nếu mới ghi, cần sync/đối soát/repair; xoá dữ liệu hoặc tăng tỉ lệ không giải quyết vấn đề.',
+    },
+    {
+      q: 'Vì sao dual write hai hệ thống không phải cách đơn giản để đồng bộ?',
+      options: [
+        'Vì luôn chậm hơn event',
+        'Vì hai hệ thống không transaction chung: một thành công một thất bại, retry/trùng có thể ghi hai lần; cần idempotency/outbox/đối soát',
+        'Vì dual write không hợp lệ về cú pháp',
+        'Vì event luôn mất',
+      ],
+      answer: 1,
+      explain: 'Không có distributed transaction mặc định; dual write có thể lệch và trùng. Outbox/event một phía + idempotent consumer + đối soát là lưới an toàn; exactly-once end-to-end thường không thực tế.',
+    },
+  ],
+  related: ['architecture-019', 'architecture-006'],
+  tags: ['strangler fig', 'routing', 'shadow traffic', 'reconciliation', 'rollback'],
+},
 );
 

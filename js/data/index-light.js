@@ -4937,6 +4937,8 @@ window.DATA_INDEX = {
     {"id":"lesson-architecture-022","track":"architecture","order":22,"title":"Event sourcing cơ bản: dựng lại số dư từ chuỗi sự kiện và snapshot mỗi N sự kiện","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-architecture-023","track":"architecture","order":23,"title":"DDD chiến lược: subdomain, bounded context, context map và anti-corruption layer","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-architecture-024","track":"architecture","order":24,"title":"CQRS thực tế: tách ghi/đọc, read model bất đồng bộ, versioning và khi nào không nên dùng","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-architecture-025","track":"architecture","order":25,"title":"Modular monolith: ranh giới module theo bounded context, API công khai và kiểm tra kiến trúc tự động","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-architecture-026","track":"architecture","order":26,"title":"Strangler fig: chuyển dần nghiệp vụ sang service mới bằng routing theo khoá ổn định và đối soát","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-ai-001","track":"ai","order":1,"title":"AI Engineering Foundations: gọi LLM API, xử lý lỗi và đo chất lượng","level":"senior","minutes":45,"ex":2},
     {"id":"lesson-ai-002","track":"ai","order":2,"title":"Che dữ liệu cá nhân (PII) trước khi gửi LLM","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-ai-003","track":"ai","order":3,"title":"RAG mini từ gốc","level":"senior","minutes":40,"ex":1},
