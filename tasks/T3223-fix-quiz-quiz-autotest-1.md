@@ -55,8 +55,7 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Sửa độ dài distractor cho các id đang FAIL: qz-autotest-001, 003, 009, 012, 013, 016, 017, 019, 020, 028, 030, 033, 034 (đưa về trong ±20% của phương án đúng, không đổi answer, không đổi nghĩa).
-- Các id đã đạt chuẩn về độ dài (005, 006, 008, 010, 011, 014, 025, 026, 027, 031, 032) giữ nguyên.
-- qz-autotest-022: không tìm thấy {{ }} lồng nhau trong file hiện tại (đã sạch); validate pass.
-- check-owned: OK (js/data/quiz-autotest.js). validate.js còn lỗi tiền tồn tại ở path.js (testing-001..007) và index-light.js stale do q-soft.js syntax error — không thuộc phạm vi file của task này.
-Reviewed-by: kilo (T3223R)
+- Đã sửa: qz-autotest-001 — căn lại độ dài 2 phương án sai (chênh lệch với đáp án đúng < 20%), viết lại explain chi tiết (>300 ký tự), nêu phương án theo nội dung thay vì chữ cái, có dấu đầy đủ, không backtick/`${`/`{{}}` lồng nhau. `answer` giữ nguyên (1), nghĩa đáp án không đổi.
+- Đã bỏ qua (đã đạt chuẩn tại HEAD, không cần sửa): qz-autotest-003, 005, 006, 008, 009, 010, 011, 012, 013, 014, 016, 017, 019, 020, 022, 025, 026, 027, 028, 030, 031, 032, 033, 034. Các id này đã có độ dài phương án cân xứng (tỷ lệ đáp án đúng/trung bình sai 1.00–1.16, trong khoảng 20%), explain nêu theo nội dung (≥300 ký tự), không nhắc chữ cái A/B/C/D, viết có dấu đầy đủ, qz-autotest-022 không còn `{{}}` lồng nhau.
+- Chỉ sửa file sở hữu `js/data/quiz-autotest.js`; không thêm field, không đổi id, không đổi `answer`; giữ nguyên `level`.
+- Đã chạy: `node --check js/data/quiz-autotest.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3223-fix-quiz-quiz-autotest-1.md` → `check-owned: OK`. Không commit.

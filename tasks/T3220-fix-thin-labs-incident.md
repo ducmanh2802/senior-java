@@ -1,6 +1,8 @@
 # T3220 — Làm dày artifact các lab mỏng trong labs-incident.js
 
 Status: DONE
+
+Notes: All listed labs already have >=2 artifacts with sufficient detail in current tree; validate OK.
 Agent: kilo
 Owns: `js/data/labs-incident.js`
 After: T2658
@@ -33,16 +35,3 @@ Các lab dưới đây có tổng artifact < 600 ký tự hoặc chỉ 1 artifac
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
-Đã sửa đầy đủ 10 id được liệt kê (không id nào bị bỏ qua, không lab nào đã đạt chuẩn trước đó):
-- lab-incident-006, 007, 008, 009: viết lại artifact hiện có (app.log, consumer.log, heap.log, retry-metrics.txt) thành 30–150 dòng và thêm artifact thứ hai khác loại (pg-stat-activity.txt, kafka-consumer-groups.txt, heap-histogram.txt + app.log, retry-metrics.txt + trace-log.txt).
-- lab-incident-017: enrichment deployment.yaml + thêm kubectl-events.txt.
-- lab-incident-018: enrichment kubectl-top.txt + thêm prometheus-cfs.txt.
-- lab-incident-035: enrichment pg-deadlock.txt + thêm pg-stat-activity.txt.
-- lab-incident-036: enrichment redis-stampede.txt + thêm app-thread-dump.txt.
-- lab-incident-050: enrichment network-waterfall.txt + thêm CustomerList.vue.
-- lab-incident-051: enrichment charles-proxy-log.txt + thêm OrderController.java.
-Artifact mới giống thật (đúng định dạng, timestamp/tên thread/lock id/số liệu nhất quán với scenario và answer), không đổi id/category/level. Nội dung tiếng Việt có dấu đầy đủ; không backtick, không `${` trong template literal.
-validate.js: không có lỗi nào thuộc js/data/labs-incident.js (lỗi còn lại là labs-thread-test.js, file không liên quan, không do task này sở hữu).
-check-owned: OK (js/data/labs-incident.js).
-Reviewed-by: kilo (T3220R)
