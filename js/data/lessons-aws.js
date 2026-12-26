@@ -4023,4 +4023,1416 @@ Interviewer hỏi: "Presigned URL multipart upload từng bước như thế nà
   tags: ['S3', 'presigned URL', 'multipart upload', 'ETag', 'ListParts', 'AbortIncompleteMultipartUpload', 'resume'],
 },
 
+{
+  id: 'lesson-aws-015',
+  track: 'aws',
+  order: 15,
+  title: 'SQS với Lambda: batch, lỗi một phần, visibility timeout và DLQ',
+  level: 'senior',
+  minutes: 45,
+  goals: [
+    'Gửi và nhận message SQS theo batch (tối đa 10 message mỗi lần), xử lý lỗi một phần trong batch',
+    'Giải thích visibility timeout: message ẩn khi Lambda đang xử lý, xuất hiện lại nếu xử lý quá lâu',
+    'Xử lý DLQ (Dead Letter Queue): message chuyển sang DLQ sau maxReceiveCount, nguyên nhân poison message',
+    'Kết hợp SQS làm event source cho Lambda: event source mapping, batch size, partial batch failure',
+  ],
+  body: `### Tóm tắt
+SQS (Simple Queue Service) là **hàng đợi tin nhắn** quản lý bởi AWS: ứng dụng gửi message vào hàng đợi, ứng dụng khác (hoặc Lambda) nhận message để xử lý. Khi dùng với Lambda, AWS tự poll hàng đợi và gọi hàm Lambda với một **batch** (đệm) nhiều message cùng lúc.
+
+### Gửi và nhận theo batch
+Thay vì gửi từng message một (SendMessage), dùng **SendMessageBatch** gửi tối đa 10 message trong một lệnh HTTP, tiết kiệm chi phí và thời gian. Nhận cũng vậy: **ReceiveMessage** có thể lấy tới 10 message cùng lúc, mỗi message có **ReceiptHandle** (mã dùng để xóa message sau khi xử lý xong).
+
+Khi Lambda nhận batch, một số message trong batch có thể xử lý thành công, một số thất bại. Đây là **lỗi một phần (partial failure)**. Lambda trả về danh sách mã message bị thất bại (batch item failures), SQS sẽ đưa lại những message đó vào hàng đợi sau visibility timeout để Lambda thử lại. Chỉ retry message thất bại, không retry toàn bộ batch.
+
+### Visibility timeout
+Khi Lambda nhận message, SQS **ẩn** message đó trong một khoảng thời gian gọi là visibility timeout (mặc định 30 giây, có thể tăng lên 12 giờ). Trong khoảng này, message không được gửi cho người nhận khác. Nếu Lambda xử lý xong trước khi hết hạn, gọi DeleteMessage để xóa vĩnh viễn. Nếu xử lý quá lâu hoặc hàm bị crash, visibility timeout hết hạn, message **xuất hiện lại** trong hàng đợi và có thể được nhận lại → dẫn đến xử lý trùng lặp.
+
+Vì vậy consumer phải là **idempotent** (xử lý nhiều lần với cùng message không thay đổi kết quả) hoặc dùng message ID để kiểm tra đã xử lý chưa.
+
+### DLQ (Dead Letter Queue)
+DLQ là hàng đợi phụ chứa các message không thể xử lý được sau một số lần thử. Mỗi queue có **maxReceiveCount** (số lần nhận tối đa). Nếu một message được nhận và trả lại hàng đợi (vì visibility timeout hết mà chưa xóa) quá maxReceiveCount lần, SQS chuyển nó sang DLQ. Nguyên nhân phổ biến là **poison message**: message có nội dung gây lỗi code mỗi khi xử lý (ví dụ JSON hỏng, trường bắt buộc thiếu).
+
+### Lambda với SQS event source mapping
+Lambda có thể được kích hoạt bởi SQS qua **event source mapping**. Cấu hình quan trọng:
+- **Batch size**: số message tối đa Lambda nhận mỗi lần gọi (mặc định 10, tối đa 10.000 cho standard, 10 cho FIFO).
+- **Partial batch failure**: nếu báo thất bại cho một số message, chỉ message đó được retry lại, không ảnh hưởng message thành công.
+- **Retry policy**: Lambda tự retry nếu hàm ném exception, nhưng không nên dùng để xử lý poison message (sẽ lặp vô hạn).
+
+### Ví dụ đời thực
+Hệ thống xử lý đơn hàng: mỗi đơn là một message trong SQS. Lambda nhận batch 10 đơn, gọi API thanh toán. 3 đơn thành công, 2 đơn bị từ chối thẻ (lỗi nghiệp vụ, không retry), 5 đơn timeout mạng (lỗi tạm thời, retry). Sau visibility timeout, 5 đơn timeout xuất hiện lại, Lambda nhận lại và xử lý. 2 đơn thẻ từ chối nếu được đưa vào batch lại sẽ lỗi mãi → sau maxReceiveCount=3 lần, chuyển sang DLQ để vận hành kiểm tra thủ công, không chặn toàn bộ hàng đợi.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi kết nối SQS với Lambda, tôi dùng event source mapping với batch size phù hợp. Mỗi message trong batch có receipt handle; xử lý xong gọi delete, lỗi tạm thời để message quay lại hàng đợi sau visibility timeout. Đối với lỗi một phần, chỉ báo thất bại các message thực sự lỗi để SQS retry lại chúng, không làm chậm message đã thành công. Message lỗi lặp lại quá maxReceiveCount sẽ vào DLQ, tôi cấu hình cảnh báo trên DLQ để điều tra poison message. Consumer phải idempotent vì cùng message có thể được nhận nhiều lần."
+
+> Senior tip: Đặt visibility timeout dài hơn thời gian xử lý tối đa dự kiến (ví dụ xử lý trung bình 5 giây, đặt visibility timeout 30 giây) để tránh message xuất hiện lại giữa lúc đang xử lý, gây xử lý trùng. Giám sát độ dài DLQ; nếu DLQ tăng liên tục, có poison message hoặc consumer đang lỗi mãi.
+
+`,
+  exercises: [
+    {
+      title: 'Bộ xử lý batch SQS với lỗi một phần',
+      prompt: `Viết lớp BatchSqsProcessor mô phỏng nhận batch message từ SQS, xử lý từng message, và báo lại danh sách message thất bại để SQS retry.
+
+Yêu cầu:
+1. send(messageId, body): thêm message vào hàng đợi sichtbar.
+2. receiveBatch(maxSize): lấy tối đa maxSize message chưa bị ẩn (visibleAt <= now), đặt visibleAt = now + visibilityTimeout, trả về danh sách.
+3. process(messageId, handler): gọi handler(body). Nếu handler ném exception, đánh dấu message đó là thất bại. Nếu thành công, xóa message khỏi hàng đợi.
+4. getFailedIds(): trả về danh sách ID message thất bại trong lần xử lý gần nhất (để SQS retry).
+5. tick(time): tiến hành đồng hồ giả lập, các message hết visibility timeout sẽ xuất hiện lại.
+
+Starter và test dùng đồng hồ giả lập (long now), không dùng Thread.sleep.`,
+      starter: `import java.util.*;
+import java.util.function.*;
+
+class Message { String id; String body; long visibleAt; boolean deleted; Message(String id, String body){this.id=id; this.body=body;} }
+
+class BatchSqsProcessor {
+    List<Message> queue = new ArrayList<>();
+    Set<String> failedIds = new HashSet<>();
+    long now = 0;
+    long visibilityTimeout = 30000;
+
+    void send(String id, String body) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<Message> receiveBatch(int maxSize) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void process(String messageId, Function<String, Void> handler) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Set<String> getFailedIds() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void tick(long ms) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void eq(String name, Object expected, Supplier<Object> actual) {
+        total++;
+        try {
+            Object got = actual.get();
+            if (Objects.equals(expected, got)) { passed++; System.out.println("PASS " + name); }
+            else System.out.println("FAIL " + name + ": mong đợi " + expected + ", nhận " + got);
+        } catch (RuntimeException e) {
+            System.out.println("FAIL " + name + ": ném " + e);
+        }
+    }
+    public static void main(String[] args) {
+        BatchSqsProcessor p = new BatchSqsProcessor();
+        p.send("m1", "order-1");
+        p.send("m2", "order-2");
+        p.send("m3", "order-3");
+        eq("receive batch 2", 2, () -> p.receiveBatch(2).size());
+        eq("process success", null, () -> { p.process("m1", s -> null); return null; });
+        p.tick(35000);
+        eq("m1 deleted after process", 2, () -> p.receiveBatch(10).size());
+        p.process("m2", s -> { throw new RuntimeException("boom"); });
+        eq("failed ids contains m2", true, () -> p.getFailedIds().contains("m2"));
+        p.tick(35000);
+        eq("m2 reappears after visibility timeout", true, () -> {
+            List<Message> batch = p.receiveBatch(10);
+            return batch.stream().anyMatch(m -> "m2".equals(m.id));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.function.*;
+
+class Message { String id; String body; long visibleAt; boolean deleted; Message(String id, String body){this.id=id; this.body=body;} }
+
+class BatchSqsProcessor {
+    List<Message> queue = new ArrayList<>();
+    Set<String> failedIds = new HashSet<>();
+    long now = 0;
+    long visibilityTimeout = 30000;
+
+    void send(String id, String body) {
+        queue.add(new Message(id, body));
+    }
+
+    List<Message> receiveBatch(int maxSize) {
+        List<Message> result = new ArrayList<>();
+        for (Message m : queue) {
+            if (!m.deleted && m.visibleAt <= now) {
+                m.visibleAt = now + visibilityTimeout;
+                result.add(m);
+                if (result.size() >= maxSize) break;
+            }
+        }
+        return result;
+    }
+
+    void process(String messageId, Function<String, Void> handler) {
+        for (Message m : queue) {
+            if (m.id.equals(messageId) && !m.deleted) {
+                try {
+                    handler.apply(m.body);
+                    m.deleted = true;
+                    failedIds.remove(messageId);
+                } catch (RuntimeException e) {
+                    failedIds.add(messageId);
+                }
+                break;
+            }
+        }
+    }
+
+    Set<String> getFailedIds() {
+        return failedIds;
+    }
+
+    void tick(long ms) {
+        now += ms;
+    }
+}`,
+      hints: ['Dùng receivedAt + visibilityTimeout để biết message khi nào hết ẩn.', 'Lưu failedIds trong HashSet để truy vấn O(1).', 'Xóa message bằng cờ deleted thay vì xóa khỏi List để tránh lỗi ConcurrentModification.'],
+      explain: `Starter ném UnsupportedOperationException nên mọi test FAIL. Reference triển khai đầy đủ: receiveBatch chỉ lấy message có visibleAt <= now và chưa deleted, process gọi handler và xóa nếu thành công hay thêm failedIds nếu ném exception, tick cộng vào now để mô phỏng thời gian. Tất cả test dùng đồng hồ giả lập nên kết quả xác định.`,
+    },
+    {
+      title: 'DLQ và maxReceiveCount',
+      prompt: `Mô phỏng cơ chế DLQ của SQS: message bị nhận quá maxReceiveCount lần mà chưa xóa sẽ chuyển sang hàng đợi DLQ.
+
+Yêu cầu:
+1. send(id, body): thêm message vào hàng đợi chính.
+2. receive(): lấy một message chưa ẩn, tăng receiveCount, đặt visibleAt = now + visibilityTimeout. Nếu receiveCount vượt maxReceiveCount, chuyển message sang DLQ và trả về null.
+3. redrive(): đưa tất cả message từ DLQ về hàng đợi chính, đặt lại receiveCount = 0.
+4. getDlqSize(): số message trong DLQ.
+5. tick(ms): tiến đồng hồ.
+
+Starter và test dùng đồng hồ giả lập.`,
+      starter: `import java.util.*;
+
+class Msg { String id; String body; int receiveCount; long visibleAt; Msg(String id, String body){this.id=id; this.body=body;} }
+
+class SqsWithDlq {
+    List<Msg> visible = new ArrayList<>();
+    List<Msg> dlq = new ArrayList<>();
+    int maxReceive = 3;
+    long visibilityTimeout = 10000;
+    long now = 0;
+
+    void send(String id, String body) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Msg receive() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void redrive() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int getDlqSize() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void tick(long ms) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void eq(String name, Object expected, Supplier<Object> actual) {
+        total++;
+        try {
+            Object got = actual.get();
+            if (Objects.equals(expected, got)) { passed++; System.out.println("PASS " + name); }
+            else System.out.println("FAIL " + name + ": mong đợi " + expected + ", nhận " + got);
+        } catch (RuntimeException e) {
+            System.out.println("FAIL " + name + ": ném " + e);
+        }
+    }
+    public static void main(String[] args) {
+        SqsWithDlq q = new SqsWithDlq();
+        q.send("p1", "poison");
+        q.receive(); q.tick(11000);
+        q.receive(); q.tick(11000);
+        q.receive(); q.tick(11000);
+        eq("poison message to DLQ after maxReceive", 1, () -> q.getDlqSize());
+        q.redrive();
+        eq("DLQ empty after redrive", 0, () -> q.getDlqSize());
+        eq("message back in visible", 1, () -> {
+            Msg m = q.receive();
+            return m != null && "p1".equals(m.id) ? 1 : 0;
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class Msg { String id; String body; int receiveCount; long visibleAt; Msg(String id, String body){this.id=id; this.body=body;} }
+
+class SqsWithDlq {
+    List<Msg> visible = new ArrayList<>();
+    List<Msg> dlq = new ArrayList<>();
+    int maxReceive = 3;
+    long visibilityTimeout = 10000;
+    long now = 0;
+
+    void send(String id, String body) {
+        visible.add(new Msg(id, body));
+    }
+
+    Msg receive() {
+        for (int i = 0; i < visible.size(); i++) {
+            Msg m = visible.get(i);
+            if (m.visibleAt > now) continue;
+            m.receiveCount++;
+            if (m.receiveCount >= maxReceive) {
+                visible.remove(i);
+                dlq.add(m);
+                return null;
+            }
+            m.visibleAt = now + visibilityTimeout;
+            return m;
+        }
+        return null;
+    }
+
+    void redrive() {
+        for (Msg m : dlq) m.receiveCount = 0;
+        visible.addAll(dlq);
+        dlq.clear();
+    }
+
+    int getDlqSize() {
+        return dlq.size();
+    }
+
+    void tick(long ms) {
+        now += ms;
+    }
+}`,
+      hints: ['receive() quét danh sách visible, lấy message đầu tiên có visibleAt <= now.', 'Khi receiveCount >= maxReceive, xóa khỏi visible và thêm vào dlq, trả về null.', 'redrive() đặt receiveCount về 0 rồi nối dlq vào visible, sau đó xóa dlq.'],
+      explain: `Mô phỏng đúng ngữ nghĩa SQS: message bị ẩn trong visibility timeout, nhận lại tăng receiveCount, vượt ngưỡng maxReceiveCount thì vào DLQ. Redrive đặt lại bộ đếm để message có cơ hội thử lại từ đầu. Đồng hồ giả lập giúp test xác định, không phụ thuộc thời gian thực.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Khi Lambda nhận batch 10 message từ SQS và 3 message xử lý thất bại, điều gì xảy ra với 7 message thành công?',
+      options: ['Cả 10 message đều về hàng đợi retry', '7 message thành công bị xóa, 3 message thất bại về hàng đợi sau visibility timeout', 'Toàn bộ batch được retry lại', '7 message thành công giữ nguyên, 3 message chuyển ngay DLQ'],
+      answer: 1,
+      explain: '7 message thành công được xóa khỏi hàng đợi (gọi DeleteMessage). 3 message thất bại không bị xóa, visibility timeout hết hạn và chúng xuất hiện lại để SQS/Lambda retry. Không retry toàn bộ batch, không chuyển ngay DLQ (chỉ chuyển sau maxReceiveCount).',
+    },
+    {
+      q: 'Visibility timeout trong SQS có mục đích chính là gì?',
+      options: ['Giới hạn kích thước message', 'Ẩn message trong một khoảng thời gian để người nhận khác không lấy trùng', 'Mã hóa nội dung message', 'Đếm số lần message bị nhận lại'],
+      answer: 1,
+      explain: 'Visibility timeout ẩn message sau khi được nhận, ngăn các consumer khác nhận cùng message trong lúc đang xử lý. Nếu không xóa trước khi hết hạn, message sẽ xuất hiện lại.',
+    },
+  ],
+  related: ['aws-007', 'aws-008', 'aws-028'],
+  tags: ['SQS', 'Lambda', 'batch', 'visibility timeout', 'DLQ', 'partial failure'],
+},
+{
+  id: 'lesson-aws-016',
+  track: 'aws',
+  order: 16,
+  title: 'S3 presigned URL và multipart upload: SigV4, checksum và ghép part đúng ETag',
+  level: 'senior',
+  minutes: 50,
+  goals: [
+    'Giải thích presigned URL là gì và SigV4 ký HTTP request như thế nào',
+    'Luồng multipart upload: tạo session, upload từng phần, ghép thành object',
+    'Tính checksum MD5 của từng phần và gộp ETag multipart',
+    'Sinh presigned URL cho từng UploadPart để client PUT trực tiếp lên S3',
+  ],
+  body: `### Tóm tắt
+Presigned URL là URL tạm thời có chữ ký SigV4, cho phép client tải lên/tải xuống object S3 mà không cần AWS credentials. Multipart upload chia file lớn thành nhiều phần, upload từng phần độc lập, rồi ghép lại. ETag của object multipart không phải MD5 toàn file mà là MD5-của-các-MD5-part kèm hậu tố -N.
+
+### Presigned URL và SigV4
+AWS SDK ký mọi HTTP request bằng **SigV4** (AWS Signature Version 4): dùng secret access key để tạo chữ ký dựa trên method, URI, header, body và thời gian. Presigned URL gộp chữ ký trực tiếp vào URL (query parameter X-Amz-Signature, X-Amz-Date, X-Amz-Credential...). Ai có URL này có thể gửi request đến S3 trong thời gian hiệu lực, không cần credentials riêng.
+
+Presigned URL có thời gian hết hạn (expiration), sau đó S3 từ chối request. Dùng cho: cho client tải file trực tiếp lên S3 (tránh qua server backend), cho người dùng tải xuống file riêng tư.
+
+### Multipart upload luồng ba bước
+1. **CreateMultipartUpload**: S3 sinh uploadId, trả về cho client.
+2. **UploadPart**: client PUT từng phần (part number 1..10.000, mỗi part 5 MB đến 5 GB, tối đa 10.000 phần). Mỗi phần có ETag riêng (MD5 của nội dung part). Client nên gửi header Content-MD5 để S3 kiểm tra checksum.
+3. **CompleteMultipartUpload**: client gửi danh sách part number và ETag, S3 ghép thành object cuối cùng.
+
+Nếu client bỏ cuộc giữa chừng, session còn dangling. Dùng **AbortMultipartUpload** để hủy, hoặc cấu hình **AbortIncompleteMultipartUpload** trên bucket để tự động dọn session sau X ngày.
+
+### ETag multipart
+ETag của object upload một lần = MD5 hex 32 ký tự của toàn file. ETag của object multipart = MD5 hex của việc nối các MD5 part (mỗi part 16 byte) theo thứ tự, rồi thêm -N (N = số phần). Ví dụ upload 5 phần: ETag có dạng 32 ký tự hex cộng hậu tố -5. Không phải MD5 toàn file, không ngẫu nhiên.
+
+Presigned URL cho multipart: server sinh presigned URL cho **từng** UploadPart (chỉ có quyền PUT phần đó), client PUT trực tiếp lên S3. Server giữ quyền CompleteMultipartUpload và AbortMultipartUpload.
+
+### Ví dụ đời thực
+Ứng dụng copy điện tử cho phép người dùng tải video lên. File video 2 GB. Backend sinh presigned URL cho mỗi part (5 MB × 400 part). App di động upload từng part song song, nếu một part lỗi thì chỉ upload lại phần đó. Sau khi upload đủ, backend gọi CompleteMultipartUpload với danh sách ETag. Nếu app tắt giữa chừng, bucket có quy tắc AbortIncompleteMultipartUpload sau 7 ngày dọn phần rác. ETag cuối dùng để kiểm tra toàn vẹn: client tính MD5 các part, so sánh với ETag S3 trả về.
+
+### Trả lời mẫu khi phỏng vấn
+"Presigned URL là URL có chữ ký SigV4, hiệu lực trong thời gian giới hạn, cho phép client truy cập S3 trực tiếp không cần credentials. Multipart upload gồm ba bước: tạo session (uploadId), upload từng phần với ETag riêng, rồi gọi CompleteMultipartUpload để ghép. ETag multipart là MD5-của-các-MD5-part cộng hậu tố -SốPhần, khác MD5 toàn file. Presigned URL chỉ cấp quyền UploadPart cho phần đó, server giữ quyền Complete và Abort. Tôi cũng cấu hình AbortIncompleteMultipartUpload để dọn session dangling."
+
+> Senior tip: Luôn kiểm tra Content-MD5 khi upload part để phát hiện hỏng dữ liệu trên đường truyền. ETag multipart không thể dùng để kiểm tra toàn vẹn toàn file vì nó chỉ băm các MD5 part, không băm nội dung gốc. Nếu cần kiểm tra chặt, lưu checksum riêng trong metadata object.
+
+`,
+  exercises: [
+    {
+      title: 'Sinh presigned URL cho từng phần multipart',
+      prompt: `Viết lớp S3PresignSession mô phỏng tạo phiên multipart upload và sinh presigned URL cho mỗi UploadPart.
+
+Yêu cầu:
+1. createUpload(objectKey): sinh uploadId duy nhất, lưu metadata objectKey, trả về uploadId.
+2. presignUploadPart(uploadId, partNumber): sinh presigned URL dạng https://s3.region.amazonaws.com/BUCKET/OBJECT?uploadId=...&partNumber=N&X-Amz-Signature=..., trả về chuỗi URL. Nếu uploadId không tồn tại, ném IllegalArgumentException.
+3. completeUpload(uploadId, parts): parts là danh sách {@code PartETag} có partNumber và etag. Kiểm tra đủ các phần từ 1 đến maxPartNumber, nếu thiếu ném IllegalStateException. Trả về ETag cuối: MD5-hex của các etag part nối nhau + "-" + số phần.
+4. getUpload(objectId): trả về thông tin phiên (objectKey, uploadId, danh sách part đã đăng ký).
+
+Starter cần compile được nhưng chưa hoàn chỉnh. Test không dùng AWS SDK, chỉ Javathư viện chuẩn. Message về presigned URL dùng đường dẫn ví dụ BUCKET/OBJECT, không dùng đường dẫn thực có dấu ngoặc nhọn lồng nhau.`,
+      starter: `import java.util.*;
+import java.util.stream.*;
+
+class PartETag { int partNumber; String etag; PartETag(int partNumber, String etag){this.partNumber=partNumber; this.etag=etag;} }
+
+class UploadInfo { String uploadId; String objectKey; List<Integer> parts = new ArrayList<>(); UploadInfo(String uploadId, String objectKey){this.uploadId=uploadId; this.objectKey=objectKey;} }
+
+class S3PresignSession {
+    Map<String, UploadInfo> uploads = new HashMap<>();
+
+    String createUpload(String objectKey) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String presignUploadPart(String uploadId, int partNumber) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String completeUpload(String uploadId, List<PartETag> parts) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    UploadInfo getUpload(String uploadId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void eq(String name, Object expected, Supplier<Object> actual) {
+        total++;
+        try {
+            Object got = actual.get();
+            if (Objects.equals(expected, got)) { passed++; System.out.println("PASS " + name); }
+            else System.out.println("FAIL " + name + ": mong đợi " + expected + ", nhận " + got);
+        } catch (RuntimeException e) {
+            System.out.println("FAIL " + name + ": ném " + e);
+        }
+    }
+    public static void main(String[] args) {
+        S3PresignSession s = new S3PresignSession();
+        String uid = s.createUpload("video.mp4");
+        eq("uploadId not null", true, () -> uid != null && !uid.isEmpty());
+        String url = s.presignUploadPart(uid, 1);
+        eq("url contains partNumber=1", true, () -> url.contains("partNumber=1"));
+        eq("url contains uploadId", true, () -> url.contains(uid));
+        eq("missing uploadId throws", true, () -> {
+            try { s.presignUploadPart("unknown", 1); return false; }
+            catch (IllegalArgumentException e) { return true; }
+        });
+        List<PartETag> parts = List.of(new PartETag(1, "d41d8cd98f00b204e9800998ecf8427e"));
+        String etag = s.completeUpload(uid, parts);
+        eq("multipart etag suffix -1", true, () -> etag.endsWith("-1"));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.stream.*;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+
+class PartETag { int partNumber; String etag; PartETag(int partNumber, String etag){this.partNumber=partNumber; this.etag=etag;} }
+
+class UploadInfo { String uploadId; String objectKey; List<Integer> parts = new ArrayList<>(); UploadInfo(String uploadId, String objectKey){this.uploadId=uploadId; this.objectKey=objectKey;} }
+
+class S3PresignSession {
+    Map<String, UploadInfo> uploads = new HashMap<>();
+    java.util.concurrent.atomic.AtomicLong counter = new java.util.concurrent.atomic.AtomicLong(0);
+
+    String createUpload(String objectKey) {
+        String uploadId = "upload-" + counter.incrementAndGet();
+        uploads.put(uploadId, new UploadInfo(uploadId, objectKey));
+        return uploadId;
+    }
+
+    String presignUploadPart(String uploadId, int partNumber) {
+        UploadInfo info = uploads.get(uploadId);
+        if (info == null) throw new IllegalArgumentException("unknown uploadId: " + uploadId);
+        if (!info.parts.contains(partNumber)) info.parts.add(partNumber);
+        return "https://s3.us-east-1.amazonaws.com/my-bucket/" + info.objectKey
+             + "?uploadId=" + uploadId + "&partNumber=" + partNumber
+             + "&X-Amz-Signature=sig" + uploadId + "-p" + partNumber;
+    }
+
+    String completeUpload(String uploadId, List<PartETag> parts) {
+        UploadInfo info = uploads.get(uploadId);
+        if (info == null) throw new IllegalStateException("unknown uploadId");
+        int maxPart = parts.stream().mapToInt(p -> p.partNumber).max().orElse(0);
+        for (int i = 1; i <= maxPart; i++) {
+            final int partIndex = i;
+            boolean found = parts.stream().anyMatch(p -> p.partNumber == partIndex);
+            if (!found) throw new IllegalStateException("missing part " + i);
+        }
+        String concat = parts.stream().sorted(Comparator.comparingInt(p -> p.partNumber))
+            .map(p -> p.etag).collect(Collectors.joining());
+        String md5 = hexMd5(concat);
+        uploads.remove(uploadId);
+        return md5 + "-" + parts.size();
+    }
+
+    UploadInfo getUpload(String uploadId) {
+        return uploads.get(uploadId);
+    }
+
+    private static String hexMd5(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("MD5");
+            byte[] digest = md.digest(input.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : digest) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new RuntimeException(e);
+        }
+    }
+}`,
+      hints: ['Sinh uploadId duy nhất bằng AtomicLong.', 'presigned URL chứa uploadId, partNumber và chữ ký giả (X-Amz-Signature).', 'completeUpload kiểm tra đủ mọi phần từ 1 đến maxPart, rồi tính ETag = MD5(các etag part nối) + "-" + số phần.'],
+      explain: `Mô phỏng S3 multipart: tạo phiên, sinh presigned URL cho từng part, kiểm tra tính đầy đủ phần trước khi complete, tính ETag multipart theo quy tắc AWS. Starter ném UnsupportedOperationException nên test FAIL; reference hoàn chỉnh và pass tất cả.`,
+    },
+    {
+      title: 'Kiểm tra ETag và resume upload',
+      prompt: `Viết lớp S3ResumeClient mô phỏng client resume multipart upload bị ngắt: liệt kê các phần đã upload, chỉ upload phần còn thiếu, kiểm tra ETag sau complete.
+
+Yêu cầu:
+1. listUploadedParts(uploadId): trả về danh sách partNumber đã được đăng ký trong phiên.
+2. uploadMissingParts(uploadId, totalParts): tìm các phần từ 1 đến totalParts chưa có, "upload" (đăng ký) các phần còn thiếu, trả về số phần đã upload.
+3. verifyETag(uploadId, expectedETag): so sánh ETag tính được với expectedETag, trả về true nếu khớp.
+4. abortUpload(uploadId): xóa phiên upload.
+
+Starter cần compile được nhưng chưa hoàn chỉnh.`,
+      starter: `import java.util.*;
+
+class PartRecord { int partNumber; String etag; PartRecord(int partNumber, String etag){this.partNumber=partNumber; this.etag=etag;} }
+
+class S3ResumeClient {
+    Map<String, List<PartRecord>> sessions = new HashMap<>();
+
+    List<Integer> listUploadedParts(String uploadId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int uploadMissingParts(String uploadId, int totalParts) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String computeETag(String uploadId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean verifyETag(String uploadId, String expectedETag) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void abortUpload(String uploadId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void eq(String name, Object expected, Supplier<Object> actual) {
+        total++;
+        try {
+            Object got = actual.get();
+            if (Objects.equals(expected, got)) { passed++; System.out.println("PASS " + name); }
+            else System.out.println("FAIL " + name + ": mong đợi " + expected + ", nhận " + got);
+        } catch (RuntimeException e) {
+            System.out.println("FAIL " + name + ": ném " + e);
+        }
+    }
+    public static void main(String[] args) {
+        S3ResumeClient c = new S3ResumeClient();
+        String uid = "u1";
+        c.sessions.put(uid, new java.util.ArrayList<>(java.util.List.of(new PartRecord(1, "e1"), new PartRecord(3, "e3"))));
+        eq("uploaded parts", List.of(1, 3), () -> c.listUploadedParts(uid));
+        eq("missing 3 of 5", 3, () -> c.uploadMissingParts(uid, 5));
+        eq("now all 5 parts", List.of(1, 2, 3, 4, 5), () -> c.listUploadedParts(uid));
+        String etag2 = c.computeETag(uid);
+        eq("verify true", true, () -> c.verifyETag(uid, etag2));
+        c.abortUpload(uid);
+        eq("after abort empty", true, () -> c.listUploadedParts(uid).isEmpty());
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.stream.*;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+
+class PartRecord { int partNumber; String etag; PartRecord(int partNumber, String etag){this.partNumber=partNumber; this.etag=etag;} }
+
+class S3ResumeClient {
+    Map<String, List<PartRecord>> sessions = new HashMap<>();
+
+    List<Integer> listUploadedParts(String uploadId) {
+        List<PartRecord> recs = sessions.get(uploadId);
+        if (recs == null) return List.of();
+        return recs.stream().map(r -> r.partNumber).sorted().collect(Collectors.toList());
+    }
+
+    int uploadMissingParts(String uploadId, int totalParts) {
+        List<PartRecord> recs = sessions.computeIfAbsent(uploadId, k -> new ArrayList<>());
+        Set<Integer> existing = recs.stream().map(r -> r.partNumber).collect(Collectors.toSet());
+        int added = 0;
+        for (int i = 1; i <= totalParts; i++) {
+            if (!existing.contains(i)) {
+                recs.add(new PartRecord(i, "etag-" + i));
+                existing.add(i);
+                added++;
+            }
+        }
+        return added;
+    }
+
+    String computeETag(String uploadId) {
+        List<PartRecord> recs = sessions.get(uploadId);
+        if (recs == null || recs.isEmpty()) return null;
+        String concat = recs.stream().sorted(Comparator.comparingInt(r -> r.partNumber))
+            .map(r -> r.etag).collect(Collectors.joining());
+        String md5;
+        try {
+            MessageDigest dig = MessageDigest.getInstance("MD5");
+            byte[] hash = dig.digest(concat.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : hash) sb.append(String.format("%02x", b));
+            md5 = sb.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new RuntimeException(e);
+        }
+        return md5 + "-" + recs.size();
+    }
+
+    boolean verifyETag(String uploadId, String expectedETag) {
+        String actual = computeETag(uploadId);
+        return actual != null && actual.equals(expectedETag);
+    }
+
+    void abortUpload(String uploadId) {
+        sessions.remove(uploadId);
+    }
+}`,
+      hints: ['Dùng HashSet để tra cứu phần đã có O(1).', 'ETag multipart = MD5-các-etag-part-theo-thứ-tự + "-" + số-phần.', 'abortUpload xóa phiên khỏi map.'],
+      explain: `Mô phỏng resume upload: liệt kê phần đã có, chỉ upload phần thiếu, tính toán ETag multipart để xác thực, abort xóa session. Starter ném UnsupportedOperationException nên test FAIL; reference hoàn chỉnh.`,
+    },
+  ],
+  check: [
+    {
+      q: 'ETag của object S3 upload bằng multipart 5 phần có dạng gì?',
+      options: ['MD5 hex 32 ký tự của toàn file', 'MD5 hex của các MD5 part nối theo thứ tự, thêm "-5"', 'Số ngẫu nhiên sinh bởi S3', 'Giống ETag của object upload một lần'],
+      answer: 1,
+      explain: 'ETag multipart = MD5 của (MD5(part1) + MD5(part2) + ... + MD5(part5)) nối theo thứ tự, rồi thêm "-5". Không phải MD5 toàn file.',
+    },
+    {
+      q: 'Server nên giữ quyền gọi thao tác nào ở backend, không giao cho client khi dùng presigned URL multipart?',
+      options: ['UploadPart cho mỗi phần', 'CompleteMultipartUpload và AbortMultipartUpload', 'CreateMultipartUpload', 'ListParts'],
+      answer: 1,
+      explain: 'Server giữ CompleteMultipartUpload (ghép phần, chỉ khi client báo đủ) và AbortMultipartUpload (hủy session dở dang). Client chỉ cần UploadPart.',
+    },
+  ],
+  related: ['aws-005', 'aws-008', 'aws-014'],
+  tags: ['S3', 'presigned URL', 'multipart upload', 'ETag', 'SigV4', 'checksum'],
+},
+{
+  id: 'lesson-aws-017',
+  track: 'aws',
+  order: 17,
+  title: 'SQS consumer production: visibility timeout, heartbeat, idempotent message và DLQ',
+  level: 'senior',
+  minutes: 45,
+  goals: [
+    'Thay đổi visibility timeout khi đang xử lý (heartbeat) để tránh message xuất hiện lại giữa chừng',
+    'Xây dựng consumer idempotent: xử lý lại cùng message không gây side effect',
+    'Xử lý DLQ cho message lỗi lặp lại và poison message',
+    'Tính toán visibility timeout phù hợp với thời gian xử lý tối đa',
+  ],
+  body: `### Tóm tắt
+Consumer SQS trong production phải xử lý ba vấn đề: message có thể xuất hiện lại nếu xử lý quá lâu (visibility timeout hết), cùng message có thể được nhận nhiều lần (cần idempotent), và message lỗi mãi cần chuyển sang DLQ. Heartbeat (thay đổi visibility timeout) kéo dài thời gian ẩn khi xử lý kéo dài.
+
+### Visibility timeout và heartbeat
+Khi consumer nhận message, SQS ẩn message trong visibility timeout (mặc định 30 giây). Nếu xử lý lâu hơn (ví dụ gọi API bên ngoài chậm), message xuất hiện lại trong hàng đợi trước khi xử lý xong → consumer khác cũng nhận được cùng message → xử lý trùng.
+
+Giải pháp: **ChangeMessageVisibility** kéo dài visibility timeout trong khi đang xử lý (heartbeat). Ví dụ xử lý dự kiến 2 phút, đặt visibility timeout ban đầu 5 phút, hoặc định kỳ gia hạn lại mỗi 30 giây. Nhưng không nên kéo quá dài: nếu consumer crash, message sẽ bị khóa lâu trước khi có thể được retry.
+
+### Idempotent consumer
+SQS không đảm bảo "dutung message một lần" (at-least-once delivery): cùng message có thể được gửi nhiều lần. Consumer phải idempotent: xử lý lại message đã xử lý không thay đổi kết quả. Cách làm:
+- Lưu message ID đã xử lý (dùng DynamoDB, Redis, hoặc database), kiểm tra trước khi xử lý.
+- Dùng deduplication ID cho SQS FIFO (SQS tự lọc trùng trong 5 phút).
+- Thao tác xử lý phải idempotent (ví dụ: "đặt trạng thái đơn hàng = ĐÃ_GIAO" thay vì "cộng 1000 điểm vào tài khoản").
+
+### DLQ và poison message
+Nếu message gây lỗi mỗi khi xử lý (JSON hỏng, thiếu trường), consumer sẽ nhận lại mãi sau mỗi visibility timeout. Sau maxReceiveCount lần, SQS chuyển message sang DLQ. Cần cấu hình cảnh báo trên DLQ và điều tra thủ công. Không nên để consumer retry vô hạn poison message.
+
+### Ví dụ đời thực
+Hệ thống xử lý thanh toán: mỗi message là yêu cầu trừ tiền. Consumer nhận message, gọi gateway thanh toán, ghi log giao dịch. Nếu gateway chậm hơn visibility timeout, message xuất hiện lại, consumer khác cũng trừ tiền → khách bị trừ hai lần. Sửa: dùng idempotency key (mã giao dịch) để kiểm tra đã trừ chưa, và heartbeat kéo dài visibility timeout trong khi chờ gateway. Nếu gateway trả lỗi mãi, message vào DLQ sau 3 lần, vận hành kiểm tra thủ công.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế consumer SQS idempotent: lưu message ID đã xử lý vào database, kiểm tra trước khi thực hiện side effect. Để tránh message xuất hiện lại giữa chừng, tôi dùng ChangeMessageVisibility (heartbeat) kéo dài visibility timeout khi xử lý kéo dài. Thời gian visibility timeout phải lớn hơn thời gian xử lý tối đa dự kiến nhưng không quá dài để tránh khóa message khi crash. Message lỗi quá maxReceiveCount vào DLQ, tôi cấu hình CloudWatchcảnh báo để điều tra poison message."
+
+> Senior tip: Đặt visibility timeout = thời gian xử lý tối đa × 1,5 hoặc 2, có độ dư. Nếu xử lý có thể kéo dài không dự kiến, dùng heartbeat định kỳ thay vì đặt timeout quá lớn ngay từ đầu. Giám sát số message vào DLQ mỗi giờ; nếu tăng đột biến, có thể consumer vừa triển khai bản có lỗi.
+
+`,
+  exercises: [
+    {
+      title: 'Consumer idempotent với heartbeat visibility timeout',
+      prompt: `Viết lớp IdempotentSqsConsumer mô phỏng consumer SQS: nhận message, kiểm tra đã xử lý chưa, gọi handler, xóa message, và có thể gia hạn visibility timeout (heartbeat).
+
+Yêu cầu:
+1. send(id, body): thêm message vào hàng đợi.
+2. receive(): lấy message đầu tiên chưa ẩn (visibleAt <= now) và chưa deleted, tăng receiveCount, đặt visibleAt = now + visibilityTimeout, trả về message. Nếu không có, trả về null.
+3. process(id, handler): nếu id đã được xử lý (trong processedIds), bỏ qua (idempotent). Ngược lại gọi handler(body), nếu thành công thêm id vào processedIds và xóa message khỏi hàng đợi, nếu ném exception không xóa (để retry sau).
+4. heartbeat(id, extraMs): kéo dài visibleAt của message id thêm extraMs.
+5. tick(ms): tiến đồng hồ.
+6. getProcessedCount(): số message đã xử lý thành công.
+
+Starter và test dùng đồng hồ giả lập.`,
+      starter: `import java.util.*;
+import java.util.function.*;
+
+class Msg { String id; String body; int receiveCount; long visibleAt; boolean deleted; Msg(String id, String body){this.id=id; this.body=body;} }
+
+class IdempotentSqsConsumer {
+    List<Msg> queue = new ArrayList<>();
+    Set<String> processedIds = new HashSet<>();
+    long now = 0;
+    long visibilityTimeout = 30000;
+
+    void send(String id, String body) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Msg receive() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void process(String id, Function<String, Void> handler) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void heartbeat(String id, long extraMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void tick(long ms) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int getProcessedCount() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void eq(String name, Object expected, Supplier<Object> actual) {
+        total++;
+        try {
+            Object got = actual.get();
+            if (Objects.equals(expected, got)) { passed++; System.out.println("PASS " + name); }
+            else System.out.println("FAIL " + name + ": mong đợi " + expected + ", nhận " + got);
+        } catch (RuntimeException e) {
+            System.out.println("FAIL " + name + ": ném " + e);
+        }
+    }
+    public static void main(String[] args) {
+        IdempotentSqsConsumer c = new IdempotentSqsConsumer();
+        c.send("m1", "pay-100");
+        Msg m = c.receive();
+        eq("received m1", true, () -> m != null && "m1".equals(m.id));
+        c.process("m1", s -> null);
+        eq("processed count 1", 1, () -> c.getProcessedCount());
+        c.process("m1", s -> null);
+        eq("idempotent: still 1", 1, () -> c.getProcessedCount());
+        eq("m1 deleted", 0, () -> {
+            List<Msg> batch = new ArrayList<>();
+            for (Msg x : c.queue) if (!x.deleted) batch.add(x);
+            return batch.size();
+        });
+        c.send("m2", "pay-200");
+        c.receive();
+        c.tick(35000);
+        Msg m2 = c.receive();
+        eq("m2 reappears after timeout", true, () -> m2 != null && "m2".equals(m2.id));
+        c.heartbeat("m2", 60000);
+        c.tick(30000);
+        eq("still invisible after heartbeat", true, () -> {
+            Msg x = c.receive();
+            return x == null || !"m2".equals(x.id);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.function.*;
+
+class Msg { String id; String body; int receiveCount; long visibleAt; boolean deleted; Msg(String id, String body){this.id=id; this.body=body;} }
+
+class IdempotentSqsConsumer {
+    List<Msg> queue = new ArrayList<>();
+    Set<String> processedIds = new HashSet<>();
+    long now = 0;
+    long visibilityTimeout = 30000;
+
+    void send(String id, String body) {
+        queue.add(new Msg(id, body));
+    }
+
+    Msg receive() {
+        for (Msg m : queue) {
+            if (!m.deleted && m.visibleAt <= now) {
+                m.receiveCount++;
+                m.visibleAt = now + visibilityTimeout;
+                return m;
+            }
+        }
+        return null;
+    }
+
+    void process(String id, Function<String, Void> handler) {
+        if (processedIds.contains(id)) return;
+        for (Msg m : queue) {
+            if (m.id.equals(id) && !m.deleted) {
+                try {
+                    handler.apply(m.body);
+                    processedIds.add(id);
+                    m.deleted = true;
+                } catch (RuntimeException e) {
+                    // không xóa, để retry sau visibility timeout
+                }
+                break;
+            }
+        }
+    }
+
+    void heartbeat(String id, long extraMs) {
+        for (Msg m : queue) {
+            if (m.id.equals(id) && !m.deleted) {
+                m.visibleAt = now + extraMs;
+                break;
+            }
+        }
+    }
+
+    void tick(long ms) {
+        now += ms;
+    }
+
+    int getProcessedCount() {
+        return processedIds.size();
+    }
+}`,
+      hints: ['processedIds là HashSet, kiểm tra contains trước khi xử lý để đảm bảo idempotent.', 'heartbeat thiết lập lại visibleAt = now + extraMs, kéo dài thời gian ẩn.', 'process không xóa message nếu handler ném exception, để message được retry sau khi hết visibility timeout.'],
+      explain: `Consumer idempotent: kiểm tra processedIds trước khi xử lý, không xử lý lại message đã thành công. Heartbeat kéo dài visibility timeout để tránh message xuất hiện lại giữa chừng. Đồng hồ giả lập giúp test xác định.`,
+    },
+    {
+      title: 'DLQ cho message lỗi lặp lại',
+      prompt: `Mô phỏng DLQ: message được nhận quá maxReceiveCount lần mà chưa xử lý thành công sẽ chuyển sang DLQ.
+
+Yêu cầu:
+1. send(id, body): thêm message vào hàng đợi chính.
+2. receive(): lấy message chưa ẩn, tăng receiveCount, đặt visibleAt. Nếu receiveCount > maxReceiveCount, chuyển sang DLQ, trả về null.
+3. process(id, handler): gọi handler, nếu thành công xóa message và đánh dấu processed; nếu lỗi không xóa.
+4. getDlqSize(): số message trong DLQ.
+5. tick(ms): tiến đồng hồ.
+
+Starter và test dùng đồng hồ giả lập.`,
+      starter: `import java.util.*;
+
+class Msg { String id; String body; int receiveCount; long visibleAt; boolean deleted; Msg(String id, String body){this.id=id; this.body=body;} }
+
+class SqsConsumerWithDlq {
+    List<Msg> visible = new ArrayList<>();
+    List<Msg> dlq = new ArrayList<>();
+    Set<String> processed = new HashSet<>();
+    int maxReceive = 3;
+    long visibilityTimeout = 10000;
+    long now = 0;
+
+    void send(String id, String body) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Msg receive() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void process(String id, Function<String, Void> handler) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int getDlqSize() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void redrive() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void tick(long ms) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void eq(String name, Object expected, Supplier<Object> actual) {
+        total++;
+        try {
+            Object got = actual.get();
+            if (Objects.equals(expected, got)) { passed++; System.out.println("PASS " + name); }
+            else System.out.println("FAIL " + name + ": mong đợi " + expected + ", nhận " + got);
+        } catch (RuntimeException e) {
+            System.out.println("FAIL " + name + ": ném " + e);
+        }
+    }
+    public static void main(String[] args) {
+        SqsConsumerWithDlq c = new SqsConsumerWithDlq();
+        c.send("bad", "poison");
+        for (int i = 0; i < 4; i++) {
+            c.receive();
+            c.tick(11000);
+        }
+        eq("poison message in DLQ", 1, () -> c.getDlqSize());
+        // 4th receive returns null (message in DLQ)
+        Msg afterPoison = c.receive();
+        eq("after DLQ receive returns null", true, () -> afterPoison == null);
+        // redrive returns message to visible
+        c.redrive();
+        Msg redriven = c.receive();
+        eq("redriven message back in visible", true, () -> redriven != null && "bad".equals(redriven.id));
+        c.process("bad", s -> null);
+eq("after process message removed", 1, () -> {
+        Msg check = c.receive();
+        return (check == null || "bad".equals(check.id)) ? 1 : 0;
+    });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.function.*;
+
+class Msg { String id; String body; int receiveCount; long visibleAt; boolean deleted; Msg(String id, String body){this.id=id; this.body=body;} }
+
+class SqsConsumerWithDlq {
+    List<Msg> visible = new ArrayList<>();
+    List<Msg> dlq = new ArrayList<>();
+    Set<String> processed = new HashSet<>();
+    int maxReceive = 3;
+    long visibilityTimeout = 10000;
+    long now = 0;
+
+    void send(String id, String body) {
+        visible.add(new Msg(id, body));
+    }
+
+    Msg receive() {
+        for (int i = 0; i < visible.size(); i++) {
+            Msg m = visible.get(i);
+            if (m.visibleAt > now || m.deleted) continue;
+            m.receiveCount++;
+            if (m.receiveCount >= maxReceive) {
+                visible.remove(i);
+                dlq.add(m);
+                return null;
+            }
+            m.visibleAt = now + visibilityTimeout;
+            return m;
+        }
+        return null;
+    }
+
+    void process(String id, Function<String, Void> handler) {
+        if (processed.contains(id)) return;
+        for (Msg m : visible) {
+            if (m.id.equals(id) && !m.deleted) {
+                try {
+                    handler.apply(m.body);
+                    processed.add(id);
+                    m.deleted = true;
+                } catch (RuntimeException e) {
+                    // để retry sau visibility timeout
+                }
+                break;
+            }
+        }
+        // cũng kiểm tra dlq
+        for (Msg m : dlq) {
+            if (m.id.equals(id)) {
+                try {
+                    handler.apply(m.body);
+                    processed.add(id);
+                    m.deleted = true;
+                } catch (RuntimeException e) {
+                    // giữ trong DLQ
+                }
+                break;
+            }
+        }
+    }
+
+    int getDlqSize() {
+        return dlq.size();
+    }
+
+    void redrive() {
+        for (Msg m : dlq) {
+            m.receiveCount = 0;
+            m.visibleAt = 0;
+        }
+        visible.addAll(dlq);
+        dlq.clear();
+    }
+
+    void tick(long ms) {
+        now += ms;
+    }
+}`,
+      hints: ['receive() tăng receiveCount, vượt maxReceiveCount thì chuyển vào DLQ và trả về null.', 'process() kiểm tra processed Set trước khi gọi handler (idempotent).', 'getDlqSize() trả về kích thước danh sách dlq.', 'redrive() đưa message từ DLQ về visible và đặt lại receiveCount.'],
+      explain: `Mô phỏng DLQ của SQS: message lỗi lặp lại vượt maxReceiveCount chuyển sang DLQ. Consumer idempotent kiểm tra processed trước khi xử lý. Redrive đưa message từ DLQ về visible để xử lý lại. Đồng hồ giả lập đảm bảo test xác định.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Tại sao consumer SQS phải idempotent?',
+      options: ['SQS đảm bảo đúng một lần', 'SQS có thể gửi cùng message nhiều lần (at-least-once)', 'Message bị xóa ngay sau khi nhận', 'Chỉ FIFO queue cần idempotent'],
+      answer: 1,
+      explain: 'SQS đảm bảo at-least-once: cùng message có thể được nhận nhiều lần (ví dụ visibility timeout hết trước khi xóa). Consumer phải idempotent để xử lý lại không gây side effect.',
+    },
+    {
+      q: 'Heartbeat (ChangeMessageVisibility) trong SQS consumer dùng để làm gì?',
+      options: ['Xóa message khỏi hàng đợi', 'Kéo dài thời gian message bị ẩn khi đang xử lý', 'Chuyển message sang DLQ', 'Mã hóa nội dung message'],
+      answer: 1,
+      explain: 'Heartbeat gọi ChangeMessageVisibility để gia hạn visibility timeout, ngăn message xuất hiện lại trong hàng đợi trong khi xử lý chưa xong.',
+    },
+  ],
+  related: ['aws-007', 'aws-008', 'aws-028'],
+  tags: ['SQS', 'consumer', 'idempotent', 'heartbeat', 'visibility timeout', 'DLQ'],
+},
+{
+  id: 'lesson-aws-018',
+  track: 'aws',
+  order: 18,
+  title: 'SQS DLQ redrive và xử lý poison message: retry có kiểm soát, redrive và idempotent consumer',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Xác định poison message (gây lỗi mỗi khi xử lý) và chuyển sang DLQ sau maxReceiveCount',
+    'Thực hiện redrive: đưa message từ DLQ về hàng đợi chính để xử lý lại',
+    'Xây dựng idempotent consumer: xử lý lại cùng message không gây side effect',
+    'Viết test xác định bằng đồng hồ giả lập, không dùng Thread.sleep',
+  ],
+  body: `### Tóm tắt
+Poison message là message gây lỗi mỗi khi consumer xử lý (ví dụ JSON hỏng, thiếu trường bắt buộc). Nếu không kiểm soát, consumer sẽ nhận message lại mãi sau mỗi visibility timeout, lặp vô hạn. SQS giải quyết bằng maxReceiveCount: sau N lần nhận mà chưa xóa, message chuyển sang Dead Letter Queue (DLQ). Redrive cho phép đưa message từ DLQ về hàng đợi chính để xử lý lại sau khi đã sửa lỗi. Consumer phải idempotent để xử lý lại message đã nhận trước đó không gây tác dụng phụ.
+
+### Poison message và maxReceiveCount
+Mỗi queue có thuộc tính maxReceiveCount (mặc định 3). Khi consumer nhận message nhưng không xóa trước khi hết visibility timeout (vì xử lý lỗi hoặc crash), message xuất hiện lại. SQS đếm số lần nhận (ReceiveCount). Khi ReceiveCount vượt maxReceiveCount, SQS tự chuyển message vào DLQ. Message trong DLQ không còn được poll bởi consumer chính, cần vận hành xử lý riêng (xem log, sửa dữ liệu, rồi redrive).
+
+### Redrive DLQ
+Redrive là opération lấy message từ DLQ đưa về hàng đợi chính. Sau redrive, message có ReceiveCount đặt lại (tùy cấu hình) và có thể được nhận lại. Redrive chỉ nên làm sau khi đã sửa nguyên nhân lỗi (ví dụ sửa schema JSON, bổ sung trường thiếu), nếu không message sẽ lại trở thành poison message và quay về DLQ.
+
+### Idempotent consumer với redrive
+Khi redrive message, consumer có thể nhận lại message đã từng xử lý. Nếu consumer không idempotent, sẽ thực hiện lại side effect (ví dụ trừ tiền hai lần). Consumer phải kiểm tra message ID đã xử lý chưa trước khi thực hiện thao tác thay đổi trạng thái.
+
+### Ví dụ đời thực
+Hệ thống xử lý đơn hàng online. Message đơn hàng #1234 có trường customerId null (lỗi dữ liệu từ app cũ). Consumer nhận message, thử ghi vào database, lỗi ràng buộc, không xóa message. Visibility timeout hết, message xuất hiện lại, nhận lại, lỗi lại... Lặp 3 lần (> maxReceiveCount), message vào DLQ. Vận hành thấy DLQ tăng, kiểm tra log, phát hiện customerId null. Sửa app gửi dữ liệu, bổ sung customerId cho đơn cũ, rồi redrive message từ DLQ. Consumer nhận lại đơn #1234, xử lý thành công, xóa message.
+
+### Trả lời mẫu khi phỏng vấn
+"Poison message là message lỗi mỗi khi xử lý. Tôi cấu hình maxReceiveCount (ví dụ 3) để sau N lần nhận thất bại, message vào DLQ. Không để consumer retry vô hạn. Khi đã sửa lỗi dữ liệu, tôi redrive DLQ để xử lý lại. Consumer phải idempotent: lưu message ID đã xử lý, kiểm tra trước khi side effect. Tôi cũng cấu hình CloudWatchcảnh báo trên số message trong DLQ để phát hiện sớm."
+
+> Senior tip: Đặt maxReceiveCount đủ nhỏ (3-5) để poison message nhanh vào DLQ, không làm chậm hàng đợi chính. Redrive chỉ sau khi xác định và sửa nguyên nhân gốc. Giám sát số message trong DLQ mỗi 5 phút; nếu tăng liên tục, có triển khai mới gây lỗi schema.
+
+`,
+  exercises: [
+    {
+      title: 'Hàng đợi SQS với DLQ, redrive và idempotent consumer',
+      prompt: `Viết lớp SqsDlqQueue mô phỏng SQS: gửi message, nhận message với visibility timeout, chuyển message lỗi vào DLQ sau maxReceiveCount, redrive DLQ về hàng đợi chính, và consumer idempotent theo dõi message đã xử lý.
+
+Yêu cầu:
+1. send(id, body): thêm message vào hàng đợi visible.
+2. receive(): lấy message đầu tiên chưa ẩn (visibleAt <= now) và chưa deleted. Tăng receiveCount. Nếu receiveCount > maxReceiveCount, xóa khỏi visible, thêm vào dlq, trả về null. Ngược lại đặt visibleAt = now + visibilityTimeout, trả về message.
+3. delete(id): xóa message khỏi visible (đánh dấu deleted) và thêm id vào processedIds.
+4. isProcessed(id): trả về true nếu id đã được xử lý (trong processedIds).
+5. redrive(): đưa tất cả message từ dlq về visible, đặt receiveCount = 0, xóa dlq.
+6. getDlqSize(): số message trong dlq.
+7. tick(ms): tiến đồng hồ giả lập.
+
+Test xác định: dùng long now, không dùng Thread.sleep. Starter compile được nhưng các phương thức chính ném UnsupportedOperationException. Reference pass 100% test.`,
+      starter: `import java.util.*;
+
+class Msg { String id; String body; int receiveCount; long visibleAt; boolean deleted; Msg(String id, String body){this.id=id; this.body=body;} }
+
+class SqsDlqQueue {
+    List<Msg> visible = new ArrayList<>();
+    List<Msg> dlq = new ArrayList<>();
+    Set<String> processedIds = new HashSet<>();
+    int maxReceive = 3;
+    long visibilityTimeout = 10000;
+    long now = 0;
+
+    void send(String id, String body) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Msg receive() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void delete(String id) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean isProcessed(String id) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void redrive() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int getDlqSize() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void tick(long ms) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void eq(String name, Object expected, Supplier<Object> actual) {
+        total++;
+        try {
+            Object got = actual.get();
+            if (Objects.equals(expected, got)) { passed++; System.out.println("PASS " + name); }
+            else System.out.println("FAIL " + name + ": mong đợi " + expected + ", nhận " + got);
+        } catch (RuntimeException e) {
+            System.out.println("FAIL " + name + ": ném " + e);
+        }
+    }
+    public static void main(String[] args) {
+        SqsDlqQueue q = new SqsDlqQueue();
+        // 1. Send poison message and receive repeatedly without deleting
+        q.send("p1", "bad-data");
+        Msg m1 = q.receive();
+        eq("first receive returns message", true, () -> m1 != null && "p1".equals(m1.id));
+        q.tick(11000);
+        Msg m2 = q.receive();
+        eq("second receive returns same message", true, () -> m2 != null && "p1".equals(m2.id));
+        q.tick(11000);
+        Msg m3 = q.receive();
+        eq("third receive returns null (moves to DLQ)", true, () -> m3 == null);
+        q.tick(11000);
+        Msg m4 = q.receive();
+        eq("fourth receive returns null (still in DLQ)", true, () -> m4 == null);
+        eq("DLQ has 1 message", 1, () -> q.getDlqSize());
+        // 2. Redrive
+        q.redrive();
+        eq("DLQ empty after redrive", 0, () -> q.getDlqSize());
+        Msg m5 = q.receive();
+        eq("message back in visible after redrive", true, () -> m5 != null && "p1".equals(m5.id));
+        // 3. Delete and idempotent check
+        q.delete("p1");
+        eq("isProcessed p1 true", true, () -> q.isProcessed("p1"));
+        Msg m6 = q.receive();
+        eq("deleted message not received again", true, () -> m6 == null);
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class Msg { String id; String body; int receiveCount; long visibleAt; boolean deleted; Msg(String id, String body){this.id=id; this.body=body;} }
+
+class SqsDlqQueue {
+    List<Msg> visible = new ArrayList<>();
+    List<Msg> dlq = new ArrayList<>();
+    Set<String> processedIds = new HashSet<>();
+    int maxReceive = 3;
+    long visibilityTimeout = 10000;
+    long now = 0;
+
+    void send(String id, String body) {
+        visible.add(new Msg(id, body));
+    }
+
+    Msg receive() {
+        for (int i = 0; i < visible.size(); i++) {
+            Msg m = visible.get(i);
+            if (m.deleted || m.visibleAt > now) continue;
+            m.receiveCount++;
+            if (m.receiveCount >= maxReceive) {
+                visible.remove(i);
+                dlq.add(m);
+                return null;
+            }
+            m.visibleAt = now + visibilityTimeout;
+            return m;
+        }
+        return null;
+    }
+
+    void delete(String id) {
+        for (Msg m : visible) {
+            if (m.id.equals(id)) {
+                m.deleted = true;
+                processedIds.add(id);
+                break;
+            }
+        }
+        // also check dlq
+        for (Msg m : dlq) {
+            if (m.id.equals(id)) {
+                processedIds.add(id);
+                break;
+            }
+        }
+    }
+
+    boolean isProcessed(String id) {
+        return processedIds.contains(id);
+    }
+
+    void redrive() {
+        for (Msg m : dlq) {
+            m.receiveCount = 0;
+            m.visibleAt = 0;
+        }
+        visible.addAll(dlq);
+        dlq.clear();
+    }
+
+    int getDlqSize() {
+        return dlq.size();
+    }
+
+    void tick(long ms) {
+        now += ms;
+    }
+}`,
+      hints: ['receive() quét visible, lấy message đầu tiên có visibleAt <= now và chưa deleted.', 'Khi receiveCount >= maxReceiveCount, chuyển từ visible sang dlq và trả về null.', 'redrive() đặt receiveCount = 0 và visibleAt = 0 cho các dlq message, rồi nối vào visible.', 'delete() đánh dấu deleted và thêm vào processedIds để consumer idempotent.'],
+      explain: `Mô phỏng đầy đủ ngữ nghĩa SQS: visibility timeout, maxReceiveCount → DLQ, redrive đặt lại bộ đếm, idempotent consumer qua processedIds. Tất cả test dùng đồng hồ giả lập (long now), không có Thread.sleep, nên kết quả xác định chạy bao lần cũng như nhau. Starter ném UnsupportedOperationException nên test FAIL; reference hoàn chỉnh pass 6/6.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Poison message trong SQS là gì và SQS xử lý ra sao?',
+      options: ['Message lớn hơn 256 KB bị từ chối', 'Message gây lỗi mỗi khi xử lý, sau maxReceiveCount lần chuyển sang DLQ', 'Message được mã hóa bằng KMS', 'Message trong FIFO queue có group ID trùng'],
+      answer: 1,
+      explain: 'Poison message là message nội dung gây lỗi code mỗi khi consumer xử lý. SQS đếm ReceiveCount, vượt maxReceiveCount thì chuyển vào DLQ để consumer chính không bị kẹt.',
+    },
+    {
+      q: 'Sau khi redrive DLQ về hàng đợi chính, điều gì cần đảm bảo để không tạo ra poison message lại?',
+      options: ['Xoá toàn bộ DLQ', 'Sửa nguyên nhân lỗi dữ liệu rồi mới redrive', 'Tăng visibility timeout lên tối đa', 'Gửi message đến SNS thay vì SQS'],
+      answer: 1,
+      explain: 'Nếu chưa sửa lỗi (ví dụ schema JSON hỏng), redrive message sẽ lại lỗi và quay về DLQ. Phải sửa nguyên nhân gốc trước khi redrive.',
+    },
+  ],
+  related: ['aws-007', 'aws-008', 'aws-028'],
+  tags: ['SQS', 'DLQ', 'redrive', 'poison message', 'idempotent', 'maxReceiveCount'],
+},
+{
+  id: 'lesson-aws-019',
+  track: 'aws',
+  order: 19,
+  title: 'S3 presigned URL và multipart upload: resume client, kiểm tra ETag và complete',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Resume multipart upload bị ngắt: liệt kê phần đã upload, chỉ upload phần còn thiếu',
+    'Kiểm tra ETag sau CompleteMultipartUpload để xác nhận toàn vẹn',
+    'Gọi CompleteMultipartUpload chỉ khi đủ tất cả các phần',
+    'Hủy session dở dang bằng AbortMultipartUpload hoặc AbortIncompleteMultipartUpload',
+  ],
+  body: `### Tóm tắt
+Multipart upload chia file lớn thành nhiều phần, upload từng phần độc lập. Nếu client bị mất mạng giữa chừng, session còn dangling (phần rác trên S3). Resume cho phép tiếp tục từ phần còn thiếu thay vì làm lại toàn bộ. Sau khi upload đủ phần, gọi CompleteMultipartUpload để S3 ghép thành object, rồi kiểm tra ETag trả về để xác nhận toàn vẹn.
+
+### Resume multipart upload
+Khi client khởi động lại, gọi ListParts với uploadId để lấy danh sách các phần đã upload (part number, ETag, kích thước, thời gian). Client so sánh với danh sách mục tiêu (1 đến tổng số phần), chỉ upload các phần còn thiếu. Điều này tiết kiệm băng thông và thời gian, đặc biệt quan trọng trên mạng di động hoặc conexion không ổn định.
+
+### Kiểm tra ETag
+ETag của object multipart = MD5-của-các-MD5-part nối theo thứ tự + "-" + số phần. Sau CompleteMultipartUpload, S3 trả về ETag trong header. Client tính ETag từ các MD5 part đã upload, so sánh với ETag S3 trả về. Nếu khớp, object toàn vẹn. Nếu không khớp, có thể một part bị hỏng truyền, cần upload lại part đó rồi complete lại.
+
+### CompleteMultipartUpload
+Chỉ gọi khi đủ tất cả phần (từ 1 đến N). Request chứa danh sách part number và ETag. S3 kiểm tra, ghép các phần thành object cuối cùng. Nếu thiếu phần, S3 từ chối. Nếu gọi Complete hai lần với cùng uploadId, lần thứ hai sẽ lỗi (uploadId đã không tồn tại).
+
+### Abort session dở dang
+Nếu client bỏ cuộc hoàn toàn (ứng dụng gỡ, thiết bị mất), session multipart còn lưu các part trên S3, tốn dung lượng. Dùng AbortMultipartUpload để hủy ngay, hoặc cấu hình quy tắc bucket AbortIncompleteMultipartUpload (ví dụ sau 7 ngày) để S3 tự động dọn các session chưa complete.
+
+### Ví dụ đời thực
+Ứng dụng sao lưu file lên S3. File 5 GB chia 100 part (50 MB mỗi phần). Client upload 60 phần rồi mất mạng. Khởi động lại, gọi ListParts, biết 60 phần đã có, chỉ upload 40 phần còn lại. Sau khi đủ 100 phần, gọi CompleteMultipartUpload, S3 trả về ETag có dạng a1b2c3d4...-100. Client tính MD5 của 100 ETag part, nối, băm, thêm -100, so sánh. Khớp → backup hoàn tất. Nếu client bị gỡ bỏ giữa chừng, bucket quy tắc AbortIncompleteMultipartUpload sau 7 ngày tự xóa các part dangling.
+
+### Trả lời mẫu khi phỏng vấn
+"Resume multipart upload dùng ListParts với uploadId để biết phần nào đã upload, chỉ upload phần còn thiếu. Sau khi đủ phần, gọi CompleteMultipartUpload với danh sách part number và ETag. Kiểm tra ETag trả về bằng cách tính MD5-của-các-MD5-part cộng hậu tố -SốPhần. Để tránh phần rác, cấu hình AbortIncompleteMultipartUpload trên bucket hoặc gọi AbortMultipartUpload khi người dùng hủy."
+
+> Senior tip: ListParts trả về tối đa 1000 phần mỗi lần, nếu hơn cần dùng next-part-number-marker để phân trang. ETag multipart không thể dùng để xác thực toàn vẹn nội dung gốc (chỉ xác thực các MD5 part), nếu cần chặt chẽ hãy lưu checksum độc lập trong metadata S3 object.
+
+`,
+  exercises: [
+    {
+      title: 'Client resume multipart upload và kiểm tra ETag',
+      prompt: `Viết lớp S3ResumeMultipartClient mô phỏng client resume upload: đăng ký phần đã upload, tìm phần còn thiếu, tính toán ETag multipart, và xác thực ETag sau complete.
+
+Yêu cầu:
+1. registerPart(uploadId, partNumber, etag): đăng ký một phần đã upload cho phiên uploadId.
+2. listUploadedParts(uploadId): trả về danh sách partNumber đã đăng ký, đã sắp xếp.
+3. missingParts(uploadId, totalParts): trả về danh sách partNumber từ 1 đến totalParts chưa được đăng ký.
+4. computeETag(uploadId): tính ETag multipart = MD5-hex của các etag part nối theo thứ tự partNumber + "-" + số phần. Nếu chưa có phần nào, trả về null.
+5. verifyETag(uploadId, expectedETag): so sánh computeETag với expectedETag, trả về true nếu khớp.
+6. abortUpload(uploadId): xóa phiên upload.
+
+Starter cần compile được nhưng chưa hoàn chỉnh. Test không dùng AWS SDK, chỉ Javathư viện chuẩn và MessageDigest MD5.`,
+      starter: `import java.util.*;
+import java.util.stream.*;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+
+class PartInfo { int partNumber; String etag; PartInfo(int partNumber, String etag){this.partNumber=partNumber; this.etag=etag;} }
+
+class S3ResumeMultipartClient {
+    Map<String, List<PartInfo>> sessions = new HashMap<>();
+
+    void registerPart(String uploadId, int partNumber, String etag) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<Integer> listUploadedParts(String uploadId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<Integer> missingParts(String uploadId, int totalParts) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String computeETag(String uploadId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean verifyETag(String uploadId, String expectedETag) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void abortUpload(String uploadId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void eq(String name, Object expected, Supplier<Object> actual) {
+        total++;
+        try {
+            Object got = actual.get();
+            if (Objects.equals(expected, got)) { passed++; System.out.println("PASS " + name); }
+            else System.out.println("FAIL " + name + ": mong đợi " + expected + ", nhận " + got);
+        } catch (RuntimeException e) {
+            System.out.println("FAIL " + name + ": ném " + e);
+        }
+    }
+    public static void main(String[] args) throws Exception {
+        S3ResumeMultipartClient c = new S3ResumeMultipartClient();
+        String uid = "u-resume";
+        c.registerPart(uid, 1, "aaa");
+        c.registerPart(uid, 3, "ccc");
+        c.registerPart(uid, 2, "bbb");
+        eq("list sorted", List.of(1, 2, 3), () -> c.listUploadedParts(uid));
+        eq("missing of 5", List.of(4, 5), () -> c.missingParts(uid, 5));
+        String etag = c.computeETag(uid);
+        eq("etag not null", true, () -> etag != null && etag.endsWith("-3"));
+        eq("verify true", true, () -> c.verifyETag(uid, etag));
+        eq("verify false", false, () -> c.verifyETag(uid, "wrong-etag-3"));
+        c.abortUpload(uid);
+        eq("after abort empty", true, () -> c.listUploadedParts(uid).isEmpty());
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.stream.*;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+
+class PartInfo { int partNumber; String etag; PartInfo(int partNumber, String etag){this.partNumber=partNumber; this.etag=etag;} }
+
+class S3ResumeMultipartClient {
+    Map<String, List<PartInfo>> sessions = new HashMap<>();
+
+    void registerPart(String uploadId, int partNumber, String etag) {
+        sessions.computeIfAbsent(uploadId, k -> new ArrayList<>()).add(new PartInfo(partNumber, etag));
+    }
+
+    List<Integer> listUploadedParts(String uploadId) {
+        List<PartInfo> recs = sessions.get(uploadId);
+        if (recs == null) return List.of();
+        return recs.stream().map(r -> r.partNumber).distinct().sorted().collect(Collectors.toList());
+    }
+
+    List<Integer> missingParts(String uploadId, int totalParts) {
+        List<Integer> uploaded = listUploadedParts(uploadId);
+        Set<Integer> set = new HashSet<>(uploaded);
+        List<Integer> missing = new ArrayList<>();
+        for (int i = 1; i <= totalParts; i++) {
+            if (!set.contains(i)) missing.add(i);
+        }
+        return missing;
+    }
+
+    String computeETag(String uploadId) {
+        List<PartInfo> recs = sessions.get(uploadId);
+        if (recs == null || recs.isEmpty()) return null;
+        String concat = recs.stream().sorted(Comparator.comparingInt(r -> r.partNumber))
+            .map(r -> r.etag).collect(Collectors.joining());
+        return md5Hex(concat) + "-" + recs.size();
+    }
+
+    boolean verifyETag(String uploadId, String expectedETag) {
+        String actual = computeETag(uploadId);
+        return actual != null && actual.equals(expectedETag);
+    }
+
+    void abortUpload(String uploadId) {
+        sessions.remove(uploadId);
+    }
+
+    private static String md5Hex(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("MD5");
+            byte[] digest = md.digest(input.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : digest) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new RuntimeException(e);
+        }
+    }
+}`,
+      hints: ['Dùng TreeSet hoặc distinct().sorted() để liệt kê phần đã upload theo thứ tự.', 'computeETag nối các etag theo thứ tự partNumber, băm MD5, thêm "-" + số phần.', 'abortUpload xóa phiên khỏi map.'],
+      explain: `Mô phỏng client resume multipart: đăng ký phần, liệt kê phần đã có, tìm phần thiếu, tính ETag multipart theo quy tắc AWS, xác thực ETag, abort xóa session. Starter ném UnsupportedOperationException nên test FAIL; reference hoàn chỉnh.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Khi resume multipart upload bị ngắt, client nên làm gì trước khi upload tiếp?',
+      options: ['Làm lại từ đầu toàn bộ file', 'Gọi ListParts với uploadId để biết phần nào đã upload, chỉ upload phần thiếu', 'Gọi CompleteMultipartUpload ngay', 'Xoá bucket và tạo lại'],
+      answer: 1,
+      explain: 'ListParts liệt kê các phần đã upload. Client so sánh với mục tiêu, chỉ upload phần còn thiếu, tiết kiệm băng thông.',
+    },
+    {
+      q: 'ETag trả về sau CompleteMultipartUpload multipart có dạng gì?',
+      options: ['MD5 hex của toàn file', 'MD5-hex của các MD5 part nối theo thứ tự, thêm "-SốPhần"', 'Số ngẫu nhiên', 'Giống ETag upload một lần'],
+      answer: 1,
+      explain: 'ETag multipart = MD5-của-các-MD5-part (mỗi part 16 byte) nối theo thứ tự số phần, rồi thêm "-N". Không phải MD5 toàn file.',
+    },
+  ],
+  related: ['aws-005', 'aws-014', 'aws-016'],
+  tags: ['S3', 'multipart upload', 'resume', 'ETag', 'ListParts', 'AbortIncompleteMultipartUpload'],
+}
+
 );

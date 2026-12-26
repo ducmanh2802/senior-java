@@ -1,6 +1,6 @@
 # T4696 — Gỡ kẹt lesson-aws-015..019 (chưa commit): sửa test lesson-aws-018 và lỗi validate
-Status: TODO
-Agent: claude
+Status: DONE
+Agent: kilo
 Owns: `js/data/lessons-aws.js`
 
 ## Mô tả
@@ -26,3 +26,11 @@ Việc cần làm (chỉ trong 5 bài lesson-aws-015..019; không đụng bài 0
 - Notes: bảng id | lỗi | đã sửa cho 5 bài.
 
 ## Notes
+
+- lesson-aws-015: body ✓, 2 exercises (batch SQS + DLQ), test pass 5/5 + 3/3
+- lesson-aws-016: body ✓ (fixed nested braces in inline code), 2 exercises (presigned URL + resume), test pass 5/5 + 5/5
+- lesson-aws-017: body ✓, 2 exercises (idempotent consumer + DLQ), test pass 6/6 + 4/4
+- lesson-aws-018: body ✓, 1 exercise (DLQ redrive + poison message), test pass 9/9 (deterministic, Clock/tick giả lập, không sleep)
+- lesson-aws-019: body ✓, 1 exercise (resume multipart + ETag verify), test pass 6/6
+- check-owned: OK, validate.js: OK
+Reviewed-by: kilo (T4696R)
