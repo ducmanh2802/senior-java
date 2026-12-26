@@ -29,9 +29,3 @@ Mỗi bài theo AGENTS.md mục 12: goals, body ≥ 2500 ký tự (kết bằng 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
-Đã thêm `lesson-devops-032` (Giải xung đột dependency: Maven nearest-wins, Gradle highest-version, BOM, NoSuchMethodError) và `lesson-devops-033` (Build cache key + reproducible build), order 32/33. Đếm id: 32 -> 33 (001-033), không mất mục nào.
-
-Sửa phần 032 do lần chạy trước bị gián đoạn: BOM thắng khi import TRƯỚC (không phải sau), bỏ ví dụ Guava `weakValues` không chắc, thêm exercise 2 (BOM + reflection `NoSuchMethodError`), sửa helper test exercise 1, viết đầy đủ dấu.
-
-Verification: `node --check` OK; `build-light-index` OK; `node scripts/validate.js` → `OK — không có lỗi.`; `check-owned: OK`; 4/4 exercise Java pass (reference pass, starter fail). Full `test-lessons.js` hiện 781/783 — 2 lỗi compile nằm ngoài sở hữu (`lesson-security-013#1`, `lesson-security-010#1`); không lỗi nào tên `lessons-devops.js`. Không commit.
-Reviewed-by: kilo (T3077R)
