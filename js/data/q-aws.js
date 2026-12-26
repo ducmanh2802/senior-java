@@ -5836,69 +5836,77 @@ Một công ty fintech 6 người chạy 12 service trên 4 EC2 m5.xlarge chung,
     'Làm sao chứng minh với sếp rằng chi phí vận hành EKS lớn hơn hoá đơn, bằng số liệu cụ thể?'
   ],
   tags: ['ECS', 'Fargate', 'EKS', 'Lambda', 'cost', 'operations', 'team', 'senior']
-},
-{
+},{
   id: 'aws-085',
   topic: 'aws',
   level: 'senior',
-  q: 'Bạn thiết kế bảng giao dịch DynamoDB cho thanh toán: chọn partition key và sort key thế nào để tránh hot partition, vì sao không dùng transactionId làm partition key?',
-  a: `**Tóm tắt:** Với bảng giao dịch, **không** dùng transactionId (giá trị ngẫu nhiên, phân tán tốt nhưng không gom nhóm được) làm partition key nếu bạn cần truy vấn "lấy mọi giao dịch của một tài khoản" hoặc "mọi giao dịch của một merchant trong hôm nay". Hãy chọn partition key theo **cách bạn truy vấn nhiều nhất** — thường là accountId hoặc merchantId — và sort key là createdAt (hoặc một timestamp) để gom các giao dịch cùng nhóm và sắp xếp theo thời gian. Vấn đề hot partition xuất hiện khi một tài khoản/merchant quá lớn (ví dụ merchant Shopee), và cách chữa là **write sharding** (thêm hậu tố ngẫu nhiên) hoặc tách entity lớn sang quy tắc riêng.
+  q: 'Một item cấu hình cặp giao dịch trên sàn crypto (giá BTC/USDT, phí sàn, trạng thái) bị đọc rất nhiều: mỗi lần khách mở trang giao dịch, ứng dụng đọc item này — hot key khi ĐỌC, không phải ghi. Một partition chịu trần khoảng 3.000 RCU; đọc eventually consistent tốn 0,5 RCU cho mỗi item tối đa 4 KB, strongly consistent tốn 1 RCU. Bạn xử lý thế nào: DAX, cache trong ứng dụng (Caffeine) có TTL, hay nhân bản item nóng ra N bản (read sharding)? Lưu ý strongly consistent read đi thẳng DynamoDB nên DAX không giúp cho luồng cần đọc ngay sau khi ghi.',
+  a: `**Tóm tắt:** Hot key đọc vượt khoảng 3.000 RCU mỗi partition gây ThrottlingException dù bảng còn sức. Xử lý theo thứ tự ưu tiên: (1) DAX item cache cho item nóng đọc nhiều, nhớ strongly consistent read bỏ qua DAX nên không giúp read-after-write; (2) cache trong ứng dụng (Caffeine) với TTL ngắn cho dữ ít đổi như giá, phí; (3) read sharding — nhân bản item nóng ra N bản, đọc chọn một bản ngẫu nhiên để phân tán RCU.
 
-### Thuật ngữ (giải thích từ gốc)
-- **Partition key (khoá phân vùng)**: thuộc tính DynamoDB băm (hash) để quyết định dữ liệu nằm ở phân vùng nào. Cùng một giá trị partition key luôn nằm cùng một phân vùng.
-- **Sort key (khoá sắp xếp)**: sắp xếp các item trong cùng một partition key, cho phép query theo khoảng và lấy nhiều item một lần.
-- **Hot partition (phân vùng nóng)**: một giá trị partition key nhận quá nhiều request/ghi, vượt throughput của một phân vùng (~3000 RCU / 1000 WCU), gây throttling dù cả bảng còn dư capacity.
-- **RCU/WCU**: Read Capacity Unit / Write Capacity Unit — đơn vị đo throughput. 1 WCU = 1 lần ghi item tối đa 1 KB mỗi giây.
-- **Adaptive capacity**: DynamoDB tự điều phối capacity từ phân vùng lạnh sang phân vùng nóng, nhưng **không** cứu được một partition key đơn lẻ vượt hard limit.
+### Hiểu nhanh
+Hãy tưởng tượng sàn crypto như một bảng giá điện tử mà hàng ngàn khách mở liên tục. Mọi người đều xem trang giao dịch BTC/USDT, nên item cấu hình cặp này bị đọc đến tấp — giống một tờ báo được hàng ngàn người mua cùng lúc tại một quầy duy nhất. **Hot key đọc** là một khóa phân vùng nhận quá nhiều yêu cầu đọc, vượt trần partition. **DAX** là dịch vụ cache trong bộ nhớ đặt trước DynamoDB. **Caffeine** là thư viện cache nằm trong JVM của ứng dụng. **Read sharding** là nhân bản item nóng ra nhiều bản để mỗi bản bị đọc ít hơn.
 
-### Cơ chế: vì sao transactionId làm partition key là bẫy
-1. transactionId ngẫu nhiên (UUID) → băm đều → phân tán tốt, **đây là lý do người ta hay chọn nó**.
-2. Nhưng hệ thống thanh toán luôn có truy vấn kiểu "lấy 30 giao dịch gần nhất của tài khoản X" hoặc "đối soát mọi giao dịch của merchant Y hôm nay". Nếu partition key là transactionId, bạn **không thể query** theo accountId — chỉ có thể scan toàn bảng (rất đắt và chậm) hoặc tạo GSI.
-3. Nếu tạo GSI theo accountId thì GSI cũng có partition key riêng, và merchant lớn vẫn gây hot partition trên GSI. Bạn chỉ chuyển bài toán chứ không xoá nó.
+### Thuật ngữ
+- **RCU (Read Capacity Unit)**: đơn vị đọc; 1 RCU = đọc strongly consistent 1 item tối đa 4 KB mỗi giây; eventually consistent chỉ tốn 0,5 RCU.
+- **Hot key đọc**: một giá trị partition key nhận quá nhiều yêu cầu đọc, vượt khoảng 3.000 RCU của một partition.
+- **DAX (DynamoDB Accelerator)**: dịch vụ cache trong bộ nhớ trước DynamoDB, latency micro giây, kiểu write-through.
+- **Eventually consistent / strongly consistent**: đọc cuối cùng nhất quán (tốn 0,5 RCU, có thể bị lệch dữ liệu mới) versus đọc mạnh mẽ nhất quán (tốn 1 RCU, luôn dữ liệu mới nhất, đi thẳng DynamoDB).
+- **Caffeine**: thư viện cache trong JVM, TTL và loại bỏ theo kích thước.
+- **Read sharding**: nhân bản item nóng ra N bản với khóa khác nhau, đọc chọn một bản ngẫu nhiên.
+- **Write-through**: ghi vào cache và cơ sở dữ liệu cùng lúc để cache luôn mới.
+- **Cache stampede**: nhiều instance cùng miss cache và dồn toàn bộ tải vào cơ sở dữ liệu.
+- **TTL (time to live)**: thời gian tồn tại của mục trong cache trước khi tự hết hạn.
+- **Invalidation**: xoá mục trong cache khi dữ liệu gốc thay đổi.
 
-### Chọn key theo truy vấn
-| Truy vấn phổ biến | Partition key | Sort key | Ghi chú |
-|---|---|---|---|
-| Lấy giao dịch của 1 tài khoản, mới nhất trước | accountId | createdAt | Phổ biến nhất, chọn cái này |
-| Lấy giao dịch của 1 merchant trong khoảng ngày | merchantId | createdAt | GSI nếu merchant không phải PK chính |
-| Tra cứu 1 giao dịch chính xác | transactionId | — | Dùng GSI hoặc item chính |
-| Đối soát theo ngày toàn hệ thống | date bucket (yyyy-mm-dd) | createdAt | GSI, beware hot partition ngày |
+### Cơ chế: vì sao một item đọc nóng vượt trần
+1. Item cấu hình cặp giao dịch được đọc ở mọi trang giao dịch → cùng partition key → cùng partition vật lý.
+2. Một partition DynamoDB chịu trần khoảng 3.000 RCU mỗi giây; vượt ngưỡng này → ThrottlingException dù tổng bảng còn sức.
+3. Đọc eventually consistent tốn 0,5 RCU (rẻ gấp đôi); strongly consistent tốn 1 RCU và **đi thẳng xuống DynamoDB**, không qua DAX.
 
-Cách làm thực tế: partition key = accountId, sort key = createdAt. Khi cần tra theo merchant, tạo GSI với partition key = merchantId, sort key = createdAt. Khi cần tra theo giao dịch, tạo GSI partition key = transactionId.
+### DAX: item cache và query cache
+- DAX đặt trước DynamoDB, cache item (GetItem) và kết quả query, latency micro giây.
+- Write-through: ghi vào DAX rồi ghi DynamoDB, giữ nhất quán.
+- **Strongly consistent read đi thẳng xuống DynamoDB** nên DAX **không giúp** cho luồng đọc ngay sau khi ghi. Nếu cần read-after-write, phải đọc DynamoDB trực tiếp hoặc dùng cache có invalidation rõ ràng.
+- DAX phù hợp với item nóng đọc nhiều và chấp nhận eventually consistent.
 
-### Xử lý hot partition khi có merchant/tài khoản "khủng long"
-Nếu một merchant chiếm 40% traffic (ví dụ flash sale), ghi vào một partition key sẽ vượt 1000 WCU. Hai cách:
-1. **Write sharding**: thêm hậu tố 0-9 vào merchantId khi ghi (merchantId#0..merchantId#9). Đọc phải query cả 10 shard (hoặc dùng scatter-gather). Phù hợp write-heavy, đọc ít.
-2. **Tách entity lớn**: nếu một tài khoản quá lớn, cân nhắc bảng riêng hoặc key theo thời gian (accountId + yyyy-mm) để mỗi tháng một partition.
+### Cache trong ứng dụng (Caffeine)
+- TTL ngắn (vài giây đến vài phút) cho dữ ít đổi như giá, phí.
+- Giảm RCU xuống gần 0 cho cache hit.
+- Rủi ro: dữ cũ (stale data); cần invalidation khi cập nhật giá hoặc phí. Mỗi instance ứng dụng có cache riêng → có thể xảy ra cache stampede khi nhiều instance cùng miss.
 
-### Ví dụ code: ghi có write sharding
+### Read sharding
+- Nhân bản item nóng ra N bản: pk = config#cặp#0 đến N-1.
+- Ghi: phải ghi tất cả N bản (write amplification, chi phí ghi tăng N lần).
+- Đọc: chọn suffix ngẫu nhiên → phân tán tải đọc ra nhiều partition.
+- Phù hợp: item cực nóng, đọc nhiều, chấp nhận chi phí ghi tăng.
+
+### Ví dụ code: đọc giá với Caffeine và DynamoDB SDK 2.x
 ~~~java
-// Ghi giao dịch: thêm shard ngẫu nhiên để tránh hot partition khi merchant lớn
-var shard = ThreadLocalRandom.current().nextInt(10);      // 0..9
-var pk = "merchant:" + merchantId + "#" + shard;
-var item = new Item()
-    .withPrimaryKey(..., pk, "txn:" + transactionId + ":" + createdAt)
-    .withString("accountId", accountId)
-    .withString("merchantId", merchantId)
-    .withNumber("amount", amount)
-    .withString("status", "PENDING")
-    .withString("createdAt", createdAt);
-table.putItem(item);                                      // ghi vào shard ngẫu nhiên
+// Caffeine cache trong ứng dụng, TTL 30 giây
+Cache<String, Map<String, AttributeValue>> cache =
+    Caffeine.newBuilder()
+        .expireAfterWrite(30, TimeUnit.SECONDS)
+        .maximumSize(10_000)
+        .build();
+var rate = cache.get("BTC/USDT", k -> ddb.getItem(GetItemRequest.builder()
+    .tableName("exchange_rate")
+    .key(Map.of("pk", AttributeValue.fromS(k)))
+    .consistentRead(false)   // eventually consistent: 0,5 RCU
+    .build()).item());
+// DAX được mô tả ở trên: strongly consistent read bỏ qua DAX, đọc thẳng DynamoDB
 ~~~
 
 ### Ví dụ đời thực
-Một ví điện tử dùng partition key = transactionId (UUID) cho bảng giao dịch. Triệu chứng: trang "lịch sử giao dịch" của user phải scan bảng 200 triệu bản ghi, p99 lên 8-12 giây, chi phí RCU tăng vọt. Đội điều tra: không có truy vấn nào cần theo transactionId trừ tra cứu đơn lẻ. Họ chuyển partition key = accountId, sort key = createdAt, tạo GSI cho transactionId và merchantId. Kết quả: trang lịch sử user còn ~80-150 ms (query 1 partition, đọc 30 item mới nhất), chi phí scan giảm ~70%. Riêng merchant lớn ( chiếm 30% traffic) vẫn bị throttling giờ cao điểm; đội thêm write sharding 0-9 cho merchant đó, p99 ghi còn ~25 ms.
+Sàn crypto đọc item cấu hình BTC/USDT (giá, phí) ở mỗi yêu cầu giao dịch → cùng partition → 4.000 đọc/giây × 1 RCU = vượt 3.000 RCU trần partition → ThrottlingException, ứng dụng lỗi 500 ở giờ cao điểm. Đội bật DAX item cache cho đọc giá (eventually consistent), latency đọc từ 5 ms xuống 0,3 ms, RCU giảm 85%. Riêng luồng đặt lệnh cần strongly consistent read (đọc giá mới nhất trước khi gửi lệnh) → đi thẳng DynamoDB, không dùng DAX. Cặp cực nóng vẫn vượt → thêm read sharding 4 bản + Caffeine TTL 10 giây. Kết quả: RCU còn khoảng 5% ban đầu, p99 đọc dưới 1 ms, không còn throttle ở giờ cao điểm.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi chọn partition key theo truy vấn nhiều nhất, không theo sự phân tán. Với bảng giao dịch, truy vấn phổ biến nhất là 'lấy giao dịch của một tài khoản' và 'đối soát của merchant theo ngày', nên partition key là accountId hoặc merchantId, sort key là createdAt để query khoảng và sắp xếp theo thời gian. Tôi không dùng transactionId làm partition key vì nó ngẫu nhiên, phân tán tốt nhưng không gom nhóm được — mọi truy vấn theo user sẽ phải scan bảng. Tôi vẫn tạo GSI theo transactionId cho tra cứu đơn lẻ và theo merchantId cho đối soát. Với merchant quá lớn gây hot partition, tôi dùng write sharding: thêm hậu tố 0-9 vào merchantId khi ghi và query cả 10 shard khi đọc, hoặc tách entity lớn theo thời gian. Tôi cũng bật on-demand hoặc auto-scaling và luôn theo dõi ConsumedReadCapacity/Write theo từng partition bằng CloudWatch Contributor Insights để phát hiện hot key sớm."
-> Senior tip: đừng chọn partition key chỉ vì "UUID phân tán tốt". Phân tán tốt mà không query được thì bạn phải scan bảng — đắt hơn nhiều lần. Hãy viết ra 5 truy vấn quan trọng nhất trước, rồi mới chọn key. Và luôn bật CloudWatch Contributor Insights trên bảng giao dịch để thấy hot key trước khi user phàn nàn.`,
-  follow: [
-    'Nếu truy vấn chính là "tra cứu 1 giao dịch theo transactionId" thì partition key nên là gì?',
-    'Write sharding đọc phải query cả N shard, khi nào chi phí này còn chấp nhận được, khi nào không?',
-    'DynamoDB adaptive capacity cứu được hot partition của một merchant lớn không, vì sao?'
-  ],
-  tags: ['DynamoDB', 'partition key', 'sort key', 'hot partition', 'write sharding', 'transaction', 'senior']
+"Hot key đọc vượt khoảng 3.000 RCU mỗi partition gây throttling dù bảng còn sức. Tôi xử lý theo thứ tự: DAX item cache cho item nóng đọc nhiều, nhớ strongly consistent read bỏ qua DAX nên không giúp read-after-write; cache trong ứng dụng (Caffeine) TTL ngắn cho dữ ít đổi như giá, phí; read sharding nhân bản item nóng ra N bản, đọc chọn một bản ngẫu nhiên. DAX write-through giữ nhất quán, Caffeine giảm RCU gần 0 cho cache hit nhưng có stale data. Read sharding phù hợp item cực nóng đọc nhiều, chấp nhận chi phí ghi tăng. Tôi chọn theo tần suất đọc và yêu cầu consistency, không mặc định một giải pháp, và luôn đo RCU theo partition bằng CloudWatch Contributor Insights trước khi quyết định."
+
+> Senior tip: DAX không giúp strongly consistent read — đây là bẫy hay gặp. Nếu luồng cần read-after-write, phải đi thẳng DynamoDB hoặc dùng cache có invalidation rõ ràng. Và luôn đo RCU theo partition bằng CloudWatch Contributor Insights trước khi quyết định.`,
+  follow: ['DAX item cache và query cache khác nhau thế nào, khi nào dùng cái nào?', 'Read sharding ghi phải cập nhật N bản, chi phí write amplification là bao nhiêu?', 'Caffeine TTL nên đặt bao lâu cho dữ cấu hình cặp giao dịch?'],
+  tags: ['DynamoDB', 'hot key', 'read', 'DAX', 'Caffeine', 'read sharding', 'RCU']
 },
+
 {
   id: 'aws-086',
   topic: 'aws',
@@ -6472,73 +6480,67 @@ Một hệ thống thanh toán của startup 6 người: API xác nhận đơn h
     'Khi nào team 6 người vẫn nên cân nhắc EKS thay vì Fargate?'
   ],
   tags: ['ECS', 'Fargate', 'Lambda', 'EKS', 'cost', 'operations', 'team', 'senior']
-},
-{
+},{
   id: 'aws-094',
   topic: 'aws',
   level: 'senior',
-  q: 'Bảng payment events trên DynamoDB (merchantId, eventType, eventTime, eventId), một merchant lớn có hàng triệu sự kiện mỗi ngày. Bạn chọn partition key và sort key tránh hot partition thế nào, và GSI đóng vai trò gì?',
-  a: `**Tóm tắt:** Partition key = merchantId, sort key = eventTime#eventId để lấy sự kiện của một merchant theo thời gian. Nếu merchant lớn ghi hàng triệu sự kiện/ngày vào một partition, thêm shard suffix (merchantId#0..9) và đọc scatter-gather. GSI theo eventType phục vụ truy vấn "tất cả sự kiện loại X", nhưng key ít giá trị khác nhau (như PAYMENT_SUCCESS) dễ tạo hot partition riêng và thậm chí throttle ngược bảng chính.
+  q: 'Bảng sự kiện đối hàng của hệ thống giao hàng đã shard ghi theo thành phố (pk = thành phố#chỉ số shard, sk = thời gian sự kiện#mã sự kiện). Khi đọc "tất cả sự kiện của thành phố Đà Nẵng trong 7 ngày" bạn làm scatter-gather thế nào: gọi song song N Query (SDK async hoặc virtual threads), gộp kết quả có thứ tự theo sort key (k-way merge), phân trang với LastEvaluatedKey của từng shard gộp thành một token, và chi phí RCU cũng như latency p99 tăng theo số shard ra sao? Bạn chọn số shard cân bằng giữa ghi và đọc ra sao?',
+  a: `**Tóm tắt:** Đọc trên bảng đã shard ghi: gọi song song N Query (SDK async hoặc virtual threads), gộp theo sort key (k-way merge), phân trang bằng cách giữ LastEvaluatedKey của từng shard và mã hoá thành một token duy nhất. Chi phí RCU là tổng các shard, latency p99 theo shard chậm nhất; chọn số shard cân bằng giữa ghi (càng nhiều shard càng phân tán) và đọc (càng nhiều shard càng scatter-gather phức tạp).
 
 ### Hiểu nhanh
-DynamoDB giống một bưu điện: merchantId là mã bưu chính, eventTime là giờ gửi thư. Nếu một bưu điện nhận hai triệu thư cùng một ngày, ô bưu đó bị nghẽn trong khi các ô khác trống: đó là hot partition. Shard suffix như chia một bưu điện lớn thành 10 phòng ban, GSI như cuốn danh bạ thứ hai sắp xếp theo loại thư.
+Hãy tưởng tượng hệ thống giao hàng như một mạng chi nhánh theo thành phố. Ghi sự kiện đối hàng được phân tán vào nhiều shard theo thành phố (scatter). Khi quản viên muốn xem "tất cả sự kiện Đà Nẵng trong 7 ngày", hệ thống phải hỏi từng shard (scatter) rồi gộp lại thành một danh sách theo thời gian (gather). Gộp nhiều danh sách đã sắp xếp lại còn gọi k-way merge.
 
-### Thuật ngữ (giải thích từ gốc)
-- **Partition key**: thuộc tính DynamoDB băm (hash) để chọn vùng lưu; cùng giá trị luôn lưu cùng một vùng.
-- **Sort key**: sắp xếp item trong cùng partition key, cho phép query khoảng và lấy nhiều item một lần.
-- **Hot partition**: một vùng nhận quá 1.000 WCU ghi/giây (hoặc 3.000 RCU) → bị throttle dù bảng còn sức.
-- **WCU/RCU**: 1 WCU = ghi 1 item tối đa 1 KB/giây; 1 RCU = đọc 1 item tối đa 4 KB/giây strongly consistent.
-- **GSI**: chỉ mục phụ có khóa và tốc độ truy cập riêng, cập nhật bất đồng bộ, có throughput riêng.
-- **Eventual consistency**: đọc GSI ngay sau khi ghi có thể không thấy dữ liệu mới.
-- **TTL**: xóa tự động item hết hạn, không tính WCU.
-- **DynamoDB Streams**: bắt sự kiện ghi, đẩy sang Lambda/Kinesis/S3 để xử lý sau.
+### Thuật ngữ
+- **Scatter-gather**: gửi yêu cầu đến N shard song song (scatter), gộp kết quả (gather).
+- **k-way merge**: gộp N danh sách đã sắp xếp thành một danh sách sắp xếp, thường dùng min-heap.
+- **LastEvaluatedKey**: DynamoDB trả về khi còn item; dùng để phân trang.
+- **Virtual threads (Java 21)**: luồng nhẹ, thích hợp tác vụ chờ I/O như gọi DynamoDB.
+- **p99 latency**: độ trễ ở phần trăm thứ 99 (1% request chậm nhất).
+- **RCU consumed**: đơn vị đọc thực tế tiêu thụ; mỗi Query làm tròn lên theo 4 KB.
 
-### Cơ chế ghi một sự kiện thanh toán
-1. App gọi PutItem với pk = MERCHANT#42, sk = 2026-05-20T14:05:00Z#evt-111. DynamoDB băm pk chọn vùng.
-2. Item lưu trong vùng và sắp xếp theo sk. Query "sự kiện của merchant 42 ngày 20/05" chỉ đọc vùng liên tục, không quét bảng.
-3. Nếu có GSI trên eventType, DynamoDB sao chép bất đồng bộ sang GSI và tốn WCU của GSI. Vì sao bất đồng bộ: để ghi vào bảng chính không phải chờ chỉ mục.
-4. Merchant lớn (flash sale) ghi 5 triệu sự kiện/ngày dồn cùng một vùng → vùng đó chạm 1.000 WCU, các vùng khác trống → hot partition.
+### Cơ chế scatter-gather
+1. Gửi N Query song song (pk = thành phố#i, sk BETWEEN t1 AND t2).
+2. Mỗi shard trả về tối đa Limit item kèm LastEvaluatedKey.
+3. Gộp N kết quả theo sort key (k-way merge, min-heap) để trả về trang có thứ tự.
+4. Phân trang: giữ LastEvaluatedKey của từng shard, mã hoá thành một token duy nhất. Lần sau, giải mã token và truyền lại cho từng shard. Shard đã hết item thì không gửi key cho shard đó.
 
-### Thiết kế khóa và chống hot partition
-- **Tốt**: pk = merchantId (cardinality cao), sk = eventTime#eventId.
-- **Merchant khổng lồ**: thêm shard suffix pk = MERCHANT#42#0 .. MERCHANT#42#9 khi ghi, đọc gọi 10 Query (scatter-gather) với LastEvaluatedKey của mỗi shard. Giảm ghi mỗi shard 10 lần, đổi lại đọc phức tạp hơn.
-- **GSI**: pk = eventType, sk = eventTime, projection ít thuộc tính (eventId, amount, status) để giảm chi phí. Dùng để query "tất cả sự kiện PAYMENT_FAILED". Cảnh báo: eventType ít giá trị khác nhau (SUCCESS, FAILED, REFUND), nếu SUCCESS chiếm ưu thế → hot partition trên GSI, thậm chí throttle ngược bảng chính. Cấp đủ WCU cho GSI hoặc dùng on-demand.
-- **TTL**: đặt expiration = 90 ngày để xóa tự động sự kiện cũ, không tính WCU, giảm lưu trữ theo thời gian.
-- **Streams**: bắt sự kiện ghi, đẩy qua Kinesis Data Streams hoặc Lambda sang S3/Redshift báo cáo kiểm toán, không cần quét bảng.
+### Chi phí RCU và latency p99
+- RCU: tổng RCU của N shard. Mỗi Query làm tròn lên theo 4 KB, nên đọc nhiều shard nhỏ tốn nhiều RCU hơn đọc ít shard lớn.
+- Latency p99: max(latency từng shard) + thời gian gộp; tăng theo shard chậm nhất (dải läng). Một shard nóng làm chậm toàn bộ trang.
+- Số shard lớn → token phân trang lớn, xử lý phức tạp hơn.
 
-### Code Java: lấy sự kiện của một merchant trong ngày (<=30 dòng)
+### Chọn số shard
+- Ghi nhiều, đọc ít: N lớn (phân tán ghi ra nhiều partition).
+- Đọc nhiều, cần phân trang: N nhỏ (ít scatter-gather, token nhỏ).
+- Cân bằng: N từ 4 đến 8 thường hợp lý. Theo dõi p99 theo shard chậm nhất, không theo trung bình.
+
+### Ví dụ code: scatter-gather với virtual threads (Java 21)
 ~~~java
-QueryRequest req = QueryRequest.builder()
-    .tableName("payment_events")
-    .keyConditionExpression("pk = :pk AND sk BETWEEN :t1 AND :t2")
-    .expressionAttributeValues(Map.of(
-        ":pk", AttributeValue.fromS("MERCHANT#42"),
-        ":t1", AttributeValue.fromS("2026-05-20T00:00:00Z"),
-        ":t2", AttributeValue.fromS("2026-05-20T23:59:59Z")))
-    .build();
-var result = ddb.query(req);
-result.items().forEach(item -> System.out.println(item.get("eventId").s()));
+var executor = Executors.newVirtualThreadPerTaskExecutor();
+List<CompletableFuture<QueryResponse>> futures = IntStream.range(0, N)
+    .mapToObj(i -> CompletableFuture.supplyAsync(() -> {
+        var req = QueryRequest.builder().tableName("shipment_event")
+            .keyConditionExpression("pk = :pk AND sk BETWEEN :t1 AND :t2")
+            .expressionAttributeValues(Map.of(":pk", AttributeValue.fromS("Đà Nẵng#" + i),
+                ":t1", AttributeValue.fromS(t1), ":t2", AttributeValue.fromS(t2)))
+            .limit(pageSize).build();
+        return ddb.query(req);
+    }, executor)).toList();
+List<QueryResponse> results = futures.stream().map(CompletableFuture::join).toList();
+// k-way merge theo sk; mã hoá LastEvaluatedKey của từng shard vào một token phân trang
 ~~~
 
-Nếu dùng shard suffix, lặp 10 Query (pk = MERCHANT#42#0 … #9) và gộp kết quả theo eventTime giảm dần.
-
-### Lỗi hay gặp
-- **pk = eventTime (ngày)**: tất cả sự kiện cùng ngày dồn cùng một vùng, chạm 1.000 WCU lúc 0 giờ, throttle bảng còn sức. Cách tránh: pk = merchantId, ngày ở sort key.
-- **GSI eventType=PAYMENT_SUCCESS nóng**: ghi vào bảng chính bị throttle vì GSI chạm trần, thậm chí throttle ngược bảng chính. Cách tránh: cấp đủ WCU cho GSI, projection gọn, hoặc thêm shard suffix vào khóa GSI (đọc 10 GSI).
-- **Đọc GSI ngay sau khi ghi**: GSI chỉ hỗ trợ eventual consistency, sự kiện vừa tạo chưa hiện trên danh sách. Cách tránh: đọc từ bảng chính bằng khóa (ConsistentRead nếu cần đọc ngay).
 ### Ví dụ đời thực
-Một ví điện tử tổ chức flash sale: merchant A sinh 5 triệu sự kiện ngày 20/05, bảng dùng pk = MERCHANT#A. Triệu chứng: một vùng chạm 1.000 WCU, API kiểm toán báo ProvisionedThroughputExceededException, bảng tổng thể còn sức. Đọc CloudWatch: một vùng 100% consumed, các vùng khác gần không dùng. Nguyên gốc: pk chỉ có một giá trị chung (merchant A), tất cả ghi cùng một vùng — hot partition. Xử lý: đổi pk = MERCHANT#A#0…#9 (shard 10), thêm GSI pk = eventType sk = eventTime projection gọn, bật TTL 90 ngày, bật Streams đẩy sang S3. Kết quả: WCU trải đều (~500 WCU mỗi shard), throttle biến mất, API kiểm toán dưới 200 ms, và chi phí lưu giảm khi sự kiện cũ được xóa tự động.
+Hệ thống giao hàng có bảng sự kiện đối hàng shard theo thành phố (pk = ThànhPhố#shard, sk = ThờiGian#MãSựKiện). Đọc "tất cả sự kiện Đà Nẵng 7 ngày" ban đầu scatter-gather 16 shard; p99 đọc tăng từ 80 ms lên 260 ms vì shard chậm nhất và gộp 16 kết quả. Đội giảm xuống 4 shard cho thành phố vừa, giữ 16 shard cho thành phố lớn (TP.HCM). Kết quả: p99 đọc khoảng 90 ms, token phân trang nhỏ hơn, RCU đọc giảm một nửa vì ít Query làm tròn 4 KB hơn.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi chọn partition key = merchantId và sort key = eventTime#eventId vì truy vấn phổ biến nhất là lấy sự kiện của một merchant theo thời gian; các item cùng merchant lưu cùng một vùng và sắp xếp theo giờ, query khoảng rất nhanh. Nếu một merchant flash sale ghi hàng triệu sự kiện trong ngày, cùng một partition sẽ chạm trần 1.000 WCU và bị throttle, tôi thêm shard suffix (merchantId#0 đến #9) và đọc scatter-gather qua 10 Query. GSI trên eventType phục vụ truy vấn tất cả sự kiện loại X (ví dụ PAYMENT_FAILED), nhưng key ít giá trị khác nhau dễ tạo hot partition trên GSI và thậm chí throttle ngược bảng chính, nên tôi cấp đủ WCU, projection gọn, và theo dõi CloudWatch Contributor Insights. TTL xóa tự động sự kiện qua 90 ngày giảm lưu trữ, Streams đẩy sự kiện sang Kinesis/S3 báo cáo kiểm toán không cần quét bảng. Luận kinh nghiệm: thiết kế DynamoDB bắt đầu bằng danh sách truy vấn chính kèm tần suất, không bắt đầu bằng ERD."
-> Senior tip: luôn viết ra 5 truy vấn quan trọng nhất kèm tần suất trước khi chọn khóa. Merchant khổng lồ là nghiên cứu có bộ: write sharding giảm ghi 10 lần nhưng đọc phải gọi 10 Query, chỉ xét khi viết nhẹ đọc ít. Và hãy bật CloudWatch Contributor Insights trên bảng thanh toán để thấy hot key trước khi user phàn nàn.`,
-  follow: [
-    'Vì sao shard suffix làm đọc phức tạp hơn, và khi nào chấp nhận được?',
-    'GSI theo eventType có thể tạo hot partition ở đâu, khắc phục ra sao?',
-    'TTL xóa sự kiện cũ thật sự không tốn WCU sao, và có gì cần lưu ý?'
-  ],
-  tags: ['DynamoDB', 'partition key', 'sort key', 'hot partition', 'GSI', 'shard suffix', 'TTL', 'Streams', 'senior']
+"Đọc trên bảng đã shard ghi: tôi gửi N Query song song (SDK async hoặc virtual threads Java 21), mỗi shard có pk = thành phố#shard và sk trong khoảng thời gian, rồi gộp N kết quả theo sort key bằng k-way merge để trả về trang có thứ tự. Phân trang tôi giữ LastEvaluatedKey của từng shard, mã hoá thành một token duy nhất; shard hết item thì không đưa key đó vào token. Chi phí RCU là tổng các shard, latency p99 là shard chậm nhất cộng thời gian gộp, nên tôi chọn số shard cân bằng: ghi nhiều dùng N lớn, đọc nhiều dùng N nhỏ để tránh scatter-gather phức tạp và token lớn. Tôi luôn đo p99 theo shard chậm nhất, không theo trung bình."
+
+> Senior tip: Phân trang multi-shard là phần khó nhất — token phải mã hoá LastEvaluatedKey của từng shard, và nếu một shard hết item thì không gửi key đó. Luôn đo latency p99 theo shard chậm nhất, không theo trung bình, vì một shard nóng sẽ làm chậm toàn bộ trang.`,
+  follow: ['Token phân trang multi-shard mã hoá thế nào để không lộ cấu trúc shard nội bộ?', 'Nên dùng SDK async hay virtual threads cho scatter-gather?', 'Khi một shard hết item, làm sao biết đã đọc hết tất cả các shard?'],
+  tags: ['DynamoDB', 'scatter-gather', 'shard', 'pagination', 'k-way merge', 'RCU', 'virtual threads']
 },
+
 {
   id: 'aws-095',
   topic: 'aws',
@@ -7192,108 +7194,71 @@ Sau sáu tháng, traffic tăng từ 200 lên 1.500 request/giây và hoá đơn 
     'EKS mới đáng chọn ở điều kiện nào cho một team nhỏ?'
   ],
   tags: ['ECS', 'Fargate', 'EKS', 'Lambda', 'chi phí', 'vận hành', 'senior']
-},
-{
+},{
   id: 'aws-103',
   topic: 'aws',
   level: 'senior',
-  q: 'DynamoDB bảng giao dịch ví điện tử: merchant lớn flash sale ghi 5.000 giao dịch/giây vào cùng partition key merchantId gây hot partition. Bạn thiết kế partition key, sort key, write sharding và đọc scatter-gather thế nào, và khi nào tách merchant lớn sang bảng riêng thay vì shard?',
-  a: `**Tóm tắt:** DynamoDB băm partition key để quyết định giao dịch nằm ở phân vùng nào, mỗi phân vùng trần khoảng 1.000 WCU ghi mỗi giây. Merchant flash sale ghi 5.000 giao dịch/giây vào partition key merchantId khiến một phân vùng nóng và bị throttle dù bảng còn sức. Tôi thiết kế partition key theo truy vấn chính (merchantId hoặc accountId), sort key createdAt để lấy lịch sử theo thời gian, GSI cho transactionId và accountId; merchant lớn gây hot partition thì dùng write sharding (merchantId#0-9) và đọc scatter-gather, nhưng đọc dashboard thường xuyên thì scatter-gather 10 Query rất tốn RCU và phức tạp — lúc đó nên tách merchant lớn sang bảng riêng hoặc dùng cache thay vì shard.
+  q: 'Nền tảng quản lý điểm gắn kết (loyalty) có hàng nghìn đối tác (tenant). Đối tác nhỏ dùng 1 shard, đối tác lớn dùng N shard theo cấu hình trong bảng shard-map (có version). Tính suffix bằng hash(eventId) % N để GetItem trực tiếp không scatter. Khi đối tác lớn lên phải đổi N; trong giai đoạn chuyển phải đọc cả map cũ và mới. Khi nào bạn tách đối tác cực lớn sang bảng riêng thay vì tăng shard?',
+  a: `**Tóm tắt:** Số shard động theo tenant qua bảng shard-map có version: đối tác nhỏ 1 shard, đối tác lớn N shard. Tính suffix = hash(eventId) % N để GetItem trực tiếp, không scatter-gather. Khi đổi N, giai đoạn chuyển phải đọc cả map cũ và mới (dual-read) để không mất dữ liệu. Đối tác cực lớn tách sang bảng riêng khi shard-map và scatter-gather không còn đủ.
 
-### Thuật ngữ (giải thích từ gốc)
-- **Partition key**: thuộc tính DynamoDB băm (hash) để chọn phân vùng lưu trữ; cùng giá trị luôn lưu cùng một phân vùng.
-- **Sort key**: sắp xếp các item trong cùng một partition key, cho phép truy vấn theo khoảng và lấy nhiều item một lần.
-- **WCU/RCU**: 1 WCU ghi một item tối đa 1 KB mỗi giây; 1 RCU đọc một item tối đa 4 KB mỗi giây (strongly consistent).
-- **Partition (phân vùng)**: đơn vị lưu trữ và throughput bên trong DynamoDB, khoảng 10 GB, 3.000 RCU và 1.000 WCU.
-- **Hot partition**: một phân vùng nhận quá nhiều request so với các phân vùng khác, vượt 1.000 WCU ghi, bị throttle dù bảng còn sức.
-- **Adaptive capacity**: DynamoDB tự dồn sức cho phân vùng nóng, nhưng không cứu được một partition key đơn lẻ nhận toàn bộ lưu lượng.
-- **Write sharding**: thêm hậu tố ngẫu nhiên (0-9) vào partition key khi ghi để trải tải ra nhiều phân vùng.
-- **Scatter-gather**: đọc bằng cách gọi truy vấn trên mọi shard rồi gộp kết quả ở ứng dụng.
-- **GSI (Global Secondary Index)**: chỉ mục phụ có partition key riêng, cập nhật bất đồng bộ, có throughput riêng.
-- **Eventual consistency**: đọc GSI ngay sau khi ghi có thể chưa thấy dữ liệu mới.
-- **On-demand**: trả theo số đọc/ghi thực sự, không cần đặt sức trước, hợp cho đợt bứt phát ngắn.
+### Hiểu nhanh
+Hãy tưởng tượng nền tảng loyalty như một chương trình điểm thưởng cho hàng nghìn đối tác. Đối tác bán hàng ít có ít sự kiện, dùng 1 shard. Đối tác lớn flash sale có nhiều sự kiện, dùng N shard theo bảng cấu hình (shard-map). Mỗi shard-map có version để mọi ứng dụng đọc cùng phiên bản. Suffix được tính bằng hash của mã sự kiện chia số shard, nên ứng dụng biết chính xác item nằm ở shard nào và gọi GetItem trực tiếp, không cần dò nhiều shard.
 
-### Cơ chế ghi một giao dịch thanh toán
-1. App gọi PutItem với pk = MERCHANT#42, sk = TXN#2026-05-20T14:05:00Z#txn-111. DynamoDB băm pk để chọn phân vùng. Vì sao băm: các key gần nhau vẫn rơi vào phân vùng khác nhau, trải đều tải.
-2. Giao dịch được lưu trong phân vùng và sắp xếp theo sk. Truy vấn "giao dịch của merchant 42 theo thời gian" chỉ cần đọc một vùng liên tục, không quét bảng.
-3. Nếu giao dịch có thuộc tính là khóa của GSI (ví dụ transactionId), DynamoDB sao chép bất đồng bộ sang GSI và tốn WCU của GSI. Vì sao bất đồng bộ: để ghi vào bảng chính không phải chờ chỉ mục.
+### Thuật ngữ
+- **Shard-map**: bảng cấu hình ánh xạ đối tác → số shard N, có version.
+- **Calculated suffix**: hash mã sự kiện % N, xác định được, dùng GetItem trực tiếp.
+- **Dual-read**: trong giai đoạn chuyển, đọc cả map cũ và map mới.
+- **Tenant (đối tác)**: một đơn vị khách hàng của nền tảng.
+- **GetItem**: đọc 1 item theo khóa phân vùng, không phải quét hay dò nhiều shard.
+- **floorMod**: hàm lấy phần dư luôn không âm (tránh suffix âm).
+- **TTL (time to live)**: thời gian tồn tại của mục trong cache trước khi tự hết hạn.
+- **Invalidation**: xoá mục trong cache khi cấu hình thay đổi.
 
-### Thiết kế khóa cho bảng giao dịch
-| Truy vấn phổ biến | Partition key | Sort key | Ghi chú |
-|---|---|---|---|
-| Lấy lịch sử giao dịch của một merchant | merchantId | createdAt | Truy vấn chính, chọn cái này |
-| Lấy giao dịch của một tài khoản | accountId | createdAt | Dùng GSI nếu accountId không phải pk chính |
-| Tra cứu một giao dịch chính xác | transactionId | — | Dùng GSI partition key = transactionId |
+### Cơ chế shard-map có version
+1. Bảng shard-map: pk = partnerId, thuộc tính = {shardCount, version, updatedAt}.
+2. Khi ghi sự kiện: đọc shard-map (cache), tính suffix = hash(eventId) % N, pk = partner#suffix.
+3. GetItem trực tiếp: pk = partner#suffix, không scatter.
+4. Cache shard-map với TTL ngắn; invalidate khi cập nhật.
 
-Cách làm thực tế: partition key = merchantId, sort key = createdAt. Khi cần tra theo transactionId, tạo GSI với partition key = transactionId. Khi cần tra theo accountId, tạo GSI partition key = accountId.
+### Đổi N khi đối tác lớn lên
+- Tăng N: suffix thay đổi → sự kiện cũ nằm ở shard cũ.
+- Giai đoạn chuyển: dual-read — đọc cả shard cũ và mới, gộp; ghi mới dùng N mới.
+- Sau khi migrate xong (job nền copy điểm cũ), bỏ dual-read.
+- Giảm N tương tự.
 
-Tôi không dùng transactionId làm partition key chính vì transactionId ngẫu nhiên (UUID) phân tán tốt nhưng không gom nhóm được — mọi truy vấn "lấy lịch sử giao dịch của merchant" sẽ phải quét toàn bảng (Scan), rất chậm và tốn RCU.
+### Khi nào tách đối tác cực lớn sang bảng riêng
+- Overhead shard-map quá lớn.
+- Scatter-gather/dual-read phức tạp.
+- Isolation: đối tác cực lớn ảnh hưởng đối tác khác.
+- Compliance: dữ liệu đối tác lớn cần region riêng.
 
-### Viết có write sharding (mã Java, <= 30 dòng)
+### Ví dụ code: tính suffix và dual-read
 ~~~java
-var shard = ThreadLocalRandom.current().nextInt(10); // 0..9
-var pk = "MERCHANT#" + merchantId + "#" + shard;
-var sk = "TXN#" + createdAt + "#" + transactionId;
-var item = Map.of(
-    "pk", AttributeValue.fromS(pk),
-    "sk", AttributeValue.fromS(sk),
-    "merchantId", AttributeValue.fromS(merchantId),
-    "accountId", AttributeValue.fromS(accountId),
-    "amount", AttributeValue.fromN(String.valueOf(amount)),
-    "status", AttributeValue.fromS(status),
-    "createdAt", AttributeValue.fromS(createdAt)
-);
-ddb.putItem(PutItemRequest.builder()
-    .tableName("payments")
-    .item(item)
-    .build());
+var n = shardMap.get(partnerId).shardCount();   // cache, có version
+var suffix = Math.floorMod(eventId.hashCode(), n);
+String pk = "partner:" + partnerId + "#" + suffix;
+var item = ddb.getItem(GetItemRequest.builder().tableName("partner_point")
+    .key(Map.of("pk", AttributeValue.fromS(pk), "sk", AttributeValue.fromS(eventId))).build()).item();
+
+// dual-read khi đang đổi N
+List<String> pks = List.of("partner:" + partnerId + "#" + suffixOld,
+    "partner:" + partnerId + "#" + suffixNew);
+var itemDual = pks.stream().map(p -> ddb.getItem(GetItemRequest.builder()
+    .tableName("partner_point").key(Map.of("pk", AttributeValue.fromS(p), "sk", AttributeValue.fromS(eventId))).build()).item())
+    .filter(Objects::nonNull).findFirst().orElse(null);
 ~~~
-Khi merchant lớn flash sale, ghi đều ra 10 shard, mỗi shard khoảng 500 WCU thay vì một shard chạm 5.000 WCU.
-
-### Đọc scatter-gather và trade-off (mã Java, <= 30 dòng)
-~~~java
-List<Map<String, AttributeValue>> all = new ArrayList<>();
-for (int s = 0; s < 10; s++) {
-    var pk = "MERCHANT#" + merchantId + "#" + s;
-    var req = QueryRequest.builder()
-        .tableName("payments")
-        .keyConditionExpression("pk = :pk AND begins_with(sk, :prefix)")
-        .expressionAttributeValues(Map.of(
-            ":pk", AttributeValue.fromS(pk),
-            ":prefix", AttributeValue.fromS("TXN#" + today)))
-        .build();
-    var result = ddb.query(req);
-    all.addAll(result.items());
-}
-// Gộp và sắp xếp theo createdAt giảm dần, phân trang nếu cần
-~~~
-Write sharding giảm ghi 10 lần, nhưng đọc phải gọi 10 Query và gộp kết quả, tốn 10 lần RCU đọc và phức tạp hơn mã. Nếu merchant lớn bị đọ liên tục (dashboard doanh số), scatter-gather mỗi lần đọc là không bền vững.
-
-### Khi KHÔNG nên dùng write sharding
-- **Đọc thường xuyên hơn ghi**: scatter-gather 10 Query mỗi lần đọc dashboard tốn RCU và mã phức tạp. Lúc này nên tách merchant lớn sang bảng riêng (silo) hoặc dùng cache (DAX/ElastiCache) cho dashboard, chỉ shard khi ghi chiếm ưu thế.
-- **Cần đọc đúng một giao dịch theo transactionId**: dùng GSI partition key = transactionId, không cần shard vì transactionId đã phân tán tốt.
-- **Đợt flash sale ngắn**: dùng on-demand capacity thay vì provisioned, không cần thiết kế shard phức tạp cho một đợt ngắn.
-
-### Lỗi hay gặp
-- **Dùng ngày làm partition key.** Triệu chứng: mọi giao dịch cùng ngày dồn vào một phân vùng, chạm 1.000 WCU, throttle dù bảng còn sức. Cách tránh: partition key là merchantId hoặc accountId, ngày ở sort key.
-- **GSI thiếu sức.** Triệu chứng: ghi vào bảng chính bị throttle dù bảng còn WCU, vì GSI bị throttle ngược về bảng chính. Cách tránh: cấp đủ WCU cho GSI (hoặc dùng on-demand), chọn khóa GSI phân bố đều, projection gọn.
-- **Đọc GSI ngay sau khi ghi.** Triệu chứng: vừa tạo giao dịch xong gọi API danh sách lại không thấy. Cách tránh: GSI chỉ hỗ trợ eventual consistency; luồng đọc-sau-ghi đọc từ bảng chính bằng khóa.
-- **Quên idempotency key cho thanh toán.** Triệu chứng: khách gửi lại yêu cầu do mạng chậm, hệ thống xử lý hai lần và trừ tiền hai lần. Cách tránh: sinh idempotency key ở khách, kiểm tra trước khi ghi.
 
 ### Ví dụ đời thực
-Ví điện tử tổ chức flash sale, merchant A ghi 5.000 giao dịch/giây vào pk = MERCHANT#A. Triệu chứng: một phân vùng chạm 1.000 WCU, API thanh toán báo ProvisionedThroughputExceededException, merchant khác bị ảnh hưởng dù bảng tổng thể còn sức. Đội xem CloudWatch Contributor Insights: một phân vùng 100% consumed capacity, các phân vùng khác gần không dùng. Nguyên gốc: partition key chỉ có một giá trị (merchant A), tất cả ghi cùng một phân vùng — hot partition. Xử lý: đổi pk = MERCHANT#A#0…#9 (shard 10) khi ghi, đọc scatter-gather qua 10 Query, thêm GSI partition key = transactionId và accountId, bật on-demand cho đợt flash sale. Kết quả: WCU trải đều khoảng 500 mỗi shard, throttle biến mất, và khi đọc dashboard doanh số merchant A thì dùng cache thay vì scatter-gather 10 Query mỗi lần.
+Nền tảng loyalty: đối tác nhỏ 1 shard, flash sale làm đối tác lớn tăng từ 1 lên 4 shard → dual-read 2 tuần, job nền copy điểm cũ. Đối tác cực lớn (top 1%) tách sang bảng riêng với provisioned capacity riêng. Kết quả: latency ổn định, không ảnh hưởng đối tác khác.
 
 ### Trả lời mẫu khi phỏng vấn
-DynamoDB băm partition key để quyết định giao dịch nằm ở phân vùng nào, mỗi phân vùng trần khoảng 1.000 WCU ghi mỗi giây. Với bảng thanh toán, tôi chọn partition key theo truy vấn chính là lấy lịch sử của một merchant, nên pk = merchantId, sk = createdAt để truy vấn khoảng và sắp xếp theo thời gian; tôi tạo GSI theo transactionId và accountId cho các truy vấn khác. Tôi không dùng transactionId làm partition key vì nó ngẫu nhiên, phân tán tốt nhưng không gom nhóm — mọi truy vấn theo merchant sẽ phải quét bảng. Khi merchant lớn flash sale gây hot partition, tôi dùng write sharding: thêm hậu tố 0-9 vào merchantId khi ghi và đọc scatter-gather qua 10 Query; nhưng đọc dashboard thường xuyên thì scatter-gather tốn RCU, lúc đó tách merchant lớn sang bảng riêng hoặc dùng cache. Tôi cũng bắt buộc idempotency key trên mọi yêu cầu thanh toán để không trừ tiền hai lần. Kinh nghiệm: thiết kế DynamoDB bắt đầu bằng danh sách truy vấn chính kèm tần suất, không bắt đầu bằng ERD.
+"Số shard động theo tenant qua shard-map có version. Tính suffix = hash(eventId) % N để GetItem trực tiếp, không scatter. Khi đổi N, dual-read cả map cũ và mới trong giai đoạn chuyển, sau đó migrate job nền. Đối tác cực lớn tách sang bảng riêng khi overhead và isolation yêu cầu. Hash phải deterministic và dùng floorMod để tránh suffix âm; cache shard-map TTL ngắn + invalidate khi cập nhật, nếu stale thì suffix sai → không tìm thấy item. Luôn log suffix khi debug."
 
-> Senior tip: đừng chọn partition key chỉ vì "UUID phân tán tốt". Phân tán tốt mà không query được thì bạn phải quét bảng — đắt hơn nhiều lần. Hãy viết ra 5 truy vấn quan trọng nhất kèm tần suất trước khi chọn khóa. Và luôn bật CloudWatch Contributor Insights trên bảng thanh toán để thấy hot key trước khi khách phàn nàn.`,
-  follow: [
-    'Vì sao shard suffix làm đọc phức tạp hơn, và khi nào chấp nhận được?',
-    'GSI theo transactionId và accountId có thể tạo hot partition ở đâu, khắc phục ra sao?',
-    'Khi nào nên dùng on-demand thay vì provisioned cho bảng thanh toán?'
-  ],
-  tags: ['DynamoDB', 'partition key', 'sort key', 'hot partition', 'write sharding', 'scatter-gather', 'GSI', 'thanh toán', 'senior']
+> Senior tip: Hash phải deterministic và floorMod để tránh suffix âm. Shard-map cache TTL ngắn + invalidate on update; nếu stale, suffix sai → item không tìm thấy. Luôn log suffix khi debug. Tách đối tác cực lớn sang bảng riêng khi shard-map quá phức tạp hoặc cần isolation/compliance.`,
+  follow: ['Hash eventId có thể lệch phân bố không, làm sao cân bằng giữa các shard?', 'Dual-read bao lâu thì đủ để migrate xong?', 'Khi nào nên tách đối tác cực lớn sang bảng riêng thay vì tăng shard?'],
+  tags: ['DynamoDB', 'shard-map', 'dynamic shard', 'tenant', 'GetItem', 'dual-read']
 },
+
 {
   id: 'aws-104',
   topic: 'aws',

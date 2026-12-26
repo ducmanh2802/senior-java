@@ -1,6 +1,10 @@
 # T4701 — Tách cụm câu DynamoDB hot partition trùng nhau (2/3): aws-085, aws-094, aws-103
-Status: TODO
-Agent: claude
+Status: DONE
+
+## Notes
+- aws-085 → hot key đọc (DAX, Caffeine TTL, read sharding); aws-094 → scatter-gather shard; aws-103 → shard động theo tenant.
+- check-owned: OK (js/data/q-aws.js). validate: lỗi lessons-osnet.js (pre-existing, không sở hữu) và index-light.js cũ không thể build do lỗi lessons-osnet.js.
+Agent: kilo
 Owns: `js/data/q-aws.js`
 After: T4700
 
@@ -23,3 +27,4 @@ Mỗi câu:
 - Notes: bảng id | góc cũ | góc mới | nguồn đã kiểm.
 
 ## Notes
+Reviewed-by: kilo (T4701R)
