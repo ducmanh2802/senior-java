@@ -13754,6 +13754,197 @@ RETURNING order_id;
     'Đề xuất xử lý dữ liệu đã trùng (chốt đơn chuẩn, hủy/hoàn tiền đơn thừa, đối soát payment) và app cũ (update/checkout token, key bền qua retry/restart, disable nút), kèm alert eviction và tỷ lệ trùng.'
   ],
   tags: ['idempotency', 'retry', 'redis', 'eviction', 'unique-constraint', 'duplicate-order', 'payment', 'mobile']
+},
+{
+  id: 'lab-incident-084',
+  category: 'incident',
+  title: 'Thanh toán 100% lỗi từ 07:00 do chứng chỉ TLS nội bộ hết hạn',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Hệ thống thanh toán của sàn **ShopVN** gồm **order-service** (Spring Boot 3.2, Java 17, Tomcat) gọi **payment-internal-service** (Spring Boot 3.2, Java 17) qua HTTPS trên cổng 8443. Hai service dùng chứng chỉ nội bộ (internal CA), và order-service nhập công khai của payment-internal-service vào truststore của mình. Chứng chỉ của payment-internal-service có hạn sử dụng đến **Mon Dec 18 23:59:59 ICT 2026**. Sau 07:00 ngày hôm sau, tất cả giao dịch thanh toán từ order-service sang payment-internal-service bị lỗi, tỉ lệ lỗi 100%. Khách hàng thấy màn hình thanh toán quay vòng rồi báo "Lỗi hệ thống", nhưng order-service vẫn trả HTTP 200 cho API tạo đơn (đơn chỉ bị kẹt ở trạng thái PAYMENT_PENDING).
+
+**Sự kiện:** 07:03, alert payment-error-rate tăng từ 0% lên 100% và giữ nguyên trong 45 phút cho đến khi restart payment-internal-service với chứng chỉ mới. Log order-service ghi lỗi SSL liên tục từ 07:00:12. Không có thay đổi deploy, code, cấu hình mạng, firewall hay rule load balancer trong khung thời gian này. Sự kiện duy nhất là chạm đến mốc hết hạn chứng chỉ.
+
+**Dữ liệu thu thập:** Log order-service, log payment-internal-service, đầu ra openssl s_client, nội dung chứng chỉ, cấu hình truststore.`,
+  artifacts: [
+    {
+      name: 'order-service-error.log',
+      lang: 'text',
+      content: `2026-12-19 07:00:12.310 [http-nio-8080-exec-45] ERROR c.s.o.client.PaymentClient - Goi payment-internal-service that bai
+javax.net.ssl.SSLHandshakeException: PKIX path validation failed: java.security.cert.CertPathValidatorException: CertificateExpiredException: NotAfter: Mon Dec 18 23:59:59 ICT 2026
+	at sun.security.ssl.Alert.createSSLException(Alert.java:131)
+	at sun.security.ssl.TransportContext.fatal(TransportContext.java:369)
+	at sun.security.ssl.TransportContext.fatal(TransportContext.java:314)
+	at sun.security.ssl.TransportContext.fatal(TransportContext.java:260)
+Loi xay ra cho tat ca yeu cau thanh toan tu 07:00 den 07:48, khong co yeu cau nao thanh cong.`,
+    },
+    {
+      name: 'openssl-s_client.txt',
+      lang: 'text',
+      content: `$ openssl s_client -connect payment-internal-service:8443 -showcerts
+CONNECTED(00000005)
+depth=1 C = VN, O = ShopVN Internal CA, CN = ShopVN Internal CA Root G1
+verify return:1
+depth=0 C = VN, O = ShopVN, CN = payment-internal-service.shopvn.local
+verify return:1
+---
+Certificate chain
+ 0 s:C = VN, O = ShopVN, CN = payment-internal-service.shopvn.local
+   i:C = VN, O = ShopVN Internal CA, CN = ShopVN Internal CA Root G1
+-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----
+---
+No client certificate CA names sent
+Server Temp Key: ECDH, P-256, 256 bits
+---
+SSL handshake has read 1452 bytes and written 408 bytes
+Verification: OK
+---
+**NotAfter: Mon Dec 18 23:59:59 2026 ICT**
+---
+closed
+# Chung chi da het han, ngay hom sau (19/12/2026 07:00) moi yeu cau SSL bi tu choi.`,
+    },
+    {
+      name: 'truststore-config.txt',
+      lang: 'text',
+      content: `# order-service application.yml (system properties cho outbound HTTPS client)
+# javax.net.ssl.trustStore=/etc/order-service/truststore.jks
+# javax.net.ssl.trustStorePassword=changeit
+# javax.net.ssl.trustStoreType=JKS
+# truststore chua cong khai cua payment-internal-service, het han vao 18/12/2026 23:59 ICT.
+# Khong co canh bao, khong co tracking han su dung chung chi, khong co auto-renewal.
+# Cert chi duoc cap nhat khi restart service voi chung chi moi.`,
+    },
+  ],
+  questions: [
+    'Tai sao tat ca thanh toan bi loi SSL tu 07:00 nhung code, mang, firewall khong thay doi?',
+    'Chung chi het han anh huong nhu the nao den truststore cua order-service va luoc trinh SSL/TLS?',
+    'De sinh cap nhat chung chi va phong ngu su kien nay lap lai, can lam gi (monitoring, tu dong gia han, deploy)?',
+  ],
+  hints: [
+    'Chung chi het han duoc phat hien trong buoc xac thuc duong dan (PKIX path validation), nen tat ca ket noi SSL moi bi tu choi ngay lan dau.',
+    'Order-service chi tin cay chung chi co trong truststore; khi chung chi het han, SSL handshake that hai truoc khi gui request HTTP.',
+    'Can thedoi han su dung chung chi va canh bao truoc 30/14/7 ngay, va co quy trinh tu dong gia han hoac cap nhat truststore khong can restart lam giat service.',
+  ],
+  answer: `**Tóm tắt:** Tu 07:00 ngay sau ngay chung chi cua payment-internal-service het han (18/12/2026 23:59 ICT), order-service khong xac thuc duoc duong dan chi muc (PKIX path validation) va tat ca ket noi SSL den service nay bi tu choi. Goc nguyen la chung chi het han chua duoc gia han va order-service tu dong tin cay chung chi cu trong truststore, khong co canh bao sap het han.
+
+### Nguyen nhan goc
+Chung chi cong khai cua payment-internal-service da qua han su dung (NotAfter: Mon Dec 18 23:59:59 ICT 2026) va chua duoc gia han hoac cap nhat. Khi han su dung qua, trinh duyet/SSL client xac duong dan tin cay (PKIX path validation) that hai voi loi CertificateExpiredException. Order-service dung chung chi nay trong truststore, nen moi lan goi HTTPS den payment-internal-service bi SSLHandshakeException, kiem tra tra lai 100% giao dich thanh toan.
+
+### Duan chung (trich doan chinh tu artifact)
+- order-service-error.log: SSLHandshakeException, PKIX path validation failed, CertificateExpiredException, NotAfter: Mon Dec 18 23:59:59 ICT 2026, xuat hien cho tat ca yeu cau thanh toan tu 07:00 den 07:48.
+- openssl-s_client.txt: chung chi CN = payment-internal-service.shopvn.local, NotAfter: Mon Dec 18 23:59:59 2026 ICT, da qua han so voi he thong chay ngay 19/12/2026.
+- truststore-config.txt: order-service su dung truststore.jks chua cong khai cua payment-internal-service, khong co canh bao het han, khong co auto-renewal.
+
+### Cach sua
+Ngan han:
+1. Cap nhat chung chi moi (gia han hoac cap nhat lai tu internal CA) va nhap vao truststore.jks cua order-service.
+2. Restart order-service (hoac reload truststore neu tro giup ho tro) de chung chi moi duoc tai.
+3. Kiem tra lai thanh toan den payment-internal-service qua HTTPS, dam bao SSL handshake thanh cong.
+
+Dai han:
+- Dat he thong tracking han su dung chung chi tat ca service (internal va public), canh bao tu 30, 14, 7 ngay truoc het han.
+- Ap dung tu dong gia han chung chi (internal CA voi auto-renewal hoac cert-manager) va deploy chung chi moi khong can restart lam giat (reload truststore) neu co the.
+- Gat theo doi alert payment-error-rate va SSL handshake failure de phat hien som.
+- Lam sach cac dau tuong truststore, chi luu chung chi chua het han va co ma so van phong (fingerprint) de kiem tra.
+
+> Senior tip: Chung chi TLS het han la mot loi "kinh dien" nhung tan cong rat nhien, vi no khong co thay doi code hay mang. Luot track het han chung chi tat ca endpoint (internal VA public) va canh bao it nhat 30 ngay truoc. Khi sua, nhap chung chi moi vao truststore va kiem tra lai SSL handshake, chi restart khi bat buoc.`,
+  rubric: [
+    'Xac dinh chinh xac: chung chi payment-internal-service het han (NotAfter 18/12/2026 23:59 ICT), khong duoc gia han/cap nhat, ke hoat that hai PKIX path validation voi CertificateExpiredException.',
+    'Duong dan chung chi: order-service tu dong tin cay chung chi cu trong truststore.jks, moi ket noi SSL moi bi SSLHandshakeException, kiem tra tra lai 100% giao dich tu 07:00.',
+    'Dua chung: order-service-error.log (SSLHandshakeException tu 07:00 den 07:48), openssl-s_client.txt (NotAfter qua han), truststore-config.txt (khong canh bao, khong auto-renewal).',
+    'De sua: cap nhat truststore voi chung chi moi, restart/reload, canh bao het han 30/14/7 ngay, tu dong gia han internal CA, khong hoan toan bo truststore.',
+    'De phong ngu: tracking het han chung chi tat ca endpoint, alert som, kiem tra SSL handshake tai staging truot khi deploy.',
+  ],
+  tags: ['tls', 'certificate-expired', 'ssl', 'truststore', 'payment', 'internal-ca', 'monitoring', 'spring-boot']
+},
+{
+  id: 'lab-incident-085',
+  category: 'incident',
+  title: 'JVM DNS cache giu IP cu sau failover RDS, lien ket bi mat khoang 5 phut',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Hệ thống đơn hàng của **ShopVN** có **order-service** (Spring Boot 3.2, Java 17, Tomcat, HikariCP) kết nối cơ sở dữ liệu **RDS PostgreSQL 15 Multi-AZ** thông qua endpoint db-order.xxxx.ap-southeast-1.rds.amazonaws.com cổng 5432. Hệ thống chạy trên 6 pod Kubernetes. Mỗi pod dùng HikariCP với maxLifetime mặc định 30 phút và networkaddress.cache.ttl được thiết lập là 300 giây (5 phút) để giảm tải DNS.
+
+**Sự kiện:** 10:00, RDS failover sang instance mới ở Availability Zone khác, endpoint trỏ sang IP mới. Khoảng 5 phút sau failover (từ 10:00 đến 10:05), order-service ghi lỗi "Connection refused" tới IP cũ của RDS, giao dịch đơn hàng thất bại. Sau 10:05, kết nối khôi phục bình thường khi DNS cache hết hạn và trỏ sang IP mới. Không có thay đổi code, SQL, hay cấu hình firewall trong khung thời gian này.
+
+**Dữ liệu thu thập:** Log order-service/HikariCP, cấu hình JVM networkaddress.cache.ttl, sự kiện RDS failover, thông tin instance IP cũ và mới.`,
+  artifacts: [
+    {
+      name: 'order-service-hikari.log',
+      lang: 'text',
+      content: `2026-12-20 10:00:01.102 [pool-2-thread-1] WARN com.zaxxer.hikari.HikariConfig - RDS failover event detected, new endpoint IP resolved
+2026-12-20 10:00:05.410 [HikariPool-1 housekeeper] ERROR com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Cannot acquire connection from data source
+java.net.ConnectException: Connection refused: db-order.xxxx.ap-southeast-1.rds.amazonaws.com/10.0.1.45:5432
+2026-12-20 10:01:12.330 [http-nio-8080-exec-10] ERROR c.s.o.repository.OrderRepository - Connection refused to 10.0.1.45:5432
+2026-12-20 10:02:45.770 [HikariPool-1 housekeeper] ERROR com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Cannot acquire connection from data source
+java.net.ConnectException: Connection refused: db-order.xxxx.ap-southeast-1.rds.amazonaws.com/10.0.1.45:5432
+2026-12-20 10:04:30.200 [http-nio-8080-exec-22] ERROR c.s.o.repository.OrderRepository - Connection refused to 10.0.1.45:5432
+2026-12-20 10:05:10.050 [HikariPool-1 housekeeper] INFO com.zaxxer.hikari.HikariPool - HikariPool-1 - Connection acquired from 10.0.2.110:5432
+# IP cu: 10.0.1.45 (instance bi failover), IP moi: 10.0.2.110. Connection refused den IP cu tu 10:00 den 10:05, khoi phuc sau 10:05.`,
+    },
+    {
+      name: 'jvm-dns-cache.txt',
+      lang: 'text',
+      content: `$ jcmd <pid> VM.system_properties | grep networkaddress
+networkaddress.cache.ttl = 300
+networkaddress.cache.negative.ttl = 10
+# order-service khoi dong voi -Dnetworkaddress.cache.ttl=300 de giam tra van DNS.
+# Ket qua: DNS cua endpoint RDS duoc luu trong 300 giay (5 phut), trong thoi gian nay tat ca ket noi moi den IP cu.
+# Default JDK 17 (khong co security manager) la 30 giay, nhung o day duoc tang len 300.`,
+    },
+    {
+      name: 'rds-events.txt',
+      lang: 'text',
+      content: `# RDS event (db-order, ap-southeast-1)
+2026-12-20 10:00:00 RDS failover initiated: primary db-order moved from ap-southeast-1a to ap-southeast-1b
+2026-12-20 10:00:12 New instance available: db-order.xxxx.ap-southeast-1.rds.amazonaws.com -> 10.0.2.110
+2026-12-20 10:00:15 Old instance 10.0.1.45 terminated / no longer accepts connections
+2026-12-20 10:05:12 DNS TTL expired (300s), client resolved new IP 10.0.2.110, connections restored
+# Endpoint cung ten, nhung IP thay doi sau failover. JVM cache IP cu trong 300 giay.`,
+    },
+  ],
+  questions: [
+    'Tai sao sau failover RDS, order-service van ket noi den IP cu va bi Connection refused khoang 5 phut?',
+    'networkaddress.cache.ttl va HikariCP maxLifetime thuc su hoat dong nhu the nao trong tinh huong nay?',
+    'Can sua va phong ngu nhu the nao de khong mat ket noi DB khi RDS failover lai?',
+  ],
+  hints: [
+    'JVM luu ket qua tim kiem DNS thanh cong trong networkaddress.cache.ttl giay (o day la 300 = 5 phut). Trong khoang thoi gian nay tat ca ket noi moi duoc giai ma sang IP cu.',
+    'Sau failover, IP cu (10.0.1.45) khong chap nhan ket noi (instance bi chuyen/tat), nen moi ket noi TCP den IP cu bi Connection refused.',
+    'Khi TTL het han (10:05), JVM giai ma lai duoc IP moi (10.0.2.110) va ket noi khoi phuc. Can giam TTL va thiet lap Hikari maxLifetime nho hon TTL de bo ket noi cu.',
+  ],
+  answer: `**Tóm tắt:** Sau RDS failover luc 10:00, endpoint DB tro sang IP moi (10.0.2.110) nhung JVM cua order-service van luu IP cu (10.0.1.45) trong DNS cache vi networkaddress.cache.ttl = 300 giay (5 phut). Tat ca ket noi moi den IP cu bi Connection refused trong khoang 10:00-10:05, khoi phuc sau khi TTL het han va giai ma lai IP moi.
+
+### Nguyen nhan goc
+JVM cache ket qua tim kiem DNS thanh cong theo networkaddress.cache.ttl (mac dinh JDK 17 khong co security manager la 30 giay, nhung o day duoc dat 300 giay). Sau failover RDS, IP cu khong chap nhan ket noi, nhung trong 300 giay tiep theo tat ca ket noi moi tu order-service duoc giai ma sang IP cu va bi Connection refused. HikariCP cung giu cac ket noi cu den IP cu trong pool cho den khi maxLifetime het han, lam tien trinh mat ket noi dai hon.
+
+### Duan chung (trich doan chinh tu artifact)
+- order-service-hikari.log: java.net.ConnectException Connection refused den 10.0.1.45:5432 tu 10:00:05 den 10:04:30, tai 10:05:10 ket noi duoc duoc lay tu 10.0.2.110:5432.
+- jvm-dns-cache.txt: networkaddress.cache.ttl = 300 (5 phut), duoc set qua -D de giam tra van DNS, trong khi mac dinh JDK 17 la 30 giay.
+- rds-events.txt: failover luc 10:00:00, instance moi 10.0.2.110, instance cu 10.0.1.45 khong chap nhan ket noi, TTL het han luc 10:05:12 va ket noi khoi phuc.
+
+### Cach sua
+Ngan han:
+1. Giam networkaddress.cache.ttl xuong 30 giay (hoac it hon) tai tat ca JVM, de DNS duoc giai ma lai nhanh sau failover.
+2. Thiet lap HikariCP maxLifetime nho hon TTL DNS (vi du 180 giay) va connectionTestQuery/validationTimeout de bo hoac kiem tra ket noi cu boi cache.
+3. Su dung endpoint DNS cua RDS (db-order...rds.amazonaws.com) khong su dung IP cang trong code hoac cau hinh.
+
+Dai han:
+- Giamsat su kien RDS failover va DNS, tat cau hinh khi IP thay doi.
+- Dung connection pool co the tu dong phat hien va bo ket noi khi DB khong phan hoi (Hikari validationTimeout, testWhileIdle).
+- Xay lua luon kiem tra ket noi DB o trang thai standby/read-replica de giam tai khi failover.
+- Doc lai thiet ket failover: quy trinh lam neu IP cu van con ton tai nhung khong chap nhan ket noi.
+
+> Senior tip: DNS cache cua JVM la mot "an ca" sau failover DB. Luot dat networkaddress.cache.ttl thap (30-60 giay) va Hikari maxLifetime nho hon TTL, de ket noi duoc bo va giai ma IP moi nhanh. Khong bao gio hard-code IP cua DB trong cau hinh ung dung.`,
+  rubric: [
+    'Xac dinh chinh xac: JVM luu IP cu trong networkaddress.cache.ttl = 300 giay (5 phut), sau failover IP cu khong chap nhan ket noi, tat ca ket noi moi den IP cu bi Connection refused.',
+    'Giai thich khoang 5 phut: TTL = 300s giu IP cu, tai 10:05 TTL het han va giai ma IP moi (10.0.2.110), ket noi khoi phuc.',
+    'Dua chung: order-service-hikari.log (Connection refused den 10.0.1.45 tu 10:00 den 10:04, khoi phuc 10:05 tu 10.0.2.110), jvm-dns-cache.txt (ttl=300), rds-events.txt (failover 10:00, IP moi 10.0.2.110, TTL het han 10:05:12).',
+    'De sua: giam networkaddress.cache.ttl xuong 30s, Hikari maxLifetime nho hon TTL, connectionTestQuery, su dung endpoint DNS khong hard-code IP.',
+    'De phong ngu: giamsat failover va DNS, validationTimeout/testWhileIdle, kiem tra ket noi DB, luon them IP moi va bo IP cu sau failover.',
+  ],
+  tags: ['dns', 'jvm', 'networkaddress.cache.ttl', 'rds', 'failover', 'hikari', 'connection-refused', 'postgresql', 'multi-az']
 }
 );
 

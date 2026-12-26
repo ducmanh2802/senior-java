@@ -5474,6 +5474,8 @@ window.DATA_INDEX = {
     ["lab-incident-081","incident","Đổi package event làm consumer cũ không deserialize được message Kafka: lỗi không tìm thấy type sau deploy, sửa schema tương thích ngược","senior"],
     ["lab-incident-082","incident","40 pod khởi động cùng lúc sau deployment: 3.000 query warm-up giống nhau xuống PostgreSQL trong 2 giây, CPU DB 100% và API 503 trong 3 phút","senior"],
     ["lab-incident-083","incident","Mobile retry cùng orderRequestId vẫn 1.850 đơn trùng: khoá idempotency bị eviction khỏi Redis và không có unique constraint ở DB","senior"],
+    ["lab-incident-084","incident","Thanh toán 100% lỗi từ 07:00 do chứng chỉ TLS nội bộ hết hạn","senior"],
+    ["lab-incident-085","incident","JVM DNS cache giu IP cu sau failover RDS, lien ket bi mat khoang 5 phut","senior"],
     ["lab-review-001","review","PR \"API chuyển tiền nội bộ\": review trước khi merge","senior"],
     ["lab-review-002","review","PR \"Gọi API đối tác thanh toán qua RestClient, có retry\"","senior"],
     ["lab-review-003","review","PR \"Thêm cột + index cho bảng orders 50 triệu dòng\"","lead"],
