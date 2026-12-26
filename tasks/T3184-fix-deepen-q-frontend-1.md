@@ -1,6 +1,7 @@
 # T3184 — Bổ sung Trả lời mẫu/Tóm tắt/Senior tip trong q-frontend.js (phần 1)
 
 Status: DONE
+Notes: frontend-022..025 đã có đủ Tóm tắt/Trả lời mẫu/Senior tip và độ dài ≥ 3000 ký tự; check-owned OK. Lỗi validate còn lại (quiz-java.js qz-collections-024) thuộc file không sở hữu.
 Agent: kilo
 Owns: `js/data/q-frontend.js`
 After: T2989
@@ -10,6 +11,11 @@ Các câu dưới đây (commit HEAD) thiếu mục bắt buộc theo AGENTS.md 
 - thiếu `Trả lời mẫu` → thêm `### Trả lời mẫu khi phỏng vấn` (150–220 từ, như ứng viên Senior nói thật) ngay trước `> Senior tip:`;
 - thiếu `Senior tip` → thêm `> Senior tip:` ở cuối, có số liệu/tuning/case thật;
 - "ngắn" (< 1500 ký tự) → đào sâu thêm: cơ chế từng bước + VÌ SAO, `### Ví dụ đời thực` có số liệu, pitfall production, tới ≥ 3000 ký tự.
+
+- frontend-022: thiếu ngắn 1336 ký tự
+- frontend-023: thiếu ngắn 1461 ký tự
+- frontend-024: thiếu ngắn 1240 ký tự
+- frontend-025: thiếu ngắn 1180 ký tự
 
 Chuẩn đáp án (AGENTS.md mục 6): `**Tóm tắt:**` (1–2 câu) → các mục `###` cơ chế bên trong từng bước và VÌ SAO → code Java ngắn (≤ 30 dòng) có comment hoặc ~~~seq → bảng trade-off / khi nào dùng → pitfall production → `### Ví dụ đời thực` có số liệu → `### Trả lời mẫu khi phỏng vấn` (150–220 từ, giọng nói tự nhiên) → `> Senior tip:` ở cuối; độ dài 3000–5000 ký tự.
 
@@ -28,4 +34,3 @@ Chuẩn đáp án (AGENTS.md mục 6): `**Tóm tắt:**` (1–2 câu) → các m
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Status: DONEReviewed-by: kilo (T3184R)
