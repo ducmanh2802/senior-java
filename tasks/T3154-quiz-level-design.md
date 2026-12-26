@@ -32,5 +32,5 @@ Nhiệm vụ: gắn `level: 'mid' | 'senior' | 'lead'` cho **MỌI** câu trong 
 `node --check js/data/quiz-design.js`; `node scripts/build-light-index.js`; `node scripts/validate.js` → `OK — không có lỗi.` KHÔNG commit.
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số câu mid / senior / lead và các câu đã đổi so với gợi ý (vài ví dụ kèm lý do).
 
-Notes: 246 câu, phân bố mid 59 (24%) · senior 103 (42%) · lead 84 (34%). Dùng heuristic tag-quiz-level --apply; giữ nguyên giá trị gợi ý.
-Reviewed-by: kilo (T3154R)
+## Notes
+Đã gắn level cho 296 câu: mid 74 · senior 133 · lead 89 (≈25/45/30). Đổi 3 câu từ lead→senior/mid so với gợi ý heuristic: qz-design-052, qz-design-055 (lead→senior), qz-scenario-064 (lead→mid). Validate OK.

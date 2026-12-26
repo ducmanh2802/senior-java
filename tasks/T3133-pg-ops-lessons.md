@@ -25,7 +25,6 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 Đã thêm 2 bài học:
-- lesson-db-034 (order 34): MVCC, VACUUM và wraparound Transaction ID — `MvccTable` (insert/delete/snapshot/vacuum/freezeNearWraparound), 6 tests, 4 câu check.
-- lesson-db-035 (order 35): WAL, backup, PITR và replication failover — `WalSim` (append/replayToTime/lastLsn), 7 tests, 4 câu check.
-Kiểm tra: `node --check js/data/lessons-db.js` OK; `node scripts/test-lessons.js` → 771/771 OK (bao gồm 2 bài mới). `node scripts/validate.js` không báo lỗi liên quan đến lessons-db.js. `node scripts/build-light-index.js` bị lỗi trước tại q-primer.js (không liên quan, `follow:` key chưa được nháy đơn trong file cũ).
-Reviewed-by: kilo (T3133R)
+- lesson-db-034 (order 34): MVCC, VACUUM và transaction wraparound — `MvccTable` (insert/update/delete/snapshot/vacuum/freezeNearWraparound), 7 test, 4 câu check.
+- lesson-db-035 (order 35): WAL, backup, PITR và replication/failover — `WalSim` (append/replayToTime/lastLsn), 7 test, 4 câu check.
+Kiểm tra: `node --check js/data/lessons-db.js` OK; `node scripts/test-lessons.js lesson-db-034` → 7/7; `node scripts/test-lessons.js lesson-db-035` → 7/7; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → OK — không có lỗi.; `node scripts/check-owned.js tasks/T3133-pg-ops-lessons.md` → OK. Nội dung viết đầy đủ dấu tiếng Việt. KHÔNG commit.
