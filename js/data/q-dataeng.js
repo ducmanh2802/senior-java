@@ -1582,6 +1582,316 @@ Tôi thiết kế pipeline SCD type 2 end-to-end: staging hash, overwrite partit
 > Senior tip: idempotent + reconciliation + runbook là ba trụ cột của data pipeline production.
 `,
   follow: ['Làm sao đo watermark lag?', 'Backfill partition lớn thế nào an toàn?', 'Cách alert mismatch reconciliation?']
+},
+{
+  id: 'dataeng-025',
+  topic: 'dataeng',
+  level: 'senior',
+  q: 'Bạn phải backfill lại 6 tháng (khoảng 180 ngày) cho một DAG Airflow đang chạy hằng ngày, nguồn Oracle production vẫn phục vụ bán hàng. Bạn tổ chức backfill thế nào để không làm chậm báo cáo hằng ngày, cấu hình retry, cảnh báo SLA/Deadline Alerts và sensor ra sao, và kiểm tra thế nào để biết backfill đã đủ và đúng?',
+  a: `**Tóm tắt:** Backfill chạy lại **cùng DAG theo ngày logic** nên task phải idempotent (ghi đè partition). Tách khỏi luồng daily bằng **pool riêng, giới hạn run song song, chia lô ngày** ngoài giờ cao điểm. Retry có timeout; cảnh báo dùng SLA (Airflow 2) hoặc Deadline Alerts (Airflow 3.1+); sensor nhả worker slot. Xong phải đối soát đủ 180 ngày.
+
+### Vì sao backfill dễ làm hỏng run hằng ngày
+Scheduler tạo một **DAG run cho mỗi ngày logic** và đẩy task vào executor như run thường, nên 180 ngày là 180 run cạnh tranh cùng pool, cùng Oracle với run đêm nay; không giới hạn thì mở nhiều session, CPU tăng và báo cáo sáng trễ SLA. Run cũ còn dùng **code DAG hiện tại**, nên sửa logic rồi backfill ngay sẽ áp logic mới cho quá khứ; hãy chốt code, test rồi chạy và không deploy giữa chừng. Catchup là tự chạy bù các ngày_logic bỏ lỡ, khác backfill có chủ ý; đặt catchup=False trên DAG backfill.
+
+### Tách backfill khỏi luồng hằng ngày
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Cùng DAG, chạy tay theo ngày | Ít code | Chung pool, run hằng ngày dễ chờ |
+| DAG backfill riêng, chung hàm task | Cô lập pool, lịch, cảnh báo | Phải giữ hai DAG đồng bộ |
+| Chia lô ngày, chạy lần lượt | Kiểm soát tải tốt | Lâu hơn, cần theo dõi |
+
+Tôi chọn DAG backfill riêng với pool {{oracle_backfill}} 4 slot, còn pool daily 8 slot. Chia 180 ngày thành 6 lô 30 ngày, chạy lô sau khi lô trước xanh; đặt {{max_active_runs=1}} để tránh 30 run mở cùng lúc. Khung DAG tối thiểu:
+
+~~~text
+import pendulum
+from datetime import timedelta
+from airflow.sdk import dag, task     # Airflow 3; Airflow 2 dùng airflow.decorators
+
+@dag(schedule="0 2 * * *",
+     start_date=pendulum.datetime(2026, 6, 1, tz="Asia/Ho_Chi_Minh"),
+     catchup=False, max_active_runs=1,
+     default_args={"pool": "oracle_backfill", "retries": 3,
+                   "retry_delay": timedelta(minutes=5),
+                   "retry_exponential_backoff": True,
+                   "execution_timeout": timedelta(minutes=45)})
+def stock_backfill():
+    @task
+    def run_day(day: str) -> None: ...   # ngày truyền qua params, không dùng now()
+~~~
+
+### Retry, timeout và cảnh báo
+- {{retries=3}}, {{retry_delay}} vài phút, {{retry_exponential_backoff=True}} để lỗi mạng Oracle tự hồi, khoảng chờ tăng dần mỗi lần. Retry không chữa lỗi logic hay thiếu dữ liệu.
+- Luôn đặt {{execution_timeout}}: task treo giữ slot cả đêm; hết timeout thì fail và vào retry.
+- **Airflow 2**: gắn {{sla}} (timedelta) và {{sla_miss_callback}} khi run vượt mốc logical date. **Airflow 3.0 đã bỏ SLA**; từ 3.1 có **Deadline Alerts** (experimental, 3.2 thêm callback đồng bộ) với điểm tham chiếu, khoảng thời gian và callback. Cảnh báo gắn mốc nghiệp vụ như "báo cáo xong trước 06:00".
+- Tách kênh cảnh báo daily và backfill: lỗi backfill không làm nhiễu production, daily trễ SLA vẫn kêu ngay.
+
+### Sensor
+- {{mode="poke"}} mặc định giữ **worker slot** suốt thời gian chờ, rất tốn khi 180 run cùng chờ.
+- {{mode="reschedule"}} nhả slot giữa các lần poke; sensor **deferrable** đẩy việc chờ sang triggerer, giải phóng worker hoàn toàn. Đặt {{timeout}} và {{poke_interval}} hợp lý.
+File cũ thường đã có nên sensor trả về ngay; nếu file ngày cũ không bao giờ đến, dùng {{soft_fail}} hoặc xử lý riêng để cả lô không bị chặn.
+
+### Kiểm tra đã đủ và đúng
+Ghi bảng audit: ngày logic, run_id, số dòng extract, số dòng load, thời gian, trạng thái. Sau mỗi lô, đối soát count, sum theo ngày với nguồn hoặc output Oracle cũ; lệch chưa giải thích thì dừng, không chạy lô tiếp. Khi xong phải kiểm tra **coverage**: mọi ngày trong 180 ngày đều có partition và đều xanh, không chỉ nhìn DAG thành công.
+
+### Ví dụ đời thực
+Công ty hư cấu **Tân Bình Logistics** cần backfill 180 ngày tồn kho, DAG có 12 task dùng chung pool 8 slot với báo cáo hằng ngày. Lần đầu chạy backfill với concurrency 16: Oracle CPU lên 95%, báo cáo sáng trễ 40 phút. Team đổi sang DAG backfill riêng dùng pool 4 slot, chia 6 lô 30 ngày, retry 3 lần có exponential backoff, timeout 45 phút, sensor deferrable và cảnh báo riêng. Backfill chạy 6 giờ 20 phút, gặp 2 lỗi mạng Oracle tự retry thành công; báo cáo hằng ngày không trễ. Đối soát count và sum theo ngày khớp 100% sau khi chạy bù 2 ngày thiếu file nguồn.
+
+### Trả lời mẫu khi phỏng vấn
+"Backfill với tôi là chạy lại 180 ngày logic bằng chính các hàm task đã idempotent, nhưng phải cô lập tài nguyên. Tôi tạo DAG backfill riêng dùng pool nhỏ, ví dụ 4 slot Oracle, chia lô 30 ngày, max_active_runs bằng 1, chạy ngoài giờ cao điểm để báo cáo hằng ngày vẫn đạt SLA. Task có retries 3 lần, retry delay tăng dần, execution timeout để không giữ slot vô hạn. Ở Airflow 2 tôi dùng SLA và sla_miss_callback; Airflow 3 đã bỏ SLA nên tôi dùng Deadline Alerts từ 3.1 kèm cảnh báo theo giờ nghiệp vụ, tách kênh backfill với production. Sensor tôi cấu hình reschedule hoặc deferrable để không giữ worker khi chờ file. Chạy xong mỗi lô tôi đối soát count, sum theo ngày và kiểm tra đủ coverage; thiếu ngày nào thì chạy bù ngày đó. Tôi cũng chốt code trước khi backfill vì run cũ dùng code DAG hiện tại."
+
+> Senior tip: Trước khi backfill, đo thời gian một lô nhỏ và theo dõi CPU, số session Oracle để chọn pool; đặt theo cảm tính thường làm báo cáo hằng ngày trễ sáng đầu tuần.`,
+  follow: [
+    'Vì sao backfill 180 ngày có thể làm báo cáo hằng ngày trễ, và bạn cô lập bằng cách nào?',
+    'Sensor mode reschedule khác sensor deferrable thế nào, khi nào chọn cái nào?',
+    'SLA của Airflow 2 và Deadline Alerts của Airflow 3 khác nhau ra sao?'
+  ],
+  tags: ['airflow', 'backfill', 'sla', 'deadline-alerts', 'sensor', 'retry', 'orchestration']
+},
+{
+  id: 'dataeng-026',
+  topic: 'dataeng',
+  level: 'senior',
+  q: 'Job Spark 3.5 join bảng đơn hàng 1,2 TB với bảng khách hàng 3 GB. Một vài khách chiếm 35% số dòng nên một task chạy 42 phút trong khi task khác 2 phút. Bạn giải thích shuffle, AQE, skew join và chọn số partition thế nào; khi nào dùng salting hay broadcast và bẫy gì cần tránh?',
+  a: `**Tóm tắt:** Join theo khoá phải **shuffle** để dòng cùng khoá về một partition; chi phí ở ghi shuffle file, truyền mạng và sort. **AQE** (mặc định từ Spark 3.2) gộp partition nhỏ (~64 MB), đổi sort-merge sang broadcast khi một bên đủ nhỏ và **tách partition skew** khi lớn hơn 5 lần median và trên 256 MB. Skew cực đoan như khoá chiếm 35% dòng cần salting; không ép broadcast bảng 3 GB.
+
+### Shuffle xảy ra gì
+Join hai bảng theo {{customer_id}}: Spark không ghép được hai dòng ở hai executor khác nhau. Stage map băm khoá thành N partition, ghi shuffle data và index xuống đĩa; stage reduce kéo các mảnh qua mạng về đúng task. Số task sau shuffle ban đầu bằng {{spark.sql.shuffle.partitions}} (mặc định **200**). Ít partition thì task lớn, spill và GC; nhiều quá thì overhead lập lịch.
+- Chọn số partition ban đầu theo **tổng byte shuffle chia 128 MB** rồi để AQE gom. Ví dụ 320 GB chia 128 MB khoảng 2.500 task; đặt {{spark.sql.shuffle.partitions=4000}}.
+- AQE có {{spark.sql.adaptive.advisoryPartitionSizeInBytes}} mặc định **64 MB**; {{spark.sql.adaptive.coalescePartitions.parallelismFirst}} mặc định **true** ưu tiên song song nên không gộp mạnh. Muốn gộp đúng target, cân nhắc {{parallelismFirst=false}}.
+- {{repartition(n)}} gây shuffle toàn bộ; {{coalesce(n)}} chỉ giảm partition cục bộ, không cân bằng skew.
+
+~~~text
+spark.conf.set("spark.sql.shuffle.partitions", "4000")   # số ban đầu, AQE sẽ gộp
+spark.conf.set("spark.sql.adaptive.advisoryPartitionSizeInBytes", "128m")
+spark.conf.set("spark.sql.adaptive.coalescePartitions.parallelismFirst", "false")
+orders = (spark.read.parquet("s3://lake/scm/orders/")
+               .filter("order_date >= '2026-09-01'"))     # lọc partition trước
+joined = orders.join(customers, "customer_id")             # 3 GB nên không broadcast
+joined.explain("formatted")                                # xem AdaptiveSparkPlan, Exchange
+~~~
+
+### Vì sao một task chạy 42 phút
+Hàm băm {{hash(customer_id) mod N}} đưa **toàn bộ** dòng của một khách vào cùng partition. Khách nóng chiếm 35% dòng làm một task nhận khối dữ liệu khổng lồ: đọc shuffle lớn, sort và spill, GC liên tục, task khác xong từ lâu phải chờ. Đây là **skew** phía dữ liệu, không phải thiếu executor. AQE tách partition skew trong **sort-merge join**: partition lớn hơn 5 lần median và trên 256 MB ({{skewedPartitionFactor=5}}, {{skewedPartitionThresholdInBytes=256MB}}) được chia nhỏ và nhân bản phần bên kia.
+
+### Salting hay broadcast
+| Cách | Khi dùng | Chi phí |
+|---|---|---|
+| Broadcast bảng nhỏ | Một bên sau lọc dưới ngưỡng broadcast (mặc định 10 MB) | Nhân bảng nhỏ tới mọi executor; 3 GB thì OOM |
+| AQE skew join | Skew vừa, join sort-merge | Tách partition và nhân bản bên còn lại; không xử lý skew của groupBy |
+| Salting khoá nóng | Vài khoá chiếm tỉ lệ lớn, cần chia đều task | Nhân bản phần khoá nóng phía nhỏ thành S bản, phức tạp code |
+| Tách khoá nóng | Tỉ lệ rất lớn, muốn xử lý riêng | Hai nhánh join, phải gộp kết quả |
+
+Với salting: thêm {{salt}} ngẫu nhiên 0..S-1 vào dòng khoá nóng của bảng lớn, nhân bản dòng khách nóng thành S bản cùng salt, join theo (customer_id, salt), rồi aggregate lần hai. Chỉ salt khoá nóng; salt cả bảng lớn sẽ nhân dữ liệu vô ích.
+
+### Pitfall production
+- AQE không chữa skew của {{groupBy}} hay window: khoá nóng vẫn dồn một task. Cần salting hoặc aggregate hai pha.
+- Đặt {{spark.sql.autoBroadcastJoinThreshold}} lên hàng trăm MB rồi broadcast bảng 3 GB làm executor OOM hoặc driver nghẽn.
+- Giữ shuffle partitions cố định quá lớn từ thời Spark 2; hãy đọc SQL tab, so thời gian task p50 với max.
+
+### Ví dụ đời thực
+Công ty hư cấu **Nam Việt Retail** join 1,2 TB đơn hàng đã lọc 90 ngày với 3 GB khách hàng. Với 200 partition mặc định, một khách chiếm 35% dòng làm một task chạy 42 phút, các task khác khoảng 2 phút, spill hơn 900 GB. Bật AQE, đặt 4.000 partition ban đầu, target 128 MB và {{parallelismFirst=false}}: stage còn 13 phút nhưng task nóng vẫn 9 phút. Salt riêng khách nóng thành 32 bản: task nóng còn khoảng 4,5 triệu dòng, stage 5 phút 40 giây, spill 70 GB, tổng job từ 56 phút xuống 17 phút.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi bắt đầu từ cơ chế shuffle. Join theo customer_id băm khoá ra các partition, dòng cùng khách phải về cùng task, nên một khách chiếm 35% dòng biến một task thành tất cả. Tôi không vội tăng executor mà xem Spark UI: số task, thời gian p50 so với max, spill. AQE từ Spark 3.2 bật sẵn, gộp partition nhỏ về khoảng 64 MB, đổi sort-merge sang broadcast khi đủ nhỏ và tách partition skew quá 5 lần median và trên 256 MB. Tôi đặt shuffle partitions ban đầu theo tổng byte chia 128 MB, để AQE gom, và cân nhắc tắt parallelismFirst nếu muốn gộp đúng target. Với khách nóng 35%, AQE vẫn để lại task nặng, nên tôi salt riêng khoá đó thành 32 bản, nhân bản dòng khách rồi join và gộp lại. Tôi không broadcast bảng 3 GB và nhớ AQE không xử lý skew của groupBy. Kết quả job giảm từ 56 xuống 17 phút."
+
+> Senior tip: Nhìn **phân bố thời gian task** và spill trên Spark UI, không chỉ tổng thời gian stage. Một task 42 phút giữa các task 2 phút là skew; tăng executor chỉ thêm task rảnh trong khi task nóng vẫn chạy một mình.`,
+  follow: [
+    'AQE có xử lý skew khi groupBy theo khoá nóng không? Vì sao?',
+    'Vì sao không đặt spark.sql.shuffle.partitions thật lớn hoặc quá nhỏ?',
+    'Khi nào salting còn tệ hơn để AQE tự tách skew?'
+  ],
+  tags: ['spark', 'aqe', 'shuffle', 'skew', 'join', 'partitioning']
+},
+{
+  id: 'dataeng-027',
+  topic: 'dataeng',
+  level: 'senior',
+  q: 'Bạn dựng CDC từ PostgreSQL production sang data lake bằng Debezium + Kafka Connect cho bảng đơn hàng. Giải thích vì sao hệ thống chỉ đảm bảo at-least-once, sink phải idempotent ra sao, tombstone dùng để làm gì và điều gì xảy ra nếu bỏ nó, schema evolution xử lý thế nào khi nguồn thêm/đổi/xoá cột, và các bẫy vận hành cần phòng ngừa?',
+  a: `**Tóm tắt:** Debezium đọc WAL PostgreSQL qua Kafka Connect thành event có **before**, **after**, **op**, LSN. Connector có thể phát lại nên delivery là **at-least-once**; sink phải **idempotent** (upsert theo khoá, chặn event cũ theo LSN). Xoá dòng sinh **tombstone** (key giữ, value null) để Kafka compact. Schema evolution dùng schema history topic và Schema Registry theo expand-contract.
+
+### Event CDC và thứ tự
+Connector đọc logical replication slot (pgoutput), lưu offset trong topic nội bộ và DDL trong schema history topic riêng. Key event nên là khoá chính (order_id) để thay đổi của cùng đơn đi cùng partition, giữ thứ tự. Delete event có {{op="d"}}, {{before}} là dòng cũ, {{after}} null kèm LSN trong {{source}}, rồi connector phát tombstone cùng key, value null (mặc định {{tombstones.on.delete=true}}). Compacted topic chỉ giữ bản mới nhất mỗi key, không phải audit log; muốn lịch sử thì ghi topic thường hoặc lake.
+
+### At-least-once và sink idempotent
+Debezium ghi rõ: gần như chính xác, nhưng khi lỗi mạng, worker chết hay rebalance, connector có thể gửi lại event. Event đã vào Kafka nhưng offset chưa flush sẽ được đọc lại từ offset cũ khi khởi động. Sink phải chịu bản trùng:
+- **Upsert theo khoá**: {{MERGE}} vào bảng trạng thái, hoặc ghi đè theo key.
+- Lưu **source LSN** trên dòng, chỉ áp event nếu LSN lớn hơn hoặc bằng; bản phát lại cũ không đè trạng thái mới.
+- Lake chỉ append phải dedupe theo (khoá, LSN) trước khi báo cáo, nếu không doanh thu bị nhân đôi.
+
+~~~sql
+MERGE INTO orders_cur t
+USING staged_events s ON (t.order_id = s.order_id)
+WHEN MATCHED AND s.op = 'd' AND s.source_lsn >= t.source_lsn THEN DELETE
+WHEN MATCHED AND s.source_lsn >= t.source_lsn
+  THEN UPDATE SET t.status = s.status, t.qty = s.qty, t.source_lsn = s.source_lsn
+WHEN NOT MATCHED AND s.op <> 'd'
+  THEN INSERT (order_id, status, qty, source_lsn) VALUES (s.order_id, s.status, s.qty, s.source_lsn);
+~~~
+
+### Tombstone và cái bẫy mất delete
+Kafka chỉ dọn bản ghi cũ khi có tombstone (value null) và topic {{cleanup.policy=compact}}. Bỏ tombstone thì bản delete có value vẫn là giá trị hợp lệ mới nhất, compaction giữ lại và consumer không biết đây là xoá. Nguy hiểm hơn là SMT {{ExtractNewRecordState}}: tùy cấu hình, tombstone/delete event có thể bị drop; consumer chỉ thấy upsert, đích còn dòng "ma". Chọn chế độ rõ ràng (giữ tombstone, hoặc rewrite thành record {{__deleted=true}} cho soft delete) và test bằng bản ghi xoá thật; consumer phải xử lý value null.
+
+### Schema evolution
+- Debezium ghi DDL vào **schema history topic** nội bộ; topic dùng chính sách delete (không compact), giữ mọi phiên bản schema, mỗi connector riêng. Mất history có thể buộc snapshot lại.
+- Dùng Avro/Protobuf/JSON Schema với Schema Registry, chọn compatibility (BACKWARD, FORWARD hoặc FULL) theo hướng consumer. Thêm cột nullable/default thường an toàn; đổi tên, xoá cột, đổi kiểu là breaking.
+- Expand-contract: thêm cột nullable, backfill, consumer đọc cả hai, rồi bỏ cột cũ. Chạy lại event cũ với schema mới trong CI.
+
+### Bẫy vận hành
+- **Replication slot giữ WAL**: connector chết lâu, PostgreSQL giữ WAL đến khi đầy đĩa; nếu đặt {{max_slot_wal_keep_size}}, slot có thể bị vô hiệu, phải snapshot lại. Giám sát độ trễ slot và WAL.
+- **Snapshot bảng lớn** làm nguồn chậm; trộn {{op=r}} với stream cần incremental snapshot có watermark.
+- **Đổi số partition** làm đổi ánh xạ key sang partition, có thể phá thứ tự; chốt số partition từ đầu.
+- {{errors.tolerance=all}} có thể âm thầm bỏ event; dùng DLQ. Cấu hình tường minh SMT/connector vì mặc định khác nhau, đặc biệt tombstone.
+
+### Ví dụ đời thực
+Công ty hư cấu **Đông Thành Retail** dùng Debezium cho bảng orders 2,1 TB, 15 triệu event/ngày, topic 24 partition. Một lần mạng chập 12 phút làm worker restart, phát lại khoảng 115.000 event; sink MERGE không lỗi nhưng bảng append trong lake bị nhân đôi, doanh thu lệch 0,4%. Team dedupe theo (order_id, source_lsn) trước khi báo cáo. Một đợt SMT bỏ tombstone làm 2.400 khách đã xoá vẫn còn trong đích; sửa bằng rewrite có __deleted và chạy lại delete từ log. Đổi tên phone thành phone_number từng làm consumer hỏng 3 giờ; giờ mọi đổi schema qua contract.
+
+### Trả lời mẫu khi phỏng vấn
+"Debezium đọc WAL PostgreSQL và ghi event vào Kafka qua Kafka Connect. Delivery là at-least-once: khi worker restart hay mạng chập, connector có thể phát lại vì offset chưa flush. Sink vì vậy phải idempotent: upsert theo khoá và mang source LSN để bản cũ không đè trạng thái mới; lake chỉ append thì dedupe trước khi báo cáo. Delete cần tombstone value null để topic compacted dọn bản cũ; tôi cấu hình SMT tường minh và test một bản ghi xoá thật vì chế độ drop sẽ để lại dòng ma. Schema evolution tôi dùng Schema Registry với compatibility phù hợp, schema history topic dùng chính sách delete và expand-contract. Vận hành thì giám sát replication slot và WAL vì connector dừng lâu có thể làm đầy đĩa, giữ số partition cố định, dùng DLQ thay vì bỏ qua lỗi. Cuối cùng tôi kiểm thử cả kịch bản phát lại trùng và xoá thật trước khi lên production."
+
+> Senior tip: Viết test end-to-end cho CDC gồm insert, update, delete và bản phát lại trùng, kiểm tra đích sau mỗi bước. Sự cố CDC thật thường nằm ở tombstone bị bỏ và sink không idempotent, không nằm ở connector.`,
+  follow: [
+    'Vì sao Debezium và Kafka không cho exactly-once end-to-end tới lake?',
+    'Upstream xoá hoặc đổi tên cột, bạn xử lý schema evolution thế nào?',
+    'Connector dừng 12 giờ trên PostgreSQL gây rủi ro gì cho replication slot?'
+  ],
+  tags: ['kafka', 'kafka-connect', 'debezium', 'cdc', 'tombstone', 'schema-evolution']
+},
+{
+  id: 'dataeng-028',
+  topic: 'dataeng',
+  level: 'mid',
+  q: 'Bạn nhận file Parquet hằng ngày từ đối tác (bảng giá, tồn kho) để nạp vào lake. Bạn viết data contract thế nào để hai bên đổi schema an toàn, kiểm tra chất lượng nào ở đầu vào, dòng xấu xử lý ra sao, và đối soát file nguồn với bảng đích trước khi phát hành báo cáo?',
+  a: `**Tóm tắt:** Data contract là thoả thuận **kiểm được bằng máy**: schema, kiểu, nullability, khoá, miền giá trị, độ tươi, control totals và quy trình đổi có version. Mỗi file qua hai tầng: lỗi **cấp file** (sai schema, rỗng, lệch totals) thì dừng, không ghi đè; lỗi **cấp dòng** vào **quarantine** kèm lý do, đi tiếp khi dưới ngưỡng. Trước khi publish, đối soát nguồn với đích theo count, sum và khoá nhóm.
+
+### Data contract
+Contract nằm trong repo, review như code và có version. Đối tác tăng version khi đổi cấu trúc; pipeline từ chối version lớn lạ thay vì đoán. Ví dụ:
+
+~~~yaml
+dataset: partner_price_daily
+version: 3
+schema:
+  - {name: sku_id, type: string, nullable: false}
+  - {name: warehouse_id, type: string, nullable: false}
+  - {name: price, type: decimal(18,2), nullable: false, min: 0}
+  - {name: effective_date, type: date, nullable: false}
+key: [sku_id, warehouse_id, effective_date]
+control_totals: [row_count, sum_price]
+reject_policy: "dòng lỗi vào quarantine; dừng file nếu null/trùng khoá hoặc reject > 0,5%"
+breaking_change: "version mới, báo trước 2 tuần, test chung"
+~~~
+
+Contract cần test CI hai bên với file mẫu: đúng cột, khoá, ngưỡng reject.
+
+### Kiểm tra ở đầu vào
+| Tầng | Ví dụ | Hành động |
+|---|---|---|
+| File | Thiếu cột, sai kiểu, file rỗng, lệch control totals | Dừng, báo đối tác, không ghi đè ngày tốt |
+| Dòng | Giá âm, ngày không hợp lệ | Quarantine kèm lý do, đi tiếp nếu dưới ngưỡng |
+| Khoá | Null ở khoá, trùng khoá | Dừng file vì không chọn được bản đúng |
+| Lô | Thiếu kho, thiếu ngày, số dòng lệch mạnh so với 7 ngày | Cảnh báo hoặc dừng trước publish |
+
+Tách dòng xấu bằng Polars, ghi quarantine có run_id và lý do để replay:
+
+~~~text
+import polars as pl
+
+def split_rows(df: pl.DataFrame):
+    key_bad = pl.col("sku_id").is_null() | pl.col("warehouse_id").is_null()
+    price_bad = pl.col("price").is_null() | (pl.col("price") < 0)
+    dup = df.select(pl.struct("sku_id", "warehouse_id", "effective_date")
+                      .is_duplicated()).to_series()
+    reason = (pl.when(key_bad).then(pl.lit("key_null"))
+                .when(dup).then(pl.lit("duplicate_key"))
+                .otherwise(pl.lit("bad_price")))
+    bad = df.filter(key_bad | price_bad | dup).with_columns(reason.alias("reject_reason"))
+    good = df.filter(~(key_bad | price_bad | dup))
+    return good, bad
+# bad ghi s3://lake/quarantine/partner_price/dt=.../ kèm run_id
+# dừng file nếu có key_null, duplicate_key hoặc bad_rate > 0.005
+~~~
+
+Quarantine không phải thùng rác: phải có người xem hằng ngày, thống kê theo lý do, đối tác sửa và gửi lại; replay idempotent (ghi đè partition ngày). Không đặt tolerance để âm thầm bỏ dòng vì lỗi hệ thống sẽ trôi qua nhiều tháng.
+
+### Đối soát nguồn và đích
+Trước khi publish, so file nguồn với bảng curated cùng ngày:
+- **Control totals** đối tác: row_count và sum_price; kèm count theo kho, distinct khoá.
+- **Hai chiều**: anti join tìm dòng thiếu ở đích và ngược lại; file lớn thì làm trên mẫu hoặc checksum theo nhóm.
+- **Theo nhóm** quan trọng hơn tổng toàn cục: hai kho bị tráo dữ liệu có thể giữ nguyên tổng nhưng lệch từng kho.
+- Ghi kết quả vào bảng {{recon_result}} (ngày, nguồn, đích, count, sum, trạng thái). Lệch trong dung sai đã ký thì ghi chú; ngoài dung sai thì chặn publish và cảnh báo.
+- File đến muộn: đánh dấu ngày chưa đủ, không publish file rỗng đè lên ngày tốt; khi file đến thì chạy lại đúng ngày đó.
+
+### Ví dụ đời thực
+Công ty hư cấu **Đức Long Distribution** nhận file giá 180.000 dòng mỗi sáng từ đối tác. Một ngày file có 1.180 dòng trùng khoá, 14 dòng null sku_id và 220 dòng giá âm do lỗi dấu. Kiểm tra khoá dừng file lúc 04:15, đối tác gửi lại bản sửa lúc 05:05, báo cáo vẫn ra trước 07:00. Một tháng sau, đối tác đổi tên cột unit_price thành price không tăng version; schema check chặn ngay lúc nhận file thay vì để bảng giá trống. Trước đó, đối soát theo kho phát hiện một kho lệch 0,8% do 1.860 dòng có mã kho dư khoảng trắng bị lọc mất, dù tổng toàn cục vẫn khớp; sau khi chuẩn hoá, ba kỳ liên tiếp khớp 100%.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi bắt đầu bằng data contract có version trong repo: cột, kiểu, nullability, khoá, miền giá trị, control totals, SLA giao file và quy trình đổi schema. Contract có test trong CI để hai bên biết trước khi đổi. Ở đầu vào tôi tách hai loại lỗi. Lỗi cấp file như thiếu cột, sai kiểu, file rỗng, lệch control totals hay đổi version lạ thì dừng, không ghi đè ngày cũ và báo đối tác. Lỗi cấp dòng như giá âm, ngày sai thì đưa vào quarantine kèm lý do, theo dõi tỉ lệ reject; null hoặc trùng khoá thì phải dừng file. Quarantine phải được xem và replay. Trước khi publish tôi đối soát nguồn với đích theo count, sum, distinct khoá và từng kho, vì tổng toàn cục có thể khớp dù dữ liệu bị tráo giữa các kho. Lệch ngoài dung sai thì chặn báo cáo. File đến muộn tôi đánh dấu chưa đủ và chạy bù đúng ngày đó."
+
+> Senior tip: Contract chỉ có giá trị khi chạy tự động ở cửa vào và CI của bên gửi. Theo dõi **tỉ lệ reject theo lý do** mỗi tuần: một lý do tăng dần thường báo hiệu thay đổi phía đối tác trước khi thành sự cố.`,
+  follow: [
+    'Vì sao kiểm tra ở cửa vào quan trọng hơn chỉ kiểm tra bảng cuối?',
+    'Khi nào dừng cả file thay vì chỉ quarantine vài dòng xấu?',
+    'Đối tác đổi tên cột hoặc giao file trễ, quy trình hai bên nên thế nào?'
+  ],
+  tags: ['data-quality', 'data-contract', 'reconciliation', 'quarantine', 'validation', 'polars']
+},
+{
+  id: 'dataeng-029',
+  topic: 'dataeng',
+  level: 'lead',
+  q: 'Với vai trò Lead, bạn thiết kế vận hành một bảng lakehouse (Apache Iceberg hoặc Delta Lake trên S3) nhận sự kiện tồn kho mỗi giờ từ 40 pipeline, sau một năm có hàng trăm nghìn file nhỏ. Bạn tổ chức compaction, snapshot expiry/VACUUM, schema evolution và partition evolution thế nào; cân bằng chi phí, time travel và người đọc đang chạy; lịch, giám sát và rollback ra sao?',
+  a: `**Tóm tắt:** Bảo trì lakehouse là một phần của pipeline: **compaction** tăng dần trên partition mới, **expire snapshot/VACUUM** đủ retention và tránh reader đang chạy, schema evolution theo field ID/column mapping kèm expand-contract, partition evolution khi cần, tag rollback và metric file/planning time.
+
+### Vì sao cần bảo trì
+Iceberg và Delta lưu Parquet bất biến dưới **lớp metadata giao dịch**: Iceberg có metadata file, manifest list, manifest; Delta có transaction log JSON và checkpoint. Commit nguyên tử qua catalog hoặc log, không dựa vào rename trên S3. 40 pipeline ghi mỗi giờ sinh nhiều file nhỏ; sau một năm có hàng trăm nghìn file, planning đọc quá nhiều metadata và tốn request S3 nên query chậm.
+
+~~~flow
+title: Bảo trì bảng
+ing((Ingest)) -> files[(Parquet)]
+comp[Compaction] -> files: gộp file nhỏ
+exp[Expire/VACUUM] -> files: xoá file cũ
+rd[Reader] -> files: pin snapshot, đọc
+~~~
+
+### Compaction
+- Chọn file 128 MB–1 GB để cân bằng số task và I/O.
+- **Iceberg**: {{rewrite_data_files}} gộp file (bin-pack hoặc sort/z-order) và {{rewrite_manifests}} gộp manifest nhỏ. **Delta**: {{OPTIMIZE}} gộp small files, có thể ZORDER; bật auto compaction nếu hỗ trợ.
+- Chạy **tăng dần theo partition mới** (2–7 ngày gần nhất) trong khung 01:00–03:00, không quét lại toàn bảng mỗi đêm. Việc này tốn I/O gấp đôi và sinh snapshot mới; chạy lô nhỏ để không tranh tài nguyên với query.
+- Giảm nguồn vẫn quan trọng nhất: gom dữ liệu trước khi commit, giảm tần suất ghi hoặc số partition quá mịn.
+
+### Snapshot expiry, VACUUM và bảo vệ reader
+- **Iceberg**: {{expire_snapshots}} xoá snapshot cũ và file chỉ được nó tham chiếu. {{remove_orphan_files}} dọn file tạm do job chết.
+- **Delta**: {{VACUUM}} xoá file không còn tham chiếu và cũ hơn retention (mặc định **7 ngày**); checkpoint giúp dựng trạng thái nhanh.
+- **Time travel** xoá file quá sớm làm query snapshot cũ, RESTORE/rollback lỗi file not found. Giữ ít nhất thời gian time travel cần cộng query dài nhất.
+- **Reader đang chạy**: expire/VACUUM xoá file của snapshot reader đã pin làm job fail giữa chừng. Chạy maintenance ngoài khung batch, kiểm tra không còn job dài; không đặt retention bằng 0 cho production.
+
+### Schema và partition evolution
+| Việc | Iceberg | Delta | Quy tắc |
+|---|---|---|---|
+| Thêm cột nullable | Metadata-only | mergeSchema khi ghi | Consumer cũ bỏ qua cột lạ |
+| Đổi tên, xoá cột | Metadata-only nhờ field ID | Cần column mapping và test | Expand-contract |
+| Nới kiểu số | int→long, float→double | Theo schema bảng | Không đổi ngược |
+| Đổi partition | REPLACE PARTITION FIELD | Viết lại bảng/bảng mới | Backfill có kế hoạch |
+
+Iceberg theo dõi cột bằng **field ID** nên rename/drop không viết lại dữ liệu cũ; Delta theo tên nên phải bật column mapping từ trước. Đổi schema theo hợp đồng consumer: thêm nullable, chuyển consumer, bỏ cột cũ. Partition evolution Iceberg đổi {{hours(ts)}} sang {{days(ts)}} cho dữ liệu mới; dữ liệu cũ được compaction viết lại dần. Chọn partition thô vừa đủ (ngày, có thể bucket theo kho).
+
+### Lịch, giám sát, rollback
+- **Lịch**: compaction hằng ngày trên partition mới; expire/VACUUM hằng tuần với retention đủ dài; kiểm tra metadata hằng tháng.
+- **Metric**: file và kích thước trung bình mỗi partition, số snapshot, planning time, query p95, chi phí lưu trữ.
+- **Rollback**: tạo tag/giữ snapshot trước thay đổi lớn; sự cố dữ liệu rollback snapshot (Iceberg) hoặc RESTORE version (Delta) khi file còn.
+
+### Ví dụ đời thực
+Công ty hư cấu **Tây Đô Logistics** có bảng {{stock_events}} từ 40 pipeline, 1.920 file/ngày (trung bình 25 MB), sau một năm khoảng 700.000 file và 17,5 TB; planning báo cáo tháng mất 22 giây. Team bật compaction hằng ngày cho 2 ngày gần nhất, gộp còn 60 file/ngày (800 MB/file); sau 3 tháng còn 65.000 file, planning 2,5 giây, báo cáo nhanh hơn 3,8 lần. Một lần chạy thử VACUUM retention 24 giờ làm query 5 tiếng lỗi file not found; từ đó maintenance chỉ chạy sau 02:00, retention tối thiểu 7 ngày. Khi thêm cột nullable batch_id và đổi partition từ giờ sang ngày trên Iceberg, dữ liệu cũ không phải sửa ngay; compaction chuyển dần sang spec mới.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi coi bảo trì là một phần của pipeline. Với 40 pipeline ghi mỗi giờ, tôi giảm file nhỏ từ nguồn rồi chạy compaction tăng dần trên partition mới mỗi đêm: Iceberg dùng rewrite_data_files và rewrite_manifests, Delta dùng OPTIMIZE. Tôi không quét lại toàn bảng vì đọc ghi cả trăm TB mỗi đêm rất đắt và tranh I/O với query. Về snapshot, tôi giữ retention đủ cho time travel và query dài nhất, tạo tag cuối tháng trước khi expire; expire_snapshots hay VACUUM phải chạy ngoài khung reader batch vì xoá file mà reader đang pin snapshot sẽ làm job fail. Với schema, Iceberg theo field ID nên rename, drop là metadata-only; Delta cần column mapping và test trước. Tôi áp expand-contract và thông báo consumer. Partition evolution tôi làm khi thật cần, chọn partition thô vừa đủ. Cuối cùng tôi theo dõi file mỗi partition, planning time, số snapshot, chi phí và giữ tag để rollback."
+
+> Senior tip: Đưa **số file mỗi partition, kích thước file trung bình và planning time** lên dashboard từ đầu. Bảng 300.000 file cần vài đêm mới gộp xong, còn phát hiện sớm chỉ cần một job.`,
+  follow: [
+    'Vì sao compaction không nên quét lại toàn bộ bảng mỗi đêm, bạn lịch thế nào?',
+    'Schema evolution của Iceberg khác Delta thế nào khi đổi tên hay xoá cột?',
+    'Expire snapshot hay VACUUM sớm gây lỗi gì cho reader và time travel?'
+  ],
+  tags: ['lakehouse', 'iceberg', 'delta-lake', 'compaction', 'snapshot-expiry', 'schema-evolution', 'maintenance']
 }
 );
 
