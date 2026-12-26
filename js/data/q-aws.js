@@ -3882,47 +3882,43 @@ Consumer SQS gửi email xác nhận đơn hàng: visibility timeout 30 giây nh
   id: 'aws-051',
   topic: 'aws',
   level: 'senior',
-  q: 'DynamoDB: partition key, hot partition, adaptive capacity, GSI eventual consistency, single-table design',
-  a: `**Tóm tắt:** DynamoDB phân tán theo partition key hash; hot partition xảy ra khi một key nhận traffic lớn vượt capacity của partition. Adaptive capacity tự điều chỉnh nhưng không cứu hot key đơn lẻ. GSI là async -> eventual consistency. Single-table design dùng composite key + overload.
+  q: 'DynamoDB: bảng provisioned 5.000 WCU vẫn bị throttle khi sự kiện boss thế giới ghi 4.200 damage/giây vào một partition key. Adaptive capacity, burst capacity và split for heat giúp đến đâu, vì sao không cứu được một partition key duy nhất vượt trần 1.000 WCU/partition, và on-demand có thật sự thoát khỏi giới hạn partition không?',
+  a: `**Tóm tắt:** DynamoDB chia mỗi bảng thành nhiều partition vật lý; một partition tối đa khoảng 10 GB, 3.000 RCU (đọc) và 1.000 WCU (ghi) mỗi giây, bất kể tổng bảng là 5.000 hay 50.000 WCU. Burst capacity là đệm tối đa 300 giây capacity chưa dùng cho spike ngắn; adaptive capacity tự tăng throughput partition nóng từ dung lượng chưa dùng của bảng (best effort); split for heat tách partition/item collection khi traffic nóng kéo dài, mất vài phút, không tách một item và không giúp khi sort key tăng dần. On-demand cũng bị giới hạn theo partition và theo đỉnh trước (warm throughput), nên không thoát khỏi giới hạn partition.
 
-### Partition key và partition
-- Table partition theo hash(partition key). Mỗi partition có throughput limit (~3000 RCU / 1000 WCU) và storage 10GB.
-- Nếu partition key là userId và một user hot (celebrity) -> hot partition -> throttling dù total capacity còn dư.
+### Partition và trần cứng
+Partition (vùng lưu vật lý) là nơi DynamoDB đặt item. Mỗi item có partition key; DynamoDB băm giá trị key này để chọn partition chứa item, và item cùng partition key tạo thành item collection thường nằm cùng một partition. Một partition trần cứng: khoảng 10 GB dữ liệu, 3.000 RCU/giây và 1.000 WCU/giây. 1 WCU = ghi 1 item tối đa 1 KB (item 2 KB tốn 2 WCU); 1 RCU = đọc strongly consistent 1 item tối đa 4 KB (đọc eventually consistent tốn khoảng nửa). Hãy tưởng tượng hệ thống 10 kho hàng: mỗi kho nhận tối đa 1.000 kiện/giây, dù tổng hệ thống nhận 10.000 kiện/giây. Nếu toàn bộ 4.200 kiện/giây cùng đổ vào kho số 1, kho đó bị nghẽn và từ chối kiện mới, khác 9 kho còn lại vẫn trống. Bảng 5.000 WCU trên 12 partition trung bình khoảng 416 WCU/partition, nhưng 4.200 damage/giây cùng rơi vào partition key boss_event_01 cần 4.200 WCU, chỉ có 1.000 → throttle dù 11 partition khác còn dư.
 
-### Adaptive capacity
-DynamoDB tự chuyển unused capacity từ partition lạnh sang partition nóng. Nhưng nếu một partition key đơn lẻ vượt hard limit của partition, adaptive không đủ -> phải redesign key (sharding, thêm suffix random).
+### Burst capacity: đệm 300 giây cho cú số ngắn
+DynamoDB lưu giữ tối đa 300 giây (5 phút) capacity chưa dùng của bảng làm đệm cho spike ngắn. Spike tiêu phần đệm này nhanh, thậm chí nhanh hơn tốc độ provisioned, giúp các request vượt nhịp bình thường thành công. Đây là đệm, không phải băng thông thêm: spike dài hơn 300 giây hoặc vượt trần bền vững thì đệm cạn → throttle. Hãy tưởng tượng xe tải có 15.000 chỗ đệm kiện hàng; shipment 4.200 kiện/giây trong 10 phút tiêu hết đệm trong vài phút, sau đó kho số 1 từ chối hết. Đừng dùng burst để tính kế hoạch công suất, chỉ dùng để đỡ spike ngẫu nhiên ngắn.
 
-### Hot partition fix
-- Chọn high-cardinality key (userId + timestamp bucket).
-- Write sharding: thêm random suffix (0-9) vào PK cho write-heavy, đọc phải query tất cả shard.
-- Dùng on-demand capacity hoặc provisioned với auto-scaling.
+### Adaptive capacity: tăng throughput partition nóng ngay
+Bật tự động, không phí. Partition nhận nhiều traffic hơn bình thường thì DynamoDB tăng tức thời throughput của partition đó bằng dung lượng chưa dùng của bảng, miễn không vượt tổng bảng và trần partition (1.000 WCU). Nó cũng có thể cô lập một item truy cập cực nhiều vào partition riêng. Đây là best effort ("có thể"), không nên thiết kế chắc chắn dựa vào nó: adaptive chỉ giúp tạm thời, không khôi phục được một key cần vượt trần 1.000 WCU vĩnh viễn.
 
-### GSI eventual consistency
-- GSI replicate async từ base table. Write vào base -> GSI update sau vài ms. Read GSI ngay sau write -> có thể chưa thấy. Không dùng GSI cho read-after-write critical; dùng base table query hoặc strongly consistent read (chỉ base table).
-- GSI có throughput riêng; hot GSI cũng throttling.
+### Split for heat: tách partition/item collection
+Khi partition nhận traffic cao kéo dài, DynamoDB có thể tách thành hai partition, gấp đôi khả năng. Nó không tách một item duy nhất; nếu sort key tăng dần (timestamp), item mới luôn rơi vào cuối dải, điểm tách không giúp ghi mới thoát ra partition khác → split không hiệu quả. Split mất vài phút, không thông báo, cải thiện từ từ; áp dụng cho base table và GSI (với GSI chỉ giúp GSI).
 
-### Single-table design
-- Một table chứa nhiều entity type, dùng PK/SK composite. Ví dụ PK=USER#123, SK=PROFILE; PK=USER#123, SK=ORDER#456. Query bằng begins_with.
-- Overload GSI: GSI1PK/GSI1SK cho access pattern khác. Giảm số table, transaction ACID trong cùng table.
+### Vì sao một partition key duy nhất không thoát trần partition
+Ba giới hạn: (1) mỗi partition tối đa 1.000 WCU, cô lập key vẫn nằm một partition; (2) split không tách một item, nên một item ghi liên tục không chia nhỏ được; (3) split theo sort key chỉ giúp khi collection nhiều item và traffic không đơn điệu. Nếu mọi ghi là item mới với sort key timestamp tăng dần, phần nóng luôn ở đầu dải. Cách chắc chắn: shard ở partition key, ví dụ bossId#0 đến bossId#9, ghi ngẫu nhiên vào một trong 10 shard (mỗi shard khoảng 420 WCU), đọc scatter-gather (gửi 10 query song song rồi gộp lại). DynamoDB không đổi partition key của bảng đã có dữ liệu tại chỗ → phải tạo bảng mới và migrate dữ liệu.
 
-### Trên production
-- Metric: ConsumedRead/WriteCapacityUnits, ThrottledRequests, UserErrors.
-- CloudWatch Contributor Insights tìm hot partition.
-- Pitfall: scan toàn table -> cost lớn; luôn query với key.
+### On-demand cũng bị giới hạn
+On-demand không vô hạn: bảng mới chịu ngay 4.000 WRU/giây và 12.000 RU/giây; sau đó nâng tối đa 2 lần đỉnh cao trước trong 30 phút. Vượt 2 lần đỉnh trong 30 phút có thể throttle. Dù mode nào, mỗi partition vẫn 1.000 WCU/3.000 RCU; key nóng on-demand trả ThrottlingException (provisioned trả ProvisionedThroughputExceededException); vượt quota tài khoản (mặc định 40.000 RRU/WRU/giây mỗi tài khoản mỗi vùng) thì RequestLimitExceeded. Warm throughput là mức phục vụ tức thời, có thể pre-warm trước sự cố nhưng không hạ lại. On-demand đổi bài toán từ "đặt capacity" sang "scale theo đỉnh + quota + thiết kế key".
+
+### Nhận biết trên CloudWatch và exception
+Xem ThrottledRequests, Write/ReadThrottleEvents, ConsumedWriteCapacityUnits so với ProvisionedWriteCapacityUnits. Bảng dưới 20% capacity vẫn throttle → nghi hot key. Bật Contributor Insights trên bảng/GSI để xem partition key nào gây nhiều throttle/consumed; nhìn key, không chỉ bảng. Mỗi exception kèm ThrottlingReason[]: mỗi mục có reason dạng ResourceType+OperationType+LimitType, ví dụ TableWriteProvisionedThroughputExceeded, IndexWriteProvisionedThroughputExceeded, TableWriteAccountLimitExceeded, KeyRangeThroughputExceeded. Lý do dạng IndexWrite... là dấu hiệu GSI gây back-pressure cho write bảng chính. Log reason thay vì chỉ tên exception.
 
 ### Ví dụ đời thực
-Bảng DynamoDB lưu sự kiện IoT với partition key là {{date}} (ví dụ "2026-11-07"): mọi ghi trong ngày dồn vào **một partition key** → throttling dù tổng capacity còn dư rất nhiều (giới hạn mỗi partition khoảng 1.000 WCU và 3.000 RCU). Adaptive capacity giúp được một phần nhưng không cứu được một key duy nhất nhận toàn bộ lưu lượng. Sửa: partition key = {{deviceId}}, sort key = {{timestamp}}; truy vấn "mọi sự kiện trong ngày" chuyển sang GSI với **write sharding** ({{date#shard}}, shard 0–9) và đọc song song 10 shard. Throttling về 0. Một lỗi khác: đọc từ GSI ngay sau khi ghi không thấy dữ liệu — vì GSI luôn **eventually consistent**; luồng cần đọc ngay sau ghi phải đọc từ bảng chính với strongly consistent read.
+Trò chơi RPG mobile có bảng boss_damage ghi sự kiện tấn công boss thế giới. 200.000 người chơi cùng sự kiện, sự kiện boss ghi 4.200 damage/giây vào partition key boss_event_01 (mỗi sự kiện 1 KB = 1 WCU). Bảng provisioned 5.000 WCU trên 12 partition (~416 WCU/partition). CloudWatch: ThrottledRequests nhảy, partition boss_event_01 ghi ~100%, các partition khác ~20%, bảng tổng còn dư. 3-4 phút đầu hứng một phần, sau đó throttle dù bảng không đầy. Xử lý: partition key đổi thành bossId#0 đến bossId#9, ghi ngẫu nhiên vào một trong 10 shard (mỗi shard khoảng 420 WCU), đọc "tất cả damage của boss" bằng scatter-gather (10 query song song gộp lại); tổng hợp dashboard bằng DynamoDB Streams thay vì quét 10 partition mỗi lần. Kết quả: throttle 0, p99 ghi khoảng 35 ms, chi phí tăng nhẹ; không cần pre-warm hay mong đợi adaptive.
 
 ### Trả lời mẫu khi phỏng vấn
-"DynamoDB phân tán dữ liệu theo hash của partition key, mỗi partition có giới hạn throughput riêng, nên thiết kế partition key quyết định khả năng mở rộng. Key có ít giá trị hoặc dồn lưu lượng, như ngày hay trạng thái, tạo hot partition và bị throttling dù tổng capacity còn dư. Adaptive capacity tự phân bổ lại cho partition nóng nhưng không cứu được một key nhận toàn bộ tải; khi đó tôi chọn key có nhiều giá trị như id người dùng hay thiết bị, hoặc write sharding bằng hậu tố ngẫu nhiên rồi đọc song song. GSI luôn eventually consistent nên không dùng cho luồng cần đọc ngay sau khi ghi. Single-table design gom nhiều loại thực thể vào một bảng theo mẫu truy cập, giảm số lần gọi, nhưng phải biết rõ mẫu truy cập từ đầu và khó thay đổi về sau."
+"Tôi phân biệt ba tầng: trần partition 1.000 WCU/3.000 RCU, tổng capacity bảng, và đệm burst 300 giây. Burst chỉ đỡ spike ngắn; adaptive tăng tức thời partition nóng từ dư bảng nhưng là best effort, tối đa một partition; split for heat tách partition/collection theo sort key, mất vài phút, không tách item và không giúp sort key tăng dần. Một key cần 4.200 WCU phải shard ở partition key (ví dụ bossId#0-#9), đọc scatter-gather, hoặc migrate sang bảng mới; DynamoDB không đổi partition key của bảng đang có dữ liệu. On-demand nâng tối đa 2 lần đỉnh trước trong 30 phút và vẫn giới hạn partition. Tôi đo bằng ThrottledRequests, consumed/provisioned và Contributor Insights, và đọc lý do trong ThrottlingReason để biết choke là bảng hay chỉ mục (index)."
 
-> Senior tip: DynamoDB reward good key design và punish bad; trước khi code, liệt kê access patterns rồi thiết kế PK/SK. Hot partition là lỗi thiết kế, không phải lỗi capacity.`,
+> Senior tip: adaptive và burst là đệm tạm, không phải quyền gia hạn công suất. Key cần vượt 1.000 WCU phải shard ở partition key từ đầu; cơ chế tự động chỉ làm bạn chậm hơn trước khi throttle.`,
   follow: [
-    'Khi nào dùng DynamoDB thay vì RDS?',
-    'Làm sao debug hot partition với CloudWatch?',
-    'Single-table design trade-off vs multi-table?'
+    'Burst capacity chỉ lưu tối đa 300 giây capacity chưa dùng — spike 10 phút thì sao?',
+    'Adaptive capacity là best effort — thiết kế hệ thống có nên dựa vào nó không?',
+    'Sau khi shard bossId#0-#9, đọc "tất cả damage của boss" cần scatter-gather 10 partition — trade-off là gì?'
   ],
-  tags: ['DynamoDB', 'partition key', 'hot partition', 'GSI', 'senior']
+  tags: ['DynamoDB', 'adaptive capacity', 'burst capacity', 'split for heat', 'on-demand', 'hot partition', 'partition key'],
 },
 {
   id: 'aws-052',
@@ -4559,73 +4555,69 @@ Hệ thống đơn hàng 200 đơn/giờ => SQS standard, một consumer xử l�
   id: 'aws-064',
   topic: 'aws',
   level: 'senior',
-  q: 'DynamoDB: thiết kế partition key, tránh hot partition, dùng GSI như thế nào, và ứng dụng Java xử lý ProvisionedThroughputExceededException ra sao?',
-  a: `**Tóm tắt:** DynamoDB băm partition key để quyết định dữ liệu nằm phân vùng nào; cùng một partition key bị truy cập nhiều tạo hot partition (phân vùng nóng); GSI tạo chỉ mục theo thuộc tính khác để truy xuất linh hoạt hơn; adaptive capacity tự mở rộng phân vùng nóng nhưng có giới hạn; AWS SDK v2 tự retry với exponential backoff (thời gian chờ tăng dần) và jitter (thêm thành phần ngẫu nhiên) để tránh nhiều client gửi lại cùng lúc sau khi dịch vụ khôi phục.
+  q: 'Dịch vụ livestream Java 17 ghi 2.000 like/giây vào bảng DynamoDB provisioned 5.000 WCU trên 6 partition; sự kiện lớn đẩy 7.000 like/giây vào một phòng stream và API trả 500 kèm ProvisionedThroughputExceededException. Phân biệt ProvisionedThroughputExceededException, ThrottlingException và RequestLimitExceeded, cấu hình retry standard/adaptive của AWS SDK 2.x, xử lý UnprocessedItems của BatchWriteItem, retry PutItem idempotent và giới hạn concurrency để tránh retry storm?',
+  a: `**Tóm tắt:** Ba ngoại lệ này đều là DynamoDB từ chối do quá tải nhưng nguồn khác nhau: ProvisionedThroughputExceededException thường ở mode provisioned vượt capacity của bảng/GSI hoặc partition key nóng; ThrottlingException ở mode on-demand vượt max throughput đã cấu hình, key-range nóng, hoặc gọi control plane quá nhanh; RequestLimitExceeded là vượt quota tài khoản (mặc định 40.000 RRU/WRU/giây cho một table on-demand, xem trong Service Quotas). Mỗi ngoại lệ kèm ThrottlingReason[]: mỗi mục có reason dạng ResourceType+OperationType+LimitType; lý do dạng IndexWrite... nghĩa là GSI gây back-pressure, choke write của bảng chính. AWS SDK for Java 2.x có RetryMode STANDARD (dự đoán được) và ADAPTIVE (tự điều chỉnh tốc độ retry theo lịch sử throttle, tốt với nhiều client/tải nhịp bất đều), đều có backoff + jitter. SDK không tự retry phần UnprocessedItems của BatchWriteItem và không biến PutItem lặp thành idempotent: ứng dụng phải tự loop unprocessed, dùng conditionExpression attribute_not_exists để retry PutItem không tạo bản trùng, và giới hạn concurrency (bulkhead) để không gây retry storm.
 
-### Thuật ngữ
-- **Partition key (khóa phân vùng)**: thuộc tính được băm để xác định phân vùng lưu dữ liệu.
-- **Sort key (khóa sắp xếp)**: thuộc tính sắp xếp đối tượng trong cùng một partition key.
-- **Partition (phân vùng)**: khối lưu trữ có dung lượng cố định trong DynamoDB.
-- **Hot partition (phân vùng nóng)**: một phân vùng được truy cập vượt quá nhiều so với các phân vùng khác, làm chậm cả bảng.
-- **GSI (Global Secondary Index)**: chỉ mục thứ cấp toàn cục theo thuộc tính khác partition key của bảng gốc.
-- **Eventual consistency (đọc được cuối cùng)**: đọc GSI có thể chưa thấy dữ liệu vừa viết, cần chờ khoảng một giây.
-- **ProvisionedThroughputExceededException (vượt giới hạn throughput)**: ngoại lệ khi vượt giới hạn đọc/ghi đã đặt trước của bảng hoặc partition.
-- **Exponential backoff (thời gian chờ tăng lũy)**: lội thử lại với khoảng cách thời gian dần dần.
-- **Jitter (phần tử ngẫu nhiên)**: thêm số ngẫu nhiên vào thời gian chờ để tránh nhiều client gửi lại cùng lúc.
-- **Provisioned capacity (sức chứa đã đặt)**: đọc/ghi theo số lượng bạn đặt trước.
-- **On-demand (theo sử dụng)**: trả theo số lượng đọc/ghi thực sự, không cần đặt trước.
+### Ba ngoại lệ và nghĩa thực sự
+| Ngoại lệ | Thường khi nào | Cách xử lý |
+|---|---|---|
+| ProvisionedThroughputExceededException | Mode provisioned vượt provisioned RCU/WCU của table/GSI; key-range partition nóng ở provisioned | Retry nếu đỉnh tạm; nếu hot key/capacity thì tăng capacity hoặc sửa key/GSI |
+| ThrottlingException | On-demand vượt max throughput, key-range nóng ở on-demand, control plane gọi quá nhanh | Retry backoff; max throughput thì tăng warm/max; key-range thì sửa key |
+| RequestLimitExceeded | Vượt quota tài khoản (mặc định 40.000 RRU/WRU/giây cho table on-demand) | Retry nếu đỉnh tạm; nếu thật vượt quota thì tăng quota hoặc giảm tải |
 
-### Cơ chế từng bước
-1. **Ghi dữ liệu:** DynamoDB băm partition key (ví dụ {{ORDER#123}}) → chọn một partition → lưu. Cùng partition key lưu cùng phân vùng.
-2. **Đọc qua partition key:** nhanh, dữ liệu chính xác.
-3. **Tạo GSI:** chọn một thuộc tính khác (ví dụ {{customerId}}) làm khóa chỉ mục; DynamoDB sao chép dữ liệu sang chỉ mục này.
-4. **Đọc qua GSI:** chỉ mục có partition key khác, nhưng kết quả chỉ được đồng bộ cuối cùng (có thể chưa thấy dữ liệu vừa viết).
-5. **Gặp giới hạn:** SDK ném ngoại lệ {{ProvisionedThroughputExceededException}}, tự thử lại với khoảng chờ tăng dần và ngẫu nhiên.
+Cả ba kèm ThrottlingReason[]: mỗi mục có reason dạng ResourceType+OperationType+LimitType, ví dụ TableWriteProvisionedThroughputExceeded, IndexWriteProvisionedThroughputExceeded, TableWriteAccountLimitExceeded, KeyRangeThroughputExceeded. Tên class không luôn map 1-1 với lý do, nên log reason thay vì chỉ tên exception. Dataplane throttle thường HTTP 400. Đừng retry ValidationException, AccessDeniedException, ConditionalCheckFailedException hoặc ItemCollectionSizeLimitExceeded như thể chúng là throttle — chúng không phải.
+
+### Retry policy của AWS SDK 2.x
+SDK 2.x mặc định thử tối đa ba lần, khoảng chờ bắt đầu 100 ms, nhân đôi sau mỗi lần thất bại và thêm jitter (chờ ngẫu nhiên) để tránh nhiều client cùng retry, giới hạn khoảng chờ tối đa khoảng hai mươi giây. Adaptive tự điều chỉnh tốc độ gửi dựa trên lịch sử throttle, tốt khi nhiều client cùng gọi hoặc tải spiky; STANDARD dễ đoán hơn. Cấu hình: DynamoDbClient.builder().overrideConfiguration(o -> o.retryPolicy(RetryMode.ADAPTIVE)).build(). Có thể đặt số lần thử bằng RetryPolicy.builder(RetryMode.ADAPTIVE).numRetries(...). Retry policy chỉ retry lỗi retryable; đừng bọc thêm vòng lặp retry vô hạn quanh mọi call. Nếu muốn custom, dùng full jitter: delay = ngẫu nhiên trong [0, min(cap, base nhân lũy thừa 2 theo số lần thử)], có cap để không chờ quá lâu; jitter tránh nhiều client cùng retry (thundering herd).
+
+### UnprocessedItems của BatchWriteItem
+BatchWriteItem nhận tối đa 25 item, tổng 16 MB, mỗi item tối đa 400 KB. Response có thể thành công nhưng kèm UnprocessedItems (item chưa xử lý do throttle/lỗi một phần); SDK không tự retry phần này → bỏ qua là mất dữ liệu im lặng. Phải tự loop: gửi lại các item còn lại với backoff + jitter, giới hạn số lần thử, sau đó đẩy phần còn lại vào DLQ/hàng retry và cảnh báo. BatchWriteItem không có ConditionExpression và không làm update, nên idempotency cho batch phải dùng PutItem riêng, bảng dedupe hoặc TransactWriteItems; nếu chấp nhận at-least-once, downstream phải idempotent.
+
+### Idempotency khi retry PutItem
+Client sinh idempotency key (ví dụ UUID) lưu là attribute txnId. PutItem với ConditionExpression=attribute_not_exists(txnId). Nếu gặp ConditionalCheckFailedException → bản trùng: coi như thành công, trả kết quả cũ (GetItem hoặc response đã lưu), không retry vô hạn. Retry sau lỗi mạng/timeout an toàn vì nguyên bản có thể đã ghi; không có condition thì retry có thể ghi trùng/ghi đè. Condition failure là kết quả business, không phải throttle, không nên retry.
+
+### Giới hạn concurrency (bulkhead) và retry storm
+Giới hạn số request DynamoDB đồng thời trên mỗi service/pod bằng Semaphore hoặc thread pool giới hạn; N dựa trên partition/latency. Bulkhead + retry budget (ví dụ retry không quá 10-20% request) ngăn retry storm: nhiều thread cùng retry khi dịch vụ khôi phục sẽ làm tải tăng lại. Dùng timeout, theo dõi in-flight/retry/throttle; không dùng hàng đợi không giới hạn. Nếu HTTP connection pool hết, request phải chờ, p99 tăng.
 
 ~~~java
-// DynamoDB qua AWS SDK v2: ghi và truy vấn GSI
-DynamoDbClient db = DynamoDbClient.create();
-String table = "DonHang";
-// Ghi: partition key = ORDER#<maDon>, sort key = META
-Map<String, AttributeValue> item = new HashMap<>();
-item.put("PK", AttributeValue.fromS("ORDER#123"));
-item.put("SK", AttributeValue.fromS("META"));
-item.put("customerId", AttributeValue.fromS("c42"));
-item.put("amount", AttributeValue.fromN("150000"));
-db.putItem(b -> b.tableName(table).item(item));
-// Truy vấn đơn hàng của khách qua GSI (gsi1pk = CUSTOMER#<maKhach>)
-db.query(b -> b.tableName(table)
-    .indexName("GSI1")
-    .keyConditionExpression("gsi1pk = :v")
-    .expressionAttributeValues(Map.of(":v", AttributeValue.fromS("CUSTOMER#c42"))));
+import software.amazon.awssdk.core.retry.RetryMode;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.*;
+
+DynamoDbClient db = DynamoDbClient.builder().overrideConfiguration(o -> o.retryPolicy(RetryMode.ADAPTIVE)).build();
+Semaphore bulkhead = new Semaphore(64);
+
+void putTxn(String txnId, String amount) {
+    var item = Map.of("txnId", AttributeValue.fromS(txnId), "amount", AttributeValue.fromN(amount));
+    try { db.putItem(b -> b.tableName("Ticket").item(item).conditionExpression("attribute_not_exists(txnId)")); }
+    catch (ConditionalCheckFailedException e) { /* trùng txnId: đã ghi, không retry */ }
+}
+
+void batch(List<WriteRequest> writes) throws InterruptedException {
+    List<WriteRequest> pending = new ArrayList<>(writes);
+    for (int attempt = 0; attempt < 6 && !pending.isEmpty(); attempt++) {
+        bulkhead.acquire();
+        try { pending = new ArrayList<>(db.batchWriteItem(b -> b.requestItems(Map.of("Ticket", pending))).unprocessedItems().getOrDefault("Ticket", List.of())); }
+        finally { bulkhead.release(); }
+        if (!pending.isEmpty()) Thread.sleep((long) (100 * Math.pow(2, attempt) + new Random().nextInt(100)));
+    }
+    if (!pending.isEmpty()) throw new IllegalStateException("vẫn còn unprocessed sau 6 lần -> đẩy DLQ");
+}
 ~~~
 
-### Bảng so sánh
-| Tham số | Dùng khi nào | Lưu ý |
-|---|---|---|
-| Partition key | Khóa chính để phân bố dữ liệu | Phải phân bố đều, tránh một khóa quá tải |
-| Sort key | Sắp xếp và lấy nhiều dòng cùng partition | Cho truy vấn khoảng (ví dụ theo ngày) |
-| GSI | Tìm kiếm theo thuộc tính khác partition key | Đọc được cuối cùng, thêm chi phí ghi |
-
-### Lỗi hay gặp
-- **Partition key {{merchantId}}, một mặt hàng bán 80% đơn hàng.** Triệu chứng: hot partition, {{ProvisionedThroughputExceededException}}. Cách sửa: thêm mã vùng vào khóa ({{MERCHANT#m01#VN}}) hoặc thêm số ngẫu nhiên cuối để chia tải.
-- **Không có sort key.** Triệu chứng: để lấy đơn hàng của khách phải Scan toàn bảng, chậm và đắt. Cách sửa: dùng SK hoặc GSI.
-- **Đọc GSI ngay sau khi viết.** Triệu chứng: kết quả chưa có đơn hàng vừa thêm (đọc được cuối cùng). Cách sửa: đọc lại sau khoảng chờ, hoặc đọc bảng gốc nếu cần chính xác 100%.
-
 ### Ví dụ đời thực
-Hệ thống ghi 10.000 đơn hàng/giây. Partition key {{orderId}} ngẫu nhiên ⇒ tải phân bố đều, không có hot partition. Nếu partition key {{merchantId}} và một mặt hàng bán 80% đơn hàng ⇒ một partition quá tải, các ghi của mặt hàng khác bị chậm, SDK ném {{ProvisionedThroughputExceededException}}. Sửa: PK = {{MERCHANT#<maMatHang>#<maVung>}} (chia từng mặt hàng, từng vùng) hoặc thêm số ngẫu nhiên 0-9 cuối khóa; tải bảng có thể tăng một lần nữa và quá khổ.
+Nền tảng livestream có bảng like_stream ghi sự kiện like. Bình thường 2.000 like/giây, mỗi like 1,5 KB → 2 WCU, tổng 4.000 WCU; bảng provisioned 5.000 WCU trên 6 partition (~833 WCU/partition). Sự kiện lớn đẩy 7.000 like/giây vào phòng stream_#42 (một partition key) → 14.000 WCU vào một partition có trần 1.000 WCU → API trả 500 kèm ProvisionedThroughputExceededException, CloudWatch partition stream_#42 ghi ~100%, bảng tổng còn dư. Xử lý: bật adaptive retry, bulkhead 64 request đồng thời, loop xử lý UnprocessedItems rồi DLQ phần còn lại, PutTxn dùng condition attribute_not_exists(txnId) để retry không tạo like trùng, và theo dõi lý do trong ThrottlingReason để biết choke là bảng hay chỉ mục. Kết quả: throttle dưới 0,1%, p99 ghi 45 ms→28 ms, không mất like, chi phí tăng nhẹ; team sau đó cân nhắc shard streamId khi sự kiện lớn lặp lại.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi thiết kế bảng DynamoDB bắt đầu từ các truy vấn thực tế, chọn partition key phân bố tải đều để tránh hot partition, và thêm sort key hoặc GSI khi cần truy vấn thuộc tính khác. Nếu gặp lỗi vượt giới hạn đọc/ghi, tôi kiểm tra xem partition key có bị tải quá nhiều không (hot partition) và chia khóa bằng thêm mã vùng hoặc số ngẫu nhiên cuối. GSI mình chỉ mục theo mã khách hàng, nhưng nhớ đọc GSI chỉ được đồng bộ cuối cùng nên không đọc ngay sau khi viết nếu cần chính xác 100%. SDK Java tự thử lại với khoảng chờ tăng dần và ngẫu nhiên, tôi giữ mặc định và giảm sức truyền nếu lỗi vẫn lặp lại. Cần biết DynamoDB adaptive capacity tự mở rộng phân vùng nóng nhưng có giới hạn. Tôi cũng theo dõi ConsumedReadCapacityUnits và ConsumedWriteCapacityUnits trên CloudWatch để điều chỉnh provisioned capacity kịp thời."
+"Tôi phân biệt ba ngoại lệ: ProvisionedThroughputExceededException ở mode provisioned vượt capacity table/GSI hoặc key nóng; ThrottlingException ở on-demand vượt max throughput/key-range hoặc gọi control plane quá nhanh; RequestLimitExceeded là vượt quota tài khoản 40.000 RRU/WRU/giây. Mỗi ngoại lệ kèm ThrottlingReason — lý do dạng IndexWrite... là dấu hiệu back-pressure GSI. SDK 2.x có STANDARD và ADAPTIVE, đều backoff + jitter; tôi không retry vô hạn. UnprocessedItems của BatchWriteItem phải tự loop rồi đẩy DLQ; PutTxn dùng condition attribute_not_exists để retry idempotent; giới hạn concurrency bằng bulkhead và retry budget. Nếu vẫn lỗi, tôi sửa key/capacity chứ không chỉ tăng retry."
 
-> Senior tip: thiết kế bảng quanh truy vấn thực tế không phải mô hình quan hệ; một bảng duy nhất (single-table) với nhiều GSI thông thường hơn nhiều bảng nhỏ, vì DynamoDB không có join.
-`,
+> Senior tip: Retry không sửa sức khỏe capacity; hãy đọc lý do trong ThrottlingReason. UnprocessedItems là trách nhiệm của ứng dụng. Idempotency bằng condition expression. Bulkhead + retry budget.`,
   follow: [
-    'Hot partition là gì và DynamoDB phản ứng thế nào (adaptive capacity)?',
-    'GSI đọc có thể bị cũ bao lâu, và khi nào đọc bảng gốc thay vì GSI?',
-    'Provisioned vs On-demand: chọn cái nào cho workload đột biến?'
+    'Vì sao ProvisionedThroughputExceededException có thể báo tới bảng chính nhưng lý do thực tế là GSI?',
+    'BatchWriteItem không có ConditionExpression — retry idempotency cho batch làm theo cách nào?',
+    'Adaptive retry có thể làm retry storm tệ hơn standard khi nào, và bạn đo thế nào?'
   ],
-  tags: ['DynamoDB', 'partition key', 'hot partition', 'GSI', 'SDK v2', 'single-table']
+  tags: ['DynamoDB', 'AWS SDK v2', 'retry', 'throttle', 'BatchWriteItem', 'idempotency', 'concurrency'],
 },
 {
   id: 'aws-065',
@@ -6295,76 +6287,46 @@ Một startup 6 người vận hành API đặt hàng Spring Boot trên EKS vớ
   id: 'aws-091',
   topic: 'aws',
   level: 'senior',
-  q: 'Thiết kế bảng giao dịch thanh toán trên DynamoDB: chọn partition key như thế nào để tránh hot partition khi viết hàng nghìn giao dịch mỗi giây, và GSI giúp truy vấn theo merchant hay trạng thái ra sao?',
-  a: `**Tóm tắt:** DynamoDB băm partition key để quyết định giao dịch nằm ở phân vùng vật lý nào; mỗi phân vùng có trần khoảng 1.000 WCU ghi mỗi giây. Nếu nhiều giao dịch rơi vào cùng một phân vùng (ví dụ toàn bộ giao dịch hôm nay dùng cùng một khóa ngày), phân vùng đó bị nóng và bị throttle dù bảng còn sức. Phải chọn khóa phân bố đều (mã giao dịch, orderId), dùng timestamp làm sort key, và thêm GSI khi cần truy vấn theo merchant hoặc trạng thái — nhưng GSI cũng có thể nóng nếu khóa của nó ít giá trị khác nhau, thậm chí gây throttle ngược bảng chính.
+  q: 'Bảng ticket_support ghi 2.000 ticket/giây, 30% trạng thái OPEN; job nhắc nhở query GSI theo status mỗi 5 phút. Bảng còn capacity nhưng API ghi bị 500. Giải thích GSI back-pressure, write amplification, projection KEYS_ONLY/INCLUDE/ALL, sparse GSI cho ticket OPEN, eventual consistency và cách sửa luồng đối soát?',
+  a: `**Tóm tắt:** GSI (chỉ mục phụ) là bản sao riêng có partition và sức xử lý riêng; khi ghi vào bảng chính, DynamoDB cũng cập nhật mọi GSI bị ảnh hưởng. Nếu một GSI thiếu sức (ví dụ chỉ mục theo status có ít giá trị khác nhau tạo partition nóng), DynamoDB throttles ghi vào bảng chính để GSI không tụt lùi — gọi là GSI back-pressure; ngoại lệ trỏ tới GSI nhưng bị choke là write của bảng bạn. Mỗi GSI tốn thêm WCU theo kích thước entry (KEYS_ONLY rẻ nhất, INCLUDE trung bình, ALL gần bằng bảng); cập nhật key tốn 2 lần viết (xóa cũ + ghi mới); item không có key sparse thì không vào index và không tốn WCU. GSI đọc là eventual consistency nên job đối soát không được query ngay sau khi ghi; cần cửa sổ trễ hoặc đọc base table/Streams.
 
-### Hiểu nhanh
-DynamoDB giống một bưu điện có hàng nghìn ô thư. **Partition key** giống mã bưu chính: máy tự băm mã đó để quyết định thư vào ô nào. Nếu ai cũng gửi thư đến cùng một mã (ví dụ ngày hôm nay), một ô bị nghẽn trong khi các ô khác trống: đó là **hot partition**. **Sort key** giống sắp xếp thư trong cùng một ô theo giờ, nên lấy "giao dịch của đơn hàng 42 vào tháng 3" rất nhanh. **GSI** giống cuốn danh bạ thứ hai sắp xếp theo tiêu chí khác (mã merchant, trạng thái), được nhân viên sao chép sau mỗi lần có thư mới, nên đôi khi chậm một nhịp.
+### GSI có partition và sức riêng, và back-pressure
+GSI là bảng phụ: khóa phân vùng/khóa sắp xếp riêng, partition riêng, throughput riêng, kế thừa mode capacity của bảng (provisioned hoặc on-demand). Khi ghi bảng, DynamoDB cập nhật mọi GSI bị ảnh hưởng bất đồng bộ. Nếu GSI thiếu write capacity, DynamoDB throttles ghi vào bảng chính để giữ chỉ mục không bị tụt sau — gọi là back-pressure. Lý do dạng IndexWrite... trong ngoại lệ cho thấy GSI gây back-pressure, choke write bảng của bạn. Base table còn nhiều capacity/nhiều partition cũng không cứu: một partition nóng của một GSI choke mọi write base table. Read throttling của GSI không choke base table, nhưng read tốn GSI RCU.
 
-### Thuật ngữ (giải thích từ gốc)
-- **Partition (vật lý)**: đơn vị lưu trữ và throughput bên trong DynamoDB, khoảng 10 GB, 3.000 RCU đọc và 1.000 WCU ghi mỗi giây.
-- **WCU**: 1 lần ghi một item tối đa 1 KB mỗi giây.
-- **RCU**: 1 lần đọc strongly consistent một item tối đa 4 KB mỗi giây.
-- **Cardinality**: số giá trị khác nhau của một thuộc tính; cardinality cao thì dữ liệu trải đều hơn.
-- **Throttling**: DynamoDB từ chối request (ProvisionedThroughputExceededException) khi vượt giới hạn phân vùng; SDK sẽ retry kèm backoff.
-- **Adaptive capacity**: cơ chế tự dồn sức cho phân vùng nóng và tách phân vùng khi cần, nhưng không cứu được một khóa đơn lẻ có traffic cực lớn.
-- **GSI (Global Secondary Index)**: chỉ mục phụ có khóa phân vùng và khóa sắp xếp riêng, cập nhật bất đồng bộ, có sức riêng.
-- **Idempotency key**: khóa do khách hàng sinh để hệ thống nhận biết yêu cầu lặp và không xử lý hai lần, quan trọng cho thanh toán.
+### Tại sao key ít giá trị khác nhau (status) tạo phân vùng nóng
+Status OPEN/CLOSED/RESOLVED chỉ 3 giá trị. Nếu 30% ticket đang OPEN, phần lớn write cập nhật GSI partition chứa key OPEN. Nếu sort key là timestamp tăng dần, ghi mới luôn rơi vào cuối dải; split for heat không tách pattern tăng đơn điệu → hot partition bền. Một partition GSI vượt 1.000 WCU choke write base table dù bảng còn sức.
 
-### Cơ chế từng bước: ghi một giao dịch thanh toán
-1. App gọi PutItem với {{pk=TXN#a1b2c3d4}}, {{sk=PAY#2026-05-20T14:05:00Z}}. DynamoDB băm {{pk}} để chọn phân vùng. Vì sao băm: các key gần nhau (TXN#...1, TXN#...2) vẫn rơi vào phân vùng khác nhau, trải đều tải.
-2. Giao dịch được ghi trong phân vùng và sắp theo {{sk}}. Query "giao dịch của đơn hàng X trong khoảng thời gian" chỉ cần đọc một vùng liên tục, không quét bảng.
-3. Nếu giao dịch có thuộc tính là khóa của GSI (ví dụ {{merchantId}}), DynamoDB sao chép **bất đồng bộ** sang GSI và tốn WCU của GSI. Vì sao bất đồng bộ: để ghi vào bảng chính không phải chờ chỉ mục.
-4. Khi phân vùng vượt dung lượng hoặc nóng kéo dài, DynamoDB tự tách phân vùng. Nhưng một giá trị partition key cực nóng vẫn dễ chạm trần phân vùng, vì mọi request của khóa đó dồn về cùng một nơi.
+### Write amplification và projection
+Mỗi lần ghi index = ceil(kích thước entry index / 1 KB), tối thiểu 1 WCU. Entry gồm khóa bảng + khóa chỉ mục + thuộc tính được chiếu (projection). Cập nhật khóa chỉ mục tốn 2 lần viết (xóa entry cũ + ghi entry mới); thay đổi thuộc tính không được chiếu/không phải khóa tốn 0; item sparse không có khóa chỉ mục tốn 0. Ví dụ: item 1,4 KB → base 2 WCU; 2 GSI ALL → +4 = 6 WCU/ghi; KEYS_ONLY → +2 = 4; sparse chỉ OPEN (30%) + 2 GSI → khoảng 2 + 2 + 0,6 = 4,6 WCU trung bình. 2.000 ghi/giây × 6 = 12.000 WCU/s; ×4 = 8.000; ×4,6 ≈ 9.200. Projection: KEYS_ONLY (khóa và chỉ mục, rẻ nhất, cần GetItem/BatchGetItem để lấy chi tiết), INCLUDE (khóa + vài thuộc tính đặt tên, tốt cho danh sách/chit tiết), ALL (toàn bộ item, dễ đọc nhưng gấp đôi lưu trữ và ghi theo quy ước của AWS). Job đối soát chỉ cần ticketId/status/createdAt/assigneeId → INCLUDE 4 thuộc tính; "danh sách OPEN nhanh" → KEYS_ONLY rồi BatchGetItem; tránh ALL nếu không cần toàn bộ item. GSI storage cost theo GB; index entry có overhead nhỏ cố định. Dùng ReturnConsumedCapacity=INDEXES để đo thực tế, đừng đoán.
 
-### Thiết kế khóa cho bảng giao dịch
-- **Partition key**: dùng mã giao dịch hoặc orderId (UUID, cardinality cao) — tránh ngày/tháng/trạng thái làm partition key.
-- **Sort key**: dùng timestamp (PAY#2026-05-20T14:05:00Z#txnId) để truy vấn các giao dịch của cùng một đơn hàng theo thời gian.
-- **Nếu buộc dùng merchantId làm partition key** (một merchant lớn có quá nhiều giao dịch): thêm **shard suffix** (merchantId#0 đến merchantId#9), ghi tuần tự vào các phân vùng shard, đọc phải gọi 10 Query rồi gộp (scatter-gather).
-- **GSI**: tạo GSI có pk={{merchantId}}, sk={{timestamp}} để lấy "giao dịch của merchant theo thời gian"; tạo GSI khác có pk={{status}} (PENDING/SUCCESS/FAILED) nếu cần xem giao dịch đang xử lý — nhưng lưu ý GSI key ít giá trị khác nhau (status chỉ có vài giá trị) dễ tạo hot partition trên GSI, thậm chí throttle ngược bảng chính.
+### Sparse GSI cho ticket OPEN
+Thêm thuộc tính riêng gsi1pk = "OPEN" (hoặc "OPEN#<giờ>") chỉ khi status = OPEN; khi ticket kết thúc, gỡ hoặc để null → item rời index (delete). GSI chỉ còn ticket OPEN → giảm write amplification và lưu trữ, nhưng vẫn nóng nếu nhiều OPEN chia sẻ cùng partition key. Nếu nhiều OPEN: shard theo giờ/băm: PK = OPEN#<giờ> hoặc OPEN#<shard>, SK = ticketId; job query N bucket song song rồi gộp. "Tất cả OPEN từ trước đến nay" cần fan-out hoặc Streams/hàng đợi; sparse chỉ giảm volume, không cure hot key. Sparse chỉ khi truy vấn thật sự cần tập hợp con; đừng sparse theo "nghi ngờ" nếu quy tắc nghiệp vụ cần xem tất cả ticket của thiết bị. Cập nhật status luôn thay đổi khóa GSI đó → 2 lần viết trên GSI; hạn chế chỉ mục quá nhiều trạng thái.
 
-### Ước lượng sức và ví dụ số liệu
-Bảng có 10 phân vùng, tải ghi 5.000 WCU/giây cao điểm:
-- Khóa tốt (txnId): ~500 WCU mỗi phân vùng → OK
-- Khóa tệ (ngày = hôm nay): 5.000 WCU dồn 1 phân vùng, trần 1.000 → phần lớn request bị throttle dù bảng còn sức
-- MerchantId shard suffix (merchant#0..merchant#9): ~500 WCU mỗi phân vùng → OK, đổi lại đọc phải gọi 10 Query
+### Eventual consistency và luồng đối soát
+Đọc GSI luôn eventual consistency; không có ConsistentRead trên GSI. Cập nhật lan truyền bất đồng bộ, thường nhanh nhưng không đảm bảo. Job query ngay sau khi settled có thể không thấy → sai lệch/đouble công.
 
-~~~text
-Khóa tốt:                      Txn#a1 -> P3, Txn#b2 -> P7, Txn#c3 -> P1  (trải đều)
-Khóa tệ (ngày hôm nay):        Txn#2026-05-20#1 -> P4, Txn#...#2 -> P4  (cùng P4, nóng)
-~~~
+Giải pháp: (a) đối soát chỉ item cũ hơn cửa sổ trễ (ví dụ 10–15 phút) từ GSI; (b) status cơ sở quan trọng qua GetItem/Query base table với khóa đã biết (strongly consistent trên base table); (c) dùng DynamoDB Streams làm change feed, xử lý tại đó thay vì poll GSI; (d) job idempotent (dedupe ticketId/version), xử lý bản trùng, theo dõi "ticket OPEN cũ nhất". Không có metric trễ chuẩn của GSI; đo bằng tuổi item mới nhất hoặc đối soát định kỳ. Lọc sau khi đọc không sửa được tính nhất quán.
 
-### Java: đọc giao dịch của đơn hàng (≤ 30 dòng)
-~~~java
-QueryRequest req = QueryRequest.builder()
-    .tableName("payments")
-    .keyConditionExpression("pk = :pk AND begins_with(sk, :prefix)")
-    .expressionAttributeValues(Map.of(
-        ":pk", AttributeValue.fromS("ORDER#42"),
-        ":prefix", AttributeValue.fromS("PAY#")))
-    .build();
-var result = ddb.query(req);
-result.items().forEach(item -> System.out.println(item.get("sk").s()));
-~~~
+Backfill: tạo GSI có backfill, tốn WCU và có thể choke write base; tạo giờ thấp, theo dõi, chờ backfill xong trước khi tin index.
 
-### Lỗi hay gặp
-- **Dùng ngày/tháng làm partition key.** Triệu chứng: mọi ghi dồn vào phân vùng của thời điểm hiện tại, bị throttle dù bảng còn WCU. Cách tránh: partition key là mã giao dịch, timestamp làm sort key.
-- **GSI thiếu sức.** Triệu chứng: ghi vào bảng chính bị throttle dù bảng còn WCU, vì GSI bị throttle ngược về bảng chính. Cách tránh: cấp đủ WCU cho GSI (hoặc dùng on-demand), chọn khóa GSI phân bố đều, projection gọn.
-- **Đọc GSI ngay sau khi ghi.** Triệu chứng: vừa tạo giao dịch xong gọi API danh sách lại không thấy. Cách tránh: GSI chỉ hỗ trợ eventually consistent; luồng đọc-sau-ghi đọc từ bảng chính bằng khóa.
-- **Quên idempotency key cho thanh toán.** Triệu chứng: khách gửi lại yêu cầu vì mạng chậm, hệ thống xử lý hai lần và trừ tiền hai lần. Cách tránh: sinh idempotency key ở khách, lưu trong bảng hoặc kiểm tra trước khi ghi.
+### Nhận biết và cách sửa
+CloudWatch: ThrottledRequests/WriteThrottleEvents theo chỉ mục (nếu có dimension), ConsumedWriteCapacityUnits so với provisioned từng chỉ mục, Contributor Insights trên bảng/GSI, ngoại lệ lý do. Base consumed thấp + lý do IndexWrite... → back-pressure, không phải base capacity.
 
-### Trả lời mẫu khi phỏng vấn
-"DynamoDB băm partition key để quyết định giao dịch nằm ở phân vùng vật lý nào, mỗi phân vùng trần khoảng 1.000 WCU ghi mỗi giây. Với bảng thanh toán, tôi chọn partition key là mã giao dịch (txnId hoặc orderId) vì cardinality cao, timestamp làm sort key để truy vấn theo thời gian trong một đơn hàng. Nếu merchant lớn ghi quá nhiều, tôi thêm shard suffix vào merchantId và đọc scatter-gather. GSI dùng cho truy vấn theo merchant hoặc trạng thái, nhưng lưu ý GSI key ít giá trị khác nhau (ví dụ status) dễ tạo hot partition và thậm chí throttle ngược bảng chính, nên cấp đủ sức và projection gọn. Vì thanh toán không được xử lý hai lần, tôi bắt buộc idempotency key trên mỗi yêu cầu. Kinh nghiệm: thiết kế DynamoDB bắt đầu bằng danh sách truy vấn chính kèm tần suất, không bắt đầu bằng ERD."
+Cách sửa: tăng GSI provisioned WCU >= ghi base table; đổi khóa sang cardinality cao (status#giờ, thiết bị+shard) và query tương ứng; giảm projection (KEYS_ONLY/INCLUDE); sparse; bỏ GSI không cần; dùng Streams/hàng đợi cho OPEN thay vì poll GSI; on-demand đặt max/warm hợp lý nhưng giới hạn partition vẫn còn; load-test trước khi lên production.
 
 ### Ví dụ đời thực
-Hệ thống thanh toán của một sàn thương mại điện tử dùng pk = ngày tạo (2026-05-20) để "dễ lấy giao dịch theo ngày". Triệu chứng: vào giờ cao điểm 5.000 giao dịch/giây, một phân vùng chạm trần 1.000 WCU, khách thấy lỗi thanh toán dù bảng tổng thể còn sức. Đội tra CloudWatch: một phân vùng gần 100% consumed capacity, các phân vùng khác gần không dùng. Nguyên gốc: partition key ít giá trị khác nhau, tất cả giao dịch cùng ngày băm về cùng phân vùng — hot partition. Xử lý: đổi pk = txnId (UUID), sk = PAY#timestamp#txnId; nếu cần lấy giao dịch của merchant trong ngày, thêm GSI có pk là merchantId, sk là timestamp, projection gọn (mã giao dịch, số tiền, trạng thái). Kết quả: WCU trải đều, throttling biến mất, và lấy giao dịch của đơn hàng dùng một Query pk = ORDER#42, begins_with(sk, "PAY#") thay vì quét bảng.
-> Senior tip: thiết kế DynamoDB bắt đầu bằng danh sách truy vấn chính kèm tần suất, không bắt đầu bằng ERD. Nếu bạn không liệt kê được 10 truy vấn chính, chưa nên chọn DynamoDB.`,
+Hệ thống chăm sóc khách hàng có bảng ticket_support ghi sự kiện ticket. 2.000 ticket/giây, mỗi ticket 1,4 KB → 2 WCU, tổng 4.000 WCU; 30% ticket trạng thái OPEN (600 WCU/s) cập nhật GSI1 pk=status, sk=createdAt; job nhắc nhở query GSI1 OPEN mỗi 5 phút (~8.000 ticket). Lúc cao điểm 2.600 ghi/giây trong 30 phút, partition OPEN của GSI1 chạm 1.000 WCU; base table còn capacity nhưng API ghi bị 500 kèm ProvisionedThroughputExceededException/ThrottlingException và lý do IndexWrite... (choke từ GSI1). Xử lý: đổi GSI1 pk=status#giờ, projection INCLUDE (ticketId, status, createdAt, assigneeId), tăng GSI WCU, job query 24 bucket theo giờ song song rồi gộp, dùng cửa sổ trễ 10 phút + GetItem base table cho status cơ sở quan trọng. Kết quả: back-pressure biến mất, p99 ghi 40 ms→20 ms, đối soát vẫn chạy, chi phí GSI giảm khoảng 35% nhờ INCLUDE/sparse, không tính hai lần nhờ job idempotent.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi coi GSI như một bảng phụ có sức riêng: mỗi lần ghi bảng cũng ghi vào GSI bị ảnh hưởng; nếu GSI thiếu sức hoặc có partition nóng, DynamoDB chokes write bảng chính (back-pressure) dù bảng còn capacity. Vì tôi chọn khóa GSI theo truy vấn và cardinality, tránh status ít giá trị khác nhau kết hợp timestamp tăng dần; nếu cần status, tôi sparse chỉ ticket OPEN và shard theo giờ/hash, projection INCLUDE/KEYS_ONLY, và đo bằng consumed/provisioned + Contributor Insights. Đối soát không đọc GSI ngay sau ghi vì eventual consistency; tôi dùng cửa sổ trễ hoặc Streams/base table, job idempotent. Nếu GSI vẫn là nút thắt, tôi cân nhắc bỏ GSI hoặc dùng hàng đợi, chứ không chỉ tăng WCU."
+
+> Senior tip: GSI không miễn phí và không độc lập — nó là chỗ dồn sức của bảng. Chọn khóa/projection/sparse theo truy vấn; đừng đọc GSI ngay sau ghi; key ít giá trị khác nhau + sort key tăng dần là mồi nhử của back-pressure.`,
   follow: [
-    'Vì sao dùng ngày/tháng làm partition key thường gây hot partition?',
-    'GSI eventual consistency ảnh hưởng gì đến luồng đọc-sau-ghi thanh toán?',
-    'Khi nào nên dùng shard suffix và trade-off khi đọc là gì?'
+    'Vì sao throttling của GSI chặn write bảng chính, còn read throttling của GSI thì không?',
+    'Sparse GSI chỉ chứa ticket OPEN — khi nào sparse không đủ để xử lý hot partition?',
+    'Bạn chọn poll GSI, Streams hay hàng đợi cho luồng đối soát? Trade-off là gì?'
   ],
-  tags: ['DynamoDB', 'partition key', 'hot partition', 'GSI', 'thanh toán']
+  tags: ['DynamoDB', 'GSI', 'back-pressure', 'write amplification', 'sparse GSI', 'eventual consistency', 'projection'],
 },
 {
   id: 'aws-092',

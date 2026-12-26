@@ -1,6 +1,6 @@
 # T4700 — Tách cụm câu DynamoDB hot partition trùng nhau (1/3): aws-051, aws-064, aws-091
-Status: TODO
-Agent: claude
+Status: DONE
+Agent: kilo
 Owns: `js/data/q-aws.js`
 
 ## Bối cảnh
@@ -24,9 +24,21 @@ Mỗi câu:
 - Đáp án theo chuẩn mục 6 AGENTS.md (Tóm tắt, cơ chế, Ví dụ đời thực có số liệu, Trả lời mẫu 150–220 từ, Senior tip), 3000–6000 ký tự.
 - Đúng tài liệu AWS hiện hành. Chỗ không chắc thì viết ít lại.
 
+## Bảng nguồn đã kiểm
+
+| id | góc cũ | góc mới | nguồn đã kiểm (AWS docs) |
+|---|---|---|---|
+| aws-051 | PK/hot partition/GSI/single-table tổng quát | Adaptive capacity, burst capacity, split for heat; trần partition 1.000 WCU/3.000 RCU; sort key tăng dần; on-demand warm throughput/quota; CloudWatch + ThrottlingReason | burst-adaptive-capacity.html; bp-partition-key-design.html; on-demand-capacity-mode.html; warm-throughput.html; ServiceQuotas.html; enhanced-throttling-observability blog (15/08/2025); scaling-dynamodb Part 2/3 |
+| aws-064 | Thiết kế partition key + GSI + SDK v2 catch-all | Phân biệt ProvisionedThroughputExceededException / ThrottlingException / RequestLimitExceeded; RetryMode/RETRY policy 2.x (standard/adaptive, backoff+jitter, token bucket); BatchWriteItem UnprocessedItems; idempotency PutItem (ConditionExpression); bulkhead/retry storm | sdk-for-java retry-strategy.html; javadoc RetryMode/RetryPolicy/RetryPolicy.Builder; enhanced-throttling-observability blog; dynamodb BatchWriteItem/PutItem docs |
+| aws-091 | GSI cho merchant/status, PK/SK thanh toán | GSI back-pressure; write amplification theo projection; sparse GSI PENDING; eventual consistency cho job đối soát; status#hour/shard; Streams/base table cho authoritative | scaling-dynamodb Part 3 (GSI back-pressure, split for heat); enhanced-throttling-observability blog (GSI back-pressure); DynamoDB GSI/projection/API docs |
+
 ## Nghiệm thu
 - So với `git show HEAD:js/data/q-aws.js`: chỉ 3 id trên thay đổi, số object không đổi.
 - `node scripts/check-owned.js tasks/T4700-fix-q-aws-dynamodb-overlap-1.md` → `check-owned: OK`; `node scripts/validate.js` không có lỗi mới.
 - Notes: bảng id | góc cũ | góc mới | nguồn đã kiểm (AWS docs).
 
 ## Notes
+
+- Integrator 2026-12-26 10:15:53: Claude dừng (hết hạn mức, người dùng chuyển hết việc cho agent free), task trả lại cho kilo. Claude chưa sửa gì trong js/data/q-aws.js.
+- Kilo 2026-12-26: hoàn thành 3 câu aws-051 (adaptive/burst/split for heat), aws-064 (SDK 2.x retry/idempotency/bulkhead), aws-091 (GSI back-pressure/sparse/eventual). Giữ id và level 'senior'; đổi q/a/follow/tags, không dùng lại số liệu câu gốc; refs/seen không có sẵn nên bỏ. `node --check js/data/q-aws.js` OK; diff HEAD chỉ 3 hunk 3 id, số object không đổi; `check-owned` OK; validate.js không lỗi mới từ q-aws.js (lỗi còn lại lessons-aws.js import line1/line40 của agent khác đang sửa giữa chừng, q-claude.js trùng id tạm thời của agent khác). `node scripts/build-light-index.js` bị chặn bởi lessons-aws.js lỗi cú pháp của agent khác (line 1 `import java.util.*;` và line 40 template lẫn markup), không sửa được theo luật 3 AGENTS.md; index-light.js stale là do lỗi đó chứ không phải do q-aws.js.
+Reviewed-by: kilo (T4700R)
