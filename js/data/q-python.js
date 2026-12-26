@@ -3320,5 +3320,269 @@ BOM sản xuất: 50k linh kiện, depth tối đa 8. Oracle CONNECT BY chạy 2
       'Khi nào nên đẩy recursive query xuống DB thay vì Polars?'
     ],
     tags: ['python', 'polars', 'oracle', 'connect_by', 'bom', 'recursive', 'cycle']
+  },
+  {
+    id: 'python-050',
+    topic: 'python',
+    level: 'mid',
+    q: 'Một API Python viết bằng asyncio (ví dụ FastAPI) đang chạy ổn định 200 request/giây nhưng cứ vài phút p99 lại vọt từ 40 ms lên vài giây rồi tự hết. Bạn nghi event loop bị block. Giải thích GIL và event loop hoạt động thế nào, vì sao một lời gọi đồng bộ làm treo mọi request, cách xác nhận bằng chứng, và khi nào phải đưa việc sang thread hay process?',
+    a: `**Tóm tắt:** CPython có **GIL** nên tại một thời điểm chỉ một thread chạy bytecode Python; GIL được nhả khi thread chờ I/O hoặc vào thư viện native có nhả GIL. **asyncio** chỉ có một thread chạy event loop: mỗi coroutine phải {{await}} thứ chưa sẵn sàng để nhường quyền. Một lời gọi đồng bộ (driver DB sync, {{requests}}, {{time.sleep}}) hay vòng lặp CPU nặng trong coroutine sẽ chặn cả loop → mọi request đứng chờ. Xác nhận bằng asyncio debug (slow callback) và py-spy; sửa bằng client async, {{asyncio.to_thread}} cho I/O blocking, hoặc process riêng cho CPU Python thuần.
+
+### GIL và event loop — vì sao block là chuyện lớn
+- GIL bảo vệ bộ đếm tham chiếu của CPython; thread nhả GIL định kỳ (mặc định 5 ms, {{sys.getswitchinterval()}}) và khi chờ socket, đọc file hoặc gọi thư viện native như NumPy/Polars.
+- Event loop đơn luồng hỏi selector (epoll, kqueue, IOCP) xem fd nào sẵn sàng rồi chạy lần lượt callback/coroutine. Callback chạy 2 giây thì **không task nào khác chạy**, kể cả health check và timer timeout.
+- {{time.sleep(1)}} có nhả GIL cho thread khác nhưng vẫn khóa **thread của event loop**, nên trong asyncio độc hại như một query đồng bộ chậm. GIL ảnh hưởng song song giữa các thread; event loop ảnh hưởng mọi coroutine trên cùng thread.
+
+### Xác nhận chứ không đoán
+1. Bật debug: {{asyncio.run(main(), debug=True)}} hoặc {{PYTHONASYNCIODEBUG=1}}, hay chạy {{python -X dev}}. Callback chạy lâu hơn {{loop.slow_callback_duration}} (mặc định 0,1 giây) sẽ bị log cảnh báo kèm stack.
+2. Khi đang có sự cố, chạy {{py-spy dump --pid PID}}: stack của thread loop nằm trong hàm sync hay vòng for Python chính là thủ phạm; {{py-spy top}} cho biết process chiếm 100% một core (CPU-bound) hay CPU thấp (chờ I/O).
+
+~~~python
+import asyncio, time
+
+async def block_loop():                 # BAD: giữ thread loop 2 giây
+    time.sleep(2)
+
+def blocking_query(sql):                # driver sync, chờ DB
+    time.sleep(0.8)
+    return [[1, 2]]
+
+async def main():
+    loop = asyncio.get_running_loop()
+    loop.slow_callback_duration = 0.05  # chỉ có tác dụng khi debug=True
+    a = asyncio.create_task(block_loop())
+    b = asyncio.create_task(asyncio.sleep(0.1))
+    await asyncio.gather(a, b)          # b chờ a xong mới chạy
+
+    # Sửa: I/O blocking sang thread pool, loop rảnh phục vụ task khác
+    rows = await asyncio.to_thread(blocking_query, "select 1")
+    print(rows)
+
+asyncio.run(main(), debug=True)
+~~~
+
+### Chọn công cụ nào
+
+| Việc cần làm | Công cụ đúng | Lý do |
+|---|---|---|
+| I/O mạng/DB trong code async | coroutine + thư viện async | chờ bằng {{await}}, không chiếm thread |
+| Gọi thư viện sync từ async | {{asyncio.to_thread}}, ThreadPoolExecutor | thread nhả GIL lúc chờ I/O, loop không bị chặn |
+| Job ETL sync gọi nhiều DB | ThreadPoolExecutor | đơn giản, GIL nhả khi chờ I/O |
+| CPU Python thuần | ProcessPoolExecutor hoặc worker riêng | mỗi process một GIL, song song thật |
+| Tính toán NumPy/Polars | để thư viện native tự chạy | phần lớn nằm ngoài GIL |
+
+### Pitfall production
+- Hàm {{async def}} **không có {{await}}** vẫn chạy đồng bộ hết trên loop.
+- {{to_thread}} không tăng tốc CPU-bound Python vì vẫn chịu GIL; nặng phải sang process hoặc worker.
+- Dùng chung default executor gây nghẽn hàng đợi; tạo ThreadPoolExecutor riêng có giới hạn.
+- Health check treo do loop block → liveness fail, restart pod; retry bằng {{time.sleep}} biến lỗi nhỏ thành sự cố toàn API.
+
+### Ví dụ đời thực
+**An Minh Pay** (hư cấu) chạy API thanh toán FastAPI 4 worker, 250 request/giây, p50 25 ms. Cứ 5 phút p99 vọt lên 6,2 giây, 12–20 request timeout. Chạy {{-X dev}} thấy cảnh báo "Executing ... took 5.804 seconds" tại hàm báo cáo doanh thu gọi driver Oracle sync trong coroutine; {{py-spy dump}} cho thấy thread loop đứng trong {{cursor.execute}}. Sửa: báo cáo chuyển sang {{asyncio.to_thread}} với pool 2 connection riêng; route query sync gắn thread pool riêng có giới hạn. Hai tuần sau: p99 42 ms, 0 slow callback quá 0,1 giây trong 24 giờ, 0 timeout.
+
+### Trả lời mẫu khi phỏng vấn
+"GIL là khoá toàn cục của CPython, đảm bảo chỉ một thread chạy bytecode Python tại một thời điểm; nó được nhả khi thread chờ I/O hoặc chạy vào thư viện native có nhả GIL. asyncio lại càng dễ bị block: chỉ một thread chạy event loop, nên nếu coroutine gọi driver DB đồng bộ, requests hay time.sleep thì loop không chạy coroutine khác và mọi request phải chờ. Để xác nhận, tôi bật debug asyncio để log slow callback vượt ngưỡng và dùng py-spy dump lúc p99 tăng để xem thread loop đứng ở hàm sync nào. Cách sửa ưu tiên là dùng client async; nếu thư viện không hỗ trợ thì bọc lời gọi blocking bằng asyncio.to_thread và cô lập bằng thread pool riêng. Với CPU Python thuần, to_thread không giúp vì GIL vẫn cản, tôi đẩy sang process pool hoặc worker riêng; phần tính toán trong NumPy hay Polars thì để thư viện native tự chạy. Tôi luôn đo lại p99 và slow callback sau khi sửa."
+
+> Senior tip: Bật cảnh báo slow callback ({{PYTHONASYNCIODEBUG=1}} ở staging hoặc {{python -X dev}} khi chạy test) và thêm metric độ trễ event loop; đừng chờ người dùng báo p99 tăng mới đi tìm thủ phạm.`,
+    follow: [
+      'Vì sao time.sleep trong coroutine vừa nhả GIL vừa chặn event loop?',
+      'asyncio.to_thread khác loop.run_in_executor ở điểm nào, khi nào cần thread pool riêng?',
+      'Làm sao phát hiện sớm event loop bị block trên production mà không bật debug toàn thời gian?'
+    ],
+    tags: ['python', 'gil', 'asyncio', 'event-loop', 'threading', 'multiprocessing', 'to-thread']
+  },
+  {
+    id: 'python-051',
+    topic: 'python',
+    level: 'senior',
+    q: 'Worker Python chạy 24/7 xử lý job theo lô; RSS tăng đều từ 320 MB lên 1,9 GB sau gần hai ngày rồi bị OOMKilled, dù mỗi job xử lý cùng khối lượng dữ liệu. Hãy giải thích cơ chế quản lý bộ nhớ của CPython (reference counting, cyclic GC), vì sao có dữ liệu không được giải phóng, và quy trình bạn tìm thủ phạm bằng tracemalloc/gc. Kể vài pattern rò rỉ hay gặp, kể cả bẫy mutable default.',
+    a: `**Tóm tắt:** CPython giải phóng object ngay khi **reference count** về 0; **cyclic GC** chỉ dọn các vòng tham chiếu mà refcount không bao giờ về 0. Vì vậy "leak" trong Python thường là **còn tham chiếu sống** tới dữ liệu không còn dùng: cache không giới hạn, list gom lỗi giữ exception kèm traceback, callback chưa gỡ, hoặc default argument mutable tích luỹ qua các lần gọi. Điều tra bằng RSS và {{tracemalloc}} chụp snapshot hai thời điểm rồi so sánh theo dòng code; nếu traced đứng yên mà RSS vẫn tăng thì nghi buffer native hoặc fragmentation của allocator.
+
+### Cơ chế: refcount, cyclic GC và allocator
+- Mỗi object CPython có trường refcount; gán tên, đưa vào list, truyền tham số đều tăng, xoá thì giảm. Về 0 là object bị giải phóng **ngay** (deterministic), gần RAII hơn là chờ GC như Java.
+- Chu trình tham chiếu (A chứa B, B chứa A) làm refcount luôn ≥ 1, nên cyclic GC phải quét định kỳ. GC có 3 thế hệ; ngưỡng mặc định {{gc.get_threshold()}} là (700, 10, 10); object sống sót được thăng lên thế hệ cũ. {{gc.collect()}} ép quét toàn bộ và trả về số object không đến được.
+- Bộ nhớ giải phóng không luôn trả lại OS ngay: pymalloc và glibc giữ arena theo thread. RSS tăng có thể do fragmentation hoặc native buffer (Arrow/Polars, NumPy, C extension), không chỉ do logic giữ object.
+
+### Tìm thủ phạm bằng tracemalloc
+
+~~~python
+import gc, tracemalloc
+
+tracemalloc.start(25)                 # ghi 25 frame cho mỗi điểm cấp phát
+gc.collect()
+snap1 = tracemalloc.take_snapshot()
+
+for _ in range(200):                  # chạy đủ nhiều batch để lộ tăng trưởng
+    run_batch()
+
+gc.collect()
+snap2 = tracemalloc.take_snapshot()
+cur, peak = tracemalloc.get_traced_memory()
+print("traced MB", cur / 2**20, "peak MB", peak / 2**20)
+
+for stat in snap2.compare_to(snap1, "lineno")[:5]:
+    print(stat)                       # file:dòng, size tăng, số allocation tăng
+    for frame in stat.traceback.format()[-3:]:
+        print(frame)
+~~~
+
+Đọc kết quả: dòng nào tăng **đều theo số batch** là nghi phạm. Traced tăng gần bằng RSS thì là object Python; traced phẳng mà RSS vẫn tăng thì kiểm tra buffer native, fragmentation của allocator hoặc dùng {{gc.get_objects()}} đếm loại object đang sống. {{cProfile}}/{{py-spy}} đo CPU, không đo RAM; {{tracemalloc}} có overhead nên chỉ bật trên staging.
+
+### Pattern rò rỉ hay gặp
+
+| Pattern | Vì sao không được giải phóng | Cách sửa |
+|---|---|---|
+| Dict cache key gần như duy nhất | giữ tham chiếu mạnh mãi mãi | {{lru_cache(maxsize=...)}} hoặc TTL có giới hạn |
+| Gom exception vào list | {{e.__traceback__}} giữ frame và biến local | chỉ lưu message hoặc log rồi bỏ object |
+| Mutable default {{def handle(x, buf=[])}} | tạo một lần lúc {{def}}, dùng chung mọi lần gọi | {{None}} làm sentinel, tạo list trong hàm |
+| Callback đăng ký không gỡ | object được register giữ tham chiếu ngược | {{weakref.ref}}, gỡ handler trong teardown |
+| Module-level list append mỗi record | global sống hết đời process | gom theo batch, xoá sau khi ghi xong |
+
+Nguồn khó thấy khác: {{functools.cache}} vốn không giới hạn, logging thêm handler trùng mỗi lần reload module, executor/thread không shutdown khi job lỗi, session ORM sống quá lâu, closure giữ DataFrame lớn chỉ để dùng một cột. Khi RSS tăng do vòng tham chiếu, đừng tắt GC để che — tìm chỗ tạo vòng và gọi {{gc.collect()}} ở ranh giới batch.
+
+### Ví dụ đời thực
+**Tân Hưng Data** (hư cấu) có 6 worker xử lý 15.000 hoá đơn/ngày, giới hạn container 2 GB. RSS tăng tuyến tính từ 320 MB lên 1,9 GB sau 38 giờ, OOMKilled 2 lần/tuần. Bật tracemalloc trên staging: sau 6 giờ traced tăng 1,35 GB, top 2 điểm là {{etl/rates.py:41}} (86%, dict {{_fx_cache}} 2,3 triệu entry, key theo số tiền thay vì theo ngày tỷ giá) và {{etl/load.py:88}} (9%, list {{failed_rows}} giữ exception có traceback). Sửa: cache theo cặp {{(currency, rate_date)}} với {{lru_cache(maxsize=4096)}} (dưới 1 MB), lỗi chỉ lưu message. RSS ổn định 390 MB suốt 14 ngày, traced còn khoảng 120 MB, 0 lần OOM.
+
+### Trả lời mẫu khi phỏng vấn
+"CPython quản lý bộ nhớ bằng reference counting nên object được giải phóng ngay khi hết tham chiếu; cyclic GC chỉ xử lý các vòng tham chiếu mà refcount không về được 0. Vì vậy rò rỉ trong Python chủ yếu là còn tham chiếu sống: cache dict không giới hạn, list gom exception giữ cả traceback và frame local, callback đăng ký mà không gỡ, hay default argument mutable tích luỹ giữa các lần gọi. Khi worker tăng RSS, tôi không đoán mà bật tracemalloc, chụp snapshot sau gc.collect trước và sau vài trăm batch, rồi so sánh theo dòng code để xem dòng nào tăng đều. Tôi cũng đối chiếu traced memory với RSS: nếu traced phẳng mà RSS vẫn tăng thì nghi buffer native như Polars hay NumPy hoặc fragmentation của allocator. Cách sửa là bọc cache bằng lru_cache có maxsize, chỉ log message thay vì giữ exception, thay default bằng None, và dùng weakref cho callback. Tôi cũng không tắt cyclic GC để che triệu chứng."
+
+> Senior tip: Dù đã sửa leak, xử lý job theo tiến trình ngắn sống (batch rồi thoát) hoặc cảnh báo khi RSS vượt 70% limit vẫn là lưới an toàn cho các thư viện native bạn không kiểm soát được.`,
+    follow: [
+      'Vì sao một object nằm trong vòng tham chiếu có __del__ vẫn được dọn? PEP 442 xử lý thế nào?',
+      'tracemalloc không thấy phần tăng của RSS — bạn kiểm tra native buffer và fragmentation thế nào?',
+      'Khác biệt giữa tắt cyclic GC, gọi gc.collect() theo batch và gc.freeze() trước khi fork?'
+    ],
+    tags: ['python', 'memory', 'reference-counting', 'gc', 'tracemalloc', 'leak', 'mutable-default']
+  },
+  {
+    id: 'python-052',
+    topic: 'python',
+    level: 'senior',
+    q: 'Dự án ETL Python chạy giống hệt nhau trên máy dev nhưng lên CI/production lại lỗi sau một lần cài sạch: thêm một dependency mới kéo theo gói gián tiếp bị nâng major và vỡ. Là senior, bạn trình bày cách tái lập môi trường triệt để: venv, khai báo trong {{pyproject.toml}}, lock file có hash, chọn wheel đúng phiên bản Python/OS, và các bước kiểm chứng trong CI/container. Vì sao "pin phiên bản" bằng requirements.txt đơn thuần vẫn có thể trôi?',
+    a: `**Tóm tắt:** Tái lập môi trường là kiểm soát **cả tập gói đã resolve**: ràng buộc ghi trong {{pyproject.toml}}, resolve một lần thành **lock file** chứa phiên bản chính xác của cả gói gián tiếp, hash và marker theo OS/Python; dev, CI và image production đều cài từ đúng lock ở chế độ không tự cập nhật ({{uv sync --frozen}} hoặc {{pip install --require-hashes}}). Ngoài gói Python còn phải ghim phiên bản Python, base image theo digest, wheel đúng ABI/nền tảng và thư viện hệ thống. {{requirements.txt}} chỉ ghi gói trực tiếp, {{pip freeze}} chỉ chụp một máy nên gói gián tiếp vẫn trôi.
+
+### Vì sao requirements.txt đơn thuần bị trôi
+- Dòng kiểu {{polars>=1.0}} để pip resolver (bản mới từ 20.3) tự chọn bản mới nhất cho **cả cây phụ thuộc**; hôm nay và 3 tháng sau cho kết quả khác nhau.
+- {{pip freeze}} chụp môi trường đang có (gồm gói dev, {{pywin32}} chỉ chạy Windows) nên có thể không cài được trên Linux, lại không có hash để phát hiện gói bị thay thế.
+- {{~=1.4.2}} cho phép tới dưới 1.5; {{==}} chỉ ghim một bản nhưng ghim top-level thì gói gián tiếp vẫn trôi.
+- Wheel gắn CPython/ABI/OS ({{cp310-cp310-manylinux_2_17_x86_64}}); Alpine (musl) không cài được wheel manylinux (glibc), và lock đúng trên Windows chưa chắc có wheel Linux.
+
+~~~flow
+title: Chuỗi tái lập từ khai báo tới production
+dir: TB
+dev[pyproject.toml + ràng buộc] -> lock[Lock file có hash và marker]
+lock -> sync[Cài frozen từ lock]
+sync -> ci[CI: lock check, mypy, pytest]
+lock -> img[Image pin digest Python]
+lock -> off[Wheel bundle cho OS đích]
+ci -> prod[Triển khai]
+img -> prod
+off -> prod
+~~~
+
+### Quy trình cụ thể
+
+~~~bash
+# uv: sinh lock, cài đúng lock, CI kiểm tra lock khớp pyproject
+uv lock
+uv sync --frozen
+uv lock --check
+
+# Phương án pip-tools, cài kèm hash để chặn gói bị thay thế
+pip-compile --generate-hashes requirements.in -o requirements.txt
+pip install --require-hashes -r requirements.txt
+
+# Tải wheel cho server Linux không internet
+pip download -r requirements.txt --only-binary=:all: --platform manylinux2014_x86_64 --python-version 3.10 --implementation cp -d wheelhouse
+~~~
+
+Trong {{pyproject.toml}}: {{requires-python = ">=3.10,<3.11"}}, {{dependencies}} ràng buộc rộng; nhóm dev ở {{[dependency-groups]}}.
+
+- **Dev/CI** cài cùng lệnh từ lock, cùng {{requires-python}}; CI chạy ma trận 3.10/3.11 và cache gói theo hash lock.
+- **Docker**: ghim base image theo tag và digest ({{python:3.10.14-slim-bookworm@sha256:...}}), cài từ lock bằng {{--require-hashes}} hoặc {{uv sync --frozen --no-dev}}; libpq và Oracle Instant Client cũng cố định.
+- **Thư viện nội bộ** gắn {{py.typed}}, ràng buộc rộng trong {{dependencies}}; **ứng dụng** lock kín toàn bộ cây và chạy {{pip-audit}} trên lock trong CI.
+
+| Mức ghim | Tái lập | Dùng cho |
+|---|---|---|
+| Range {{>=x,<y}} | cần lock đi kèm | ứng dụng, thư viện |
+| Pin exact top-level | gói gián tiếp vẫn trôi | script nhỏ |
+| Lock + hash, cài frozen | cao, ổn định | production |
+
+### Pitfall production
+- CI chỉ cài frozen/locked và fail nếu lock lệch; đừng chạy {{uv add}} hay {{pip install -U}} trong CI.
+- Lock không ghim Python patch hay base image: {{python:3.10-slim}} trôi patch vẫn có thể đổi hành vi.
+- Không có lock và hash thì không phát hiện gói bị publish đè; bật {{--require-hashes}} và audit trong CI.
+
+### Ví dụ đời thực
+**Phú Long Retail** (hư cấu) có 6 service ETL Python 3.10. Một dev thêm thư viện dự báo vào {{requirements.txt}} với dòng {{numpy>=1.24}}; venv local đã có numpy 1.26.4 nên test xanh, nhưng CI cài sạch kéo numpy 2.0.1 và một gói native build cho numpy 1.x lỗi ngay khi import ("compiled using NumPy 1.x cannot be run in NumPy 2.0.1"). Deploy bị chặn, tốn 3 giờ điều tra. Đội chuyển sang {{pyproject.toml}} + {{uv.lock}} (74 gói, có hash), CI chạy {{uv lock --check}} và {{uv sync --frozen}}, bundle offline Linux tạo bằng {{pip download --only-binary=:all: --platform manylinux2014_x86_64 --python-version 3.10}} để phát hiện sớm gói thiếu wheel. 14 tháng sau: 0 sự cố lệch môi trường, thời gian cài image từ 3 phút 10 giây xuống 45 giây.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi tách hai thứ: ràng buộc và kết quả resolve. Ràng buộc nằm trong pyproject.toml, kết quả resolve nằm trong lock file ghi chính xác phiên bản của mọi gói gián tiếp kèm hash và marker theo OS, Python. Mọi môi trường dev, CI và image production đều cài từ cùng lock ở chế độ không tự cập nhật, như uv sync --frozen hoặc pip install --require-hashes; CI kiểm tra thêm lock có khớp pyproject không. Ngoài gói Python tôi ghim phiên bản Python và base image theo digest, vì lock không khóa được libpq hay Oracle Instant Client hay patch của Python. Wheel phải khớp ABI và nền tảng: manylinux cho glibc, musllinux cho Alpine, nên khi đóng gói offline tôi dùng pip download với platform và python-version của máy đích ngay trong CI để phát hiện thiếu wheel sớm. requirements.txt chỉ ghi top-level hoặc pip freeze một máy thì gói gián tiếp vẫn trôi ở lần cài sạch."
+
+> Senior tip: Hãy cài thử từ lock lên venv hoàn toàn mới trong CI (không dùng cache cũ) ít nhất mỗi ngày; lỗi "chạy trên máy tôi" gần như luôn nằm ở trạng thái cũ mà venv local che mất.`,
+    follow: [
+      'uv sync --frozen khác uv sync --locked và uv lock --check thế nào?',
+      'Vì sao pip freeze từ máy Windows thường không dùng được để dựng image Linux?',
+      'Bạn xử lý gói chỉ có source distribution, không có wheel manylinux, thế nào?'
+    ],
+    tags: ['python', 'reproducibility', 'venv', 'pyproject', 'lockfile', 'pinning', 'wheel', 'supply-chain']
+  },
+  {
+    id: 'python-053',
+    topic: 'python',
+    level: 'lead',
+    q: 'Bạn là tech lead của nhóm 8 dev phụ trách repo Python khoảng 140.000 dòng (ETL Oracle và vài dịch vụ FastAPI): test chạy CI 27 phút, khoảng 10% lần chạy flaky, lỗi kiểu dữ liệu chỉ nổ trên production, ai cũng ngại sửa code cũ. Bạn đặt chiến lược typing và pytest cho cả nhóm thế nào: lộ trình áp mypy, chọn Protocol/TypedDict/generics ra sao, tổ chức fixture/parametrize/monkeypatch để test nhanh và không flaky, và đo hiệu quả bằng chỉ số gì?',
+    a: `**Tóm tắt:** Lộ trình là **ratchet**: bật mypy **strict cho code mới**, nâng dần package cũ theo lịch, mỗi ignore kèm mã lỗi và ticket; validate dữ liệu ở biên (API, file, DB) rồi bên trong tin vào type checker. Với pytest, tách unit test chạy mỗi PR khỏi integration test Oracle chạy nightly; fixture mặc định function-scope, session-scope chỉ cho tài nguyên bất biến; parametrize mô tả ma trận case. Đo bằng thời gian CI, tỉ lệ flaky, lỗi type lọt và thời gian review.
+
+### Typing: từ "chú thích" thành hợp đồng
+- Annotation Python **không kiểm tra lúc chạy**, chỉ mypy/pyright đọc tĩnh; dữ liệu ngoài (JSON, CSV, dòng Oracle) phải validate runtime (Pydantic v2 hoặc hàm kiểm tra).
+- {{Protocol}} cho hợp đồng theo hình dạng, dễ fake; {{ABC}} khi cần kế thừa danh nghĩa; {{TypedDict}} cho dict cố định (không validate runtime); {{dataclass(frozen=True)}} cho bản ghi; {{Literal}}, {{TypeVar}}, {{ParamSpec}}, {{TypeGuard}} cho tập hữu hạn, generic, decorator và hàm kiểm tra kiểu.
+- Python 3.10 có {{X | Y}}, {{ParamSpec}}, {{TypeGuard}}; {{Self}}, {{NotRequired}} cần 3.11 nên dùng {{typing_extensions}}. {{from __future__ import annotations}} giúp tham chiếu vòng, nhưng FastAPI/Pydantic resolve lúc chạy nên tên phải import được.
+- Lộ trình trong {{pyproject.toml}}: strict cho package mới, override {{ignore_errors}} cho legacy, bật {{warn_unused_ignores}}, cấm {{# type: ignore}} không mã lỗi, gắn {{py.typed}} cho thư viện nội bộ. Đừng bật {{disallow_untyped_defs}} cho cả repo cũ: hàng nghìn lỗi khiến dev bỏ qua cảnh báo.
+
+### Pytest: nhanh, cô lập, ít flaky
+- **Fixture**: mặc định {{function}} để mỗi test sạch; {{scope="session"}} chỉ cho hạ tầng đắt, bất biến (schema Oracle, connection factory), không để test sửa dữ liệu dùng chung. Dùng {{yield}} để teardown luôn chạy; fixture factory trả về hàm tạo case, {{tmp_path}} riêng từng test nên {{-n auto}} (pytest-xdist) an toàn.
+- **parametrize**: đặt {{ids}} đọc được, dùng {{pytest.param(..., marks=pytest.mark.xfail(reason=...))}} cho case đã biết lỗi; tránh nhân chéo nhiều parametrize thành hàng trăm case.
+- **monkeypatch**: tự hoàn nguyên sau mỗi test; patch **nơi tên được dùng** ({{"etl.loader.query"}}), vì {{from ... import query}} giữ tham chiếu cũ; với thời gian nên inject {{clock}} thay vì patch {{datetime.now}}.
+
+~~~python
+import pytest
+
+@pytest.fixture
+def make_row():
+    def _make(**overrides):
+        row = {"sku": "A1", "qty": 10}
+        row.update(overrides)
+        return row
+    return _make            # factory cho từng case
+
+@pytest.mark.parametrize("qty,expected", [
+    pytest.param(0, 0, id="zero-qty"),
+    pytest.param(-3, 0, id="negative-clamped"),
+])
+def test_net_qty(make_row, qty, expected):
+    assert net_qty(make_row(qty=qty)) == expected
+
+def test_loader_uses_fake(monkeypatch):
+    calls = []
+    monkeypatch.setattr("etl.loader.query", lambda sql: calls.append(sql) or [])
+    assert load_pending() == [] and calls and "STOCK_MOVE" in calls[0]
+~~~
+
+- **Tách cờ, flaky, coverage**: unit test chạy PR với {{-m "not integration"}}; integration Oracle chạy nightly, mỗi worker một schema hoặc transaction riêng. Không retry che flaky: ghi nhận qua JUnit, gắn chủ sở hữu, quarantine có ticket; hay gặp là state dùng chung, {{sleep}} chờ thật, mạng thật. Coverage dùng {{--cov-branch}}, ưu tiên phần thay đổi thay vì 100% repo.
+
+### Ví dụ đời thực
+**Cửu Long Logistics** (hư cấu) có 8 dev, 140.000 dòng Python, 1.150 test, CI 27 phút, 10% lần chạy flaky. Nguyên nhân: 23 fixture module/session chia sẻ DataFrame bị test sửa; 11 test ngủ chờ thread; nhiều test dùng {{unittest.mock.patch}} decorator rò trạng thái khi lỗi. Hai quý sau: mypy strict cho 4 package mới, trả nợ legacy theo 6 đợt (1.200 lỗi về 0), thay mock bằng Protocol và fake, chuyển 120 integration test sang nightly, sửa fixture sang function-scope/factory, bật xdist 4 worker. Kết quả: CI 7 phút 40 giây, flaky 0,6%, lỗi type production còn 2 sự cố/năm, review PR từ 9 giờ xuống 4 giờ.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi tiếp cận theo lộ trình chứ không big bang. Với typing, tôi bật mypy strict cho code mới trước, code cũ nâng dần theo package, mỗi ignore ghi mã lỗi và ticket, thư viện chung gắn py.typed. Tôi chọn Protocol cho hợp đồng theo hình dạng, TypedDict cho payload dạng dict, TypeVar và ParamSpec cho generic và decorator; annotation không kiểm tra lúc chạy nên phải validate ở biên bằng Pydantic hoặc hàm kiểm tra. Với pytest, mặc định fixture function-scope, chỉ session-scope cho hạ tầng bất biến; dùng fixture factory và tmp_path để test độc lập, parametrize có id rõ ràng, monkeypatch phải patch đúng nơi tên được dùng. Tôi tách unit test chạy mỗi PR khỏi integration test Oracle chạy theo lịch, không dùng retry che flaky mà quarantine có chủ sở hữu. Chỉ số theo dõi là thời gian CI, tỉ lệ flaky, lỗi type lọt production và thời gian review."
+
+> Senior tip: Đừng biến coverage hay số test thành KPI thi đua — dev sẽ viết test gọi hàm cho có. Hãy theo dõi **chất lượng tín hiệu**: tỉ lệ flaky, thời gian CI, và số lỗi lọt qua mà lẽ ra test hoặc mypy phải bắt; mỗi lỗi lọt là một test hồi quy mới.`,
+    follow: [
+      'Vì sao annotation không chặn được lỗi lúc chạy và bạn validate ở biên thế nào?',
+      'Fixture scope session và module gây flaky ra sao? Cách cô lập khi bật pytest-xdist?',
+      'Làm sao áp mypy strict cho repo legacy mà không làm dev bỏ qua cảnh báo?'
+    ],
+    tags: ['python', 'typing', 'mypy', 'pytest', 'fixtures', 'parametrize', 'monkeypatch', 'lead']
   }
 );
