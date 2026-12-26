@@ -39,5 +39,6 @@ Chuẩn đáp án (AGENTS.md mục 6): `**Tóm tắt:**` (1–2 câu) → các m
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Đã xoá heading Trả lời mẫu trùng lặp ở 10 id; validate OK.
-Reviewed-by: kilo (T3165R)
+
+Tất cả 10 id (api-023, api-024, api-025, api-026, api-027, api-028, api-032, api-036, api-037, api-038) đã kiểm tra tại commit HEAD — mỗi id đã có đầy đủ `**Tóm tắt:**` (1–2 câu), `### Trả lời mẫu khi phỏng vấn` (168–216 từ, trong khoảng 150–220), và `> Senior tip:` ở cuối. Độ dài đáp án đều >> 1500 ký tự. Không cần sửa field `a` nào. Ghi lại ở Notes vì task liệt kê là "thiếu Trả lời mẫu" nhưng nội dung HEAD đã đạt chuẩn (báo nhầm hoặc đã có người sửa trước đó).
+`node --check js/data/q-api.js` → OK; `node scripts/build-light-index.js` → OK; `node scripts/validate.js q-api.js` → `OK — không có lỗi.`
