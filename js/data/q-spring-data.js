@@ -29684,4 +29684,226 @@ Team thêm tag orderId để debug; Prometheus series từ 15k lên 900k, chi ph
     'Làm sao aggregate metric theo service trong Grafana?'
   ],
   tags: ['Micrometer', 'observability', 'cardinality', 'MeterFilter', 'exemplar', 'naming'],
+},
+{
+  id: 'spring-197',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Bạn thiết kế API versioning cho hệ thống có CDN và nhiều gateway: phiên bản nên nằm trong đường dẫn, header hay query? Làm sao đảm bảo cache không trả nhầm phiên bản, và bạn rà soát gì trước khi thêm version mới?',
+  a: `**Tóm tắt:** Versioning không chỉ là chọn chỗ đặt số, mà là quyết định cách cache và gateway phân loại request. Nếu version nằm trong đường dẫn, mỗi phiên bản là URL riêng nên cache thường tự tách theo URL; nếu version nằm trong header hoặc query, cùng một URL có nhiều phiên bản nên cache phải ghi nhận version trong khóa cache, thường qua header Vary hoặc cấu hình riêng của CDN/gateway. Thiếu bước này là nguyên nhân kinh điển của việc client mới nhận dữ liệu cũ hoặc ngược lại. Quy tắc thực dụng: ưu tiên path khi cần cache và debug đơn giản, dùng header khi muốn giữ URL ổn định và kiểm soát được cache, và luôn test qua một lớp cache thật thay vì chỉ test trực tiếp tới server.
+
+### Thuật ngữ cần nắm
+- **API versioning**: quản lý nhiều phiên bản của một API để ứng dụng khách cũ vẫn chạy khi API thay đổi.
+- **Cache**: bản sao tạm của phản hồi để lần sau đọc nhanh hơn; có thể nằm ở trình duyệt, proxy nội bộ, CDN hoặc gateway.
+- **Cache key**: danh sách yếu tố dùng để phân biệt một phản hồi; thường là phương thức, URL và một số header theo quy tắc của cache.
+- **HTTP cache**: cơ chế cache theo chuẩn HTTP, gồm cache cục bộ và cache chia sẻ như CDN hoặc proxy.
+- **Vary**: header HTTP nói rằng phản hồi phụ thuộc vào giá trị của header khác, nên cache phải tạo khóa riêng cho từng giá trị.
+- **CDN**: mạng phân phối nội dung, lưu bản sao gần người dùng để giảm độ trễ.
+- **Gateway**: lớp trung gian tiếp nhận request, có thể cân bằng tải, ghi log, kiểm soát truy cập và cache.
+- **Path, query, header**: ba vị trí đặt phiên bản trong yêu cầu HTTP, tương ứng là trong đường dẫn, trong tham số URL và trong tiêu đề request.
+
+### Cơ chế: cache dựa trên khóa nào
+1. Khi client gửi request, cache không đọc toàn bộ request; nó dựng một khóa từ các thành phần được phép: phương thức, URL, query tùy cấu hình, và các header được khai báo. Nếu hai request có cùng khóa, cache trả phản hồi cũ mà không gọi lại ứng dụng.
+2. Với path versioning, URL khác nhau nên khóa khác nhau: /v1/orders và /v2/orders là hai tài nguyên riêng. Đây là lý do cách này dễ hiểu và ít hợm phép: không cần cấu hình thêm để tách cache, miễn cache không gộp URL khác nhau, mà chuẩn HTTP thì không gộp.
+3. Với header versioning, URL giống nhau nhưng API-Version khác nhau. Nếu cache không biết header này là phần của khóa, nó có thể trả phản hồi phiên bản 1 cho client gửi phiên bản 2. Cách khắc phục là khai báo header đó trong Vary, ví dụ Vary: API-Version, hoặc cấu hình khóa cache ở gateway/CDN có tính header.
+4. Với query versioning, /orders?version=1 và /orders?version=2. Nếu cache đưa query vào khóa thì tách được; nếu cache bỏ query được coi là không quan trọng hoặc chỉ dùng path thì gộp. Ngoài ra client hoặc proxy có thể chuẩn hóa, thêm hoặc bỏ query, làm khóa không ổn định.
+5. Gateway nằm giữa có thể là điểm gãy: nó có thể bỏ header khi chuyển tiếp, chỉ cache theo path, hoặc rewrite URL. Nếu version không sống qua mọi lớp, server nhận sai phiên bản dù client gửi đúng. Vì vậy phải test xuyên suốt: client, gateway, cache và ứng dụng.
+
+### Bốn cách đặt phiên bản, ưu và nhược
+| Cách | Cache | Ưu | Nhược |
+|---|---|---|---|
+| Path, ví dụ /v2/orders | Tự tách theo URL | Rõ ràng, dễ log, dễ test, ít phụ thuộc cấu hình cache | URL dài, nhiều route, phiên bản nằm trong link; client cũ hay bookmark vẫn trỏ v1 nên phải giữ route |
+| Header, ví dụ API-Version | Cần Vary hoặc khóa cache có header | Giữ URL gọn, một endpoint nhiều phiên bản, tiện cho client SDK | Nếu thiếu Vary hoặc không cấu hình CDN thì trả nhầm; Vary làm tăng số mục cache và có thể giảm tỷ lệ hit; một số CDN hỗ trợ Vary hạn chế |
+| Query, ví dụ ?version=2 | Phụ thuộc cache có đưa query vào khóa | URL vẫn gọn, dễ thấy trong log | Dễ bị bỏ, thêm hoặc sắp xếp lại bởi client, proxy; có thể lộ version; nhiều cache chỉ chuẩn hóa path |
+| Chưa có version | Không tách | Đơn giản | Không thể phục vụ nhiều hợp đồng cùng lúc; chỉ dùng cho API chưa ổn định hoặc nội bộ |
+
+Lưu ý: không có cách nào tự động đúng cho mọi CDN. Tài liệu của từng CDN quyết định header nào được tính vào khóa và Vary được hỗ trợ đến đâu; phải kiểm tra và test với CDN thật hoặc cấu hình mô phỏng.
+
+### Cách khai báo ở phía server, minh hoạ
+~~~java
+@GetMapping(path = "/orders", version = "1")
+public List<OrderV1> ordersV1() { /* hợp đồng cũ, không đổi cấu trúc */ }
+
+@GetMapping(path = "/orders", version = "2")
+public List<OrderV2> ordersV2() { /* hợp đồng mới */ }
+~~~
+Hai method này dùng cùng URL; framework chọn method theo phiên bản request. Nếu bạn chọn path, thay bằng /v2/orders và giữ /orders cho v1 nếu cần. Điểm quan trọng không nằm ở annotation mà ở chỗ: phiên bản phải được truyền qua đúng lớp cache và gateway, và bạn phải biết cache của mình tính header, query hay path vào khóa ra sao.
+
+### Lỗi hay gặp trên production
+- Thiếu Vary hoặc không có khóa theo version: client mới nhận dữ liệu cũ, log server thấy phiên bản đúng nhưng response không khớp. Đây là kiểu lỗi 200 OK nhưng sai nội dung, khó thấy từ số liệu lỗi HTTP.
+- Giả định CDN hỗ trợ mọi header: nhiều CDN chỉ cache một tập header hoặc không tách theo Vary tùy cấu hình và gói dịch vụ. Phải kiểm tra tài liệu và chạy test ở vùng edge, không chỉ test trong datacenter.
+- Gateway bỏ header hoặc rewrite path: version mất giữa đường, log gateway và log ứng dụng không khớp.
+- Cache lỗi: phản hồi 404 hoặc 500 có thể bị cache tạm, khiến client không thử lại được; cần kiểm tra chính sách cache cho lỗi và thời gian lưu.
+- Không log version: không biết phiên bản nào còn dùng, không phân biệt được lỗi do cache hay do code.
+- Chuẩn hóa URL không nhất quán: chữ hoa và thường, dấu gạch, thứ tự query, ký tự escape có thể tạo nhiều khóa cho cùng tài nguyên, gây cache miss, hoặc nhầm khóa nếu quy tắc không rõ.
+- Xoá version cũ quá sớm: client dùng URL cũ hoặc bookmark hỏng; nếu dùng header, client gửi version không còn hỗ trợ và phải trả lỗi rõ ràng.
+
+### Ví dụ đời thực
+Một hệ thống có khoảng 2,4 triệu request mỗi ngày cho endpoint /orders. Đợt ra v2, nhóm đặt version trong header API-Version để không đổi URL cho khách di động. CDN được cấu hình mặc định chỉ cache theo path. Sau khoảng 30 phút, một app mới gửi header phiên bản 2 nhưng một số edge trả dữ liệu cấu trúc cũ; hỗ trợ nhận khoảng 400 ticket trong một buổi, phần lớn là lỗi parse JSON. Điều tra: so hash response theo phiên bản tại cùng một edge, thấy vài edge trả bản 1; log gateway xác nhận header được gửi tới ứng dụng, nên nguyên nhân nằm ở khóa cache. Xử lý: thêm API-Version vào Vary hoặc khóa cache ở gateway và CDN nếu CDN hỗ trợ, làm sạch cache đúng tài nguyên, rồi thêm test integration qua gateway với hai phiên bản. Kết quả: lỗi sai nội dung về 0 trong khoảng hai giờ; tỷ lệ cache hit giảm khoảng 6% vì tách cache theo header, đánh đổi chấp nhận được để có nội dung đúng. Sau đó nhóm thêm metric theo phiên bản và theo edge để phát hiện sớm.
+
+### Trước khi thêm version mới, làm đủ những bước này
+Đừng chỉ thêm method và deploy. Hãy thêm test contract cho cả hai phiên bản, gồm trường bắt buộc, kiểu ngày giờ, giá trị null và danh sách rỗng. Kiểm tra cache và gateway bằng request đi qua cả hai phiên bản. Bật metric và log theo phiên bản. Chạy thử một phần traffic hoặc một nhóm khách. Có kế hoạch trả về phiên bản cũ nếu chỉ số xấu. Chỉ sau khi đã có số liệu và đã thông báo thì mới cân nhắc ngừng phiên bản cũ.
+
+### Trả lời mẫu khi phỏng vấn
+"Versioning phải được thiết kế cùng với cache, vì cache quyết định response nào được trả cho request nào. Nếu version nằm trong path, mỗi phiên bản là URL riêng nên cache thường tách tự nhiên, dễ debug, nhưng URL dài và client cũ hay bookmark vẫn cần route cũ. Nếu version nằm trong header, URL gọn hơn nhưng cache phải có Vary hoặc khóa cache tính header; nếu không, client mới có thể nhận dữ liệu cũ. Query cũng có thể làm, nhưng dễ bị client hoặc proxy thay đổi và phụ thuộc cấu hình cache. Tôi sẽ ưu tiên path khi cần đơn giản và quan tâm cache, debug, header khi cần giữ URL ổn định và kiểm soát được cache. Trước khi thêm version tôi sẽ test xuyên gateway và CDN, bật metric theo phiên bản, có contract test cho cả hai phiên bản, và không xoá bản cũ khi chưa có số liệu. Lỗi kinh điển là 200 OK nhưng trả sai phiên bản do cache, nên phải test qua lớp cache thật."
+
+> Senior tip: khi điều tra trường hợp client mới nhận dữ liệu cũ, đừng bắt đầu từ code controller; hãy so hash response theo phiên bản và theo edge hay cache, vì nguyên nhân thường nằm ở khóa cache chứ không ở logic.
+`,
+
+  follow: [
+    'Khi nào bạn chọn path versioning thay vì header, và vì sao?',
+    'Vary làm tăng số mục cache thế nào, và bạn đánh đổi hit rate như nào?',
+    'Làm sao phát hiện CDN hoặc gateway đang bỏ header phiên bản?'
+  ],
+  tags: ['API versioning', 'HTTP cache', 'CDN', 'Vary', 'gateway', 'Spring Boot 4'],
+  refs: [
+    { type: 'doc', title: 'Spring Boot 4.0 Release Notes', url: 'https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Release-Notes' }
+  ]
+},
+{
+  id: 'spring-198',
+  topic: 'spring',
+  level: 'lead',
+  q: 'Bạn phải nâng một hệ thống gồm 5 service từ Spring Boot 3.x lên 4.0 trong 6 tuần, có mốc khóa release cuối tháng. Bạn lập kế hoạch ra sao: thứ tự việc, kiểm thử, ra mắt từng service, phát hiện lỗi âm thầm và kế hoạch rollback? Rủi ro lớn nhất là gì?',
+  a: `**Tóm tắt:** Nâng Boot 4 là dự án phần mềm, không phải một lần đổi version. Chốt nền tảng trước: phiên bản Java, BOM và dependency, rồi liệt kê thay đổi có thể ảnh hưởng như Jackson 3, Hibernate 7, Tomcat 11 và Jakarta EE 11. Tiếp theo là test hợp đồng cho JSON, hành vi và database, nâng theo đợt hoặc canary thay vì tất cả cùng lúc, theo dõi chỉ số, và có kế hoạch rollback. Rủi ro lớn nhất không phải crash ngay mà là thay đổi âm thầm như định dạng JSON hoặc hành vi truy vấn, cùng xung đột thư viện làm ứng dụng không boot được.
+
+### Thuật ngữ cần nắm
+- **Spring Boot 4 / Spring Framework 7**: phiên bản mới, chạy từ Java 17 và hỗ trợ tới Java 25, xây dựng trên Jakarta EE 11.
+- **BOM**: danh sách phiên bản các thư viện do Spring quản lý, giúp mọi module dùng cùng một bản để tránh xung đột.
+- **Cây dependency**: danh sách thư viện và phiên bản mà project phụ thuộc, dùng để tìm chỗ ép phiên bản cũ.
+- **Version override**: khai báo phiên bản thủ công hơn bản trong BOM, có thể gây hai phiên bản cùng thư viện.
+- **Jackson 3**: thư viện serialize và deserialize JSON, đổi package từ com.fasterxml.jackson sang tools.jackson.
+- **Hibernate 7**: implementation JPA, có thể thay đổi cách sinh SQL, ánh xạ và hành vi flush.
+- **Tomcat 11**: servlet container mặc định, đi theo Jakarta EE 11.
+- **Test hợp đồng (contract test)**: test kiểm tra dạng request và response, gồm trường, kiểu, ngày giờ và cấu trúc, để phát hiện thay đổi âm thầm.
+- **Canary**: triển khai mới cho một phần nhỏ traffic trước khi mở rộng.
+- **Rolling deployment**: thay thế từng instance hoặc từng pod để dịch vụ không ngừng hoạt động.
+- **Rollback**: quay về bản trước; với database cần kế hoạch mở và rút schema tương thích.
+- **Baseline Java**: mức Java thấp nhất mà ứng dụng và build phải hỗ trợ.
+
+### Thứ tự việc nên theo
+1. Đo hiện trạng: danh sách service, JDK, test hiện có, số endpoint, database và phiên bản, thư viện bên thứ ba. Xác định đích Boot 4.0 và thời hạn thật, không đặt mục tiêu chỉ là boot được.
+2. Chốt baseline Java: Boot 4 yêu cầu Java 17 tối thiểu và hỗ trợ tới Java 25. Nếu production vẫn Java 17, code chỉ dùng tính năng ổn định tới Java 17. Nếu muốn Java 21 hoặc 25, hãy coi đó là đợt riêng và có kiểm tra riêng, tránh trộn với nâng framework.
+3. Khóa build: đặt mức đích biên dịch là 17 trong Maven hoặc Gradle, và chạy CI trên JDK 17 thật. Biên dịch bằng JDK mới mà không khóa đích có thể tạo bytecode mà JVM cũ không nạp được.
+4. Rà dependency: dùng cây dependency để tìm thư viện không hỗ trợ Boot 4 hoặc Jakarta EE 11, và tìm override đang ép phiên bản cũ. Rủi ro là lỗi class không tìm thấy hoặc lỗi method không tồn tại lúc boot, hoặc hành vi đổi lặng lẽ.
+5. Rà code: API đã deprecated, package Jackson 3, thay đổi Hibernate 7, validation, test framework và các chỗ tự tạo ObjectMapper hoặc tự cấu hình mapper. Đừng chỉ chạy test unit; cần test tích hợp và hợp đồng.
+6. Test đủ lớp: unit cho logic, integration cho bean và kết nối, contract test cho endpoint chính, và test database thật bằng Testcontainers nếu cần để bắt thay đổi SQL hoặc kiểu dữ liệu. Ưu tiên bài test cố định dữ liệu và kỳ vọng cụ thể, không chỉ check status 200.
+7. Nâng theo đợt: chọn một service hoặc nhóm nhỏ, triển khai canary một phần traffic, theo dõi lỗi, thời gian phản hồi, lỗi parse và nghiệp vụ. Mở rộng dần khi chỉ số ổn. Không nâng cả 5 service trong cùng một cửa sổ.
+8. Ra mắt có runbook: người on-call, cảnh báo, câu hỏi kiểm tra nhanh, và kế hoạch rollback. Với database, ưu tiên thay đổi mở được đọc của bản cũ, hoặc dùng chiến lược mở rồi rút, để rollback không mất dữ liệu.
+
+### Rủi ro chính và cách phát hiện
+| Rủi ro | Dấu hiệu | Cách phát hiện | Xử lý |
+|---|---|---|---|
+| JSON đổi do Jackson 3 | Mobile hoặc client parse lỗi, ngày giờ khác | Contract test và snapshot response | Giữ format cũ hoặc sửa client theo kế hoạch, không để client tự cố |
+| Hibernate 7 đổi SQL hoặc ánh xạ | Report sai, query chậm, lỗi mapping | Test tích hợp với database thật, xem execution plan | Chỉnh mapping hoặc query, kiểm tra dữ liệu mẫu |
+| Thư viện xung đột | Lỗi class không tìm thấy hoặc method không tồn tại lúc boot | Cây dependency, CI trên môi trường đích | Nâng thư viện, bỏ override, hoặc cô tính năng |
+| Test xanh nhưng production đỏ | Cấu hình, secret, timezone khác | Chạy môi trường giống production hơn, kiểm tra cấu hình | Sửa cấu hình và tách việc nâng khỏi thay đổi khác |
+| Migration database một chiều | Không rollback được, dữ liệu cũ hỏng | Kế hoạch schema, backup, test rollback | Dùng mở-rút, backup, có thời gian quay lại |
+
+### Ví dụ đời thực
+Một nhóm có 5 service và 6 tuần, cuối tháng khóa release. Họ nâng service A trước, bật canary 5% traffic. Một endpoint trả ngày giờ theo định dạng cũ, nên app mới lỗi parse; contract test bắt được trước khi mở rộng, nhóm sửa cấu hình mapper và thêm test cho mọi endpoint trả ngày. Service B gặp lỗi class không tìm thấy lúc boot ở một pod; cây dependency cho thấy một thư viện cũ bị override, nhóm nâng thư viện và chạy lại canary. Service C, D, E nâng dần theo tuần, mỗi đợt có cửa sổ theo dõi. Tổng kết sau hai tuần: không cần rollback toàn hệ thống, chỉ một dịch vụ tạm giữ phiên bản cũ. Chi phí chính không phải code thêm mà là test hợp đồng và thời gian theo dõi.
+
+### Lỗi hay gặp
+- Nâng Java, nâng Boot và thay đổi nghiệp vụ cùng lúc, nên không biết lỗi do đâu.
+- Chỉ chạy test unit, thiếu contract test và test database thật.
+- Bỏ qua migration database, để app mới chạy trên schema không tương thích.
+- Không có kế hoạch rollback vì migration không thể đảo.
+- Bỏ qua thư viện bên thứ ba chỉ vì project chính build xanh.
+- Coi việc app boot được là milestone hoàn thành, trong khi rủi ro thường nằm ở response và truy vấn.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi sẽ coi đây là dự án có nhiều hợp đồng: JSON, SQL, message và hành vi. Trước hết chốt baseline Java và khoá build, rồi rà dependency để tìm thư viện chưa hỗ trợ hoặc ép phiên bản cũ. Sau đó viết test hợp đồng cho endpoint chính, test tích hợp và test database, rồi nâng từng service theo đợt với canary và theo dõi lỗi, thời gian phản hồi, lỗi parse. Nếu có lỗi âm thầm như đổi định dạng JSON, tôi sẽ sửa ở tầng cấu hình hoặc hợp đồng và không mở rộng traffic cho tới khi ổn. Rollback phải được chuẩn bị từ trước, đặc biệt với migration database, nên tôi chọn thay đổi mở được đọc của bản cũ hoặc có backup và kế hoạch đảo. Rủi ro lớn nhất là thay đổi âm thầm và xung đột thư viện, không phải lỗi crash ngay."
+
+> Senior tip: đừng đo nâng cấp bằng việc application boot được; hãy đo bằng những hợp đồng công khai mà khách và hệ thống khác phụ thuộc, và có số liệu theo từng đợt canary.
+`,
+
+  follow: [
+    'Bạn phân chia nâng 5 service thế nào để giảm rủi ro?',
+    'Khi nào bạn chọn quay về bản cũ thay vì sửa ngay trong cùng đợt?',
+    'Làm sao kiểm tra migration database an toàn để rollback?'
+  ],
+  tags: ['Spring Boot 4', 'nâng cấp', 'migration', 'Jackson 3', 'Hibernate 7', 'canary'],
+  refs: [
+    { type: 'doc', title: 'Spring Boot 4.0 Release Notes', url: 'https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Release-Notes' }
+  ]
+},
+{
+  id: 'spring-199',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Đội ngũ bật JSpecify và @NullMarked cho một service Spring Boot 4 rồi nghĩ là đã xử lý null. Vì sao NullPointerException vẫn có thể xảy ra, và bạn dùng JSpecify đúng chỗ nào thay vì nhầm nó là kiểm tra runtime?',
+  a: `**Tóm tắt:** JSpecify là bộ annotation kiểu giúp công cụ phân tích biết một kiểu có thể có null hay không, chẳng hạn @Nullable cho một giá trị có thể null và @NullMarked để mặc định ở một gói hoặc lớp là không null. Đây là thông tin cho trình biên dịch, IDE và công cụ như NullAway, không phải code kiểm tra lúc chạy: JVM không đọc annotation để chặn null, và annotation không biến một giá trị null thành an toàn. NullPointerException vẫn có thể xảy ra từ dữ liệu đến từ ngoài, từ chỗ annotation thiếu hoặc quá rộng, hoặc từ việc bật annotation mà không bật công cụ kiểm tra. Dùng JSpecify để giảm lỗi ở biên và API công khai, kèm validation và xử lý tường minh; đừng coi nó là hàng rào runtime.
+
+### Thuật ngữ cần nắm
+- **JSpecify**: chuẩn annotation cho null safety trong Java, dùng @Nullable, @NonNull và @NullMarked.
+- **Annotation kiểu (type-use annotation)**: annotation gắn trực tiếp lên kiểu, nên vị trí rất quan trọng, ví dụ đánh dấu phần tử hay cả mảng.
+- **NullAway**: công cụ kiểm tra static trong build hoặc IDE, đọc annotation để báo lỗi có thể dẫn tới null.
+- **Thời gian biên dịch so với thời gian chạy**: lỗi được phát hiện khi build so với lỗi chỉ nổ khi chương trình thực thi tới đó.
+- **NullPointerException (NPE)**: lỗi runtime khi gọi method hoặc truy cập trường trên giá trị null.
+- **Biên ứng dụng**: điểm dữ liệu đầu vào vào hệ thống, như request HTTP, tin nhắn, kết quả database hoặc cấu hình.
+- **Generic và phần tử mảng**: List có thể chứa null, mảng có thể bị null ở cả tham chiếu lẫn phần tử, nên annotation phải đặt đúng vị trí.
+- **Reflection và deserialize**: cơ chế đọc dữ liệu hoặc tạo object bằng chuỗi tên, đôi khi không đi qua cùng các kiểm tra tường minh.
+
+### Cơ chế: annotation chỉ nói, không chặn
+1. Annotation JSpecify là dữ liệu kèm theo kiểu. Trình biên dịch, IDE và NullAway đọc nó để cảnh báo hoặc báo lỗi. Khi chạy, JVM vẫn xử lý giá trị như thường; không có bytecode kiểm tra tự động cho @Nullable hay @NullMarked.
+2. @NullMarked đặt quy tắc mặc định: mọi kiểu không ghi chú trong phạm vi được coi là không null. @Nullable tạo ngoại lệ cho một tham số, trường hoặc giá trị trả về. Mức độ chặt phụ thuộc cấu hình công cụ, chẳng hạn chỉ kiểm tra phạm vi có @NullMarked hay kiểm tra toàn bộ.
+3. Vì vậy một lỗi phổ biến là tin rằng "đã bật @NullMarked" là "đã chặn null". Thực tế chỉ có thế: công cụ sẽ báo tại chỗ nếu phát hiện khả dĩ truyền null vào kiểu không null, và chỉ khi cấu hình và quy tắc của công cụ đủ chặt.
+4. Nguồn null vẫn đến từ bên ngoài: JSON thiếu trường, cột database có thể null, cấu hình tùy chọn, thư viện bên thứ ba trả null, giá trị từ cache, hoặc kết quả từ reflection. Nguồn này có thể đi qua một lớp không có annotation, nên công cụ không biết.
+5. Với generic và mảng, vị trí annotation quyết định nghĩa. List<String> nói phần tử thường không null, còn List<@Nullable String> nói phần tử có thể null. Với mảng, đánh dấu mảng hay đánh dấu phần tử là hai chuyện khác nhau; đây là điểm dễ sai, đã có câu spring-139 giải thích chi tiết về @Nullable Object[] so với Object @Nullable [].
+6. Với ứng dụng Spring, dữ liệu vào từ HTTP hoặc cấu hình vẫn cần kiểm tra theo nghiệp vụ. Annotation giúp người đọc và công cụ hiểu ràng buộc, nhưng không thay thế validation phía biên và không đảm bảo thư viện bên thứ ba tuân theo cùng quy ước.
+
+### Minh hoạ: annotation báo lỗi build, runtime vẫn có thể nổ
+~~~java
+@NullMarked
+public class Coupon {
+    private final String code;
+    public Coupon(String code) { this.code = code; }
+    public String code() { return code; }
+}
+~~~
+Với lớp này, gọi new Coupon(null) sẽ bị NullAway hoặc IDE báo nếu cấu hình kiểm tra phạm vi. Khi chạy, constructor vẫn hoàn thành và code() trả về null; dòng tiếp theo như coupon.code().length() mới nổ NullPointerException. Annotation không chèn phép kiểm tra, nó chỉ giúp phát hiện khả năng đó trước khi chạy.
+
+Muốn chấp nhận null tường minh thì đánh dấu tham số:
+~~~java
+public Discount apply(@Nullable DiscountPolicy policy) {
+    if (policy == null) { return Discount.ZERO; }
+    return policy.apply(...);
+}
+~~~
+Ở đây @Nullable nói công cụ rằng caller có thể truyền null, và code phải xử lý. Nếu quên kiểm tra, lỗi vẫn có thể xảy ra; @Nullable không tự tạo giá trị mặc định.
+
+### Cách dùng đúng trong một service Spring Boot 4
+1. Bắt đầu ở phạm vi hẹp: gói hoặc lớp công khai, đặc biệt là API và lớp gateway dữ liệu. Bật @NullMarked ở đó và cấu hình NullAway hoặc IDE tương ứng, với mức báo lỗi phù hợp để không bị tràn cảnh báo ngay từ đầu.
+2. Xử lý theo lớp: biên nhận dữ liệu ngoài cần validation và xử lý null tường minh; lớp nghiệp vụ có thể giả định dữ liệu đã kiểm tra. Đừng đánh dấu @Nullable cho mọi thứ để tắt cảnh báo, vì như vậy mất giá trị của chính cơ chế này.
+3. Viết test với dữ liệu biên cực đoan: trường thiếu, null, chuỗi rỗng, danh sách rỗng, cột null. Test này phát hiện lỗi runtime mà công cụ static không bắt được.
+4. Giữ kiểm tra nghiệp vụ: validation ở tầng web, ràng buộc ở database, và kiểm tra chặt khi dữ liệu đến từ thư viện hoặc hệ thống khác. Null safety là một lớp bảo vệ, không thay thế lớp khác.
+5. Đo hiệu quả: đếm cảnh báo còn lại, số lỗi null trong production, và xem các annotation có thực sự được dùng hay chỉ để trang trí. Nếu annotation không đi kèm test và công cụ, lợi ích gần như bằng không.
+
+### Ví dụ đời thực
+Một service nhận payload từ cổng thanh toán. Trường mã giảm giá là chuỗi nhưng một phần lớn payload không có trường này. Code gọi .trim() ngay sau khi đọc, nên những request thiếu trường nổ NullPointerException và trả 500. NullAway không báo vì giá trị được xem là kiểu không null do deserializer hoặc do annotation chưa phủ lớp nhận dữ liệu. Hỗ trợ ghi nhận khoảng 2% request lỗi trong một giờ, tập trung vào một nhà cung cấp hay bỏ trường. Xử lý: làm trường thành tùy chọn, kiểm tra và mặc định giá trị an toàn, thêm validation rõ ràng, rồi viết test với payload thiếu trường. Sau đó nhóm bật @NullMarked ở lớp nhận dữ liệu và thêm test biên cực đoan vào CI. Lỗi null về 0, nhưng bài học là annotation không thay thế việc xử lý dữ liệu đầu vào.
+
+### Lỗi hay gặp
+- Nghĩ @Nullable hay @NullMarked là kiểm tra runtime hoặc là chặn null khi chạy.
+- Bật annotation nhưng không bật công cụ hoặc không đặt trong CI, nên không ai báo lỗi.
+- Chỉ annotate lớp mà bỏ qua generic, phần tử mảng và giá trị trả về, khiến nghĩa không đúng.
+- Dùng @Nullable cho mọi tham số để tắt cảnh báo, làm mất thông tin và buộc mọi người kiểm tra null lặp lại.
+- Nhầm annotation cũ JSR-305 với JSpecify, hoặc dùng chung quy ước giữa các công cụ khác nhau.
+- Không kiểm tra dữ liệu từ deserialize, reflection hoặc thư viện bên thứ ba, nơi annotation có thể không được tuân theo.
+- Coi null safety là đủ cho cả business rule, trong khi ràng buộc nghiệp vụ vẫn cần validation và ràng buộc database.
+
+### Trả lời mẫu khi phỏng vấn
+"JSpecify là annotation kiểu giúp công cụ phân tích biết kiểu có thể null hay không, chẳng hạn @Nullable và @NullMarked. Nó không chèn code runtime, nên JVM không chặn null và NullPointerException vẫn có thể xảy ra. Null vẫn đến từ request, database, cấu hình, thư viện bên thứ ba, reflection hoặc deserialize, và công cụ chỉ báo lỗi khi annotation và cấu hình đủ. Tôi dùng JSpecify ở biên và API công khai để giảm lỗi, kèm validation và xử lý tường minh, viết test với dữ liệu thiếu trường. Tôi không dùng @Nullable cho mọi thứ để tắt cảnh báo, và không coi null safety là thay thế business rule. Câu trả lời ngắn là: nó giảm NPE ở biên và API công khai, nhưng không phải hàng rào runtime; hãy nêu một nguồn null cụ thể mà annotation không chặn được."
+
+> Senior tip: khi được hỏi null safety có đảm bảo không NPE, hãy trả lời có điều kiện và nêu một ví dụ nguồn null cụ thể; điều đó cho thấy bạn hiểu giới hạn thay vì chỉ recite tên annotation.
+`,
+
+  follow: [
+    'Vì sao List<String> và List<@Nullable String> khác nhau trong cách kiểm tra?',
+    'Bạn bắt đầu bật JSpecify ở phạm vi nào cho một service lớn?',
+    'Làm sao phân biệt lỗi do thiếu annotation với lỗi do dữ liệu thật null?'
+  ],
+  tags: ['JSpecify', 'null safety', 'NullPointerException', 'NullAway', 'Spring Boot 4', 'validation'],
+  refs: [
+    { type: 'doc', title: 'Spring Boot 4.0 Release Notes', url: 'https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Release-Notes' }
+  ]
 });
