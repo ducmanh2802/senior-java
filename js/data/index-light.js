@@ -5586,6 +5586,8 @@ window.DATA_INDEX = {
     ["bug-072","ReDoS ở regex kiểm tra họ tên: 9 request làm CPU 100%, mở tài khoản tê liệt 47 phút","senior",["scenario","jvm","devops","api"]],
     ["bug-073","Cache key thiếu tham số trả dữ liệu sai người: giá VIP bị leak cho khách thường","senior",[]],
     ["bug-074","Tràn số int khi cộng tiền theo đồng: tổng doanh thu tháng thành số âm","senior",[]],
+    ["bug-075","Gửi task vào ExecutorService.submit, task ném lỗi nhưng không ai nhận được: Future bị bỏ qua","senior",["concurrency"]],
+    ["bug-076","So sánh Integer bằng {{==}} sai lặng trên số lớn hơn 127: IntegerCache","mid",["core"]],
   ],
   sd: [
     {"id":"sd-001","title":"Chuyển tiền liên ngân hàng qua Napas"},

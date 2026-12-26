@@ -15094,6 +15094,285 @@ Senior tip: overflow is silent.`
 ,
   related: [],
   tags: ['overflow', 'int', 'long', 'money', 'bug']
+},
+{
+  "id": "bug-075",
+  "title": "Gửi task vào ExecutorService.submit, task ném lỗi nhưng không ai nhận được: Future bị bỏ qua",
+  "domain": "Backend API / Xử lý nền",
+  "level": "senior",
+  "severity": "P2",
+  "minutes": 20,
+  "story": `**Bối cảnh dự án:** Dịch vụ xử lý đơn hàng (Spring Boot, 4 pod) có nhiều việc phải làm sau khi khách nhấn "Đặt hàng": gửi email xác nhận, cộng điểm thành viên, đẩy tồn kho về kho, ghi log phân tích. Để không làm request của khách chờ, team đẩy những việc này vào một thread pool (bể luồng tái sử dụng) bằng {{pool.submit(task)}}. Controller trả về 201 ngay lập tức, không đợi task xong.
+
+**Sự cố:** Sau khi deploy phiên bản mới, CSKH nhận hàng chục khiếu nại "đặt đơn rồi không nhận email", "không được cộng điểm". Lỗi chỉ xảy ra một số đơn, vào giờ cao điểm. Monitoring vẫn xanh: API trả 201, CPU/bộ nhớ bình thường, không có dòng ERROR nào trong log. Đội kỹ thuật kiểm tra database: đơn hàng đã tạo, nhưng email và điểm bị mất. Điều tra thấy code gửi email dùng {{pool.submit(() -> emailClient.send(orderId))}}, và task đôi khi ném {{RuntimeException}} khi máy chủ email tạm ngắt kết nối.
+
+**Nhiệm vụ của bạn:**
+1. Đọc code {{OrderWorker.process}} và hiểu tại sao lỗi trong task biến mất không dấu vết.
+2. Sửa để lỗi của task được ghi log kèm {{orderId}} và nguyên nhân, và được ném ra caller thông qua {{Future.get()}}.
+3. Không để task lẻ tẻ chạy trong bộ nhớ mà không ai theo dõi: pod khởi động lại thì task chưa xong sẽ mất, nên công việc quan trọng phải lưu lại (outbox) chứ không chỉ chạy bất đồng bộ trong bộ nhớ.`,
+  "artifacts": [
+    {
+      "name": "order-worker.log",
+      "lang": "text",
+      "content": `2026-11-12 21:05:02 INFO  [http-nio-8080-exec-3] OrderController : place order ORD-90041 user=U-220 status=201
+2026-11-12 21:05:03 INFO  [order-pool-1] EmailClient : sending email orderId=ORD-90041
+2026-11-12 21:05:03 ERROR EmailClient : Connection refused mail.smtp.internal (task ném lỗi, không ai bắt)
+2026-11-12 21:05:03 INFO  [http-nio-8080-exec-4] OrderController : place order ORD-90042 user=U-221 status=201
+-- order-service.log 21:00-21:30: 0 dòng ERROR, 0 dòng WARN từ OrderWorker; email và điểm của hàng chục đơn bị mất`
+    }
+  ],
+  "starter": `class OrderWorker {
+    final ExecutorService pool = Executors.newFixedThreadPool(2);
+    private final Log log;
+    OrderWorker(Log log) { this.log = log; }
+
+    /** Gửi task xử lý sau khi đặt hàng, không đợi task xong. */
+    void process(String orderId, Runnable task) {
+        pool.submit(task);   // BUG: Future bị bỏ qua, lỗi trong task không bao giờ được biết
+    }
 }
 
+class Log {
+    final List<String> errors = new ArrayList<>();
+    void error(String msg) { errors.add(msg); }
+}`,
+  "tests": `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+
+    public static void main(String[] args) throws Exception {
+        Log log = new Log();
+        OrderWorker w = new OrderWorker(log);
+
+        // 1. Task thành công: chạy xong, không có lỗi
+        CountDownLatch done1 = new CountDownLatch(1);
+        w.process("ORD-1", () -> { done1.countDown(); });
+        done1.await(10, TimeUnit.SECONDS);
+        check("task_thanh_cong_khong_loi", done1.getCount() == 0 && log.errors.isEmpty(),
+            "task phải chạy xong và không ghi log lỗi, errors=" + log.errors);
+
+        // 2. Task ném lỗi: phải ném ra caller và ghi log kèm orderId
+        RuntimeException surfaced = null;
+        try { w.process("ORD-2", () -> { throw new IllegalStateException("email server down"); }); }
+        catch (RuntimeException e) { surfaced = e; }
+        boolean logged = log.errors.stream().anyMatch(m -> m.contains("ORD-2") && m.contains("email server down"));
+        check("loi_task_duoc_bao_va_ghi_log", surfaced != null && surfaced.getMessage().contains("email server down") && logged,
+            "lỗi task phải ném ra caller và ghi log kèm orderId, surfaced=" + surfaced + " log=" + log.errors);
+
+        // 3. Task sau lỗi vẫn chạy được, pool không hỏng
+        CountDownLatch done3 = new CountDownLatch(1);
+        w.process("ORD-3", () -> { done3.countDown(); });
+        done3.await(10, TimeUnit.SECONDS);
+        check("task_sau_loi_vua_chay_duoc", done3.getCount() == 0,
+            "task sau khi có lỗi vẫn phải chạy được");
+
+        w.pool.shutdownNow();
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  "reference": `class OrderWorker {
+    final ExecutorService pool = Executors.newFixedThreadPool(2);
+    private final Log log;
+    OrderWorker(Log log) { this.log = log; }
+
+    /** Gửi task xử lý sau khi đặt hàng, không đợi task xong. */
+    void process(String orderId, Runnable task) {
+        Future<?> future = pool.submit(() -> {
+            try {
+                task.run();
+            } catch (Throwable t) {
+                log.error("task thất bại orderId=" + orderId + " cause=" + t.getMessage());
+                throw t;   // ném lại để Future giữ lỗi, caller có thể lấy via get()
+            }
+        });
+        try {
+            future.get();   // KHÔNG để Future bị bỏ qua: ném lỗi ra caller nếu task thất bại
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            throw new IllegalStateException("task thất bại orderId=" + orderId + ": " + cause.getMessage(), cause);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("task bị gián đoạn orderId=" + orderId, e);
+        }
+    }
+}
+
+class Log {
+    final List<String> errors = new ArrayList<>();
+    void error(String msg) { errors.add(msg); }
+}`,
+  "hints": [
+    "{{pool.submit(task)}} trả về một Future. Lỗi ném ra trong task được Future giữ lại (bọc trong {{ExecutionException}}), không in ra log và không ném ngược thread gọi. Nếu không ai gọi {{future.get()}} thì lỗi biến vĩnh viễn.",
+    "Khác với {{ExecutorService.execute}} (lỗi đi tới UncaughtExceptionHandler của thread và thường được in ra), Future giữ lỗi cho người tiêu thụ kết quả. Không có người tiêu thụ thì không có lỗi.",
+    "Cần lấy kết quả qua {{future.get()}} và xử lý {{ExecutionException}}, đồng thời ghi log kèm {{orderId}} để điều tra sau."
+  ],
+  "rootCause": `**Lỗi bị nuốt trong Future fire-and-forget.** {{pool.submit(task)}} trả về một đối tượng {{Future}} lưu kết quả (hoặc lỗi) của task. Khi task ném exception, Future **không** in stack trace và không ném ra thread nào; nó chỉ hoàn tất future ở trạng thái lỗi (bọc trong {{ExecutionException}}). Code gọi {{pool.submit}} rồi bỏ đi kết quả, không gọi {{get}} và không gắn handler lỗi, nên lỗi của email server không để lại dấu vết nào: monitoring vẫn xanh, không có dòng ERROR, nhưng email và điểm bị mất. Pod khởi động lại cũng làm mất mọi task chưa xong trong bộ nhớ.
+
+Đây là sai lầm "fire-and-forget" với tác vụ quan trọng: tác vụ phải được theo dõi (lấy kết quả Future, ghi log, retry hoặc lưu outbox), chứ không chỉ ném vào pool và quên.`,
+  "fix": `### Cách sửa trong bài
+1. **Lấy kết quả Future:** gọi {{future.get()}} sau khi submit để lỗi của task được ném ra caller (bọc trong {{ExecutionException}}, lấy {{getCause()}} để xem lý do thật).
+2. **Ghi log trong task:** bắt {{Throwable}} trong task, log kèm {{orderId}} và nguyên nhân, rồi ném lại để Future giữ lỗi.
+3. **Xử lý ngắt:** bắt {{InterruptedException}}, gọi {{Thread.currentThread().interrupt()}} và ném lỗi rõ ràng.
+
+~~~java
+void process(String orderId, Runnable task) {
+    Future<?> future = pool.submit(() -> {
+        try { task.run(); }
+        catch (Throwable t) {
+            log.error("task thất bại orderId=" + orderId + " cause=" + t.getMessage());
+            throw t;
+        }
+    });
+    try {
+        future.get();   // không để Future bị bỏ qua
+    } catch (ExecutionException e) {
+        Throwable cause = e.getCause() != null ? e.getCause() : e;
+        throw new IllegalStateException("task thất bại orderId=" + orderId + ": " + cause.getMessage(), cause);
+    } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException("task bị gián đoạn orderId=" + orderId, e);
+    }
+}
+~~~
+
+### Trên production thật
+- **Đừng để công việc quan trọng chạy kiểu fire-and-forget trong bộ nhớ.** Pod restart giữa chừng làm mất task. Cách bền vững: ghi bản ghi "cần xử lý" vào **outbox** trong cùng transaction với đơn hàng, rồi job/consumer xử lý và retry; consumer phải idempotent theo orderId.
+- Đặt timeout rõ ràng cho HTTP client và tác vụ nền, dùng executor riêng có giới hạn queue.
+- Metric đếm số task thất bại theo loại và cảnh báo khi tăng; đây là thứ thiếu khiến sự cố kéo dài.
+
+| Cách xử lý lỗi task | Đặc điểm |
+|---|---|
+| Bỏ qua Future (starter) | Lỗi bị nuốt hoàn toàn, không có log, monitoring xanh dù business thất bại |
+| future.get() ném lỗi ra caller | Caller biết ngay task thất bại, có thể trả 502 hoặc retry |
+| Ghi log + outbox | Có vết để điều tra, công việc được xử lý lại sau restart |
+
+### Phòng ngừa
+- Quy ước review: every {{ExecutorService.submit}} tạo ra phải được gọi {{get}}, trả về cho caller, hoặc có handler lỗi. Công cụ phân tích tĩnh (ví dụ Error Prone) cảnh báo khi bỏ qua future trả về.
+- Test với executor chạy đồng bộ hoặc CountDownLatch để kiểm tra nhánh lỗi một cách xác định.
+
+### Liên hệ phỏng vấn
+Câu hỏi "Future/CompletableFuture xử lý exception thế nào" rất hay gặp. Nói được ba điều là đủ điểm Senior: lỗi bị giữ trong future và có thể bị nuốt nếu không ai lấy kết quả; khác biệt giữa {{submit}} (trả Future) và {{execute}} (lỗi qua UncaughtExceptionHandler); và tác vụ quan trọng nên đi qua outbox chứ không chỉ chạy bất đồng bộ trong bộ nhớ.`,
+  "related": ["concurrency-001"],
+  "tags": ["executor", "future", "concurrency", "bug"]
+},
+{
+  "id": "bug-076",
+  "title": "So sánh Integer bằng {{==}} sai lặng trên số lớn hơn 127: IntegerCache",
+  "domain": "Core Java / Tính toán",
+  "level": "mid",
+  "severity": "P2",
+  "minutes": 15,
+  "story": `**Bối cảnh dự án:** Dịch vụ đếm lượt xem trang sản phẩm. Mỗi lần khách xem trang, service đọc số lượt từ Redis rồi so sánh với lượt lần trước để phát hiện sự thay đổi: nếu số lượt khác thì invalidate cache và ghi analytics. Code dùng {{Integer}} (kiểu tham-reference, được autoboxing tự động) và so sánh bằng {{if (current == previous)}}.
+
+**Sự cố:** Sau deploy, monitoring báo số lượt xem sản phẩm "biến đổi liên tục" dù không có khách nào xem thêm: cache bị invalidate liên tục, hệ thống tính toán lại giá và ghi analytics mà không cần. Điều tra thấy code mới dùng {{Integer}} thay vì {{int}} primitif, và so sánh {{==}} trên đối tượng {{Integer}}. Với số nhỏ (từ -128 đến 127) Java dùng lại đối tượng trong {{IntegerCache}} nên {{==}} trả đúng, nhưng số lớn hơn 127 (ví dụ 200 lượt) tạo đối tượng mới mỗi lần, nên {{current == previous}} trả {{false}} dù giá trị bằng nhau. Hệ thống liên tục coi số lượt "đã thay đổi" và làm việc thừa.
+
+**Nhiệm vụ của bạn:**
+1. Đọc code {{VisitCounter.hasChanged}} và giải thích tại sao so sánh {{Integer}} bằng {{==}} lại sai lặng trên số lớn hơn 127.
+2. Sửa để so sánh **giá trị**, không so sánh **đối tượng**: dùng {{.equals()}} hoặc {{Objects.equals()}}.
+3. Giải thích rõ khái niệm autoboxing, IntegerCache và khi nào dùng {{int}} primitif thay vì {{Integer}}.`,
+  "artifacts": [
+    {
+      "name": "counter-log.txt",
+      "lang": "text",
+      "content": "luot_xem=200 luot_truoc=200 hasChanged=true (SAI: bằng nhau nhưng == trả false)\nluot_xem=100 luot_truoc=100 hasChanged=false (dung tieng co: 100 nam trong IntegerCache)\n-- cai het: 200 luot xem bi bao la da thay doi, cache bi xoa va analytics bi ghi boi lan luot"
+    }
+  ],
+  "starter": `class VisitCounter {
+    private Integer previous;
+
+    /** Tra true neu luot xem moi khac luot truoc. */
+    boolean hasChanged(Integer current) {
+        return current != previous;   // BUG: so sanh tham chieu Integer, sai tren 127
+    }
+
+    void setPrevious(Integer v) { previous = v; }
+}`,
+  "tests": `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+
+    public static void main(String[] args) {
+        VisitCounter c = new VisitCounter();
+
+        // 1. So nho (trong IntegerCache -128..127), bang nhau: KHONG thay doi
+        c.setPrevious(100);
+        check("so_nho_bang_nhau_khong_thay_doi", !c.hasChanged(100),
+            "100 == 100 phai khong thay doi, thuc te hasChanged=" + c.hasChanged(100));
+
+        // 2. So lon hon 127, bang nhau: KHONG thay doi (starter bi sai o day)
+        c.setPrevious(200);
+        check("so_lon_bang_nhau_khong_thay_doi", !c.hasChanged(200),
+            "200 == 200 phai khong thay doi, thuc te hasChanged=" + c.hasChanged(200));
+
+        // 3. Gia tri khac nhau: thay doi
+        c.setPrevious(200);
+        check("gia_tri_khac_thay_doi", c.hasChanged(300),
+            "200 vs 300 phai thay doi, thuc te hasChanged=" + c.hasChanged(300));
+
+        // 4. Tu null sang co gia tri: thay doi
+        c.setPrevious(null);
+        check("tu_null_sang_co_gia_tri_thay_doi", c.hasChanged(50),
+            "null -> 50 phai thay doi, thuc te hasChanged=" + c.hasChanged(50));
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  "reference": `class VisitCounter {
+    private Integer previous;
+
+    boolean hasChanged(Integer current) {
+        return !Objects.equals(current, previous);
+    }
+
+    void setPrevious(Integer v) { previous = v; }
+}`,
+  "hints": [
+    "Autoboxing chuyen int thanh Integer tu dong, nhung {{==}} tren Integer so sanh **doi tuong (tham chieu)**, khong phai gia tri.",
+    "Java cache cac doi tuong Integer tu -128 den 127 (IntegerCache), nen so nho so bang == thong dung dung tieng co; so lon hon 127 tao doi tuong moi moi lan, nen {{==}} tra false dù gia tri bang nhau.",
+    "Dung {{current.equals(previous)}} hoac {{Objects.equals(current, previous)}} (van an null) de so sanh gia tri; hoac dung primitif {{int}} khi khong can null."
+  ],
+  "rootCause": `**So sanh Integer bang {{==}} so sanh tham chieu, khong phai gia tri.** {{Integer}} la kieu tham chieu (reference type), {{current == previous}} kiem tra hai bien co tro den cung mot doi tuong tren heap khong. Autoboxing chuyen int thanh Integer tu dong, va Java du tru {{IntegerCache}} chua cac doi tuong Integer tu -128 den 127 de tai su dung. Nen:
+- Lan gan previous = 200 tao doi tuong Integer #A (gia tri 200).
+- Lan goi hasChanged(200) autoboxing tao doi tuong Integer #B (gia tri 200, khac #A).
+- {{#A == #B}} la {{false}} dù ca hai deu chua gia tri 200.
+
+Ket qua: he thong lien tuc coi so luot 200 "da thay doi" va invalidate cache/ghi analytics cho moi lan doc, du khong co luot moi nao. Voi so nho (<= 127) IntegerCache tai su dung doi tuong nen bug khong ro — loi chi xuat hien khi luot xem vuot 127, dung luc he thong bat dau co luu luong that.`,
+  "fix": `### Cach sua trong bai
+So sanh **gia tri** bang {{.equals()}} (hoac {{Objects.equals()}} an voi null), khong phai tham chieu bang {{==}}:
+
+~~~java
+boolean hasChanged(Integer current) {
+    return !Objects.equals(current, previous);
+}
+~~~
+
+{{Objects.equals(a, b)}} tra {{true}} khi ca hai null, hoac khi {{a.equals(b)}} dung. Voi {{Integer}}, {{equals}} so sanh gia tri int ben trong nen 200 va 200 duoc coi la bang nhau.
+
+### Khi dung int thay vi Integer
+- Neu khong can gia tri null (vi du luot xem luon co so), hay dung primitif {{int}}: {{int previous}} va {{current == previous}} so sanh gia tri truc tiep, khong co autoboxing, khong co IntegerCache, nhanh va an toan hon.
+- Chi dung {{Integer}} khi can null (vi du "chua co du lieu") hoac lam generic type ({{List<Integer>>}}).
+
+### Loi hay gap
+- **{{==}} so sanh Integer:** dung tieng co voi so -128..127 do IntegerCache, sai lang voi so lon. Day la mot trong cac bug Java core "khong tim" nhat vi test voi du lieu nho deu pass.
+- **{{Integer.valueOf(int)}} vs {{new Integer(int)}}:** {{valueOf}} dung cache -128..127, {{new Integer()}} luon tao doi tuong moi. Khong bao giờ dung {{new Integer()}}.
+- **Autoboxing trong vong lap:** tao hang doi tuong Integer tam thoi, gay ap luc GC.
+
+### Tren production thuc
+- Quy uoc code: dung primitif {{int}}, {{long}}, {{double}} cho so lieu tinh toan; chi dung lop bao wrapper khi can null hoac generic.
+- Static analysis (SpotBugs, Error Prone) co rule canh bao so sanh {{==}} tren kieu bao (boxed type) — bat trong CI.
+- Test voi du lieu lon hon 127 (vi du 200, 1000) de ro loi IntegerCache.
+
+### Lien he phong van
+Cau hoi "vi sao {{Integer a = 200; Integer b = 200; a == b}} lai sai?" rat hay gap. Tra loi du: autoboxing, IntegerCache (-128..127), {{==}} so sanh tham chieu doi voi doi tuong, dung {{equals}} hoac primitif. Ke them: IntegerCache co the bi thay doi qua tham so JVM {{-XX:AutoBoxCacheMax}} nen khong nen du vao hanh vi cache nay trong code nghiep vu.`,
+  "related": ["core-001"],
+  "tags": ["autoboxing", "integer", "equality", "bug"]
+}
 );
