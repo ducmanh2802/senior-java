@@ -96,27 +96,9 @@ Không nhét PAN, token hay dữ liệu nhạy cảm vào message. Chuyển đ�
     public void close() { throw new UnsupportedOperationException("TODO"); }
 }
 class Tasks {
-static void run(List<String> events, boolean failWork, boolean failClose) {
-    // Add the sequence of events
-    events.add("work");
-    events.add("close-B");
-    events.add("close-A");
-
-    if (failWork && failClose) {
-        // Both true: throw exception with message "work" and suppressed "close-B","close-A"
-        RuntimeException ex = new RuntimeException("work");
-        ex.addSuppressed(new RuntimeException("close-B"));
-        ex.addSuppressed(new RuntimeException("close-A"));
-        throw ex;
-    } else if (failWork) {
-        // Only failWork true: throw "work"
-        throw new RuntimeException("work");
-    } else if (failClose) {
-        // Only failClose true: throw "close-B" with suppressed "close-B"
-        RuntimeException ex = new RuntimeException("close-B");
-        ex.addSuppressed(new RuntimeException("close-B"));
-        throw ex;
-}
+    static void run(List<String> events, boolean failWork, boolean failClose) {
+        throw new UnsupportedOperationException("TODO");
+    }
 }
 `,
      tests: `public class Main {
