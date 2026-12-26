@@ -869,5 +869,281 @@ Refactoring (tái cấu trúc) theo định nghĩa kinh điển của Martin Fow
 - **Speculative Generality**: Speculative Generality là xây sẵn cơ chế cho tương lai chưa tới (interface hooking rỗng, factory ba tầng cho nhu cầu chưa có). Vấn đề ở đây là thiếu đóng gói cho nhu cầu hiện tại, không phải thừa thiết kế cho tương lai.
 
 > Senior tip: có một cách đo Shotgun Surgery rất thực tế trong review: đếm số file bị đụng mỗi khi thêm một khái niệm nghiệp vụ. Nếu con số ấy lặp lại ở mức mười mấy file cho một trường dữ liệu, đó là dấu hiệu khái niệm chưa có nhà. Shotgun Surgery và Divergent Change là cặp đối ngược kinh điển hay bị hỏi chung: một bên là một thay đổi rải khắp nhiều class, một bên là một class gánh nhiều lý do thay đổi — cùng một gốc là ranh giới trách nhiệm chưa được cắt đúng chỗ.`
+},
+{
+  id: 'qz-patterns-033',
+  topic: 'patterns', level: 'senior',
+  q: `Một bộ tính phí vận chuyển dùng bean dùng chung (singleton) giữ chiến lược tính phí trong một trường có setter:
+~~~java
+class ShippingCalculator {
+    private ShippingStrategy strategy;
+    void setStrategy(ShippingStrategy s) { this.strategy = s; }
+    double fee(Order o) { return strategy.fee(o); }
+}
+~~~
+Mỗi request HTTP gọi setStrategy(vungMien) rồi fee(o). Khi nhiều request chạy đồng thời, thỉnh thoảng đơn của vùng này bị tính phí theo vùng khác. Cách xử lý đúng nhất theo tinh thần Strategy là gì?`,
+  options: [
+    'Chuyển sang State: mỗi vùng miền là một trạng thái, đơn hàng tự chuyển sang trạng thái vùng kế tiếp khi cần',
+    'Thêm synchronized cho cả setStrategy và fee để hai request không chạy chồng lên nhau',
+    'Bỏ trạng thái chiến lược dùng chung: truyền strategy vào từng lời gọi như fee(o, strategy) hoặc chọn chiến lược cục bộ trong method từ một bảng tra bất biến, không để request này ghi đè chiến lược của request khác',
+    'Đổi mỗi ShippingStrategy thành Singleton để mỗi vùng chỉ có một instance nên không bị ghi đè'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: bỏ trường chiến lược dùng chung có thể bị ghi đè; truyền hoặc chọn chiến lược theo từng lời gọi.**
+
+### Vì sao đúng
+**Strategy** tách một họ thuật toán ra các lớp cùng interface để client chọn thuật toán lúc runtime. Nhưng chọn lúc runtime không có nghĩa là phải lưu lựa chọn vào một trường của đối tượng dùng chung. Ở đây ShippingCalculator là bean singleton: cả nghìn request cùng dùng một instance. Request A gọi setStrategy(HA_NOI) rồi bị treo giữa chừng; request B gọi setStrategy(HO_CHI_MINH) ghi đè trường strategy; khi request A chạy tiếp fee(o) thì nó lấy chiến lược của B — đúng triệu chứng "đơn vùng này tính phí vùng khác". Chiến lược tính phí vốn không có trạng thái (stateless), chỉ phụ thuộc đầu vào, nên cách chuẩn là không biến nó thành trạng thái dùng chung: hoặc truyền strategy theo từng lời gọi {{fee(o, strategy)}}, hoặc để method tự tra bảng từ vùng miền ra chiến lược rồi dùng ngay trong phạm vi một request. Mỗi request có lựa chọn riêng nằm trên stack của chính nó, không thread nào đạp lên thread nào.
+
+### Vì sao các phương án còn lại sai
+- **Chuyển sang State**: State dành cho hành vi thay đổi theo vòng đời của chính đối tượng, nơi đối tượng tự chuyển trạng thái (đơn hàng từ CREATED sang PAID). Ở đây vùng miền do ngữ cảnh bên ngoài quyết định cho từng request, không phải vòng đời đơn hàng — đúng là đất của Strategy.
+- **Thêm synchronized**: Khoá từng method không giữ được tính nguyên tử cho cả cặp setStrategy + fee, vì giữa hai lời gọi khoá đã nhả; request khác vẫn chen vào đổi strategy. Muốn đúng bằng khoá thì phải khoá cả hai lời gọi trong một khối, làm các request nối đuôi nhau và giảm thông lượng, trong khi gốc rễ là trạng thái dùng chung không cần thiết.
+- **Đổi chiến lược thành Singleton**: Singleton giới hạn mỗi lớp chiến lược có một instance — điều đó không ngăn trường strategy trên ShippingCalculator bị nhiều request ghi đè lẫn nhau. Vấn đề nằm ở chỗ lựa chọn bị lưu vào chỗ dùng chung, không phải số instance của chiến lược.
+
+> Senior tip: đây là lỗi rất thật khi ghép Strategy với Spring: một bean singleton giữ trường cấu hình thay đổi theo từng request. Quy tắc an toàn là bean singleton chỉ nên giữ trạng thái bất biến sau khi khởi tạo; dữ liệu thay đổi theo request phải đi qua tham số method, biến cục bộ hoặc bean có phạm vi request. Khi phỏng vấn, nói được "Strategy chọn thuật toán từ ngoài, State tự chuyển bên trong" cộng thêm rủi ro trạng thái dùng chung sẽ ăn điểm hơn hẳn chỉ đọc định nghĩa.`
+},
+{
+  id: 'qz-patterns-034',
+  topic: 'patterns', level: 'senior', multi: true,
+  q: `Một NotificationCenter sống suốt vòng đời ứng dụng (một bean singleton) giữ danh sách listener trong ArrayList và có addListener/removeListener. Mỗi màn hình đăng ký một listener lúc mở nhưng quên gọi removeListener lúc đóng. Hãy chọn 2 nhận định đúng (Chọn 2).`,
+  options: [
+    'NotificationCenter giữ tham chiếu mạnh tới từng listener nên các màn hình đã đóng vẫn bị giữ trong bộ nhớ; mở/đóng màn hình nhiều lần làm bộ nhớ tăng dần (memory leak)',
+    'Thứ tự gọi listener luôn tự động theo độ ưu tiên nghiệp vụ ở mọi cài đặt Observer, nên không cần cơ chế sắp xếp hay khai báo thứ tự nào',
+    'Nếu một listener tự gỡ đăng ký ngay lúc đang được thông báo, vòng lặp duyệt thẳng trên ArrayList có thể ném ConcurrentModificationException; cần gỡ an toàn hoặc duyệt trên bản sao',
+    'Mọi Observer đều chạy bất đồng bộ trên thread riêng và một listener ném ngoại lệ không bao giờ ảnh hưởng tới các listener khác'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: 0 (rò bộ nhớ do giữ tham chiếu mạnh mà không gỡ đăng ký) và 2 (gỡ listener giữa lúc đang duyệt dễ gây ConcurrentModificationException).**
+
+### Vì sao đúng
+- **Rò bộ nhớ (memory leak)**: subject sống lâu giữ một danh sách tham chiếu mạnh tới mọi observer. Màn hình đóng đi nhưng vẫn còn trong danh sách nên không được garbage collector thu hồi; mở/đóng vài trăm lần là hàng trăm màn hình cũ nằm lại trong bộ nhớ, kèm theo mỗi lần phát sự kiện là một loạt lời gọi tới màn hình đã chết. Cách phòng là gỡ đăng ký đúng vòng đời (đóng màn hình, huỷ service) và cân nhắc cơ chế không giữ sống observer, ví dụ weak reference ở phía subject, hoặc dùng cấu trúc sao chép khi phát (copy-on-write) cho danh sách listener.
+- **Gỡ giữa lúc đang thông báo**: nếu subject duyệt trực tiếp ArrayList bằng vòng for-each và một listener gọi removeListener (xoá phần tử khỏi chính danh sách đang duyệt), lần next() kế tiếp sẽ ném {{ConcurrentModificationException}} vì iterator kiểm tra cấu trúc đã bị sửa. Cách xử lý phổ biến: duyệt trên bản sao của danh sách (snapshot trước khi thông báo), hoặc ghi nhận yêu cầu gỡ rồi dọn sau vòng lặp.
+
+### Vì sao các phương án còn lại sai
+- **Thứ tự tự động theo độ ưu tiên nghiệp vụ**: Observer thuần chỉ đảm bảo mọi observer được thông báo (thường theo thứ tự đăng ký), không có khái niệm "ưu tiên nghiệp vụ" tự sinh ra. Muốn thứ tự phải khai báo rõ, ví dụ trong Spring dùng {{@Order}} cho listener; còn phát đa luồng thì thứ tự thực thi càng không chắc chắn. Vậy phát biểu "luôn tự động ở mọi cài đặt" là sai.
+- **Mọi Observer chạy bất đồng bộ trên thread riêng**: Cài đặt mặc định thường gọi observer đồng bộ ngay trên thread của nơi phát sự kiện. Spring {{@EventListener}} mặc định chạy đồng bộ, trừ khi thêm {{@Async}} và cấu hình executor; một listener chậm sẽ làm chậm luồng phát, và một listener ném ngoại lệ có thể phá luồng đó hoặc chặn các listener sau nếu không được xử lý riêng.
+
+> Senior tip: hai lỗi Observer gặp nhiều nhất trên production là quên unsubscribe và listener chậm làm nghẽn luồng phát. Khi thiết kế hệ thống sự kiện, hãy trả lời rõ ba câu: ai chịu trách nhiệm gỡ đăng ký, sự kiện chạy đồng bộ hay qua hàng đợi/bất đồng bộ, và lỗi của một listener thì sao. Trong Spring, các sự kiện giao dịch kiểu {{@TransactionalEventListener}} còn ràng buộc theo pha commit/rollback — biết phân biệt với {{@EventListener}} thường là điểm cộng khi phỏng vấn senior.`
+},
+{
+  id: 'qz-patterns-035',
+  topic: 'patterns', level: 'senior', multi: true,
+  q: `Đoạn OrderBuilder dưới đây được dùng để tạo Order; nghiệp vụ quy định đơn hàng phải có customer không rỗng và quantity lớn hơn 0:
+~~~java
+class OrderBuilder {
+    private String customer;
+    private int quantity;
+    private List<String> coupons = new ArrayList<>();
+    OrderBuilder customer(String c) { customer = c; return this; }
+    OrderBuilder quantity(int q) { quantity = q; return this; }
+    OrderBuilder addCoupon(String c) { coupons.add(c); return this; }
+    Order build() {
+        return new Order(customer, quantity, coupons);
+    }
+}
+~~~
+Hãy chọn 2 lỗi thiết kế của đoạn Builder này (Chọn 2).`,
+  options: [
+    'Builder bắt buộc phải là abstract class và các bước phải trả về void; trả về OrderBuilder để gọi nối tiếp là sai cơ chế Builder',
+    'build() không kiểm tra các ràng buộc bắt buộc (customer khác rỗng, quantity lớn hơn 0) nên có thể tạo ra Order vi phạm bất biến (invariant) ngay từ lúc khởi tạo',
+    'Lỗi chính là thiếu synchronized cho các method của builder vì một builder luôn được chia sẻ giữa nhiều thread',
+    'Order nhận thẳng tham chiếu danh sách coupons của builder: gọi addCoupon sau build() hoặc sửa list từ bên ngoài sẽ làm đổi trạng thái Order đã tạo, nên build() cần sao chép phòng vệ như List.copyOf và Order nên bất biến'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: 1 (build() thiếu kiểm tra ràng buộc, tạo được đối tượng vi phạm bất biến) và 3 (Order bị lộ tham chiếu tới list coupons mutable của builder).**
+
+### Vì sao đúng
+- **Thiếu kiểm tra trong build()**: Điểm mạnh lớn nhất của Builder so với constructor nhiều tham số là có một chỗ duy nhất để chốt kiểm tra hợp lệ trước khi đối tượng ra đời. Ở đây {{build()}} trả về Order với customer có thể là null/rỗng và quantity có thể là 0 hoặc âm; các method validate ở tầng service phía sau sẽ phải rải khắp nơi và luôn có nguy cơ sót. Đúng tinh thần Builder là kiểm tra ngay trong build() (hoặc trong constructor của Order và để build() gọi constructor đó): thiếu customer hoặc quantity không dương thì ném IllegalArgumentException. Từ đó có bất biến: một đối tượng Order đã tồn tại nghĩa là nó hợp lệ.
+- **Rò tham chiếu danh sách mutable**: {{new Order(customer, quantity, coupons)}} truyền thẳng tham chiếu tới list nội bộ của builder. Sau khi build(), nếu ai đó gọi tiếp {{builder.addCoupon(...)}} hoặc sửa list qua getter của Order, nội dung đơn hàng đã tạo âm thầm thay đổi — phá tính bất biến và gây lỗi rất khó lần. Cách đúng: tạo bản sao phòng vệ khi build ({{List.copyOf(coupons)}}) và khi trả ra ngoài cũng trả bản sao hoặc danh sách không sửa được; nếu có thể, lớp Order nên bất biến hoàn toàn (final fields, không có setter).
+
+### Vì sao các phương án còn lại sai
+- **Builder phải abstract và trả void**: Sai hoàn toàn. Builder cụ thể, các method cấu hình trả về chính builder (fluent interface) để gọi nối tiếp như {{new OrderBuilder().customer("An").quantity(2).build()}} chính là cách viết chuẩn và phổ biến; trả void sẽ không nối chuỗi được.
+- **Thiếu synchronized**: Builder là đối tượng sống ngắn, sinh ra trong một method của một luồng rồi bỏ đi, không phải tài nguyên dùng chung. Nếu thật sự chia sẻ builder giữa các luồng thì thiết kế nên là tạo builder riêng cho từng luồng thay vì thêm synchronized; đây không phải lỗi thiết kế chính trong đoạn code.
+
+> Senior tip: Lombok {{@Builder}} sinh đúng phần cấu trúc fluent này nhưng không tự kiểm tra ràng buộc — nếu đặt validate trong constructor mà chỉ dùng {{@Builder}} thì vẫn phải để build() gọi constructor (mặc định Lombok làm vậy với @AllArgsConstructor) hoặc viết thêm method build tự kiểm. Một dấu hiệu builder làm chưa tới là cho phép gọi build() xong vẫn dùng tiếp builder cũ chỉnh sửa rồi build() lần nữa; hãy nói rõ builder là dùng một lần cho một đối tượng.`
+},
+{
+  id: 'qz-patterns-036',
+  topic: 'patterns', level: 'senior',
+  q: `Một team muốn tự động ghi log thời gian của mọi method trên nhiều interface repository (OrderRepository, UserRepository...) bằng một class chung dùng java.lang.reflect.Proxy:
+~~~java
+OrderRepository repo = (OrderRepository) Proxy.newProxyInstance(
+    OrderRepository.class.getClassLoader(),
+    new Class<?>[] { OrderRepository.class },
+    (proxy, method, args) -> {
+        long t0 = System.nanoTime();
+        try { return method.invoke(realRepo, args); }
+        finally { log(method.getName(), System.nanoTime() - t0); }
+    });
+~~~
+Nhận định nào đúng nhất về cơ chế này?`,
+  options: [
+    'Đây chắc chắn phải gọi là Decorator chứ không phải Proxy, vì Proxy không được phép cộng thêm hành vi log quanh lời gọi',
+    'Đây là Proxy: đối tượng trung gian cùng interface kiểm soát và chèn hành vi quanh lời gọi tới đối tượng thật; JDK dynamic proxy chỉ tạo được cho interface, muốn proxy class cụ thể không có interface phải dùng cơ chế sinh lớp con như CGLIB (Spring dùng cho trường hợp đó)',
+    'Cơ chế này proxy được cả lớp final và method final vì Proxy.newProxyInstance sinh ra một lớp con của lớp thật rồi ghi đè method',
+    'InvocationHandler chạy trên một thread mới do Proxy tự tạo để tránh chồng lời gọi, nên code trong handler phải được đồng bộ hoá'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Proxy — đối tượng trung gian cùng interface chèn hành vi quanh lời gọi; JDK dynamic proxy chỉ làm việc trên interface.**
+
+### Vì sao đúng
+**Proxy** là pattern tạo một đối tượng thay mặt cùng interface với đối tượng thật, để client nói chuyện với proxy còn proxy quyết định làm gì quanh lời gọi (kiểm tra quyền, cache, đo thời gian, mở transaction...). {{Proxy.newProxyInstance}} của JDK sinh động một lớp cài interface được chỉ định (ở đây là OrderRepository); mọi lời gọi method trên object sinh ra đều đi vào {{InvocationHandler}} — code lambda ở trên — nơi ta đo giờ, gọi {{method.invoke(realRepo, args)}} để chuyển tiếp tới đối tượng thật rồi ghi log. Giới hạn quan trọng: JDK dynamic proxy dựa trên interface, nên chỉ proxy được các kiểu khai báo bằng interface; với một lớp cụ thể không cài interface nào, Spring phải chuyển sang proxy kiểu sinh lớp con (CGLIB) — và cách đó cũng không proxy được lớp final, method final hay private.
+
+### Vì sao các phương án còn lại sai
+- **Chắc chắn là Decorator vì có log**: Cấu trúc của Decorator và Proxy rất giống nhau (đều bọc cùng interface và chuyển tiếp lời gọi), nhưng thêm hành vi không biến một Proxy thành Decorator. Điểm phân biệt nằm ở mục đích và cách dùng: Decorator cộng dồn tính năng do người viết chủ động ghép tầng, còn Proxy đứng thay mặt để kiểm soát truy cập hoặc chèn hành vi trong suốt (đo thời gian, phân quyền, lazy load, giao dịch) và thường được tạo tự động bởi framework/cơ chế động như ở đây. Một lớp chỉ bọc để đo giờ có thể tranh luận tên gọi, nhưng phát biểu "Proxy không được phép cộng thêm hành vi" là sai.
+- **Proxy được lớp final và method final**: JDK dynamic proxy không kế thừa lớp thật; nó sinh một lớp mới cài interface rồi uỷ quyền vào handler. Chính vì vậy nó không đụng tới lớp final; ngược lại CGLIB kế thừa lớp thật nên bị chặn với final class và final method.
+- **Handler chạy trên thread mới**: InvocationHandler chạy đồng bộ ngay trên thread đang gọi method của proxy, không tự sinh thread nào. Muốn bất đồng bộ phải do code ở tầng gọi (ví dụ ExecutorService) hoặc framework chủ động bọc thêm.
+
+> Senior tip: ghi nhớ hai cái bẫy của proxy trong thực tế: thứ nhất, gọi nội bộ bên trong cùng bean (method A gọi this.methodB()) không đi qua proxy nên các tính năng chèn quanh method B như @Transactional bị bỏ qua; thứ hai, khi inject theo lớp cụ thể mà bean được tạo bằng JDK dynamic proxy thì sẽ lỗi ép kiểu, phải inject qua interface hoặc buộc Spring dùng proxyTargetClass. Hiểu rõ JDK proxy dựa trên interface còn CGLIB dựa trên kế thừa giúp bạn giải thích được cả hai lỗi này khi phỏng vấn.`
+},
+{
+  id: 'qz-patterns-037',
+  topic: 'patterns', level: 'senior',
+  q: 'Một module sinh báo cáo có abstract class ReportGenerator với khung generate() cố định (lấy dữ liệu, định dạng, ghi file) và ba lớp con CsvReport, PdfReport, ExcelReport chỉ cài đặt bước định dạng. Nay nghiệp vụ cần mỗi định dạng có thêm hai biến thể: có mã hoá và không mã hoá. Hướng xử lý nào đúng nhất, tránh nhân bùng nổ số lớp?',
+  options: [
+    'Giữ nguyên Template Method và tạo đủ lớp con cho từng tổ hợp: CsvEncryptedReport, CsvPlainReport, PdfEncryptedReport... vì Template Method luôn là lựa chọn đúng khi có khung cố định',
+    'Bỏ hẳn khung ở lớp cha, chép toàn bộ thân generate() vào từng lớp con để mỗi lớp tự lo mọi bước của mình',
+    'Biến mỗi định dạng thành một Singleton để giảm số lớp con cần khởi tạo',
+    'Giữ khung cố định ở lớp cha hoặc lớp điều phối, tách bước định dạng thành interface Strategy (CsvFormatter, PdfFormatter) truyền vào từ ngoài, còn mã hoá tách thành thao tác độc lập (Strategy hoặc Decorator bọc writer) để hai trục thay đổi không nhân với nhau'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: giữ khung cố định nhưng đẩy bước định dạng sang Strategy truyền vào, tách mã hoá thành thao tác độc lập để tránh nhân tổ hợp lớp con.**
+
+### Vì sao đúng
+**Template Method** dùng kế thừa để cố định bộ khung: lớp cha viết sẵn thứ tự các bước, lớp con điền phần biến đổi. Nó rất gọn khi chỉ có một trục thay đổi (định dạng). Nhưng khi xuất hiện trục thay đổi thứ hai (mã hoá), kế thừa buộc mỗi tổ hợp phải thành một lớp con: 3 định dạng nhân 2 biến thể thành 6 lớp, thêm định dạng hay kiểu mã hoá mới là số lớp tăng theo phép nhân. Đây là dấu hiệu kinh điển để chuyển trục thay đổi sang **composition**: giữ nguyên khung generate() ở lớp cha (hoặc một lớp điều phối), nhưng thay vì bắt lớp con ghi đè định dạng, khung gọi một {{Formatter}} (Strategy) được truyền vào — CsvFormatter, PdfFormatter — còn việc mã hoá tách thành thao tác bọc quanh writer (một Strategy nữa hoặc Decorator). Khi đó 3 định dạng cộng 2 cách mã hoá chỉ còn 3 + 2 lớp thay vì 3 × 2; tổ hợp nào cũng ghép được lúc cấu hình. Điểm cốt lõi là phân biệt Template Method với Strategy: Template Method để lớp con điền bước trong khung cố định, Strategy để client truyền đối tượng thuật toán vào — và có thể dùng cả hai: khung vẫn là Template Method, bước biến đổi bên trong lại uỷ cho Strategy.
+
+### Vì sao các phương án còn lại sai
+- **Tạo đủ lớp con cho từng tổ hợp**: Đây chính là nguyên nhân bùng nổ số lớp (class explosion). Mỗi khi thêm định dạng hoặc kiểu mã hoá mới, số lớp con tăng theo cấp số nhân và nhiều lớp chỉ khác nhau một dòng gọi mã hoá. Thực tế không lâu nữa sẽ có lớp tên kiểu CsvEncryptedWithBomReport rất khó bảo trì.
+- **Chép khung generate() vào từng lớp con**: Cách này còn tệ hơn: quy tắc thứ tự các bước (lấy dữ liệu rồi định dạng rồi ghi) bị sao chép ở mọi lớp, sửa thứ tự hay thêm bước chung phải sửa tất cả, mất hẳn lợi ích tái sử dụng của khung.
+- **Biến định dạng thành Singleton**: Singleton chỉ kiểm soát số instance của một lớp, không giảm số lớp con cần viết cho các tổ hợp và không giải quyết việc hai trục thay đổi nhân lên nhau.
+
+> Senior tip: khi thấy một lớp trừu tượng có nhiều lớp con đặt tên theo công thức "A + B + C", hãy dừng lại xem có mấy trục thay đổi độc lập. Một trục thì Template Method vẫn ổn; từ hai trục trở lên thì gần như luôn nên chuyển bớt sang composition (Strategy/Decorator). Trong phỏng vấn, câu "Template Method khác Strategy ở đâu" nên trả lời bằng trục thay đổi và cơ chế (kế thừa so với composition) rồi thêm nhận xét chúng bổ sung cho nhau chứ không loại trừ nhau — đó là mức hiểu mà interviewer senior tìm kiếm.`
+},
+{
+  id: 'qz-patterns-038',
+  topic: 'patterns', level: 'mid',
+  q: 'Hệ thống triển khai trên hai nhà cung cấp mây là AWS và GCP. Mỗi môi trường cần tạo một bộ ba đi cùng nhau: hàng đợi (SQS hoặc Pub/Sub), kho lưu trữ đối tượng (S3 hoặc GCS) và kho bí mật (Secrets Manager hoặc Secret Manager). Code nghiệp vụ chỉ làm việc qua các interface Queue, ObjectStore, SecretStore; cả bộ ba bắt buộc phải cùng một nhà cung cấp, không được trộn SQS với GCS. Hướng thiết kế nào phù hợp nhất?',
+  options: [
+    'Abstract Factory: một interface CloudFactory với các method createQueue, createObjectStore, createSecretStore; AwsFactory và GcpFactory cài đặt trọn bộ ba, code nghiệp vụ nhận factory rồi tạo các sản phẩm thuộc cùng một họ',
+    'Mỗi loại sản phẩm dùng một Factory Method độc lập; từng nơi gọi tự chọn AwsQueue hay GcpQueue theo cấu hình, không cần ràng buộc các sản phẩm cùng nhà cung cấp',
+    'Builder: xây từng bước Queue rồi tới ObjectStore, mỗi lớp builder ứng với một nhà cung cấp',
+    'Singleton: mỗi nhà cung cấp chỉ tạo đúng một instance dùng chung nên không cần interface cho sản phẩm'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Abstract Factory — một nhà máy trừu tượng tạo ra cả họ sản phẩm liên quan, bảo đảm các sản phẩm cùng một nhà cung cấp.**
+
+### Vì sao đúng
+**Abstract Factory** (nhà máy trừu tượng) giải bài toán tạo **họ sản phẩm liên quan**: ở đây họ sản phẩm là bộ ba Queue + ObjectStore + SecretStore của từng nhà cung cấp. Interface {{CloudFactory}} khai báo ba method tạo sản phẩm; {{AwsFactory}} trả về SQS + S3 + Secrets Manager, {{GcpFactory}} trả về Pub/Sub + GCS + Secret Manager. Code nghiệp vụ chỉ biết {{CloudFactory}} và các interface sản phẩm, nhận factory được tiêm vào theo môi trường. Nhờ vậy hai bảo đảm được giữ nguyên: một là client không biết class cụ thể nào đang chạy (đổi nhà cung cấp bằng đổi factory), hai là các sản phẩm lấy từ cùng một factory chắc chắn cùng họ — không thể vô tình trộn SQS với GCS vì không ai gọi thẳng constructor của sản phẩm. Ví dụ đời thường: một bộ đồ nội thất theo phong cách (hiện đại hay cổ điển) gồm ghế, bàn, đèn phải cùng bộ; xưởng sản xuất theo bộ đảm bảo điều đó.
+
+### Vì sao các phương án còn lại sai
+- **Factory Method độc lập cho từng sản phẩm**: Factory Method tạo một loại sản phẩm và để lớp con quyết định class cụ thể. Nếu mỗi loại có một factory riêng và nơi gọi tự chọn, chẳng có gì ngăn được việc chọn SQS nhưng lại chọn GCS cho kho đối tượng; đúng cái ràng buộc "cùng nhà cung cấp" mà đề bài yêu cầu bị phá vỡ. Bản thân Abstract Factory cũng thường được cài bằng các Factory Method bên trong từng factory cụ thể, nhưng điểm mấu chốt là một factory chịu trách nhiệm cả họ.
+- **Builder**: Builder dựng từng bước một đối tượng phức tạp (nhiều tham số, nhiều phần) rồi chốt bằng build(). Ở đây cần chọn class nào cho ba loại sản phẩm có quan hệ họ hàng với nhau, không phải lắp các phần của một đối tượng.
+- **Singleton**: Singleton chỉ giới hạn mỗi lớp có một instance. Nó không giải quyết việc chọn class cụ thể theo nhà cung cấp và cũng không bảo đảm ba sản phẩm cùng họ.
+
+> Senior tip: Abstract Factory hay bị dùng quá tay khi hệ thống chỉ có một họ sản phẩm hoặc chỉ có một sản phẩm mỗi loại — lúc đó Factory đơn giản hoặc constructor tiêm thẳng qua DI là đủ. Nó đáng tiền khi có từ hai họ trở lên và phải giữ tính nhất quán giữa các sản phẩm trong họ. Khi phỏng vấn, hãy nêu tiêu chí "họ sản phẩm phải khớp nhau" thay vì chỉ đọc lại định nghĩa nhà máy trừu tượng.`
+},
+{
+  id: 'qz-patterns-039',
+  topic: 'patterns', level: 'senior',
+  q: 'Trình soạn thảo cài Undo bằng cách để lớp Editor (originator) mở các method public getContent/setContent, còn lớp History (caretaker) tự giữ một danh sách các chuỗi nội dung cũ rồi gọi setContent để khôi phục. Nhận định nào đúng nhất về pattern Memento?',
+  options: [
+    'Đây là Memento chuẩn vì History giữ được nội dung cũ; Memento không quan tâm ai đọc được trạng thái bên trong',
+    'Memento đúng nghĩa đóng gói ảnh chụp trạng thái trong một đối tượng mà chỉ originator đọc và khôi phục được, còn caretaker chỉ giữ và trả lại snapshot mà không soi vào ruột; cách làm trên để lộ trạng thái nội bộ nên chưa phải Memento đúng tinh thần',
+    'Đây là Command vì mỗi lần lưu là một thao tác; Memento không liên quan tới undo',
+    'Memento cấm lưu toàn bộ trạng thái nên History bắt buộc phải tự tính lại từng ký tự thay đổi'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Memento phải đóng gói snapshot kín với bên ngoài, chỉ originator đọc/khôi phục được; để lộ getContent/setContent cho caretaker là phá đóng gói.**
+
+### Vì sao đúng
+**Memento** gồm ba vai: originator (đối tượng có trạng thái nội bộ cần chụp, ở đây là Editor), memento (đối tượng snapshot giữ trạng thái đó) và caretaker (bên giữ các snapshot, ở đây là History). Điểm tinh tế nhất của pattern là **đóng gói (encapsulation)**: phải có một đường ranh giới mà originator đọc được trạng thái trong snapshot để khôi phục, nhưng caretaker và các lớp khác chỉ được cầm snapshot như một thứ hộp đen — không được đọc hay sửa nội dung bên trong. Trong Java, cách làm gọn là khai báo Memento như lớp lồng static bên trong originator, để các trường nội bộ chỉ originator truy cập được; originator có {{save()}} trả về memento và {{restore(memento)}} đọc lại, còn History chỉ giữ danh sách memento. Ở đề bài, History cầm trực tiếp chuỗi nội dung và Editor mở hẳn getContent/setContent cho bên ngoài: bất kỳ ai cũng đọc và sửa được trạng thái nội bộ, caretaker phụ thuộc vào chi tiết "trạng thái là một chuỗi" — đổi cấu trúc tài liệu (thêm định dạng, con trỏ chọn...) là History phải sửa theo. Đó chỉ là cách lưu chuỗi thô, không phải Memento đúng nghĩa.
+
+### Vì sao các phương án còn lại sai
+- **"Memento không quan tâm ai đọc được trạng thái"**: Ngược hoàn toàn. Bảo vệ trạng thái nội bộ khỏi bị nhìn và sửa từ ngoài chính là mục tiêu thiết kế của Memento; nếu không có đóng gói thì chỉ còn là một cách sao chép dữ liệu.
+- **"Đây là Command, Memento không liên quan tới undo"**: Lưu lại nội dung cũ để quay lui là chụp trạng thái (Memento), không phải đóng gói hành động có execute/undo (Command). Hai pattern có thể phối hợp — Command có thể dùng Memento bên trong để hoàn tác — chứ không loại trừ nhau, và phát biểu Memento không liên quan tới undo là sai.
+- **"Memento cấm lưu toàn bộ trạng thái"**: Memento cho phép chụp toàn bộ hoặc một phần trạng thái cần thiết; không có điều cấm nào. Cái cần cân nhắc là chi phí bộ nhớ: chụp toàn bộ tài liệu sau mỗi lần gõ phím với tài liệu vài MB sẽ rất tốn kém — khi đó có thể lưu delta hoặc giới hạn số bước undo, nhưng đó là lựa chọn kỹ thuật chứ không phải luật của pattern.
+
+> Senior tip: câu hỏi phỏng vấn về Memento hay xoáy vào chữ "encapsulation": làm sao caretaker giữ được snapshot mà không thấy ruột? Trả lời bằng lớp lồng static trong originator (chỉ originator truy cập được các trường) là chuẩn Java. Nói thêm giới hạn thực tế — lịch sử snapshot tăng bộ nhớ tuyến tính nên production thường giới hạn số bước undo hoặc kết hợp Command để lưu thay đổi thay vì chụp cả tài liệu — sẽ cho thấy bạn hiểu pattern gắn với ràng buộc tài nguyên.`
+},
+{
+  id: 'qz-patterns-040',
+  topic: 'patterns', level: 'mid',
+  q: 'Trong một màn hình đặt vé, 8 khối giao diện (chọn ngày, chọn suất, chọn ghế, tính giá, mã giảm giá, thông tin khách, thanh toán, nút xác nhận) tham chiếu trực tiếp lẫn nhau: mỗi khối khi đổi trạng thái lại gọi cập nhật khoảng 6 khối khác. Thêm một khối mới phải sửa nhiều khối cũ, đổi thứ tự cập nhật thì dễ vỡ. Cách tổ chức nào phù hợp nhất với pattern Mediator?',
+  options: [
+    'Cho các khối đăng ký nghe nhau trực tiếp theo cơ chế Observer, số quan hệ vẫn giữ nguyên mạng lưới 8 khối như hiện tại',
+    'Tạo một Facade gọn gàng để bên ngoài màn hình gọi vào một cửa, còn bên trong 8 khối vẫn gọi nhau trực tiếp',
+    'Đưa một đối tượng Mediator vào giữa: các khối chỉ báo sự kiện cho mediator, mediator điều phối và cập nhật các khối liên quan; số phụ thuộc giảm từ mạng lưới gần 8 nhân 7 xuống quanh mức tuyến tính, thêm khối mới chủ yếu chỉ đăng ký với mediator',
+    'Viết một Adapter cho mỗi khối để chuyển giao diện của nó sang giao diện chung mà các khối khác hiểu được'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Mediator — đưa một đối tượng trung gian điều phối, các khối chỉ biết mediator thay vì biết nhau.**
+
+### Vì sao đúng
+**Mediator** (trung gian) giải bài toán mạng lưới tương tác nhiều-nhiều: nhiều đối tượng đồng nghiệp cần phản ứng theo nhau, nếu để chúng tham chiếu trực tiếp thì 8 khối có thể có tới gần 8 × 7 = 56 mối quan hệ, thay đổi một khối kéo theo sửa những khối đang gọi nó. Mediator gom toàn bộ logic phối hợp về một chỗ: mỗi khối chỉ giữ tham chiếu tới mediator (8 mối), khi có thay đổi thì báo cho mediator, mediator biết luật nghiệp vụ — chọn ngày xong thì lọc suất, chọn ghế xong thì tính lại giá, đổi mã giảm giá thì cập nhật thanh toán — và gọi cập nhật các khối liên quan theo thứ tự đúng. Số phụ thuộc giảm từ cấp số nhân/bậc hai xuống tuyến tính; thêm khối mới chỉ cần nói chuyện với mediator thay vì sửa 6 khối cũ. Trong ví dụ này, cách làm gọn là một lớp kiểu BookingMediator (hoặc một event bus nội bộ màn hình) đứng giữa các component. Ví dụ đời thường: đài kiểm soát không lưu — máy bay không trực tiếp thoả thuận đường bay với tất cả máy bay khác mà chỉ làm việc với đài; hoặc phòng chat tập trung, mọi người gửi tin cho phòng thay vì gửi riêng từng người.
+
+### Vì sao các phương án còn lại sai
+- **Observer trực tiếp giữa các khối**: Observer là cơ chế phát thông báo một-nhiều, có thể là *công cụ* để cài Mediator, nhưng nếu các khối đăng ký nghe nhau trực tiếp thì mạng lưới phụ thuộc vẫn còn nguyên — Observer tự nó không tạo ra chỗ tập trung luật phối hợp và không giảm số mối quan hệ.
+- **Facade**: Facade là mặt tiền đơn giản hoá giao diện của một phân hệ cho client bên ngoài; các lớp bên trong facade vẫn biết và gọi nhau. Ở đây khối bên trong cần phối hợp với nhau chứ không phải chỉ để bên ngoài gọi gọn hơn.
+- **Adapter cho mỗi khối**: Adapter chuyển một interface không tương thích sang interface mà client chờ đợi, dùng khi hai đầu nói hai kiểu khác nhau. Các khối này không vướng chuyện interface không khớp; vấn đề là số lượng liên kết và logic điều phối bị rải rác.
+
+> Senior tip: cái giá của Mediator là nó dễ phình thành "lớp thần" (god object) chứa toàn bộ luật của màn hình rồi lại khó bảo trì theo cách khác. Khi hệ thống lớn, hãy tách theo nhóm nghiệp vụ hoặc dùng nhiều mediator nhỏ; nói được cả lợi ích giảm phụ thuộc lẫn rủi ro phình trung tâm ở phỏng vấn sẽ thể hiện góc nhìn senior. Đừng nhầm Mediator với Facade hay Observer khi được hỏi sâu: Facade đơn giản hoá một chiều gọi vào, Observer phát thông báo một-nhiều, còn Mediator điều phối tương tác hai chiều giữa các bên.`
+},
+{
+  id: 'qz-patterns-041',
+  topic: 'patterns', level: 'senior',
+  q: 'Một trình biên dịch biểu thức có cây node cố định gồm NumberNode, AddNode, MultiplyNode. Team cần liên tục thêm các thao tác khác nhau trên cây: tính giá trị, in biểu thức, kiểm tra kiểu, tối ưu... và muốn mỗi thao tác mới không phải sửa các lớp node. Pattern nào phù hợp và cái giá phải trả là gì?',
+  options: [
+    'Template Method: viết một lớp con cho mỗi thao tác, kế thừa khung của Node và cài đặt các bước',
+    'Iterator: cung cấp iterator duyệt qua các node để mỗi thao tác chạy trên từng node trong lúc duyệt',
+    'Mediator: các node gửi yêu cầu thao tác cho một mediator trung tâm xử lý thay chúng',
+    'Visitor: tách mỗi thao tác thành một lớp visitor với các method visit cho từng loại node, dùng double dispatch (node.accept(visitor) gọi ngược visitor.visitXXX(this)); thêm thao tác chỉ cần thêm visitor mới, nhưng thêm loại node mới thì phải sửa interface Visitor và mọi visitor hiện có'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Visitor — tách thao tác ra khỏi cây node bằng double dispatch; đổi lại thêm loại node mới thì phải sửa mọi visitor.**
+
+### Vì sao đúng
+**Visitor** (người thăm) đảo chiều quan hệ giữa cấu trúc và thuật toán. Thay vì mỗi lớp node phải có đủ các method evaluate, print, typeCheck, optimize (thêm thao tác mới là sửa mọi node), ta gom một thao tác vào một lớp visitor: {{EvalVisitor}}, {{PrintVisitor}}... Mỗi node cài {{accept(Visitor v)}} và để visitor quyết định. Cơ chế cốt lõi là **double dispatch** (điều phối hai lần): lời gọi {{node.accept(v)}} chọn method theo lớp cụ thể của node (NumberNode hay AddNode), rồi bên trong {{accept}} gọi {{v.visitNumber(this)}} hoặc {{v.visitAdd(this)}} — giờ đến lượt visitor thực thi đúng nhánh theo cả hai kiểu: node và visitor. Nhờ vậy thêm thao tác mới (ví dụ sinh mã máy) chỉ là thêm một class visitor, không đụng các lớp node. Cái giá là hướng ngược lại: nếu thêm loại node mới (ví dụ SubtractNode) thì phải thêm method vào interface Visitor và cập nhật tất cả visitor hiện có — đó chính là đánh đổi của Visitor, phù hợp khi cây có cấu trúc ổn định còn thao tác thay đổi thường xuyên.
+
+### Vì sao các phương án còn lại sai
+- **Template Method**: Template Method cố định bộ khung thuật toán ở lớp cha và để lớp con cài đặt các bước; nó dùng được khi làm việc trong một cây kế thừa, không giải quyết việc thêm thao tác chạy trên nhiều loại node khác nhau mà không sửa node. Viết một lớp con cho mỗi thao tác ở đây là hiểu sai cấu trúc: node là loại dữ liệu, thao tác không phải là biến thể của node.
+- **Iterator**: Iterator chỉ lo duyệt tuần tự qua các phần tử. Duyệt xong cây thì muốn xử lý mỗi node theo loại vẫn phải rẽ nhánh bằng instanceof hoặc switch theo kiểu node, và mỗi thao tác mới lại viết lại khối rẽ nhánh đó — không những không giảm mà còn rải logic ra. (Iterator có thể phối hợp trong visitor khi visitor cần duyệt con, nhưng nó không phải pattern giải quyết bài toán.)
+- **Mediator**: Mediator điều phối tương tác giữa các đối tượng đồng nghiệp, để chúng không tham chiếu nhau. Ở đây vấn đề không phải hàng loạt node gọi nhau mà là thao tác mới cần chạy trên cấu trúc cây mà không sửa node; đưa mediator vào càng thêm một tầng không giải quyết việc phải xử lý khác nhau cho từng loại node.
+
+> Senior tip: Visitor là câu trả lời kinh điển cho "expression problem" theo hướng ưu tiên thêm thao tác. Trong phỏng vấn nên nói kèm giới hạn: cây node càng hay đổi thì Visitor càng đau, và nếu ngôn ngữ hỗ trợ pattern matching cho kiểu (Java 21 có switch với pattern matching) thì nhiều bài toán chỉ cần một method rẽ nhánh gọn hơn cả rừng visitor. Nêu được hai hướng kèm đánh đổi — Visitor khi thao tác đổi nhiều, đa hình/pattern matching khi node đổi nhiều — là trả lời ở tầm senior.`
+},
+{
+  id: 'qz-patterns-042',
+  topic: 'patterns', level: 'lead', multi: true,
+  q: `Nhiều class trong một codebase thay vì nhận phụ thuộc qua constructor lại viết như sau:
+~~~java
+class OrderService {
+    public void place(Order o) {
+        OrderRepository repo = ServiceLocator.get(OrderRepository.class);
+        MailSender mail = ServiceLocator.get(MailSender.class);
+        repo.save(o);
+        mail.send(o);
+    }
+}
+~~~
+Hãy chọn 2 nhược điểm đúng của cách dùng Service Locator này so với constructor injection (Chọn 2).`,
+  options: [
+    'Service Locator giúp code dễ mock hơn hẳn vì chỉ cần đăng ký một bản giả toàn cục một lần là mọi test dùng chung, không cần dọn dẹp gì',
+    'Vì luôn lấy phụ thuộc qua một lớp trung gian nên các class tự động đạt DIP, không còn phụ thuộc vào class cụ thể nào',
+    'Service Locator làm vòng phụ thuộc vòng tròn biến mất khỏi thiết kế vì các bean không còn thấy nhau trong constructor',
+    'Phụ thuộc thật của lớp bị giấu trong thân method: đọc constructor hay khai báo lớp không biết nó cần OrderRepository và MailSender, IDE khó chỉ ra và người mới khó nắm đủ phụ thuộc',
+    'Lỗi thiếu hoặc sai cấu hình chỉ lộ lúc chạy tới đúng nhánh code gọi get (thay vì lúc khởi tạo container như Spring báo thiếu bean), và test phải dựng rồi dọn registry toàn cục nên dễ rò trạng thái giữa các test'
+  ],
+  answer: [3, 4],
+  explain: `**Đáp án đúng: 3 (phụ thuộc bị giấu trong thân method) và 4 (lỗi cấu hình lộ muộn lúc chạy, test phụ thuộc registry toàn cục dễ rò trạng thái).**
+
+### Vì sao đúng
+- **Phụ thuộc bị giấu**: Với constructor injection, chữ ký {{OrderService(OrderRepository repo, MailSender mail)}} tự nói lên tất cả: lớp cần gì để chạy, tạo nó trong test phải truyền gì. Với Service Locator, constructor rỗng và mọi thứ được kéo ra giữa thân method. Người đọc phải lùng trong từng method mới biết lớp dùng những gì; IDE và công cụ phân tích mất khả năng chỉ ra người dùng của một interface; refactor khó hơn vì không thấy đường nối giữa lớp và phụ thuộc. Đây cũng là lý do nhiều hướng dẫn xem Service Locator là anti-pattern khi lạm dụng.
+- **Lỗi lộ muộn và test bị dính global state**: {{ServiceLocator.get(...)}} chỉ ném lỗi khi dòng đó thực sự chạy. Một cấu hình thiếu đăng ký MailSender ở nhánh gửi mail có thể lọt qua mọi test không chạm nhánh đó và nổ trên production; trong khi container DI kiểm tra và tạo đủ bean lúc khởi động, thiếu bean là ứng dụng không lên được (fail fast). Thêm nữa, registry của Service Locator là trạng thái toàn cục: test này đăng ký mock, test kia quên dọn thì test sau chạy với mock cũ; muốn cô lập phải setup/teardown cẩn thận. Constructor injection cho phép truyền thẳng bản giả vào từng test, không dùng chung trạng thái nào.
+
+### Vì sao các phương án còn lại sai
+- **"Dễ mock hơn, đăng ký một lần dùng chung"**: Chính vì dùng chung registry toàn cục mà test dễ rò trạng thái và phụ thuộc thứ tự chạy; mock toàn cục khó biết đang áp cho class nào. Truyền bản giả qua constructor đơn giản và cô lập hơn nhiều, mỗi test khai báo rõ nó cần gì.
+- **"Tự động đạt DIP"**: DIP nói về phụ thuộc vào abstraction chứ không phải class cụ thể, và cả hai phía cùng phụ thuộc abstraction. Service Locator có thể trả về interface, nhưng bản thân class vẫn phụ thuộc cứng vào một locator toàn cục cố định (không tiêm được, không tuỳ biến được) và hoàn toàn có thể xin class cụ thể qua locator. Phụ thuộc ẩn không phải là DIP.
+- **"Vòng phụ thuộc vòng tròn biến mất"**: Service Locator chỉ giấu vòng phụ thuộc chứ không loại bỏ nó. Nếu A cần B và B cần A, cả hai vẫn gọi nhau qua locator lúc chạy; lỗi vòng lặp chỉ khó phát hiện hơn vì không lộ ra ngay lúc khởi tạo như DI constructor. Muốn xử lý vòng phụ thuộc phải tách trách nhiệm hoặc đưa vào điểm trung gian hợp lý, không phải che bằng locator.
+
+> Senior tip: trong Spring, lạm dụng Service Locator thường xuất hiện dưới dạng gọi thẳng {{ApplicationContext}} hoặc {{SpringContextHolder.getBean(...)}} trong service. Cách nhận diện ở code review: constructor rỗng nhưng method nào cũng bắt đầu bằng vài dòng getBean. Khi phải làm việc trong code như vậy, ưu tiên chuyển dần các getBean ra constructor injection (IDE hỗ trợ refactor), hoặc ít nhất gom việc lấy bean vào các method factory rõ ràng và bổ sung test cho các nhánh cấu hình dễ thiếu. Trả lời phỏng vấn ở mức lead nên nói thêm ngoại lệ: Service Locator vẫn có chỗ dùng hợp lý (framework, plugin loader, DI container nội bộ), vấn đề là không để nó lan vào logic nghiệp vụ.`
 }
 );
