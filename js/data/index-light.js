@@ -4403,6 +4403,8 @@ window.DATA_INDEX = {
     {"id":"lesson-core-016","track":"core","order":16,"title":"Bug locale: toUpperCase với tiếng Thổ Nhĩ Kỳ và parse số theo locale","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-core-017","track":"core","order":17,"title":"Value object bất biến Money và Email: equals/hashCode trong HashSet, HashMap","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-core-018","track":"core","order":18,"title":"Generics PECS: viết copy và max an toàn kiểu không cần ép kiểu","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-core-019","track":"core","order":19,"title":"Charset, UTF-8 và code point: vì sao length() không phải số ký tự người dùng thấy","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-core-020","track":"core","order":20,"title":"java.time và múi giờ: Instant, DST gap/overlap và Clock để test","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-modern-001","track":"modern","order":1,"title":"Stream: lazy evaluation, stateless/stateful và Collectors nhóm theo khách hàng, tháng","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-modern-002","track":"modern","order":2,"title":"Optional trong API: orElse/orElseGet, tránh get()","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-modern-003","track":"modern","order":3,"title":"Pattern matching Java 21: record pattern lồng nhau, guard when và exhaustiveness","level":"lead","minutes":30,"ex":1},

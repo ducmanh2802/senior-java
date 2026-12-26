@@ -3684,4 +3684,569 @@ Test sẽ gọi copy từ List<Integer> sang List<Number>, từ List<Double> san
   }],
   related: ['core-001'],
   tags: ['generics', 'PECS', 'wildcard', 'type-safety']
+},
+{
+  id: 'lesson-core-019', track: 'core', order: 19,
+  title: 'Charset, UTF-8 và code point: vì sao length() không phải số ký tự người dùng thấy', level: 'senior', minutes: 30,
+  goals: ['Giải thích String lưu UTF-16, phân biệt char, code point và số byte UTF-8', 'Chẩn đoán và phòng mojibake khi đọc/ghi file với charset tường minh', 'Chuẩn hoá NFC/NFD và cắt chuỗi theo code point không làm đứt surrogate pair'],
+  body: `**Tóm tắt:** {{String}} bất biến lưu nội dung theo code unit UTF-16 (Compact Strings từ Java 9 dùng Latin-1 một byte cho ký tự tới U+00FF, còn lại UTF-16). Vì vậy {{length()}} đếm code unit, không đếm ký tự người dùng thấy và cũng không phải số byte: chữ "ệ" tốn 3 byte UTF-8 còn một chữ ngoài BMP tốn 2 {{char}} và 4 byte UTF-8. Charset chỉ có ý nghĩa ở biên byte (file, mạng, database): encode/decode **một lần** với {{StandardCharsets.UTF_8}}, chuẩn hoá Unicode trước khi so sánh/tìm kiếm, và cắt giới hạn theo code point thay vì {{substring}} theo chỉ số char.
+
+### Nhắc nhanh phần String pool ở bài trước
+Bài {{lesson-core-005}} đã giải thích {{String}} bất biến, string pool canonicalize literal, {{==}} so vùng nhớ còn {{equals}} so nội dung, và vì sao nối chuỗi bằng {{+}} trong vòng lặp nên dùng {{StringBuilder}}. Ở đây chỉ giữ lại điều quan trọng cho dữ liệu quốc tế: bất biến giúp chia sẻ an toàn và hash ổn định, nhưng **không** làm {{length()}} thành số ký tự người dùng thấy, cũng **không** làm hai chuỗi nhìn giống nhau tự bằng nhau theo Unicode. Mọi chỗ cắt, đếm hay so sánh sai đơn vị đều là bug dữ liệu ở biên, không chỉ là bug hiển thị.
+
+### Ba đơn vị khác nhau: byte, char và code point
+Người dùng nhìn thấy "một chữ" nhưng máy có ba tầng biểu diễn:
+- **Byte** là đơn vị lưu trữ/truyền. Cùng một chuỗi, số byte phụ thuộc charset: "Việt" là 6 byte UTF-8, 4 byte UTF-16 (chưa kể header).
+- **char** của Java là một code unit 16 bit. {{length()}}, {{charAt()}}, {{substring(a, b)}} đều làm việc trên code unit này.
+- **code point** là một giá trị Unicode (0..0x10FFFF). Ký tự ngoài BMP như U+1D11E cần một surrogate pair gồm **hai char**; {{length()}} trả 2 nhưng {{codePointCount(0, length())}} trả 1.
+- **grapheme cluster** là cụm người dùng cảm nhận như một ký tự: chữ cái cộng dấu tổ hợp, emoji nối bằng ZWJ. JDK 17 không có API chuẩn đầy đủ cho mọi cụm grapheme trong {{String}}; nếu nghiệp vụ thật sự đếm theo grapheme cần hợp đồng rõ, thường dùng thêm thư viện ICU4J, còn cắt theo code point là mức an toàn tối thiểu để không đứt surrogate pair.
+
+| Đơn vị | API Java 17 | Rủi ro khi nhầm |
+|---|---|---|
+| byte | {{s.getBytes(charset).length}} | Dùng mặc định theo nền tảng, lệch giữa Windows/Linux/container |
+| char (UTF-16 code unit) | {{length()}}, {{charAt()}}, {{substring()}} | Cắt giữa surrogate pair; đếm emoji thành 2 |
+| code point | {{codePointCount()}}, {{codePoints()}}, {{offsetByCodePoints()}} | Cắt giữa cụm dấu tổ hợp vẫn làm mất dấu |
+| grapheme cluster | {{BreakIterator}}/ICU4J, không trọn vẹn trong JDK 17 | Cần thiết cho UI đếm chữ thực sự người dùng thấy |
+
+~~~java
+String s = "Việt";                                      // 4 code point; 'ệ' là U+1EC7
+byte[] utf8 = s.getBytes(StandardCharsets.UTF_8);       // 6 byte: V, i, 3 byte cho ệ, t
+int units = s.length();                                 // 4 code unit UTF-16
+int codePoints = s.codePointCount(0, s.length());       // 4 code point
+String clef = new String(Character.toChars(0x1D11E));   // 1 code point ngoài BMP
+clef.length();                                          // 2 code unit: surrogate pair
+clef.codePointCount(0, clef.length());                  // 1 code point
+~~~
+
+### UTF-8: vì sao chữ có dấu tốn nhiều byte hơn
+UTF-8 mã hoá code point thành 1 tới 4 byte: ASCII (0..0x7F) 1 byte; tới U+07FF 2 byte; phần lớn chữ Việt có dấu dựng sẵn như ệ U+1EC7, ễ U+1EC5, ế U+1EBF nằm vùng 3 byte; code point ngoài BMP 4 byte. Tiếng Việt có dấu vì thế không "bình quân 1 byte một chữ": "Việt" 4 ký tự nhưng 6 byte UTF-8, "Nguyễn" 6 ký tự nhưng 8 byte. Byte continuation của UTF-8 bắt đầu bằng bit 10 nên bộ giải mã phát hiện được ranh giới ký tự; cắt ngang một chuỗi byte UTF-8 sẽ tạo chuỗi không hợp lệ. Ngược lại UTF-16 dùng surrogate pair để biểu diễn code point ngoài BMP, nên cắt theo {{char}} cũng có thể tạo surrogate lẻ.
+
+Hệ quả thực tế: giới hạn cột {{VARCHAR(50)}} của PostgreSQL đếm ký tự (code point), trong khi {{length()}} của Java đếm UTF-16 code unit; với emoji hoặc chữ ngoài BMP, hai bên đếm lệch nhau. Hãy chốt một quy tắc (ví dụ tối đa N code point sau khi chuẩn hoá NFC) và kiểm tra cùng một định nghĩa ở cả client lẫn database.
+
+### Mojibake: khi byte UTF-8 bị giải mã bằng bảng mã khác
+Mojibake sinh ra khi hai phía không thống nhất charset. Ví dụ chuỗi "Nguyễn" được ghi bằng UTF-8: chữ "ễ" U+1EC5 thành ba byte {{E1 BB 85}}. Nếu phía đọc giải mã ba byte đó bằng Windows-1252 thì {{E1}} thành "á", {{BB}} thành "»", {{85}} thành "…", nên người dùng thấy "Nguyá»…n". Dữ liệu gốc vẫn còn trong file/DB; lỗi xảy ra tại biên giải mã.
+
+Ngược lại, nếu decoder gặp byte UTF-8 không hợp lệ và thay bằng ký tự thay thế U+FFFD (hình thoi có dấu hỏi), thông tin đã bị mất ngay lúc decode; không có {{Normalizer}} hay đoạn code "sửa mojibake" nào cứu lại được, phải xuất lại dữ liệu từ nguồn. Vì thế nguyên tắc là **giải mã đúng ngay từ đầu, và fail thay vì thay thế âm thầm** khi nhập dữ liệu quan trọng.
+
+~~~flow
+title: Bien byte va String: decode mot lan, encode mot lan
+dir: LR
+bytes[(Byte UTF-8)] -> dec[Decoder UTF-8, REPORT]
+dec -> str((String UTF-16))
+str -> norm[Normalizer NFC]
+norm -> logic[So sanh, cat theo code point]
+logic -> enc[Encoder UTF-8]
+enc -> out[(Byte UTF-8)]
+~~~
+
+~~~java
+// Đọc file UTF-8: chỉ rõ charset ở biên, stream để không nạp cả file lớn
+try (BufferedReader br = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+    String line = br.readLine();
+    // line đã được giải mã đúng; mọi so sánh/cắt chuỗi làm trên String
+}
+// Ghi file: encode UTF-8 tường minh
+Files.writeString(path, text, StandardCharsets.UTF_8);
+// Ghi log/HTTP: không dựa vào Charset.defaultCharset()
+byte[] payload = text.getBytes(StandardCharsets.UTF_8);
+~~~
+
+Các lưu ý biên khác:
+- **Chuẩn mặc định của JVM**: từ Java 18 (JEP 400) charset mặc định là UTF-8, nhưng Java 17 vẫn lấy theo nền tảng và locale (Windows có thể là Windows-1252 hoặc CP1258, container Linux thường UTF-8). Code chạy Java 17 trên nhiều môi trường vì thế phải truyền {{StandardCharsets.UTF_8}} cho {{FileReader}}, {{InputStreamReader}}, {{new String(bytes)}}, {{getBytes()}}, {{Files.readString}}, {{Files.newBufferedReader}} thay vì gọi overload không charset.
+- **BOM**: file UTF-8 có thể mở đầu bằng ba byte {{EF BB BF}}; decoder UTF-8 của Java trả về ký tự U+FEFF ở đầu chuỗi, không tự bỏ. Nếu đọc CSV/JSON, cột đầu có thể thành tên chứa U+FEFF khiến tra cứu header thất bại; hãy bỏ BOM nếu định dạng cho phép hoặc từ chối file có BOM theo hợp đồng.
+- **Giải mã nghiêm ngặt**: {{new String(bytes, StandardCharsets.UTF_8)}} thay byte lỗi bằng U+FFFD. Ở luồng nhập dữ liệu quan trọng, dùng {{StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)}} để ném lỗi rõ ràng thay vì lưu dữ liệu đã hỏng.
+- **Kiểm tra dữ liệu vào**: từ chối hoặc báo lỗi nếu chuỗi chứa U+FFFD (dấu hiệu đã từng giải mã hỏng); không lặng lẽ thay thế rồi cho qua validation.
+
+### Chuẩn hoá Unicode: NFC, NFD và NFKC
+Cùng một chữ hiển thị có thể có nhiều cách biểu diễn. Chữ "é" có thể là một code point dựng sẵn U+00E9, hoặc hai code point "e" U+0065 cộng dấu sắc tổ hợp U+0301. Tiếng Việt còn nhiều biến thể hơn: "ệ" dựng sẵn U+1EC7 hoặc chữ e cộng dấu mũ rồi cộng dấu nặng. Hai chuỗi trông y hệt trên màn hình nhưng {{equals}} trả false, {{indexOf}} không thấy, hash khác nhau, database coi là hai giá trị duy nhất. Nguyên nhân gốc là Unicode cho phép **canonical equivalence**: nhiều chuỗi code point khác nhau cùng biểu diễn một ký tự.
+
+- **NFC** (Canonical Composition) gộp dấu thành dạng dựng sẵn ngắn nhất. Đây là dạng phổ biến cho tên người và tiếng Việt.
+- **NFD** (Canonical Decomposition) tách dấu thành code point tổ hợp, thường gặp trong tên file macOS và một số bàn phím/clipboard.
+- **NFKC/NFKD** là compatibility normalization: còn gộp các ký tự "tương đương khái niệm" như chữ ligature "ﬁ" thành "fi", chữ full-width thành ASCII; hữu ích cho tìm kiếm, nhưng có thể làm đổi ký hiệu nghiệp vụ, không dùng mù quáng cho mật khẩu hay định danh pháp lý.
+
+{{Normalizer.normalize(s, Normalizer.Form.NFC)}} chuẩn hoá cả hai phía trước khi so sánh hoặc tạo khoá tìm kiếm. Chuẩn hoá một lần khi nhận dữ liệu (tên khách hàng, khoá duy nhất) và chuẩn hoá cả giá trị tra cứu; đừng chỉ chuẩn hoá lúc hiển thị vì bug đã nằm trong dữ liệu lưu. Lưu ý {{Normalizer}} **không** sửa mojibake: mojibake là lỗi byte/charset, còn normalization là quy tắc biểu diễn code point. Chuẩn hoá có thể đổi độ dài chuỗi (ví dụ NFD dài hơn NFC), nên đếm/giới hạn độ dài sau khi đã chọn dạng lưu.
+
+~~~java
+String composed = "ệ";                              // U+1EC7, 1 code point
+String decomposed = "e" + (char) 0x0302 + (char) 0x0323; // e + mũ + nặng, 3 code point
+composed.equals(decomposed);                        // false: khác code point
+Normalizer.normalize(decomposed, Normalizer.Form.NFC).equals(composed); // true
+~~~
+
+### Cắt chuỗi an toàn theo code point
+{{substring(0, n)}} cắt theo code unit. Với chuỗi có ký tự ngoài BMP, {{n}} có thể rơi vào giữa surrogate pair, để lại nửa high surrogate đơn độc; kết quả khi encode UTF-8 hoặc lưu JSON/DB có thể bị thay bằng ký tự thay thế hoặc gây lỗi. Cắt an toàn tối thiểu là tìm ranh giới code point bằng {{offsetByCodePoints(0, maxCodePoints)}} rồi mới gọi {{substring(0, end)}}. Với giới hạn theo ký tự người dùng thấy, còn phải tính cụm dấu tổ hợp và emoji ZWJ, nhưng code point đã giải quyết được lỗi surrogate pair hay gặp nhất.
+
+~~~java
+static String catToiDa(String s, int maxCodePoints) {
+    if (maxCodePoints <= 0) return "";
+    int cps = s.codePointCount(0, s.length());
+    if (cps <= maxCodePoints) return s;
+    int end = s.offsetByCodePoints(0, maxCodePoints); // ranh giới code point an toàn
+    return s.substring(0, end);
+}
+~~~
+
+Cũng đừng dùng {{StringBuilder.reverse()}} hay cắt theo byte để giới hạn độ dài trường dữ liệu; hãy xác định đơn vị giới hạn (byte cho giao thức nhị phân, code point cho chuỗi văn bản, grapheme cho UI) trước khi viết validation.
+
+### Ví dụ đời thực: nhập CSV khách hàng bị mojibake
+Một dịch vụ chăm sóc khách hàng chạy Java 17 trên cụm Windows đọc file CSV xuất từ PostgreSQL mà không truyền charset: {{new InputStreamReader(new FileInputStream(file))}}. File có 1,8 triệu dòng, khoảng 8,2% hồ sơ có tên tiếng Việt hoặc chữ có dấu ngoài ASCII; toàn bộ nhóm này (khoảng 148.000 dòng) bị mojibake kiểu "Nguyá»…n". Support nhận hàng trăm ticket vì tìm khách theo tên không ra, trong khi vài luồng khác chạy Linux lại đọc đúng do mặc định UTF-8, khiến lỗi càng khó tái hiện.
+
+Cách sửa: tạo {{Files.newBufferedReader(path, StandardCharsets.UTF_8)}}, kiểm tra file có BOM hay không trước khi parse header, và thêm bước từ chối bản ghi chứa U+FFFD. Tên khách được chuẩn hoá NFC trước khi ghi cột tìm kiếm; giá trị tra cứu cũng chuẩn hoá NFC và bỏ khoảng trắng thừa. Sau khi chạy lại import, 0 dòng còn mojibake, số tìm kiếm theo tên thất bại giảm từ hàng trăm/tuần về 0; bộ test có ca "Việt", "Nguyễn", tên NFD và một tên có chữ ngoài BMP để khoá hành vi.
+
+### Lỗi hay gặp trên production
+- **Gọi overload không charset**: {{getBytes()}}, {{new String(bytes)}}, {{FileReader}}, {{InputStreamReader}} dùng charset mặc định của JVM. Trên Java 17, Windows và Linux có thể khác nhau dù cùng một artifact; hãy truyền UTF-8 ở mọi biên byte.
+- **"Sửa" mojibake bằng mẹo đảo charset mù quáng**: {{new String(s.getBytes(StandardCharsets.ISO_8859_1), StandardCharsets.UTF_8)}} sẽ làm hỏng cả chuỗi vốn đã đúng, làm mất ký tự ngoài Latin-1 thành dấu hỏi. Chỉ sửa khi đã xác định dữ liệu là hệ quả giải mã UTF-8 bằng Windows-1252/Latin-1 không mất mát, và phải kiểm tra encode/decode thành công trước khi thay.
+- **Dùng {{length()}} để giới hạn ký tự**: emoji hoặc chữ ngoài BMP bị tính 2, người dùng bị chặn sớm hoặc database nhận chuỗi dài hơn dự kiến; cắt {{substring}} theo độ dài còn có thể tạo surrogate lẻ.
+- **Không chuẩn hoá NFC**: hai bản ghi cùng tên "Nguyễn" nhưng một bản NFD, một bản NFC; unique key không chặn trùng, tìm kiếm trả thiếu. Chuẩn hoá cả lúc ghi và lúc tra cứu.
+- **Bỏ qua BOM**: header CSV thành {{"\\uFEFFid"}} thay vì "id" nên đọc cột nào cũng null; bỏ U+FEFF ở đầu nếu giao thức không dùng BOM, hoặc từ chối file không đúng chuẩn.
+- **Decoder thay bằng U+FFFD rồi tiếp tục**: dữ liệu hỏng được lưu vào DB như ký tự hợp lệ; dùng decoder REPORT hoặc kiểm tra U+FFFD ở ranh giới nhập trước khi ghi.
+- **Dùng {{Normalizer}} để sửa mojibake**: không có tác dụng vì mojibake sai byte/charset, còn normalization chỉ sắp xếp lại code point; sửa ở ranh giới decode hoặc xuất lại dữ liệu gốc.
+- **Coi UTF-8 là 1 byte một ký tự**: cắt mảng byte theo độ dài trường hoặc tính kích thước gói tin sai; với giao thức nhị phân hãy cắt theo byte và không decode nửa ký tự, với văn bản hãy cắt theo code point.
+
+### Liên hệ phỏng vấn
+- Vì sao {{"Việt".length()}} bằng 4 nhưng {{getBytes(UTF_8).length}} bằng 6? → Java String dùng UTF-16 code unit nên 4 code point BMP là 4 char; UTF-8 mã hoá "ệ" U+1EC7 thành 3 byte, ba ký tự ASCII còn lại 1 byte mỗi ký tự nên tổng 6.
+- Làm sao đếm ký tự và cắt chuỗi không làm hỏng emoji? → Dùng {{codePointCount(0, length())}} để đếm, {{offsetByCodePoints(0, n)}} để lấy ranh giới rồi mới {{substring}}; {{length()}} và {{substring}} theo char có thể đứt surrogate pair; nếu cần đúng cụm người dùng thấy thì phải xử lý thêm grapheme cluster.
+- Mojibake khác gì lỗi Unicode normalization? → Mojibake là giải mã byte bằng sai charset (chuỗi byte đúng bị hiểu thành ký tự Latin khác, như E1 BB 85 thành "á»…") và có thể không cứu được nếu decoder đã thay bằng U+FFFD; normalization là cùng ký tự nhưng biểu diễn bằng code point dựng sẵn (NFC) hay tổ hợp (NFD), sửa bằng {{Normalizer}}. Hai lỗi cần hai cách sửa khác nhau.
+- Vì sao phải truyền charset tường minh dù Java 18 đã mặc định UTF-8? → Hệ thống thực tế còn chạy Java 17, JVM lấy charset theo nền tảng/locale; truyền {{StandardCharsets.UTF_8}} ở mọi biên đọc/ghi giúp hành vi giống nhau giữa Windows, Linux, container và tránh phụ thuộc cấu hình máy.
+`,
+  exercises: [{
+    title: 'TextOps: đếm byte, cắt theo code point, chuẩn hoá NFC và sửa mojibake',
+    prompt: `Hoàn thiện lớp {{TextOps}} với năm phương thức (đầu vào giả định không null):
+- {{utf8Bytes(String s)}}: trả số byte khi encode {{s}} bằng UTF-8.
+- {{codePoints(String s)}}: trả số code point Unicode của {{s}}.
+- {{truncate(String s, int maxCodePoints)}}: trả chuỗi gồm nhiều nhất {{maxCodePoints}} code point đầu, không bao giờ đứt surrogate pair. Nếu {{maxCodePoints}} bằng 0 trả {{""}}, nếu âm ném {{IllegalArgumentException}}; nếu chuỗi ngắn hơn giới hạn trả nguyên {{s}}. Lưu ý cắt theo code point, không cần gộp cụm dấu tổ hợp.
+- {{normalizeNfc(String s)}}: chuẩn hoá về Unicode NFC.
+- {{repairMojibake(String s)}}: cố sửa trường hợp kinh điển "UTF-8 bị giải mã nhầm bằng Windows-1252". Chỉ thực hiện khi toàn bộ ký tự của {{s}} encode được sang windows-1252, chuỗi byte đó giải mã UTF-8 **hợp lệ**, kết quả khác {{s}} và encode lại UTF-8 ra đúng các byte cũ; khi đó trả kết quả đã sửa, mọi trường hợp khác trả nguyên {{s}}. Đây là heuristic có kiểm chứng, không phải hàm chung để "đoán" charset.`,
+    starter: `import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
+
+class TextOps {
+    static int utf8Bytes(String s) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static int codePoints(String s) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static String truncate(String s, int maxCodePoints) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static String normalizeNfc(String s) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static String repairMojibake(String s) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+    tests: `import java.text.Normalizer;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual))
+            throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    public static void main(String[] args) {
+        String clef = new String(Character.toChars(0x1D11E));
+        check("utf8Bytes dem byte khong phai char", () -> {
+            eq(6, TextOps.utf8Bytes("Việt"));
+            eq(8, TextOps.utf8Bytes("Nguyễn"));
+            eq(1, TextOps.utf8Bytes("A"));
+            eq(0, TextOps.utf8Bytes(""));
+            eq(4, TextOps.utf8Bytes(clef));
+        });
+        check("codePoints xu ly surrogate pair", () -> {
+            eq(4, TextOps.codePoints("Việt"));
+            eq(1, TextOps.codePoints(clef));
+            eq(2, TextOps.codePoints("e" + (char) 0x0301));
+            eq(0, TextOps.codePoints(""));
+        });
+        check("truncate khong cat doi surrogate pair", () -> {
+            eq("Việt", TextOps.truncate("Việt Nam", 4));
+            eq("Việt", TextOps.truncate("Việt", 99));
+            eq("", TextOps.truncate("Việt", 0));
+            eq(clef, TextOps.truncate(clef + "A", 1));
+            eq(clef + "A", TextOps.truncate(clef + "A", 2));
+            eq("e", TextOps.truncate("e" + (char) 0x0301, 1));
+        });
+        check("truncate max am nem IllegalArgumentException", () -> {
+            try {
+                TextOps.truncate("Việt", -1);
+                throw new AssertionError("phai nem IllegalArgumentException");
+            } catch (IllegalArgumentException expected) { }
+            eq("", TextOps.truncate("", 5));
+        });
+        check("normalizeNfc gop dau to hop", () -> {
+            String nfd = Normalizer.normalize("Nguyễn", Normalizer.Form.NFD);
+            if (nfd.equals("Nguyễn")) throw new AssertionError("test assumption: NFD phai khac NFC");
+            eq("Nguyễn", TextOps.normalizeNfc(nfd));
+            eq("é", TextOps.normalizeNfc("e" + (char) 0x0301));
+            eq("Tiếng Việt", TextOps.normalizeNfc("Tiếng Việt"));
+        });
+        check("repairMojibake sua UTF-8 doc nham CP1252", () -> {
+            eq("Nguyễn", TextOps.repairMojibake("Nguyá»…n"));
+            eq("Tiếng Việt", TextOps.repairMojibake("Tiáº¿ng Viá»‡t"));
+            eq("café", TextOps.repairMojibake("cafÃ©"));
+        });
+        check("repairMojibake giu nguyen chuoi dung", () -> {
+            eq("Nguyễn", TextOps.repairMojibake("Nguyễn"));
+            eq("Tiếng Việt", TextOps.repairMojibake("Tiếng Việt"));
+            eq("plain ASCII", TextOps.repairMojibake("plain ASCII"));
+            eq("café", TextOps.repairMojibake("café"));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+    reference: `import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
+
+class TextOps {
+    static int utf8Bytes(String s) {
+        return s.getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    static int codePoints(String s) {
+        return s.codePointCount(0, s.length());
+    }
+
+    static String truncate(String s, int maxCodePoints) {
+        if (maxCodePoints < 0) throw new IllegalArgumentException("maxCodePoints < 0");
+        if (maxCodePoints == 0) return "";
+        int count = s.codePointCount(0, s.length());
+        if (count <= maxCodePoints) return s;
+        int end = s.offsetByCodePoints(0, maxCodePoints);
+        return s.substring(0, end);
+    }
+
+    static String normalizeNfc(String s) {
+        return Normalizer.normalize(s, Normalizer.Form.NFC);
+    }
+
+    static String repairMojibake(String s) {
+        Charset cp1252 = Charset.forName("windows-1252");
+        if (!cp1252.newEncoder().canEncode(s)) return s;
+        byte[] raw = s.getBytes(cp1252);
+        String fixed = new String(raw, StandardCharsets.UTF_8);
+        if (fixed.equals(s)) return s;
+        if (!java.util.Arrays.equals(fixed.getBytes(StandardCharsets.UTF_8), raw)) return s;
+        return fixed;
+    }
+}`,
+    hints: [
+      'Đếm byte bằng {{s.getBytes(StandardCharsets.UTF_8).length}}; đếm code point bằng {{s.codePointCount(0, s.length())}} thay vì {{s.length()}}.',
+      'Cắt an toàn: lấy chỉ số char kết thúc bằng {{s.offsetByCodePoints(0, maxCodePoints)}} rồi mới {{substring}}; phần dư không được cắt giữa surrogate pair.',
+      'Chuẩn hoá bằng {{Normalizer.normalize(s, Normalizer.Form.NFC)}}. Với mojibake, kiểm tra {{canEncode}} sang windows-1252, decode UTF-8 rồi encode lại UTF-8 so với byte gốc để chắc chắn không có byte lỗi bị thay bằng U+FFFD.'
+    ],
+    explain: `Mỗi phương thức kiểm một đơn vị khác nhau của cùng chuỗi. {{utf8Bytes}} phải encode UTF-8 trước vì độ dài byte phụ thuộc charset (chữ "ệ" 3 byte); {{codePoints}} dùng {{codePointCount}} để một emoji ngoài BMP chỉ tính 1 dù {{length()}} là 2. {{truncate}} dùng {{offsetByCodePoints}} để lấy vị trí char kết thúc tại ranh giới code point, vì {{substring(0, n)}} với n tuỳ ý có thể để lại high surrogate đơn độc; hàm cố ý cắt theo code point nên dấu tổ hợp có thể đứng riêng, muốn theo cụm hiển thị phải dùng thêm thư viện grapheme.
+
+{{normalizeNfc}} gộp chuỗi tổ hợp như "e" cộng dấu mũ cộng dấu nặng thành code point dựng sẵn; nhờ vậy so sánh/tìm kiếm không phụ thuộc cách bàn phím hay hệ điều hành tạo dấu. Lỗi hay gặp là chỉ normalize lúc hiển thị hoặc quên normalize giá trị tra cứu, để dữ liệu NFD và NFC cùng tồn tại.
+
+{{repairMojibake}} cố tình kiểm ba điều kiện trước khi sửa: mọi ký tự encode được windows-1252 (nếu có chữ Việt dựng sẵn ngoài Latin-1 thì {{canEncode}} false, tránh phá chuỗi đúng); dãy byte giải mã UTF-8 hợp lệ (nếu decoder tạo U+FFFD thì encode lại UTF-8 sẽ khác dãy byte cũ nên bị từ chối); và kết quả khác chuỗi gốc (chuỗi ASCII giữ nguyên). Đây vẫn là heuristic: dữ liệu đã mất byte do thay thế U+FFFD từ trước thì không cứu được, và không nên dùng nó thay cho việc truyền đúng charset ở biên đọc/ghi.`
+  }],
+  check: [
+    {
+      q: 'Chuỗi Java chứa một ký tự ngoài BMP (ví dụ U+1D11E). {{s.length()}} và {{s.codePointCount(0, s.length())}} cho kết quả nào?',
+      options: ['Cả hai đều bằng 1', '{{length()}} bằng 1, {{codePointCount}} bằng 2', '{{length()}} bằng 2, {{codePointCount}} bằng 1', 'Cả hai đều bằng 2'],
+      answer: 2,
+      explain: 'Đáp án C đúng: ký tự ngoài BMP được biểu diễn bằng surrogate pair gồm 2 char (2 code unit UTF-16), nên length() bằng 2, nhưng codePointCount đếm 1 code point Unicode. A và D sai số code point/code unit; B ngược hai giá trị.'
+    },
+    {
+      q: 'Chuỗi "Việt" (4 code point, cả 4 đều thuộc BMP) khi encode bằng UTF-8 có bao nhiêu byte?',
+      options: ['4 byte vì mỗi ký tự là một char', '6 byte vì "ệ" U+1EC7 chiếm 3 byte UTF-8', '8 byte vì mọi ký tự tiếng Việt chiếm 2 byte', '3 byte vì UTF-8 chỉ mã hoá ký tự có dấu'],
+      answer: 1,
+      explain: 'Đáp án B đúng: V, i, t là ASCII 1 byte mỗi ký tự, còn "ệ" U+1EC7 nằm vùng U+0800..U+FFFF nên chiếm 3 byte, tổng 6 byte. A sai vì UTF-8 không cố định 1 byte/ký tự. C sai vì UTF-8 không dùng 2 byte cho mọi chữ Việt (một số chữ 2 byte, nhiều chữ 3 byte). D sai hoàn toàn.'
+    },
+    {
+      q: 'Đọc file CSV UTF-8 trên một server Java 17; cách nào đúng nhất để tránh mojibake và mất dữ liệu?',
+      options: ['Dùng {{new FileReader(file)}} vì Java tự nhận diện UTF-8', 'Đọc byte rồi gọi {{new String(bytes)}} với charset mặc định của máy', 'Đọc sai rồi sửa bằng {{Normalizer.normalize(s, Normalizer.Form.NFC)}}', 'Truyền {{StandardCharsets.UTF_8}} cho {{Files.newBufferedReader}} và kiểm tra U+FFFD hoặc dùng decoder REPORT ở biên nhập'],
+      answer: 3,
+      explain: 'Đáp án D đúng: chỉ định charset UTF-8 tường minh ở biên đọc; phát hiện lỗi giải mã (U+FFFD/REPORT) để không lưu dữ liệu hỏng. A sai vì FileReader không tự nhận diện UTF-8 và dùng charset mặc định JVM. B sai vì Java 17 mặc định theo nền tảng (Windows khác Linux), dễ sinh mojibake. C sai vì Normalizer chỉ xử lý biểu diễn Unicode, không sửa lỗi byte/charset.'
+    },
+    {
+      q: 'Hai chuỗi tên khách hàng trông giống hệt nhau nhưng một chuỗi ở dạng NFC, một chuỗi ở dạng NFD. Phát biểu nào đúng?',
+      options: ['{{equals}} có thể trả false dù hiển thị giống nhau; cần chuẩn hoá cùng dạng (thường NFC) trước khi so sánh và lưu', 'Chúng luôn equals vì cùng glyph hiển thị', 'Chỉ cần normalize lúc render UI, dữ liệu lưu và khoá tìm kiếm không cần', 'NFD là lỗi mojibake của UTF-8 nên phải sửa bằng cách đổi charset'],
+      answer: 0,
+      explain: 'Đáp án A đúng: NFC dùng code point dựng sẵn còn NFD tách dấu thành code point tổ hợp; hai dãy code point khác nhau nên equals/hash/indexOf có thể khác, phải normalize trước khi so sánh và nên chuẩn hoá khi nhập dữ liệu. B sai vì equals so code point chính xác. C sai vì bug đã nằm trong dữ liệu lưu/tìm kiếm. D sai vì NFD là biểu diễn Unicode hợp lệ, không phải mojibake charset.'
+    }
+  ],
+  related: ['core-062', 'core-061', 'core-039', 'core-059'],
+  tags: ['String', 'UTF-8', 'charset', 'Unicode', 'code point']
+},
+{
+  id: 'lesson-core-020', track: 'core', order: 20,
+  title: 'java.time và múi giờ: Instant, DST gap/overlap và Clock để test', level: 'senior', minutes: 30,
+  goals: ['Phân biệt Instant, LocalDateTime, OffsetDateTime và ZonedDateTime đúng mục đích', 'Giải thích DST gap/overlap và cách atZone, ofStrict, ZoneRules xử lý', 'Tính hết hạn theo lịch địa phương có DST và test cố định bằng Clock'],
+  body: `**Tóm tắt:** {{java.time}} (JSR-310, từ Java 8) tách **thời điểm tuyệt đối** {{Instant}} khỏi **giờ tường** {{LocalDateTime}} và **giờ tường gắn quy tắc múi giờ** {{ZonedDateTime}}. Các lớp bất biến, thread-safe; {{ZoneId}} tra quy tắc DST từ dữ liệu tzdb nên cùng một giờ tường có thể không tồn tại (gap) hoặc xuất hiện hai lần (overlap) khi đổi giờ mùa hè. Quy tắc thực chiến: lưu và so sánh thời điểm bằng {{Instant}} (UTC), chỉ dùng {{ZoneId}} ở biên hiển thị hoặc khi tính ranh giới nghiệp vụ theo lịch của khách, và tiêm {{Clock}} để test cố định thay vì gọi {{now()}} trực tiếp.
+
+### Vì sao không dùng Date, Calendar, SimpleDateFormat cho code mới
+- {{java.util.Date}} về bản chất là một mốc mili giây UTC nhưng **mutable** qua {{setTime}}, tên và API dễ gây nhầm, {{toString()}} lại dùng múi giờ mặc định của JVM nên log khác nhau giữa dev và container. Không có kiểu local date/time tách bạch.
+- {{Calendar}} cũng mutable, tháng đếm từ 0, mặc định **lenient** (cộng ngày 31 vào tháng 2 có thể tự nhảy sang tháng 3) và không thread-safe. {{SimpleDateFormat}} mutable nên chia sẻ một instance tĩnh giữa các request sẽ cho kết quả sai hoặc ném exception khi nhiều thread format/parse cùng lúc.
+- {{java.time}} bất biến và thread-safe: mọi phép cộng/trừ trả về object mới, có thể dùng lại giữa các thread mà không cần đồng bộ. Lỗi parse ném {{DateTimeParseException}} rõ ràng thay vì đoán mò. {{DateTimeFormatter}} cũng bất biến và thread-safe, thay thế {{SimpleDateFormat}}.
+- Chỉ giữ {{Date}}/{{Calendar}} ở biên API legacy hoặc thư viện cũ: {{Date.from(instant)}} / {{date.toInstant()}}; {{SimpleDateFormat}} thay bằng {{DateTimeFormatter}}; JDBC hiện đại hỗ trợ trực tiếp {{LocalDate}}, {{LocalDateTime}}, {{OffsetDateTime}}.
+
+~~~java
+Date legacy = Date.from(Instant.parse("2024-03-09T14:00:00Z")); // chỉ ở biên
+Instant back = legacy.toInstant();
+DateTimeFormatter iso = DateTimeFormatter.ISO_INSTANT;          // bất biến, dùng chung
+~~~
+
+### Bốn kiểu chính và chuỗi chuyển đổi
+| Kiểu | Ý nghĩa | Dùng khi |
+|---|---|---|
+| {{Instant}} | Điểm trên timeline UTC, độ chính xác nano giây | Lưu DB (timestamptz), log, so sánh hạn, giao dịch |
+| {{LocalDateTime}} | Ngày giờ trên lịch, **không** offset, **không** múi giờ | Giờ treo tường chưa gắn nơi; không dùng làm mốc sự kiện |
+| {{OffsetDateTime}} | LocalDateTime cộng offset cố định | API đối tác gửi kèm +07:00; cần giữ offset nhưng không cần quy tắc DST |
+| {{ZonedDateTime}} | LocalDateTime cộng {{ZoneId}}, offset được resolve theo quy tắc | Tính "09:00 giờ New York ngày thứ 30", ranh giới ngày của ngân hàng |
+| {{LocalDate}}, {{LocalTime}} | Ngày, giờ địa phương không có offset | Ngày sinh, ngày chốt, giờ mở cửa |
+
+{{Duration}} đo thời lượng chính xác (giây/nano), {{Period}} đo khoảng theo lịch (năm/tháng/ngày), {{ZoneId}} là mã vùng IANA còn {{ZoneOffset}} chỉ là độ lệch cố định như +07:00. Chuỗi chuyển đổi:
+
+~~~java
+ZoneId ny = ZoneId.of("America/New_York");
+Instant now = Instant.parse("2024-03-09T14:00:00Z");
+ZonedDateTime zdt = now.atZone(ny);             // 2024-03-09T09:00-05:00[America/New_York]
+LocalDateTime local = zdt.toLocalDateTime();    // 2024-03-09T09:00, mat offset
+OffsetDateTime odt = zdt.toOffsetDateTime();    // 2024-03-09T09:00-05:00
+Instant back = zdt.toInstant();                 // 2024-03-09T14:00:00Z
+~~~
+
+Chuyển {{ZonedDateTime}} sang {{LocalDateTime}} rồi {{atZone}} lại **không** luôn khôi phục đúng thời điểm: nếu giờ tường đó rơi vào overlap, {{atZone}} chọn offset sớm hơn chứ không biết lần xuất hiện ban đầu. Vì vậy đừng cắt bỏ offset/zone khỏi thời điểm sự kiện ở giữa luồng xử lý.
+
+### ZoneId và quy tắc DST
+{{ZoneId.of("America/New_York")}} trỏ tới bộ quy tắc trong tzdb (đóng gói trong JDK) gồm cả lịch sử DST; nó khác {{ZoneOffset.ofHours(-5)}} hay {{ZoneOffset.UTC}} là độ lệch tĩnh, không có quy tắc mùa hè. {{ZoneId.of("Asia/Ho_Chi_Minh")}} hiện tại cố định +07:00 và không đổi giờ mùa hè, nhưng đừng suy ra rằng mọi múi giờ đều như vậy: Mỹ, châu Âu, Úc, một phần Nam Mỹ có DST và quy tắc có thể thay đổi theo quyết định chính phủ nên JDK cần được cập nhật bản vá tzdb.
+
+Quy tắc DST nằm ở {{zone.getRules()}}: trả offset tại một {{Instant}}, tìm chuyển giờ quanh một {{LocalDateTime}} qua {{getTransition()}}, kiểm tra {{isGap()}} hay {{isOverlap()}}, hoặc liệt kê {{nextTransition()}}. Vì {{LocalDateTime}} không biết mình ở múi nào, cùng một giờ tường có thể ứng với 0, 1 hoặc 2 {{Instant}} khác nhau tùy quy tắc của {{ZoneId}}.
+
+### DST gap và overlap: Java xử lý thế nào
+Khi đổi giờ mùa hè, người ta thường vặn đồng hồ lên 1 giờ vào mùa xuân (bỏ qua một giờ) và lùi 1 giờ vào mùa thu (lặp lại một giờ). Hai hiện tượng:
+
+- **Gap (giờ không tồn tại)**: tại {{America/New_York}} ngày 2024-03-10, đồng hồ nhảy từ 02:00 EST lên 03:00 EDT, nên mọi giờ tường 02:00–02:59 không tồn tại. Gọi {{LocalDateTime.of(2024, 3, 10, 2, 30).atZone(ny)}} không ném lỗi mà dời tới sau gap thành {{2024-03-10T03:30-04:00}}, tức {{2024-03-10T07:30:00Z}}. Muốn tìm và từ chối gap, dùng {{zone.getRules().getTransition(local)}} với {{isGap()}} hoặc {{ZonedDateTime.ofStrict(local, offset, zone)}} (sai offset sẽ ném {{DateTimeException}}).
+- **Overlap (giờ lặp hai lần)**: tại {{America/New_York}} ngày 2024-11-03, đồng hồ lùi từ 02:00 EDT về 01:00 EST nên 01:00–01:59 xuất hiện hai lần, một lần với -04:00 (sớm hơn) và một lần với -05:00 (muộn hơn). {{LocalDateTime.of(2024, 11, 3, 1, 30).atZone(ny)}} mặc định chọn offset sớm hơn {{-04:00}}, tức {{2024-11-03T05:30:00Z}}; gọi {{withLaterOffsetAtOverlap()}} để lấy lần muộn {{-05:00}}, tức {{2024-11-03T06:30:00Z}}.
+
+~~~java
+ZoneId ny = ZoneId.of("America/New_York");
+ZonedDateTime gap = LocalDateTime.of(2024, 3, 10, 2, 30).atZone(ny);
+// gap = 2024-03-10T03:30-04:00[America/New_York], Instant = 2024-03-10T07:30:00Z
+ZonedDateTime early = LocalDateTime.of(2024, 11, 3, 1, 30).atZone(ny);
+// early = 2024-11-03T01:30-04:00[America/New_York], Instant = 2024-11-03T05:30:00Z
+ZonedDateTime late = early.withLaterOffsetAtOverlap();
+// late = 2024-11-03T01:30-05:00[America/New_York], Instant = 2024-11-03T06:30:00Z
+boolean khongTonTai = LocalDateTime.of(2024, 3, 10, 2, 30).atZone(ny)
+        .toLocalDateTime().getHour() != 2; // true: atZone da doi 02:30 thanh 03:30
+~~~
+
+Quy tắc nghiệp vụ phải nói rõ khi giờ hẹn rơi vào gap/overlap: dời tới giờ hợp lệ đầu tiên (như {{atZone}}), chọn lần sớm hơn/muộn hơn (overlap), hay từ chối yêu cầu và bắt người dùng chọn lại. {{atZone}} mặc định dời gap về sau và chọn offset sớm khi overlap là hành vi xác định, nhưng nếu hợp đồng không định nghĩa thì test chỉ khoá được một lựa chọn ngầm. Một số múi giờ đổi giờ lúc nửa đêm (ví dụ {{America/Sao_Paulo}} ngày 2018-11-04 có gap từ 00:00 lên 01:00); khi đó {{date.atStartOfDay(zone)}} trả 01:00 thay vì 00:00, nên đừng giả định ngày luôn bắt đầu bằng 00:00.
+
+~~~flow
+title: Tu Instant ra gio tuong va nguoc lai
+dir: LR
+inst((Instant UTC)) -> zdt[atZone(ZoneId)]
+zdt -> local[toLocalDateTime: mat offset]
+local -> check{Co trong gap hay overlap?}
+check -> strict[Kiem tra rule, in tuong minh]: co
+check -> back[atZone(ZoneId), lay Instant]: khong
+back -> inst
+~~~
+
+### Hết hạn theo lịch hay theo thời lượng
+Hai hợp đồng nhìn giống nhau nhưng khác nhau quanh DST:
+- "Hết hạn sau đúng 30 ngày 24 giờ" là thời lượng tuyệt đối: {{activatedAt.plus(Duration.ofDays(30))}} (720 giờ).
+- "Hết hạn lúc 09:00 giờ New York sau 30 ngày lịch" là ngày trên lịch địa phương: lấy ngày của {{activatedAt}} trong zone, cộng 30 ngày, đặt 09:00 rồi mới resolve {{ZoneId}} thành {{Instant}}.
+
+| Bối cảnh 2024 | Công thức | Kết quả |
+|---|---|---|
+| Kích hoạt 2024-03-09T14:00Z = 09:00 EST, sau 30 ngày lịch, giờ 09:00 | LocalDate cộng 30, atTime(09:00), atZone(New_York), toInstant() | 2024-04-08T13:00:00Z = 09:00 EDT |
+| Cùng mốc trên, đúng 30 ngày 24 giờ | activatedAt cộng Duration.ofDays(30) | 2024-04-08T14:00:00Z = 10:00 EDT |
+| Kích hoạt 2024-10-15T13:00Z = 09:00 EDT, sau 30 ngày lịch, giờ 09:00 | LocalDate cộng 30, atTime(09:00), atZone(New_York), toInstant() | 2024-11-14T14:00:00Z = 09:00 EST |
+| Cùng mốc trên, đúng 30 ngày 24 giờ | activatedAt cộng Duration.ofDays(30) | 2024-11-14T13:00:00Z = 08:00 EST |
+
+Vào mùa xuân, khoảng cách giữa hai mốc lịch là 719 giờ (mất 1 giờ do đồng hồ nhảy); vào mùa thu là 721 giờ (thêm 1 giờ do đồng hồ lùi). {{ZonedDateTime.plusDays(1)}} hay công thức ngày lịch giữ nguyên **giờ tường**, còn {{plus(Duration.ofDays(1))}} giữ nguyên **thời lượng 24 giờ** nên giờ tường lệch đi. Khi viết đặc tả thanh toán/gia hạn, hãy ghi rõ chọn kiểu nào và viết test cho cả hai mùa.
+
+### Clock: nguồn thời gian duy nhất để test
+{{Clock}} là lớp trừu tượng của {{java.time}} cho nguồn thời gian. Thay vì gọi {{Instant.now()}} hay {{LocalDate.now()}} trực tiếp (phụ thuộc đồng hồ hệ thống và múi giờ mặc định của JVM), service nhận {{Clock}} qua constructor và dùng {{Instant.now(clock)}}, {{LocalDate.now(clock)}}, {{ZonedDateTime.now(clock)}}. Trong test, {{Clock.fixed(Instant.parse("2024-03-10T07:30:00Z"), ZoneOffset.UTC)}} luôn trả đúng một thời điểm; {{Clock.offset(base, Duration)}} mô phỏng trôi thời gian; {{clock.withZone(zone)}} đổi múi giờ báo cáo nhưng không đổi {{Instant}}.
+
+~~~java
+static boolean isActive(Instant expiresAt, Clock clock) {
+    return clock.instant().isBefore(expiresAt);   // clock tiêm vào, test cố định được
+}
+// Test: Clock.fixed(expiresAt.minusSeconds(1), ZoneOffset.UTC) -> true
+//       Clock.fixed(expiresAt, ZoneOffset.UTC)               -> false
+~~~
+
+Không sửa {{TimeZone.setDefault}} hay truyền {{-Duser.timezone}} trong test để "làm cho đúng": đó là trạng thái toàn cục, dễ làm hỏng test khác chạy song song và che bug khi production chạy UTC còn máy dev chạy giờ Việt Nam. Với Spring Boot, định nghĩa một bean {{Clock}} (ví dụ {{Clock.systemUTC()}}) và inject vào service; test thay bằng {{Clock.fixed}}. Lưu ý {{Clock.systemUTC()}} có zone UTC nên {{LocalDate.now(clock)}} trả ngày UTC; nếu nghiệp vụ tính ngày theo giờ Việt Nam hãy truyền {{clock.withZone(ZoneId.of("Asia/Ho_Chi_Minh"))}} hoặc truyền zone tường minh.
+
+### Ví dụ đời thực: gia hạn gói dịch vụ xuyên DST
+Một dịch vụ SaaS có khoảng 40.000 gói đang hoạt động, chủ yếu ở Bắc Mỹ; hợp đồng ghi "gia hạn lúc 09:00 giờ địa phương sau 30 ngày kể từ ngày kích hoạt". Code cũ tính {{activatedAt.plus(Duration.ofDays(30))}} nên qua mùa xuân thời điểm gia hạn thành 10:00 giờ New York (giữ tài khoản thêm 1 giờ), còn qua mùa thu thành 08:00 (khoá sớm 1 giờ so với hợp đồng). Mỗi năm có hai cửa sổ kích hoạt 30 ngày rơi vào chuyển giờ, khoảng 60/365 ≈ 16,4% số gói, tức khoảng 6.600 gói bị lệch 1 giờ; nhóm khách mùa thu phàn nàn bị khoá trước 09:00 và job gửi email nhắc hạn lệch khung giờ.
+
+Cách sửa: tính ngày lịch địa phương của hợp đồng bằng {{ZoneId}} lưu theo khách, resolve 09:00 theo zone đó thành {{Instant}} để lưu DB và chạy job; với khách ở múi giờ có gap đúng 09:00 (hiếm), quy tắc là dời tới giờ hợp lệ kế tiếp; với overlap, chốt chọn offset sớm hơn và test khoá hành vi. Hàm lõi nhận {{Clock}} để test; bộ hồi quy dùng các {{Instant}} cố định cho 2024–2026 gồm ngày chuyển giờ mùa xuân, mùa thu, năm nhuận và cuối năm, chạy CI ở cả {{UTC}} lẫn {{Asia/Ho_Chi_Minh}}. Sau khi triển khai, 0 sai lệch trong 3 kỳ chuyển giờ và test không còn phụ thuộc đầu máy.
+
+### Lỗi hay gặp trên production
+- **Gọi {{now()}} trong logic nghiệp vụ**: {{LocalDateTime.now()}} / {{ZonedDateTime.now()}} lấy giờ theo múi giờ mặc định của JVM; máy dev Việt Nam và container UTC cho kết quả khác, test flaky. Inject {{Clock}}, test bằng {{Clock.fixed}}.
+- **Lưu {{LocalDateTime}} cho sự kiện**: cột {{TIMESTAMP WITHOUT TIME ZONE}} không giữ offset/zone; khi server đổi múi giờ hoặc khách đổi vị trí, thời điểm thực bị hiểu sai. Lưu {{Instant}} với cột {{TIMESTAMPTZ}} (PostgreSQL) và chỉ đổi sang {{ZonedDateTime}} khi hiển thị hoặc tính lịch khách.
+- **Cộng thời gian bằng {{Duration}} cho ngày lịch**: {{Duration.ofDays(1)}} luôn là 24 giờ, khác "cùng giờ ngày mai" ở múi giờ có DST; dùng {{LocalDate.plusDays}}/{{ZonedDateTime.plusDays}} cho lịch, {{Duration}} cho thời lượng chính xác.
+- **Parse bằng sai kiểu**: {{LocalDateTime.parse("2024-03-10T07:30:00Z")}} ném {{DateTimeParseException}} vì có hậu tố Z; dùng {{Instant.parse}} cho chuỗi Z/offset UTC, {{OffsetDateTime.parse}} khi có offset, {{ZonedDateTime.parse}} khi có cả vùng; chuỗi không offset mới dùng {{LocalDateTime.parse}}.
+- **Không xử lý gap/overlap tường minh**: {{atZone}} âm thầm dời giờ gap và chọn offset sớm khi overlap; lịch hẹn 02:30 ngày đổi giờ bị dời thành 03:30 mà không có thông báo, còn giờ lặp hai lần có thể chạy job hai lần nếu chỉ so giờ tường. Dùng {{ofStrict}}/{{ZoneRules}} để phát hiện, chốt chính sách và test.
+- **So sánh {{ZonedDateTime}} bằng {{equals}}**: cùng một {{Instant}} nhưng khác múi giờ hoặc khác offset sẽ không equals; muốn kiểm "cùng thời điểm" thì so {{toInstant()}} hoặc {{isEqual()}}.
+- **Hardcode offset {{-05:00}} cho New York**: mùa hè New York là -04:00, mùa đông -05:00; lưu chuỗi {{ZoneId}} và để {{ZoneRules}} resolve, đừng tự cộng trừ offset.
+- **Dùng {{YYYY}} trong pattern format**: trong {{DateTimeFormatter}}, {{YYYY}} là năm theo tuần (week-based-year), vài ngày cuối tháng 12 hoặc đầu tháng 1 sẽ ra năm khác; dùng {{yyyy}} hoặc {{uuuu}} cho năm lịch.
+- **Chia sẻ {{SimpleDateFormat}} tĩnh**: không thread-safe, dưới tải song song có thể ném {{NumberFormatException}} hoặc trả chuỗi sai; thay bằng {{DateTimeFormatter}} bất biến.
+
+### Liên hệ phỏng vấn
+- Vì sao lưu {{Instant}} thay vì {{LocalDateTime}}? → {{Instant}} là một điểm duy nhất trên timeline UTC, không phụ thuộc máy chạy hay múi giờ khách; {{LocalDateTime}} chỉ là giờ tường, thiếu offset/zone nên không xác định được thời điểm thực, sẽ sai khi đổi múi giờ hoặc qua DST. Chỉ dùng {{LocalDateTime}} cho khái niệm chưa gắn nơi như "giờ mở cửa 08:00".
+- DST gap và overlap khác nhau thế nào, Java xử lý ra sao? → Gap là giờ tường không tồn tại khi vặn đồng hồ lên ({{atZone}} dời tới giờ hợp lệ sau gap, ví dụ NY 02:30 thành 03:30); overlap là giờ tường lặp hai lần khi lùi đồng hồ ({{atZone}} chọn offset sớm hơn, {{withLaterOffsetAtOverlap}} chọn lần muộn). Muốn phát hiện, dùng {{ZoneRules.getTransition}} hoặc {{ZonedDateTime.ofStrict}}; muốn đúng nghiệp vụ phải chốt chính sách và test bằng mốc cố định.
+- Vì sao không dùng Date/Calendar/SimpleDateFormat nữa? → Chúng mutable, không thread-safe (đặc biệt {{SimpleDateFormat}}), {{Calendar}} có tháng 0-based/lenient khó đoán; {{java.time}} bất biến, thread-safe và tách rõ Instant/Local/Zoned giúp ràng buộc ngữ cảnh múi giờ ngay trên kiểu.
+- Test code phụ thuộc thời gian thế nào cho không flaky? → Inject {{Clock}}, dùng {{Clock.fixed}} hoặc {{Clock.offset}} với {{Instant}} cố định, truyền {{ZoneId}} tường minh; không gọi {{now()}}, không {{Thread.sleep}} để chờ, không đổi {{TimeZone.setDefault}} toàn cục; chạy test với vài múi giờ khác nhau để lộ bug phụ thuộc giờ máy.
+`,
+  exercises: [{
+    title: 'BillingTime: hết hạn theo lịch địa phương xuyên DST và kiểm tra bằng Clock',
+    prompt: `Hoàn thiện lớp {{BillingTime}} (đầu vào giả định không null, {{localDays}} không âm):
+- {{expiry(Instant activatedAt, int localDays, LocalTime expiryTime, ZoneId zone)}}: lấy ngày lịch địa phương của {{activatedAt}} trong {{zone}}, cộng {{localDays}} ngày, đặt giờ tường {{expiryTime}}, resolve theo {{zone}} rồi trả {{Instant}}. Không tự xử lý gap/overlap mà dùng đúng hành vi mặc định của {{ZonedDateTime.atZone}}: giờ trong gap dời tới sau gap, giờ trong overlap chọn offset sớm hơn.
+- {{fixedDurationExpiry(Instant activatedAt, int days)}}: trả thời điểm cộng đúng {{days}} ngày 24 giờ vào {{activatedAt}} (tức {{days * 24}} giờ tuyệt đối), không phụ thuộc múi giờ.
+- {{isActive(Instant expiresAt, Clock clock)}}: trả true khi thời điểm hiện tại của {{clock}} **nhỏ hơn** {{expiresAt}}, ngược lại false (đúng tại {{expiresAt}} là hết hạn).`,
+    starter: `import java.time.*;
+
+class BillingTime {
+    static Instant expiry(Instant activatedAt, int localDays, LocalTime expiryTime, ZoneId zone) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static Instant fixedDurationExpiry(Instant activatedAt, int days) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static boolean isActive(Instant expiresAt, Clock clock) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+    tests: `import java.time.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual))
+            throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    public static void main(String[] args) {
+        ZoneId ny = ZoneId.of("America/New_York");
+        check("mua xuan 2024: het han theo lich 09:00 New York", () -> {
+            Instant a = Instant.parse("2024-03-09T14:00:00Z"); // 09:00 EST
+            Instant local = BillingTime.expiry(a, 30, LocalTime.of(9, 0), ny);
+            Instant fixed = BillingTime.fixedDurationExpiry(a, 30);
+            eq(Instant.parse("2024-04-08T13:00:00Z"), local); // 09:00 EDT
+            eq(Instant.parse("2024-04-08T14:00:00Z"), fixed); // 10:00 EDT
+            eq(1L, Duration.between(local, fixed).toHours());
+        });
+        check("mua thu 2024: het han theo lich 09:00 New York", () -> {
+            Instant a = Instant.parse("2024-10-15T13:00:00Z"); // 09:00 EDT
+            Instant local = BillingTime.expiry(a, 30, LocalTime.of(9, 0), ny);
+            Instant fixed = BillingTime.fixedDurationExpiry(a, 30);
+            eq(Instant.parse("2024-11-14T14:00:00Z"), local); // 09:00 EST
+            eq(Instant.parse("2024-11-14T13:00:00Z"), fixed); // 08:00 EST
+            eq(1L, Duration.between(fixed, local).toHours());
+        });
+        check("gap 2024-03-10: 02:30 doi thanh 03:30 EDT", () -> {
+            Instant a = Instant.parse("2024-03-09T17:00:00Z"); // 12:00 EST
+            Instant e = BillingTime.expiry(a, 1, LocalTime.of(2, 30), ny);
+            eq(Instant.parse("2024-03-10T07:30:00Z"), e);
+            ZonedDateTime z = e.atZone(ny);
+            eq(3, z.getHour());
+            eq(30, z.getMinute());
+            eq(ZoneOffset.ofHours(-4), z.getOffset());
+        });
+        check("overlap 2024-11-03: chon offset som hon -04:00", () -> {
+            Instant a = Instant.parse("2024-11-02T16:00:00Z"); // 12:00 EDT
+            Instant e = BillingTime.expiry(a, 1, LocalTime.of(1, 30), ny);
+            eq(Instant.parse("2024-11-03T05:30:00Z"), e);
+            eq(ZoneOffset.ofHours(-4), e.atZone(ny).getOffset());
+        });
+        check("Clock co dinh quyet dinh trang thai active", () -> {
+            Instant exp = Instant.parse("2024-04-08T13:00:00Z");
+            if (!BillingTime.isActive(exp, Clock.fixed(exp.minusSeconds(1), ZoneOffset.UTC)))
+                throw new AssertionError("truoc han phai active");
+            if (BillingTime.isActive(exp, Clock.fixed(exp, ZoneOffset.UTC)))
+                throw new AssertionError("dung han phai inactive");
+            if (BillingTime.isActive(exp, Clock.fixed(exp.plusSeconds(1), ZoneOffset.UTC)))
+                throw new AssertionError("qua han phai inactive");
+        });
+        check("Clock khac mui gio van cung Instant", () -> {
+            Instant exp = Instant.parse("2024-11-14T14:00:00Z");
+            Clock utc = Clock.fixed(exp.minusSeconds(60), ZoneOffset.UTC);
+            Clock vn = Clock.fixed(exp.minusSeconds(60), ZoneId.of("Asia/Ho_Chi_Minh"));
+            if (!BillingTime.isActive(exp, utc) || !BillingTime.isActive(exp, vn))
+                throw new AssertionError("cung Instant phai cung ket qua");
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+    reference: `import java.time.*;
+
+class BillingTime {
+    static Instant expiry(Instant activatedAt, int localDays, LocalTime expiryTime, ZoneId zone) {
+        LocalDate localDate = activatedAt.atZone(zone).toLocalDate();
+        LocalDateTime target = localDate.plusDays(localDays).atTime(expiryTime);
+        return target.atZone(zone).toInstant();
+    }
+
+    static Instant fixedDurationExpiry(Instant activatedAt, int days) {
+        return activatedAt.plus(Duration.ofDays(days));
+    }
+
+    static boolean isActive(Instant expiresAt, Clock clock) {
+        return clock.instant().isBefore(expiresAt);
+    }
+}`,
+    hints: [
+      'Đổi {{activatedAt}} sang {{ZonedDateTime}} trong zone để lấy {{LocalDate}}, cộng {{localDays}}, đặt {{expiryTime}} rồi {{atZone(zone).toInstant()}}; đừng cộng {{Duration.ofDays}} cho hợp đồng theo lịch.',
+      '{{fixedDurationExpiry}} khác {{expiry}}: dùng {{activatedAt.plus(Duration.ofDays(days))}} để cộng đúng {{days * 24}} giờ tuyệt đối.',
+      'Không gọi {{Instant.now()}} hay {{LocalDate.now()}}; {{isActive}} chỉ đọc {{clock.instant()}}. Không cần tự xử lý gap/overlap vì {{atZone}} đã dời gap và chọn offset sớm khi overlap.'
+    ],
+    explain: `{{expiry}} cố ý làm việc trên ngày lịch địa phương: lấy ngày của {{activatedAt}} trong {{zone}}, cộng số ngày, đặt giờ tường rồi mới resolve {{ZoneId}} thành {{Instant}}. Nhờ vậy hợp đồng "09:00 giờ New York" luôn ra 09:00 giờ tường ở cả hai phía DST; khoảng cách thực giữa hai mốc là 719 giờ vào mùa xuân và 721 giờ vào mùa thu. Nếu dùng {{Duration.ofDays(30)}} cho hợp đồng theo lịch, kết quả lệch 1 giờ vào hai cửa sổ chuyển giờ; ngược lại {{fixedDurationExpiry}} mới là công thức đúng cho hợp đồng "đúng 30 ngày 24 giờ".
+
+Khi giờ tường mục tiêu rơi vào DST gap (New York 2024-03-10 02:30), {{LocalDateTime.atZone}} dời tới sau gap thành 03:30-04:00, tức 07:30Z; khi rơi vào overlap (2024-11-03 01:30), {{atZone}} chọn offset sớm hơn -04:00, tức 05:30Z. Hàm không tự ý đổi chính sách mà dùng hành vi mặc định của java.time, nên hợp đồng/test phải ghi rõ lựa chọn này; muốn từ chối gap hoặc chọn lần muộn hơn phải dùng thêm {{ofStrict}}/{{ZoneRules}} hoặc {{withLaterOffsetAtOverlap()}}.
+
+{{isActive}} dùng {{clock.instant()}} thay vì {{Instant.now()}} để test cố định được, không phụ thuộc đồng hồ máy hay múi giờ chạy CI. Lỗi hay gặp: dùng {{LocalDateTime.now()}} (lấy giờ JVM), so sánh giờ tường thay vì Instant (sai quanh overlap), tự hardcode offset -05:00 (sai mùa hè -04:00), hoặc dùng {{Duration}} cho ngày lịch.`
+  }],
+  check: [
+    {
+      q: 'Loại nào phù hợp nhất để lưu thời điểm giao dịch trong database quan hệ hiện đại?',
+      options: ['{{LocalDateTime}} vì đã có đủ ngày và giờ', 'Chuỗi {{LocalDateTime}} đổi qua lại theo giờ máy chủ', '{{Instant}} (UTC) lưu trong cột timestamptz', 'Offset cố định +07:00 hardcode cho mọi giao dịch'],
+      answer: 2,
+      explain: 'Đáp án C đúng: Instant là một điểm duy nhất trên timeline UTC, không phụ thuộc máy chủ hay múi giờ khách; PostgreSQL timestamptz lưu đúng instant đó và hiển thị theo session/zone khi cần. A sai vì LocalDateTime thiếu offset/zone, không xác định được thời điểm thực. B sai vì chuỗi local cũng mất ngữ cảnh và dễ parse sai. D sai vì hệ thống có khách nhiều múi giờ hoặc giờ mùa hè, hardcode +07:00 sẽ sai.'
+    },
+    {
+      q: 'Tại múi giờ America/New_York, {{LocalDateTime.of(2024, 3, 10, 2, 30).atZone(zone)}} cho kết quả nào?',
+      options: ['{{2024-03-10T02:30-05:00}} vì 02:30 là giờ mùa đông', '{{2024-03-10T03:30-04:00}} vì 02:30 nằm trong gap và được dời tới sau gap', 'Ném {{DateTimeException}} vì giờ không tồn tại', '{{2024-03-10T02:30-04:00}} vì 02:30 giữ nguyên còn offset đổi'],
+      answer: 1,
+      explain: 'Đáp án B đúng: ngày 2024-03-10 New York nhảy từ 02:00 EST lên 03:00 EDT, nên 02:30 không tồn tại; atZone dời tới sau gap thành 03:30-04:00 (07:30Z). A/D sai vì vẫn giữ giờ không tồn tại với offset cũ/mới. C sai vì atZone không ném lỗi trong trường hợp này; muốn ném phải dùng ZonedDateTime.ofStrict hoặc tự kiểm ZoneRules.getTransition().isGap().'
+    },
+    {
+      q: 'Về overlap DST (ví dụ 2024-11-03 01:30 tại New York), phát biểu nào đúng?',
+      options: ['01:30 chỉ có một Instant duy nhất vì giờ tường là duy nhất', '{{atZone}} mặc định chọn offset muộn hơn -05:00', '{{withLaterOffsetAtOverlap()}} trả về cùng Instant như {{atZone}}', '{{atZone}} mặc định chọn offset sớm hơn -04:00; {{withLaterOffsetAtOverlap()}} chọn lần muộn -05:00, hai Instant khác nhau cách 1 giờ'],
+      answer: 3,
+      explain: 'Đáp án D đúng: 01:30 xuất hiện hai lần, một lần -04:00 (05:30Z) và một lần -05:00 (06:30Z); atZone chọn offset sớm hơn -04:00, withLaterOffsetAtOverlap() chuyển sang lần muộn -05:00. A/C sai vì có hai Instant khác nhau cách 1 giờ. B sai vì mặc định là offset sớm hơn, muộn hơn mới cần withLaterOffsetAtOverlap().'
+    },
+    {
+      q: 'Vì sao nên inject {{Clock}} thay vì gọi {{Instant.now()}} / {{LocalDate.now()}} trực tiếp trong service?',
+      options: ['Để test cố định được thời điểm và không phụ thuộc giờ máy hay múi giờ chạy CI', 'Vì {{Clock}} nhanh hơn đồng hồ hệ thống đáng kể', 'Vì chỉ {{Clock}} mới đổi được múi giờ của JVM', 'Vì gọi {{Instant.now()}} luôn ném exception trong container'],
+      answer: 0,
+      explain: 'Đáp án A đúng: Clock là nguồn thời gian tiêm vào, test dùng Clock.fixed/offset với Instant cố định nên chạy cùng kết quả trên mọi máy và múi giờ. B sai vì mục tiêu là kiểm soát/kiểm thử, không phải tốc độ. C sai vì Clock không đổi múi giờ JVM; nó chỉ báo cáo thời gian/zone. D sai vì Instant.now() chạy bình thường trong container, chỉ là kết quả phụ thuộc đồng hồ thực.'
+    }
+  ],
+  related: ['core-013', 'modern-020', 'scenario-137', 'testing-005'],
+  tags: ['java.time', 'Instant', 'ZonedDateTime', 'DST', 'Clock']
 });
