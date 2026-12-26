@@ -34,6 +34,8 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi rõ id/
 
 Quyết định: góc (4) chọn pyarrow/Arrow memory & zero-copy interop thay vì datetime/timezone vì 048 (Parquet/Arrow storage), 052 (Arrow memory native) và 053 (timezone Polars) đã phủ phần đó; nội dung mới tập trung interop/zero-copy để không trùng. Độ dài đáp án 8.000–9.700 ký tự (cao hơn guideline 3.000–5.000) vì đây là câu phỏng vấn sâu nhiều khái niệm và có code/bảng; validate không báo lỗi.
 
-Kiểm tra: `node --check js/data/q-python.js` OK; `node scripts/build-light-index.js` đã chạy; `node scripts/validate.js` → `OK — không có lỗi.` (có warning về path/assess/index khác file, không phải lỗi); `node scripts/check-owned.js tasks/T4731-auto-q-python-2.md` → `check-owned: OK`. Không commit, không tạo branch, không sửa file khác (chỉ `js/data/q-python.js`; `js/data/index-light.js` là file sinh ra bởi build-light-index theo luật AGENTS).
+Kiểm tra: `node --check js/data/q-python.js` OK; `node scripts/build-light-index.js` đã chạy (index-light.js có đủ python-054..057); `node scripts/validate.js` → `OK — không có lỗi.` (có warning về path/assess/index khác file, không phải lỗi); `node scripts/check-owned.js tasks/T4731-auto-q-python-2.md` → `check-owned: OK`. Không commit, không tạo branch, không sửa file khác (chỉ `js/data/q-python.js`; `js/data/index-light.js` là file sinh ra bởi build-light-index theo luật AGENTS).
+
+Lưu ý môi trường: lần chạy `node scripts/validate.js` cuối cùng báo lỗi do file `js/data/q-autotest.js` của agent khác có backtick trong template literal (`Unexpected reserved word`), và `path.js` tham chiếu autotest-026/032/040/045. Các lỗi này không liên quan đến `q-python.js`; `node --check js/data/q-python.js` và `check-owned` đều OK. Khi file autotest được sửa, chạy lại `node scripts/build-light-index.js` để regenerate `index-light.js`.
 
 Reviewed-by: kilo (T4731R)
