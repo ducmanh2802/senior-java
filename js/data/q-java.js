@@ -22097,12 +22097,12 @@ Hệ thống nhận callback JSON từ cổng thanh toán đối tác, khoảng 
   topic: 'modern',
   level: 'lead',
   q: '{{Sealed interface}} + {{switch pattern matching}} (Java 21) xử lý kết quả thanh toán từ nhiều kênh (thẻ, ví, chuyển khoản): {{exhaustiveness}} đảm bảo gì, tại sao KHÔNG dùng nhánh default, và xử lý JSON từ đối tác có mã khác nhau như thế nào?',
-  a: `**Tóm tắt:** Sealed interface niêm phong tập các kết quả thanh toán (Approved, Declined, PendingOtp, Refunded), mỗi variante là record mang dữ liệu khác nhau; switch pattern matching (Java 21) xử lý exhaustive — compiler bắt buộc cover mọi variante, thêm variante mới là lỗi biên dịch. Không dùng nhánh default trong domain switch vì default nuốt variante mới, gây lỗi logic im lặng; default chỉ chấp nhận để ném exception fail-fast hoặc ở boundary có chiến lược fallback cố ý.
+  a: `**Tóm tắt:** Sealed interface niêm phong tập các kết quả thanh toán (Approved, Declined, PendingOtp, Refunded), mỗi variant là record mang dữ liệu khác nhau; switch pattern matching (Java 21) xử lý exhaustive — compiler bắt buộc cover mọi variant, thêm variant mới là lỗi biên dịch. Không dùng nhánh default trong domain switch vì default nuốt variant mới, gây lỗi logic im lặng; kể cả default chỉ ném exception cũng tắt kiểm tra này (khi runtime gặp subtype lạ, Java 21 đã tự ném {{MatchException}}); default chỉ hợp lý khi selector không sealed hoặc ở boundary có chiến lược fallback cố ý.
 
 ### Sealed interface là gì
 - Interface khai báo {{sealed}} và danh sách {{permits}}: chỉ class/record trong danh sách này được implement; compiler biết toàn bộ subtype khả thi tại compile-time.
-- Mỗi variante là record: immutable, dữ liệu có cấu trúc, equals/hashCode/toString tự sinh.
-- {{permits}} hạn chế ai được extends (cùng module hoặc cùng package), ngăn code bên ngoài thêm variante vào hệ phân cấp.
+- Mỗi variant là record: immutable, dữ liệu có cấu trúc, equals/hashCode/toString tự sinh.
+- {{permits}} hạn chế ai được extends (cùng module hoặc cùng package), ngăn code bên ngoài thêm variant vào hệ phân cấp.
 
 ### Mô hình kết quả thanh toán
 ~~~java
@@ -22125,7 +22125,7 @@ public record Refunded(String paymentId, Instant timestamp,
                        String refundId, BigDecimal amountCents, String reason)
         implements PaymentResult {}
 ~~~
-Mỗi variante mang đúng dữ liệu cần thiết, không phải kiểm tra trường null tùy theo status như enum với field nullable.
+Mỗi variant mang đúng dữ liệu cần thiết, không phải kiểm tra trường null tùy theo status như enum với field nullable.
 
 ### Switch pattern xử lý exhaustive
 ~~~java
@@ -22151,34 +22151,34 @@ public void handle(PaymentResult result) {
             orderService.recordRefund(r.paymentId(), r.refundId(), r.amountCents());
             ledgerService.recordDebit(r.paymentId(), r.amountCents());
         }
-        // KHÔNG có default — thiếu variante mới là lỗi biên dịch
+        // KHÔNG có default — thiếu variant mới là lỗi biên dịch
     }
 }
 ~~~
 - {{case Approved a}} vừa nhận kiểu vừa gán biến, truy cập {{a.authorizationCode()}} type-safe, không cần cast.
 - {{guard when}} thêm điều kiện (chỉ retry lỗi tạm thời), guard phải null-safe (dùng {{Objects.equals}} nếu truy cập component nullable).
-- Exhaustiveness: thêm variante {{PartialRefunded}} vào {{permits}} → mọi {{switch}} thiếu case báo lỗi compile, buộc xử lý trước khi deploy.
+- Exhaustiveness: thêm variant {{PartialRefunded}} vào {{permits}} → mọi {{switch}} thiếu case báo lỗi compile, buộc xử lý trước khi deploy.
 
 ### Tại sao KHÔNG dùng default
-| Cách | Hệ quả khi thêm variante mới |
+| Cách | Hệ quả khi thêm variant mới |
 |---|---|
-| {{default -> log.warn(...)}} | Compile OK, variante mới rơi vào default, xử lý sai im lặng (ghi sai ledger, gửi email nhầm) |
+| {{default -> log.warn(...)}} | Compile OK, variant mới rơi vào default, xử lý sai im lặng (ghi sai ledger, gửi email nhầm) |
 | Không có default | **Lỗi biên dịch** tại mọi switch exhaustive, buộc dev quyết định logic trước khi deploy |
 
-Default chỉ dùng để ném {{IllegalStateException}} (fail-fast) hoặc ở boundary khi thật sự cần fallback an toàn.
+Kể cả default chỉ ném {{IllegalStateException}} (fail-fast) cũng tắt kiểm tra exhaustiveness: thêm variant mới vẫn compile, lỗi chỉ lộ lúc runtime. Không có default thì vẫn fail-fast: nếu runtime gặp subtype mà switch chưa biết (thư viện chứa sealed interface được nâng cấp nhưng code chứa switch không biên dịch lại), Java 21 tự ném {{MatchException}}. Default chỉ hợp lý khi selector không sealed, hoặc ở boundary khi thật sự cần fallback an toàn.
 
 ### JSON từ đối tác: dùng DTO trung gian
-Không deserialize trực tiếp giao diện sealed từ JSON webhook: mã kết quả từ bên ngoài có thể không khớp tên variante → lỗi runtime. Dùng DTO trung gian (ví dụ {{PartnerPaymentResult}} với {{partnerCode}}, {{partnerStatus}}) rồi map sang {{PaymentResult}} domain rõ ràng.
+Không deserialize trực tiếp giao diện sealed từ JSON webhook: mã kết quả từ bên ngoài có thể không khớp tên variant → lỗi runtime. Dùng DTO trung gian (ví dụ {{PartnerPaymentResult}} với {{partnerCode}}, {{partnerStatus}}) rồi map sang {{PaymentResult}} domain rõ ràng.
 
 ### Ví dụ đời thực (production)
-Hệ thống hỗ trợ 3 kênh thanh toán (thẻ, ví, chuyển khoản), mỗi kênh trả mã khác nhau (ví dụ "00" = thành công, "SUCCESS"), khoảng 50.000 giao dịch/ngày. Ban đầu dùng enum + field nullable và if-else rải rác: khi đối tác thêm trạng thái hoàn tiền, quên cập nhật một nhánh → đơn hoàn tiền bị tính là thành công, khiếu nại tăng. Refactor sang sealed record variante + switch exhaustive: khi thêm {{PartialRefunded}}, compiler báo lỗi 3 chỗ {{switch}} (service, controller advice, báo cáo), đội sửa đủ trước khi deploy. Bug "quên nhánh mới" giảm từ 2-3 lần/năm xuống 0. Client nhận mã ổn định ({{PAYMENT_DECLINED}}, {{PAYMENT_PENDING_OTP}}) thay vì parse thông báo tiếng Việt.
+Hệ thống hỗ trợ 3 kênh thanh toán (thẻ, ví, chuyển khoản), mỗi kênh trả mã khác nhau (ví dụ "00" = thành công, "SUCCESS"), khoảng 50.000 giao dịch/ngày. Ban đầu dùng enum + field nullable và if-else rải rác: khi đối tác thêm trạng thái hoàn tiền, quên cập nhật một nhánh → đơn hoàn tiền bị tính là thành công, khiếu nại tăng. Refactor sang sealed record variant + switch exhaustive: khi thêm {{PartialRefunded}}, compiler báo lỗi 3 chỗ {{switch}} (service, controller advice, báo cáo), đội sửa đủ trước khi deploy. Bug "quên nhánh mới" giảm từ 2-3 lần/năm xuống 0. Client nhận mã ổn định ({{PAYMENT_DECLINED}}, {{PAYMENT_PENDING_OTP}}) thay vì parse thông báo tiếng Việt.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em dùng sealed interface PaymentResult niêm phong tập các kết quả thanh toán: Approved, Declined, PendingOtp, Refunded; mỗi variante là record mang dữ liệu của nó, tránh kiểm tra field null tùy theo status. Xử lý bằng switch pattern matching Java 21: mỗi case nhận kiểu và truy cập dữ liệu qua accessor, không cần cast. Lợi ích lớn là exhaustiveness — compiler kiểm tra permits, thiếu variante là lỗi biên dịch, nên khi thêm kết quả mới mọi switch phải được cập nhật trước khi deploy. Em không dùng default trong domain switch vì default nuốt variante mới, làm mất kiểm tra exhaustiveness và gây lỗi logic im lặng; default chỉ chấp nhận để ném exception fail-fast. Guard when dùng để phân loại Declined theo cờ retryable, và phải null-safe. JSON từ đối tác có tên trường khác, nên em dùng DTO trung gian rồi map sang domain thay vì deserialize trực tiếp sealed. Thực tế, thêm variante hoàn tiền khiến compiler bắt lỗi 3 switch, đội sửa trước deploy, bug quên nhánh mới giảm xuống không."
+"Em dùng sealed interface PaymentResult niêm phong tập các kết quả thanh toán: Approved, Declined, PendingOtp, Refunded; mỗi variant là record mang dữ liệu của nó, tránh kiểm tra field null tùy theo status. Xử lý bằng switch pattern matching Java 21: mỗi case nhận kiểu và truy cập dữ liệu qua accessor, không cần cast. Lợi ích lớn là exhaustiveness — compiler kiểm tra permits, thiếu variant là lỗi biên dịch, nên khi thêm kết quả mới mọi switch phải được cập nhật trước khi deploy. Em không dùng default trong domain switch vì default nuốt variant mới, làm mất kiểm tra exhaustiveness và gây lỗi logic im lặng; kể cả default chỉ ném exception cũng tắt kiểm tra đó, còn khi không có default mà runtime gặp subtype lạ thì Java 21 tự ném MatchException. Guard when dùng để phân loại Declined theo cờ retryable, và phải null-safe. JSON từ đối tác có tên trường khác, nên em dùng DTO trung gian rồi map sang domain thay vì deserialize trực tiếp sealed. Thực tế, thêm variant hoàn tiền khiến compiler bắt lỗi 3 switch, đội sửa trước deploy, bug quên nhánh mới giảm xuống không."
 
-> Senior tip: sealed + switch exhaustive biến "quên xử lý variante mới" từ lỗi runtime thành lỗi biên dịch — hãy để compiler làm reviewer khi domain tiến hóa. Variant record mang dữ liệu, không có hành vi; hành vi nằm ở switch exhaustive.`,
+> Senior tip: sealed + switch exhaustive biến "quên xử lý variant mới" từ lỗi runtime thành lỗi biên dịch — hãy để compiler làm reviewer khi domain tiến hóa. Variant record mang dữ liệu, không có hành vi; hành vi nằm ở switch exhaustive.`,
   follow: [
-    'Exhaustiveness check của switch sealed hoạt động thế nào khi thêm variante mới?',
+    'Exhaustiveness check của switch sealed hoạt động thế nào khi thêm variant mới?',
     'Vì sao không dùng nhánh default trong switch xử lý domain, và khi nào default là chấp nhận được?',
     'Guard when trong switch pattern nên viết null-safe như thế nào?'
   ],
@@ -22189,7 +22189,7 @@ Hệ thống hỗ trợ 3 kênh thanh toán (thẻ, ví, chuyển khoản), mỗ
   topic: 'modern',
   level: 'senior',
   q: '{{SequencedCollection}} và các API mới Java 21 hữu ích trong code nghiệp vụ: dùng cho lịch sử thao tác admin (khử trùng, lấy mới nhất/cũ nhất, archive cũ nhất), và khi nào nên nhận {{SequencedCollection}} thay vì {{List}} trong chữ ký API?',
-  a: `**Tóm tắt:** SequencedCollection (Java 21) chuẩn hoá API truy cập phần tử đầu/cuối (getFirst/getLast/addFirst/addLast/removeFirst/removeLast) và đảo thứ tự (reversed trả về view, không copy) cho mọi collection có thứ tự. Dùng LinkedHashSet để lưu lịch sử thao tác admin (khử trùng + giữ thứ tự chèn), ArrayDeque làm hàng đợi O(1) hai đầu, reversed().stream().limit(N) hiển thị mới nhất trước mà không cấp phát danh sách mới; HashSet/HashMap không có thứ tự nên không implement SequencedCollection.
+  a: `**Tóm tắt:** SequencedCollection (Java 21) chuẩn hoá API truy cập phần tử đầu/cuối (getFirst/getLast/addFirst/addLast/removeFirst/removeLast) và đảo thứ tự (reversed trả về view, không copy) cho mọi collection có thứ tự. Dùng LinkedHashSet để lưu lịch sử thao tác admin (khử trùng + giữ thứ tự chèn), ArrayDeque làm hàng đợi O(1) hai đầu, reversed().stream().limit(N) hiển thị mới nhất trước mà không cấp phát danh sách mới; HashSet/HashMap không có thứ tự nên không implement SequencedCollection/SequencedMap.
 
 ### SequencedCollection giải quyết vấn đề gì
 Trước Java 21, mỗi loại collection có cách riêng: ArrayList dùng {{get(0)}} / {{get(size()-1)}}, LinkedList dùng {{getFirst}}, ArrayDeque dùng {{peekFirst}}/{{pollFirst}}, LinkedHashSet phải duyệt iterator để lấy phần tử đầu/cuối. Java 21 đưa ra SequencedCollection (và SequencedSet, SequencedMap) với API thống nhất:
@@ -22198,14 +22198,15 @@ Trước Java 21, mỗi loại collection có cách riêng: ArrayList dùng {{ge
 - {{removeFirst()}}/{{removeLast()}}: lấy và xoá.
 - {{reversed()}}: trả về **view** đảo ngược, không cấp phát danh sách mới.
 
-Implementation chính: ArrayList, LinkedList, ArrayDeque, LinkedHashSet, LinkedHashMap, TreeSet, TreeMap. Không implement: HashSet, HashMap, ConcurrentHashMap (thứ tự không ổn định).
+Implementation chính: ArrayList, LinkedList, ArrayDeque, LinkedHashSet, TreeSet (SequencedCollection); LinkedHashMap, TreeMap (SequencedMap). Không implement: HashSet (không phải SequencedCollection), HashMap, ConcurrentHashMap (không phải SequencedMap) vì thứ tự duyệt không xác định.
 
 ~~~java
 // Lịch sử thao tác admin: khử trùng actionId + giữ thứ tự chèn
 SequencedSet<String> history = new LinkedHashSet<>();
-history.addLast("action-101");   // thêm mới nhất ở cuối
-history.addLast("action-102");
-history.addLast("action-101");   // trùng, bị bỏ qua
+history.add("action-101");       // phần tử mới vào cuối (mới nhất)
+history.add("action-102");
+history.add("action-101");       // trùng: add() bỏ qua, giữ vị trí cũ
+// Khác với addLast("action-101"): phần tử đã có bị CHUYỂN xuống cuối
 
 String oldest = history.isEmpty() ? null : history.getFirst(); // thao tác cũ nhất
 List<String> recent = history.reversed().stream().limit(10)      // 10 thao tác mới nhất
@@ -22216,7 +22217,7 @@ while (history.size() > 50_000) {
     history.removeFirst();
 }
 ~~~
-{{reversed()}} là view supported bởi collection gốc: sửa collection gốc trong khi duyệt view có kết quả không ổn định; nếu truyền view cho caller hoặc lưu lâu, hãy chụp snapshot bằng {{List.copyOf(...)}} hoặc {{new ArrayList<>(...)}}.
+{{reversed()}} là view dựa trên (backed by) collection gốc: sửa collection gốc trong khi đang duyệt view sẽ ném {{ConcurrentModificationException}}; nếu truyền view cho caller hoặc lưu lâu, hãy chụp snapshot bằng {{List.copyOf(...)}} hoặc {{new ArrayList<>(...)}}.
 
 ### Các API Java mới hữu ích cùng lúc
 - {{List.of()}}/{{Set.of()}}/{{Map.of()}} (Java 9+): tạo collection bất biến nhanh.
@@ -22224,15 +22225,15 @@ while (history.size() > 50_000) {
 - {{List.copyOf()}}: tạo bản sao bất biến của bất kỳ collection nào, an toàn chia sẻ.
 
 ### Ví dụ đời thực (production)
-Dashboard quản trị lưu khoảng 200.000 thao tác admin/ngày (xem đơn, hủy đơn, hoàn tiền...). Ban đầu dùng {{ArrayList}} và {{remove(0)}} để lấy thao tác cũ nhất archive: mỗi remove O(n) vì dịch toàn bộ mảng, p99 khoảng 140ms, CPU cao. Chuyển sang {{LinkedHashSet}} (SequencedSet) lưu {{actionId}} — khử trùng và giữ thứ tự chèn — kết hợp {{removeFirst()}}/archive khi vượt 50.000: bộ nhớ ổn định khoảng 40MB, {{getFirst()}} O(1). Giao diện dùng {{reversed().stream().limit(10)}} hiển thị 10 thao tác mới nhất trước, view không cấp phát danh sách mới nên GC ổn định. Nếu cần worker lấy công việc ưu tiên cao, {{ArrayDeque}} (addFirst/addLast O(1), không chấp nhận null) hiệu quả hơn {{LinkedList}}.
+Dashboard quản trị lưu khoảng 200.000 thao tác admin/ngày (xem đơn, hủy đơn, hoàn tiền...). Ban đầu dùng {{ArrayList}} và {{remove(0)}} để lấy thao tác cũ nhất archive: mỗi remove O(n) vì dịch toàn bộ mảng, p99 khoảng 140ms, CPU cao. Chuyển sang {{LinkedHashSet}} (SequencedSet) lưu {{actionId}} — khử trùng và giữ thứ tự chèn — kết hợp {{removeFirst()}}/archive khi vượt 50.000: bộ nhớ của tập ổn định quanh 6MB (50.000 actionId dạng chuỗi), {{getFirst()}} O(1). Giao diện dùng {{reversed().stream().limit(10)}} hiển thị 10 thao tác mới nhất trước, view không cấp phát danh sách mới nên GC ổn định. Nếu cần worker lấy công việc ưu tiên cao, {{ArrayDeque}} (addFirst/addLast O(1), không chấp nhận null) hiệu quả hơn {{LinkedList}}.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em dùng SequencedCollection của Java 21 khi cần thao tác phần tử đầu và cuối của collection có thứ tự. Trước Java 21, ArrayList lấy phần tử cuối bằng get(size() - 1), LinkedList có getFirst, ArrayDeque có peekFirst/pollFirst, LinkedHashSet phải duyệt iterator — viết code chung rất khó. Java 21 thống nhất API này với getFirst/getLast/addFirst/addLast/removeFirst/removeLast và reversed() trả về view đảo ngược không copy. Em áp dụng cho lịch sử thao tác admin: LinkedHashSet lưu actionId, vừa khử trùng vừa giữ thứ tự chèn; getFirst() lấy thao tác cũ nhất để archive, removeFirst() xoá khi vượt 50.000 để kiểm soát bộ nhớ; reversed().stream().limit(10) hiển thị 10 thao tác mới nhất trước mà không cấp phát danh sách mới, nếu truyền ra ngoài caller thì chụp snapshot bằng List.copyOf(). Lưu ý getFirst()/getLast() ném NoSuchElementException nếu rỗng nên kiểm tra isEmpty(); HashSet/HashMap không có thứ tự nên không implement SequencedCollection; Stream.toList() (Java 16+) trả danh sách chỉ đọc, nếu cần sửa hãy collect vào ArrayList."
+"Em dùng SequencedCollection của Java 21 khi cần thao tác phần tử đầu và cuối của collection có thứ tự. Trước Java 21, ArrayList lấy phần tử cuối bằng get(size() - 1), LinkedList có getFirst, ArrayDeque có peekFirst/pollFirst, LinkedHashSet phải duyệt iterator — viết code chung rất khó. Java 21 thống nhất API này với getFirst/getLast/addFirst/addLast/removeFirst/removeLast và reversed() trả về view đảo ngược không copy. Em áp dụng cho lịch sử thao tác admin: LinkedHashSet lưu actionId, vừa khử trùng vừa giữ thứ tự chèn; getFirst() lấy thao tác cũ nhất để archive, removeFirst() xoá khi vượt 50.000 để kiểm soát bộ nhớ; reversed().stream().limit(10) hiển thị 10 thao tác mới nhất trước mà không cấp phát danh sách mới, nếu truyền ra ngoài caller thì chụp snapshot bằng List.copyOf(). Lưu ý getFirst()/getLast() ném NoSuchElementException nếu rỗng nên kiểm tra isEmpty(); HashSet/HashMap không có thứ tự nên không implement SequencedCollection/SequencedMap; Stream.toList() (Java 16+) trả danh sách chỉ đọc, nếu cần sửa hãy collect vào ArrayList."
 
 > Senior tip: reversed() là view, không phải bản sao — nếu truyền cho caller hoặc lưu lâu, hãy bọc List.copyOf() để chụp snapshot bất biến. Ưu tiên nhận SequencedCollection làm tham số method khi chỉ cần thao tác đầu/cuối, chấp nhận nhiều loại collection hơn.`,
   follow: [
     'reversed() là view hay bản sao, và hệ quả khi collection gốc thay đổi?',
-    'Vì sao HashSet/HashMap không implement SequencedCollection, chọn collection nào để có getFirst/pollFirst?',
+    'Vì sao HashSet/HashMap không implement SequencedCollection/SequencedMap, chọn collection nào để có getFirst/pollFirst?',
     'getFirst() gọi trên collection rỗng sẽ xảy ra gì, phòng tránh thế nào?'
   ],
   tags: ['SequencedCollection', 'Java 21', 'LinkedHashSet', 'ArrayDeque', 'reversed', 'collections']
@@ -22260,7 +22261,7 @@ public record Money(String currency, BigDecimal amount) {
 Compact constructor chạy trước khi gán field; có thể validate cross-field (ví dụ endDate sau startDate) và chuẩn hoá. Đây là nơi đặt business invariant của DTO.
 
 ### Bất biến shallow, không phải deep
-Record chỉ đảm bảo reference component là final, không đảm bảo object bên trong bất biến. {{List}} mutable trong record vẫn có thể {{add}}. Với DTO trả về client, nên dùng {{List.copyOf}} hoặc {{Collections.unmodifiableList}} trong compact constructor. Nếu DTO chứa entity JPA, entity vẫn mutable -> vi phạm nguyên tắc.
+Record chỉ đảm bảo reference component là final, không đảm bảo object bên trong bất biến. {{List}} mutable trong record vẫn có thể {{add}}. Với DTO trả về client, nên dùng {{List.copyOf}} trong compact constructor (bản sao bất biến); {{Collections.unmodifiableList}} chỉ là view chỉ đọc, caller còn giữ list gốc vẫn sửa được nội dung DTO. Nếu DTO chứa entity JPA, entity vẫn mutable -> vi phạm nguyên tắc.
 
 ### Vì sao record không nên làm JPA entity
 Hibernate 6/7 cần: no-arg constructor (protected) để instantiate proxy, setter hoặc field access để dirty checking, khả năng subclass proxy. Record không có no-arg constructor, field final, không cho proxy. Lazy loading, dirty checking, cascade không hoạt động. Spring Data JPA projection interface-based hoặc DTO constructor expression ({{new com...Dto(...)}}) mới là cách đúng.
@@ -22275,21 +22276,22 @@ List<UserSummary> findActive();
 Projection record immutable, an toàn khi truyền qua layer.
 
 ### JSON từ đối tác thiếu trường
-Jackson mặc định gọi canonical constructor; thiếu trường -> MissingCreatorPropertyException. Giải pháp:
-- Đặt giá trị mặc định qua {{@JsonProperty}}? Record không có setter; dùng {{@JsonCreator}} với {{@JsonProperty(defaultValue=...)}} hoặc component optional ({{Optional}} không khuyến nghị cho DTO).
-- Dùng {{@JsonInclude}} và validation {{@NotNull}}; nếu thiếu -> 400.
+Jackson gọi canonical constructor của record và mặc định (cả 2.x lẫn 3.x) KHÔNG báo lỗi khi thiếu trường: component kiểu tham chiếu nhận {{null}}. Component primitive thiếu thì Jackson 2.x (Spring Boot 3) gán 0/false, còn Jackson 3.x (mặc định của Spring Boot 4) ném {{MismatchedInputException}} vì {{FAIL_ON_NULL_FOR_PRIMITIVES}} bật sẵn. Giải pháp:
+- Bắt buộc có trường: {{@JsonProperty(required = true)}} hoặc bật {{DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES}} -> {{MismatchedInputException}}; hoặc kiểm tra trong compact constructor (Jackson bọc lỗi thành {{ValueInstantiationException}}). Spring MVC đổi các lỗi này thành {{HttpMessageNotReadableException}} -> 400.
+- Giá trị mặc định: gán trong compact constructor ({{if (currency == null) currency = "VND";}}). {{@JsonProperty(defaultValue = ...)}} chỉ là metadata cho tài liệu/schema, Jackson không dùng nó để điền giá trị.
+- Validation: {{@NotNull}} trên component + {{@Valid @RequestBody}} -> {{MethodArgumentNotValidException}} -> 400. {{@JsonInclude}} chỉ điều khiển serialize, không liên quan tới trường thiếu khi đọc.
 - Nếu đối tác có nhiều schema version, dùng DTO class thường với default value, hoặc adapter mapping.
 
 ### Pitfall production
 - Record equality dựa trên toàn bộ component: DTO có timestamp/trace id sẽ không equals -> cache miss.
 - Serialisation Java (ObjectOutputStream) không khuyến nghị; dùng JSON.
-- Record không kế thừa được (final) -> không thể mock bằng subclass; dùng interface.
+- Record là final nên không subclass được; Mockito 5 (inline mock maker mặc định) vẫn mock được, nhưng với DTO record nên tạo instance thật thay vì mock.
 
 ### Ví dụ đời thực
-Service nhận webhook thanh toán từ đối tác; payload đôi khi thiếu {{transactionId}}. DTO record {{PaymentWebhook(String txnId, BigDecimal amount)}} với compact constructor throw khi thiếu -> controller trả 400 và log payload (đã mask) thay vì NPE sau đó. Trước đây dùng Map<String,Object> -> lỗi chỉ lộ ở production khi field null.
+Service nhận webhook thanh toán từ đối tác; payload đôi khi thiếu {{transactionId}}. DTO record {{PaymentWebhook(String transactionId, BigDecimal amount)}} (tên component khớp tên trường JSON) với compact constructor throw khi thiếu -> controller trả 400 và log payload (đã mask) thay vì NPE sau đó. Trước đây dùng Map<String,Object> -> lỗi chỉ lộ ở production khi field null.
 
 ### Trả lời mẫu khi phỏng vấn
-Record phù hợp DTO và projection vì ngắn gọn, immutable shallow và tự sinh equals/hashCode/toString, giúp truyền dữ liệu qua boundary an toàn. Compact constructor là chỗ đặt invariant cross-field và chuẩn hoá, ví dụ kiểm tra currency không rỗng và amount không âm. Tuy nhiên record chỉ immutable shallow: field mutable như List vẫn có thể sửa, nên cần copy hoặc unmodifiable trong constructor. Record không nên làm JPA entity vì Hibernate cần no-arg constructor, setter/proxy và dirty checking; record final và field final ngăn proxy và lazy loading. Với projection, dùng constructor expression trả record. Khi JSON thiếu trường, Jackson gọi canonical constructor và báo lỗi; nên validate với Bean Validation và trả 400, hoặc dùng DTO class thường nếu cần default value và versioning. Pitfall thường gặp là equality phụ thuộc toàn bộ component gây cache miss, và record final khó mock. Senior tip: record cho data carrier, entity cho persistence, không trộn vai trò.
+Record phù hợp DTO và projection vì ngắn gọn, immutable shallow và tự sinh equals/hashCode/toString, giúp truyền dữ liệu qua boundary an toàn. Compact constructor là chỗ đặt invariant cross-field và chuẩn hoá, ví dụ kiểm tra currency không rỗng và amount không âm. Tuy nhiên record chỉ immutable shallow: field mutable như List vẫn có thể sửa, nên cần List.copyOf trong compact constructor, vì Collections.unmodifiableList chỉ là view. Record không nên làm JPA entity vì Hibernate cần no-arg constructor, setter/proxy và dirty checking; record final và field final ngăn proxy và lazy loading. Với projection, dùng constructor expression trả record. Khi JSON thiếu trường, Jackson mặc định không báo lỗi mà truyền null vào canonical constructor, nên em chặn bằng compact constructor, required = true hoặc Bean Validation và trả 400; default value thì gán trong compact constructor, còn nhiều version thì dùng DTO class thường hoặc adapter. Pitfall thường gặp là equality phụ thuộc toàn bộ component, nên DTO chứa timestamp hay trace id làm cache miss. Nguyên tắc của em: record cho data carrier, entity cho persistence, không trộn vai trò.
 
 > Senior tip: record = data carrier; entity = persistence model; projection = query DTO. Đừng cố one-size-fits-all.
 `,
