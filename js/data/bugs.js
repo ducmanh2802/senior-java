@@ -15374,5 +15374,477 @@ boolean hasChanged(Integer current) {
 Cau hoi "vi sao {{Integer a = 200; Integer b = 200; a == b}} lai sai?" rat hay gap. Tra loi du: autoboxing, IntegerCache (-128..127), {{==}} so sanh tham chieu doi voi doi tuong, dung {{equals}} hoac primitif. Ke them: IntegerCache co the bi thay doi qua tham so JVM {{-XX:AutoBoxCacheMax}} nen khong nen du vao hanh vi cache nay trong code nghiep vu.`,
   "related": ["core-001"],
   "tags": ["autoboxing", "integer", "equality", "bug"]
+},
+{
+  id: 'bug-077',
+  title: '@Transactional gọi nội bộ bị bỏ qua: audit mất khi rollback',
+  domain: 'Spring Boot / Giao dịch',
+  level: 'senior',
+  severity: 'P2',
+  minutes: 25,
+  story: `**Bối cảnh dự án:** Dịch vụ đặt hàng (Spring Boot 3.x) xử lý hàng nghìn đơn mỗi giờ. Khi khách đặt hàng, {{OrderService.placeOrder()}} lưu đơn vào cơ sở dữ liệu và ghi log kiểm toán (audit) vào bảng {{order_audit}}. Method {{placeOrder()}} có {{@Transactional}}, bên trong gọi {{this.auditLog()}} để ghi audit. Method {{auditLog()}} có {{@Transactional(propagation = Propagation.REQUIRES_NEW)}} để audit được commit riêng rùi, không bị ảnh hưởng nếu đơn hàng bị rollback.
+
+**Sự cố:** Một buổi chiều, cổng thanh toán VNPAY bị timeout. {{placeOrder()}} ném exception, toàn bộ giao dịch rollback — đơn hàng không tạo, nhưng team cũng nhận khiếu nại rằng **không có audit log** cho các đơn thất bại. Điều tra thấy bảng {{order_audit}} trống rỗng trong khoảng thời gian sự cố. Mọi thứ trông đúng trên code: {{@Transactional(REQUIRES_NEW)}} trên {{auditLog()}} nên tách giao dịch, nhưng thực tế audit biến mất cùng với đơn hàng.
+
+**Nhiệm vụ của bạn:**
+1. Đọc code {{OrderService.placeOrder}} và {{OrderService.auditLog}}, giải thích tại sao {{@Transactional(REQUIRES_NEW)}} trên {{auditLog()}} không có tác dụng khi gọi bằng {{this.auditLog()}}.
+2. Sửa để audit luôn được ghi dù {{placeOrder}} rollback: tách {{auditLog}} ra bean riêng ({{AuditLogger}}) và gọi qua proxy.
+3. Giải thích cơ chế proxy của Spring: tại sao lời gọi {{this.method()}} trong cùng class bỏ qua proxy, và {{@Transactional}}, {{@Cacheable}}, {{@Async}} đều im lặng với self-invocation.`,
+  artifacts: [
+    {
+      name: 'order-service.log',
+      lang: 'text',
+      content: `2026-03-15 14:22:10.341 INFO  [http-nio-8080-exec-45] OrderService : placeOrder order=ORD-88213 user=KH-4421
+2026-03-15 14:22:10.345 DEBUG [http-nio-8080-exec-45] OrderService : auditLog order=ORD-88213 (goi qua this, khong qua proxy)
+2026-03-15 14:22:13.890 ERROR [http-nio-8080-exec-45] OrderService : thanh toán thất bại VNPAY timeout
+2026-03-15 14:22:13.891 WARN  [http-nio-8080-exec-45] OrderService : transaction rollback, order=ORD-88213
+-- Ket qua: order_audit KHONG co dong cho ORD-88213, audit bi mat cung voi don hang`
+    }
+  ],
+  starter: `// ===== Hạ tầng (KHÔNG cần sửa) =====
+import java.lang.reflect.*;
+import java.util.*;
+
+@interface Tx { boolean requiresNew() default false; }
+
+interface AuditService {
+    void log(String msg);
+    List<String> snapshot();
+    void clear();
+}
+
+class InMemoryAudit implements AuditService {
+    private final List<String> logs = new ArrayList<>();
+    public synchronized void log(String msg) { logs.add(msg); }
+    public synchronized List<String> snapshot() { return List.copyOf(logs); }
+    public synchronized void clear() { logs.clear(); }
+}
+
+// Proxy mô phỏng Spring AOP: chặn lời gọi, áp dụng @Transactional(REQUIRES_NEW)
+class TxProxy implements InvocationHandler {
+    private final Object target;
+    TxProxy(Object target) { this.target = target; }
+
+    @SuppressWarnings("unchecked")
+    static <T> T wrap(T target) {
+        return (T) Proxy.newProxyInstance(
+            target.getClass().getClassLoader(),
+            target.getClass().getInterfaces(),
+            new TxProxy(target));
+    }
+
+    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        Tx tx = method.getAnnotation(Tx.class);
+        if (tx != null && tx.requiresNew()) {
+            try {
+                return method.invoke(target, args);
+            } catch (Exception e) {
+                throw e;
+            }
+        }
+        return method.invoke(target, args);
+    }
+}
+
+// ===== Code cần sửa =====
+interface OrderServiceIf {
+    void placeOrder(String orderId);
+    void auditLog(String msg);
+    void setFail(boolean v);
+}
+
+class OrderService implements OrderServiceIf {
+    private final AuditService audit;
+    private volatile boolean fail;
+
+    OrderService(AuditService audit) { this.audit = audit; }
+
+    @Tx(requiresNew = true)
+    public void auditLog(String msg) {
+        audit.log(msg);
+    }
+
+    public void placeOrder(String orderId) {
+        // BUG: this.auditLog() là self-invocation, bỏ qua proxy, REQUIRES_NEW không áp dụng
+        this.auditLog("order=" + orderId);
+        if (fail) {
+            audit.clear();  // rollback xóa cả audit
+            throw new RuntimeException("thanh toán thất bại");
+        }
+    }
+
+    public void setFail(boolean v) { fail = v; }
+}`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+
+    public static void main(String[] args) throws Exception {
+        AuditService audit = new InMemoryAudit();
+        OrderService target = new OrderService(audit);
+        OrderServiceIf proxy = (OrderServiceIf) TxProxy.wrap(target);
+
+        // Test 1: placeOrder thành công, audit được ghi
+        proxy.placeOrder("ORD-001");
+        check("thanh_cong_audit_co", audit.snapshot().contains("order=ORD-001"),
+            "audit=" + audit.snapshot());
+        audit.clear();
+
+        // Test 2: placeOrder thất bại rollback, audit phải vẫn còn (REQUIRES_NEW)
+        target.setFail(true);
+        try { proxy.placeOrder("ORD-002"); } catch (RuntimeException ignored) {}
+        check("rollback_audit_van_con", audit.snapshot().contains("order=ORD-002"),
+            "audit=" + audit.snapshot());
+        audit.clear();
+
+        // Test 3: placeOrder vẫn ném exception khi thất bại
+        target.setFail(true);
+        boolean threw = false;
+        try { proxy.placeOrder("ORD-003"); } catch (RuntimeException e) { threw = true; }
+        check("place_order_ngoai_le_khi_fail", threw, "threw=" + threw);
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference: `// ===== Hạ tầng (KHÔNG cần sửa) =====
+import java.lang.reflect.*;
+import java.util.*;
+
+@interface Tx { boolean requiresNew() default false; }
+
+interface AuditService {
+    void log(String msg);
+    List<String> snapshot();
+    void clear();
+}
+
+class InMemoryAudit implements AuditService {
+    private final List<String> logs = new ArrayList<>();
+    public synchronized void log(String msg) { logs.add(msg); }
+    public synchronized List<String> snapshot() { return List.copyOf(logs); }
+    public synchronized void clear() { logs.clear(); }
+}
+
+class TxProxy implements InvocationHandler {
+    private final Object target;
+    TxProxy(Object target) { this.target = target; }
+
+    @SuppressWarnings("unchecked")
+    static <T> T wrap(T target) {
+        return (T) Proxy.newProxyInstance(
+            target.getClass().getClassLoader(),
+            target.getClass().getInterfaces(),
+            new TxProxy(target));
+    }
+
+    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        Tx tx = method.getAnnotation(Tx.class);
+        if (tx != null && tx.requiresNew()) {
+            try {
+                return method.invoke(target, args);
+            } catch (Exception e) {
+                throw e;
+            }
+        }
+        return method.invoke(target, args);
+    }
+}
+
+interface AuditLoggerIf {
+    void log(String msg);
+}
+
+class AuditLoggerImpl implements AuditLoggerIf {
+    private final AuditService audit;
+    AuditLoggerImpl(AuditService audit) { this.audit = audit; }
+
+    @Tx(requiresNew = true)
+    public void log(String msg) {
+        audit.log(msg);  // commit riêng, không bị rollback cùng với placeOrder
+    }
+}
+
+// ===== Code sau khi sửa =====
+interface OrderServiceIf {
+    void placeOrder(String orderId);
+    void auditLog(String msg);
+    void setFail(boolean v);
+}
+
+class OrderService implements OrderServiceIf {
+    private final AuditService audit;
+    private final AuditLoggerIf auditLogger;  // bean riêng, gọi qua proxy
+    private volatile boolean fail;
+
+    OrderService(AuditService audit) {
+        this.audit = audit;
+        AuditLoggerImpl target = new AuditLoggerImpl(audit);
+        this.auditLogger = (AuditLoggerIf) TxProxy.wrap(target);
+    }
+
+    public void auditLog(String msg) {
+        auditLogger.log(msg);  // gọi qua auditLogger (bean riêng qua proxy), REQUIRES_NEW áp dụng
+    }
+
+    public void placeOrder(String orderId) {
+        this.auditLog("order=" + orderId);  // delegate sang auditLogger qua proxy
+        if (fail) {
+            // rollback của placeOrder KHÔNG xóa audit (giao dịch riêng)
+            throw new RuntimeException("thanh toán thất bại");
+        }
+    }
+
+    public void setFail(boolean v) { fail = v; }
+}`,
+  hints: [
+    "Proxy ở ngoài bean thực: lời gọi từ bên ngoài qua {{proxy}}, {{proxy}} mới áp dụng {{@Transactional}}, {{@Cacheable}}, {{@Async}}.",
+    "{{this.auditLog()}} trong {{placeOrder()}} gọi trực tiếp trên đối tượng {{this}}, bỏ qua {{proxy}}, {{REQUIRES_NEW}} không được áp dụng.",
+    "Sửa: tách {{AuditLogger}} ra bean riêng, inject vào {{OrderService}}, gọi {{auditLogger.log()}} qua {{proxy}} của {{AuditLogger}}."
+  ],
+  rootCause: `**Nguyên nhân gốc: self-invocation bypass proxy.** Spring tạo một **proxy** bọc ngoài bean thực khi bean có {{@Transactional}}, {{@Cacheable}} hoặc {{@Async}}. Lời gọi từ bên ngoài (qua controller, qua bean khác được inject) đi qua proxy: proxy mở giao dịch rồi mới gọi method thực. Nhưng lời gọi {{this.auditLog()}} trong {{placeOrder()}} là gọi trên đối tượng {{this}} (bean thực), **không qua proxy**. Vì sao:
+
+1. {{@Transactional(REQUIRES_NEW)}} trên {{auditLog()}} không được intercept, không tạo giao dịch riêng.
+2. {{auditLog()}} chạy cùng giao dịch với {{placeOrder()}}.
+3. Khi {{placeOrder()}} ném exception và giao dịch rollback, mọi thay đổi trong giao dịch bị hủy — gồm dòng audit mà {{auditLog()}} vừa ghi.
+
+Kết quả: đơn hàng không tạo, cùng lúc audit log cũng mất. Monitoring không thấy lỗi audit vì không có dòng nào được ghi. Lỗi chỉ phát hiện khi đối soát sau sự cố.
+
+Vì sao test thường không bắt được: unit test gọi trực tiếp method trên object thực (không qua Spring proxy), nên self-invocation không xảy ra và test pass. Integration test với mock SMTP không ném exception nên rollback không được kích hoạt.`,
+  fix: `### Cách sửa trong bài
+1. **Tách audit ra bean riêng:** tạo {{AuditLogger}} bean, method {{log()}} có {{@Transactional(REQUIRES_NEW)}}.
+2. **Gọi qua proxy, không qua this:** {{OrderService}} inject {{AuditLogger}} và gọi {{auditLogger.log()}} thay vì {{this.auditLog()}}. Lời gọi đi qua proxy của {{AuditLogger}}, REQUIRES_NEW được áp dụng.
+3. {{OrderService.placeOrder}} không xóa audit khi rollback, vì audit đã commit trong giao dịch riêng của {{AuditLogger}}.
+
+~~~java
+// AuditLogger bean (gọi qua proxy)
+class AuditLoggerImpl implements AuditLoggerIf {
+    private final AuditService audit;
+    AuditLoggerImpl(AuditService audit) { this.audit = audit; }
+
+    @Tx(requiresNew = true)
+    public void log(String msg) {
+        audit.log(msg);  // commit riêng, không bị rollback cùng với placeOrder
+    }
+}
+
+// OrderService sử dụng AuditLogger qua proxy
+class OrderService implements OrderServiceIf {
+    private final AuditLoggerIf auditLogger;  // bean proxy
+    private volatile boolean fail;
+
+    OrderService(AuditLoggerIf auditLogger) { this.auditLogger = auditLogger; }
+
+    public void placeOrder(String orderId) {
+        auditLogger.log("order=" + orderId);  // gọi qua proxy, REQUIRES_NEW áp dụng
+        if (fail) throw new RuntimeException("thanh toán thất bại");
+    }
+}
+~~~
+
+### Trên production thật
+- **Không bao giờ gọi method @Transactional qua {{this()}} trong cùng class.** Proxy bị bỏ qua, annotation im lặng. Luôn inject bean riêng hoặc inject self ({{@Autowired OrderService self}}) và gọi {{self.auditLog()}}.
+- Thêm ArchUnit rule: method có {{@Transactional}} không được gọi method {{@Transactional}} khác trong cùng class.
+- Ép CGLIB qua {{spring.aop.proxy-target-class=true}} và tránh method {{final}} (proxy không thể override method final).
+- Viết integration test thật: làm timeout SMTP/cổng thanh toán, kiểm tra audit vẫn được ghi sau rollback.
+- Khi debug transaction không rollback hoặc cache không ăn, kiểm tra xem bean có hậu tố {{$$SpringCGLIB$$}} và lời gọi có đi qua proxy không.
+
+### Phòng ngừa
+- Quy ước code review: mỗi {{@Transactional}} trên method gọi nội bộ phải được đánh dấu là nguy cơ self-invocation.
+- Static analysis (Error Prone, SpotBugs) có thể phát hiện lời gọi {{this.method()}} khi method có annotation AOP.
+- Huấn luyện team: khi @Async không chạy, @Cacheable không ăn, hoặc @Transactional không rollback, kiểm tra self-invocation trước.
+
+### Liên hệ phỏng vấn
+Câu hỏi "tại sao @Transactional(REQUIRES_NEW) gọi bởi this() không tác dụng?" rất hay ở phỏng vấn Senior. Trả lời đủ: Spring tạo proxy, this.method() bỏ qua proxy, annotation bị bỏ qua. Cách sửa: tách bean hoặc inject self. Có thêm: @Transactional chỉ rollback với unchecked exception (RuntimeException), checked exception cần {{rollbackFor}}; Proxy là JDK dynamic proxy nếu có interface hoặc CGLIB nếu không có interface.`,
+  related: ['spring-001'],
+  tags: ['spring', 'transactional', 'proxy', 'aop', 'self-invocation', 'bug']
+},
+{
+  id: 'bug-078',
+  title: '@Cacheable trả đối tượng mutable: caller sửa làm hỏng cache',
+  domain: 'Spring Boot / Cache',
+  level: 'senior',
+  severity: 'P2',
+  minutes: 20,
+  story: `**Bối cảnh dự án:** Dịch vụ catalog (Spring Boot 3.x) cung cấp danh sách sản phẩm theo danh mục cho ứng dụng di động. Method {{ProductService.getProducts(category)}} đánh dấu {{@Cacheable}} để tránh truy vấn DB mỗi lần khách xem danh mục. Kết quả trả về là một {{List<Product>}} có thể thay đổi (mutable).
+
+**Sự cố:** Giờ cao điểm mua sắm, caller A gọi {{getProducts("electronics")}}, nhận danh sách 2 sản phẩm, rồi **thêm sản phẩm** vào danh sách đó (ví dụ lưu tạm sản phẩm khuyến mãi vào list trước khi hiển thị). Caller B gọi cùng method vài giây sau, nhận **cùng một đối tượng list từ cache** và thấy sản phẩm khuyến mãi của caller A — dữ liệu bị ô nhiễm. Nhiều khách báo thấy sản phẩm không tồn tại hoặc giá sai trong danh mục.
+
+**Nhiệm vụ của bạn:**
+1. Giải thích tại sao {{@Cacheable}} lưu tham chiếu đến đối tượng trả về, và việc caller sửa đổi đối tượng này làm hỏng cache cho tất cả caller khác.
+2. Sửa để trả về bản sao bất biến ({{List.copyOf}}) hoặc đối tượng giá trị bất biến, để cache không bao giờ bị thay đổi bởi caller.
+3. Phân biệt mutability của list (thêm/xóa phần tử) và mutability của các phần tử trong list (thay đổi trường), và sao cả hai đều cần xử lý.`,
+  artifacts: [
+    {
+      name: 'cache-debug.log',
+      lang: 'text',
+      content: `14:05:02.111 caller-A getProducts(electronics) -> [P-1 Laptop, P-2 Phone] (cache miss, lưu vào cache)
+14:05:03.222 caller-A thêm P-999 Server vào danh sách trả về (list mutable, cùng tham chiếu với cache)
+14:05:04.333 caller-B getProducts(electronics) -> [P-1 Laptop, P-2 Phone, P-999 Server] (cache hit, nhận sau sự đổi)
+-- Kết quả: caller B thấy dữ liệu bị thay đổi bởi caller A, cache bị ô nhiễm`
+    }
+  ],
+  starter: `// ===== Hạ tầng (KHÔNG cần sửa) =====
+import java.util.*;
+
+class Product {
+    final String id;
+    String name;
+
+    Product(String id, String name) {
+        this.id = id;
+        this.name = name;
+    }
+}
+
+class SimpleCache {
+    private final Map<String, Object> store = new HashMap<>();
+    Object get(String key) { return store.get(key); }
+    void put(String key, Object value) { store.put(key, value); }
+}
+
+// ===== Code cần sửa =====
+class ProductService {
+    private final SimpleCache cache = new SimpleCache();
+
+    /** Lấy danh sách sản phẩm theo danh mục (@Cacheable ăn móc). */
+    List<Product> getProducts(String category) {
+        String key = "cat:" + category;
+        Object cached = cache.get(key);
+        if (cached != null) {
+            return (List<Product>) cached;
+        }
+        List<Product> products = new ArrayList<>();
+        products.add(new Product("P-1", "Laptop"));
+        products.add(new Product("P-2", "Phone"));
+        cache.put(key, products);  // BUG: lưu tham chiếu danh sách có thể thay đổi
+        return products;
+    }
+}`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+
+    public static void main(String[] args) {
+        ProductService service = new ProductService();
+
+        // Test 1: Lần đầu lấy danh sách
+        List<Product> list1 = service.getProducts("electronics");
+        check("lan_1_tra_2_san_pham", list1.size() == 2,
+            "kytu=" + list1.size());
+        check("ten_san_pham_dau", "Laptop".equals(list1.get(0).name),
+            "ten=" + list1.get(0).name);
+
+        // Test 2: Caller A sửa danh sách trả về (thêm sản phẩm)
+        try {
+            list1.add(new Product("P-999", "Server"));
+        } catch (UnsupportedOperationException e) {
+            // Trong reference, danh sách bất biến, không thể thêm — được dự kiến
+        }
+
+        // Test 3: Caller B lấy lại, danh sách phải vẫn có 2 sản phẩm gốc
+        List<Product> list2 = service.getProducts("electronics");
+        check("lan_2_van_2_san_pham", list2.size() == 2,
+            "kytu=" + list2.size());
+        check("ten_goc_van_con", "Laptop".equals(list2.get(0).name),
+            "ten=" + list2.get(0).name);
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference: `// ===== Hạ tầng (KHÔNG cần sửa) =====
+import java.util.*;
+
+class Product {
+    final String id;
+    String name;
+
+    Product(String id, String name) {
+        this.id = id;
+        this.name = name;
+    }
+}
+
+class SimpleCache {
+    private final Map<String, Object> store = new HashMap<>();
+    Object get(String key) { return store.get(key); }
+    void put(String key, Object value) { store.put(key, value); }
+}
+
+// ===== Code sau khi sửa =====
+class ProductService {
+    private final SimpleCache cache = new SimpleCache();
+
+    List<Product> getProducts(String category) {
+        String key = "cat:" + category;
+        Object cached = cache.get(key);
+        if (cached != null) {
+            return List.copyOf((List<Product>) cached);
+        }
+        List<Product> products = new ArrayList<>();
+        products.add(new Product("P-1", "Laptop"));
+        products.add(new Product("P-2", "Phone"));
+        List<Product> immutable = List.copyOf(products);
+        cache.put(key, immutable);  // FIX: lưu bản sao bất biến
+        return List.copyOf(products);
+    }
+}`,
+  hints: [
+    "@Cacheable lưu đối tượng trả về vào cache bằng tham chiếu, không sao chép. Caller nhận cùng đối tượng như người khác.",
+    "Nếu caller thêm/xóa phần tử trong {{List}} trả về, danh sách trong cache cũng bị thay đổi vì chúng là cùng một đối tượng.",
+    "Sửa: trả về {{List.copyOf(danh sách)}} hoặc lưu {{List.copyOf()}} vào cache, để mỗi caller nhận bản sao không liên quan đến cache."
+  ],
+  rootCause: `**Nguyên nhân gốc: @Cacheable lưu tham chiếu, không sao chép.** Spring @Cacheable lưu đối tượng trả về vào cache bằng tham chiếu (cùng reference), không tạo bản sao. Khi caller A nhận danh sách và thêm/xóa phần tử, caller A đang sửa đối tượng chính là giá trị được lưu trong cache. Caller B gọi cùng method, cache trả về cùng đối tượng đã bị sửa, nên caller B thấy dữ liệu sai.
+
+Hai loại mutability cần xử lý:
+- **List mutable:** thêm/xóa phần tử thay đổi kích thước danh sách, các caller khác thấy danh sách khác.
+- **Phần tử mutable:** thay đổi trường của sản phẩm (giá, tên) trong list, các caller khác thấy giá trị mới.
+
+Cách sửa: trả về {{List.copyOf(danh sách)}} (tạo list bất biến, không thêm/xóa được) và lưu {{List.copyOf()}} vào cache. Nếu cần, tạo đối tượng giá trị bất biến (field final, không setter) để phòng ngừa vì sự tham chiếu đến các phần tử trong danh sách.`,
+  fix: `### Cách sửa trong bài
+1. **Trả về bản sao bất biến:** sử dụng {{List.copyOf(products)}} để trả về list không thể thêm/xóa phần tử.
+2. **Lưu bản sao vào cache:** sử dụng {{List.copyOf()}} khi put vào cache, để giá trị được lưu là bản sao bất biến.
+3. **Hoặc sử dụng đối tượng giá trị:** đặt field là {{final}}, không có setter, để các phần tử trong list cũng không thể thay đổi.
+
+~~~java
+class ProductService {
+    private final SimpleCache cache = new SimpleCache();
+
+    List<Product> getProducts(String category) {
+        String key = "cat:" + category;
+        Object cached = cache.get(key);
+        if (cached != null) {
+            return List.copyOf((List<Product>) cached);
+        }
+        List<Product> products = new ArrayList<>();
+        products.add(new Product("P-1", "Laptop"));
+        products.add(new Product("P-2", "Phone"));
+        List<Product> immutable = List.copyOf(products);
+        cache.put(key, immutable);  // FIX: lưu bản sao bất biến
+        return List.copyOf(products);
+    }
+}
+~~~
+
+### Trên production thật
+- **@Cacheable không sao chép kết quả:** Spring lưu tham chiếu đến đối tượng trả về. Đối tượng mutable được caller sửa sẽ ô nhiễm cache cho tất cả caller khác.
+- Luôn trả về bản sao bất biến cho collection: {{List.copyOf()}}, {{Set.copyOf()}}, {{Map.copyOf()}}.
+- Với đối tượng phức hợp, sử dụng record hoặc class giá trị (field final, không setter) để đảm bảo bất biến.
+- Nếu cần sửa danh sách, caller phải sao chép trước khi sửa: {{new ArrayList<>(cache.get(key))}}.
+- Giảm rủi ro với @CachePut và @CacheEvict: chúng cũng có cùng vấn đề nếu trả về/sửa đổi đối tượng mutable.
+
+### Phòng ngừa
+- Quy ước: method có {{@Cacheable}} phải trả về đối tượng bất biến hoàn toàn (collection và các phần tử trong nó).
+- Code review kiểm tra collection trả về từ @Cacheable có thể bị caller sửa không.
+- Test tự động: gọi @Cacheable method, sửa kết quả trả về, gọi lại, kiểm tra dữ liệu không bị thay đổi.`,
+  related: ['spring-001'],
+  tags: ['spring', 'cacheable', 'cache', 'mutable', 'bug']
 }
 );

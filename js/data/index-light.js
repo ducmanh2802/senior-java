@@ -5635,6 +5635,8 @@ window.DATA_INDEX = {
     ["bug-074","Tràn số int khi cộng tiền theo đồng: tổng doanh thu tháng thành số âm","senior",[]],
     ["bug-075","Gửi task vào ExecutorService.submit, task ném lỗi nhưng không ai nhận được: Future bị bỏ qua","senior",["concurrency"]],
     ["bug-076","So sánh Integer bằng {{==}} sai lặng trên số lớn hơn 127: IntegerCache","mid",["core"]],
+    ["bug-077","@Transactional gọi nội bộ bị bỏ qua: audit mất khi rollback","senior",["spring"]],
+    ["bug-078","@Cacheable trả đối tượng mutable: caller sửa làm hỏng cache","senior",["spring"]],
   ],
   sd: [
     {"id":"sd-001","title":"Chuyển tiền liên ngân hàng qua Napas"},
