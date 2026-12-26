@@ -31,7 +31,5 @@ Chuẩn đáp án (AGENTS.md mục 6): `**Tóm tắt:**` (1–2 câu) → các m
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Đã sửa banking-030: bổ sung `### Ví dụ đời thực` (case sale 10x traffic gây race condition, 47 khách bị khóa oan) và `### Trả lời mẫu khi phỏng vấn` (150-220 từ, giọng nói tự nhiên).
-- Đã sửa banking-044: xóa các mục cũ không có dấu (`Vi du doi thuc`, `Tra loi muon khi pham van`), bổ sung `### Ví dụ đời thực` (15.000 khách khiếu nại lãi sai do ghi đè lãi suất) và `### Trả lời mẫu khi phỏng vấn` (150-220 từ, giọng nói tự nhiên) đúng phong cách có dấu.
-- Chạy `node --check js/data/q-banking.js`, `node scripts/build-light-index.js`, `node scripts/validate.js` → OK.
-Reviewed-by: kilo (T3173R)
+- banking-030: đã đạt chuẩn tại HEAD (có **Tóm tắt**, **Trả lời mẫu**, **Senior tip**, **Ví dụ đời thực**, 8439 ký tự > 1500) → bỏ qua theo luật 27 (báo nhầm).
+- banking-044: bổ sung dấu tiếng Việt đầy đủ vào các mục thiếu dấu (Tham chiếu dữ liệu, Lưu phiên bản, Ai được thay đổi, Audit trail, Lỗi hay gặp, Senior tip) — giữ nguyên nội dung, chỉ thêm dấu. Tóm tắt/Trả lời mẫu/Ví dụ đời thực đã có dấu rồi.

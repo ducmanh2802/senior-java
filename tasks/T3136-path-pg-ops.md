@@ -14,5 +14,14 @@ Nghiệm thu: `node scripts/check-path-media.js`; `node scripts/validate.js` →
 
 ## Notes
 
-- 2026-12-23 (claude): thêm path-29 "PostgreSQL vận hành cho backend dev" (lesson-db-032/034/035, 8 câu, lab-sql-080..085, 2 video, 4 tài liệu postgresql.org). Mọi id tham chiếu đều tồn tại; validate OK. Link video chưa chạy check-links: reviewer chạy node scripts/check-links.mjs js/data/path.js.
-Reviewed-by: kilo (T3136R)
+Chặng path-29 (order 29, phase 'Senior', title "PostgreSQL vận hành cho backend dev", weeks 61–62) đã tồn tại trong `js/data/path.js` và đã được xác nhận đầy đủ:
+- `requires: ['path-13']` (chặng DB cao cấp đã có), `quizTopics: ['db','sql']`.
+- `goal` nhắc labs `{{lab-sql-080}}–{{lab-sql-085}}` (PATH không có field labs) — 6 lab này đã tồn tại trong `js/data/labs-sql-2.js`.
+- `lessons`: lesson-db-032, lesson-db-034, lesson-db-035 (tồn tại trong lessons-db.js).
+- `questions`: db-012, db-054, sql-055, sql-067, db-019, db-035, db-016, db-049 — 8 câu, đều tồn tại, topic db/sql, về VACUUM/bloat (db-012, db-054), WAL/replication slot (db-035), PITR/lock (db-019, db-035), connection pool (sql-055).
+- `videos`: 2 video (pomxJOFVcQs, P7EUFtjeAmI) đều có trong scripts/videos-verified.js.
+- `reads`: 4 bài postgresql.org/docs (routine-vacuuming, continuous-archiving, warm-standby, explicit-locking).
+- `node scripts/check-path-media.js`: path-29 không lỗi (các lỗi còn lại là của các chặng cũ không thuộc task này, không được sửa theo luật 3).
+- `node scripts/validate.js`: OK — không có lỗi.
+- `node scripts/check-owned.js tasks/T3136-path-pg-ops.md`: check-owned: OK (js/data/path.js).
+- Không commit, không tạo branch.
