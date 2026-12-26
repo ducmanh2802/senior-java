@@ -1,0 +1,67 @@
+{
+  "date": "2026-12-26",
+  "intro": "Sát Giáng sinh tin khá thưa, nhưng có một bản vá bảo mật đáng chú ý cho Spring for Apache Kafka (lỗi DoS làm consumer rebalance liên tục), hai tính năng alpha về cô lập workload của Kubernetes 1.38 (giới hạn PID theo Pod, seccomp profile lấy từ OCI registry), cảnh báo của cộng đồng Kubernetes về kênh báo lỗi bảo mật giả mạo và hướng đi mới của Vector API trong Project Panama.",
+  "editor": "claude",
+  "items": [
+    {
+      "title_vi": "Spring for Apache Kafka vá lỗi DoS trong xử lý lỗi listener (CVE-2026-59498)",
+      "title": "Spring for Apache Kafka 4.2.1, 4.1.4, and 4.0.10 Available",
+      "url": "https://spring.io/blog/2026/12/24/spring-kafka-4",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Ba bản vá 4.2.1, 4.1.4 và 4.0.10 sửa lỗi ảnh hưởng 4.0.0 đến 4.2.0: {{ExceptionMatcher}} (dùng trong {{DefaultErrorHandler}}) duyệt lại chuỗi cause nhiều lần, nên với exception lồng sâu thời gian phân loại tăng gấp đôi mỗi cấp, có thể giữ consumer thread quá {{max.poll.interval.ms}} và gây rebalance liên tục. Nay việc duyệt là tuyến tính. Các bản này còn sửa lỗi retry topic bỏ qua back-off dài hơn một ngày. 4.0.10 là bản OSS cuối của nhánh 4.0.x.",
+      "why": "Consumer nhận dữ liệu từ topic mà bên ngoài có thể ghi vào là bề mặt tấn công thật: một message độc hại cũng đủ làm cả consumer group rebalance. Ai còn ở 4.0.x cần lên 4.1.x hoặc 4.2.x.",
+      "interview_q": "Consumer group của bạn rebalance liên tục sau khi nhận một loại message lạ. Bạn điều tra thế nào, và {{max.poll.interval.ms}} cùng error handler liên quan ra sao?",
+      "related": ["microservices-019", "microservices-020", "microservices-030"],
+      "tags": ["kafka", "security", "spring-kafka"]
+    },
+    {
+      "title_vi": "Kubernetes 1.38 (alpha): giới hạn số process theo từng Pod",
+      "title": "Kubernetes v1.38: Per-Pod PID Limits in Alpha",
+      "url": "https://kubernetes.io/blog/2026/12/23/kubernetes-v1-38-per-pod-pid-limits/",
+      "source": "Kubernetes Blog",
+      "category": "devops",
+      "summary": "Trước đây chỉ có {{podPidsLimit}} áp chung cho mọi Pod trên node. Bản alpha này thêm {{spec.resources.limits.pids}} (128 đến 16384) để mỗi Pod có hạn mức PID riêng; kubelet lấy giá trị thấp hơn giữa Pod và node. Cần bật feature gate {{PerPodPIDLimit}} ở cả API server và kubelet, node dùng cgroup v2. Còn nhiều giới hạn: chưa có LimitRange, và tắt gate rồi restart kubelet sẽ làm Pod có field này bị Failed.",
+      "why": "App Java tạo nhiều thread (mỗi thread tốn một PID); thread leak hoặc fork bomb trong sandbox chạy code không tin cậy có thể làm cạn PID của cả node. Hạn mức theo Pod giúp cô lập mà không siết chung cho cả hạ tầng.",
+      "interview_q": "Một service Java bị thread leak làm node hết PID và ảnh hưởng các Pod khác. Bạn phát hiện và giới hạn thiệt hại thế nào trên Kubernetes?",
+      "related": ["devops-004"],
+      "tags": ["kubernetes", "cgroup", "isolation"]
+    },
+    {
+      "title_vi": "Kubernetes 1.38 (alpha): lấy seccomp profile từ OCI registry",
+      "title": "Kubernetes v1.38: Seccomp profiles from OCI registries (alpha)",
+      "url": "https://kubernetes.io/blog/2026/12/22/kubernetes-v1-38-seccomp-profiles-from-oci-registries-alpha/",
+      "source": "Kubernetes Blog",
+      "category": "devops",
+      "summary": "Pod có thể khai báo {{seccompProfile.type: OCI}} và kubelet kéo profile từ registry như kéo image, bắt buộc ghim bằng digest. Runtime gộp profile này với profile nền theo kiểu giao nhau nên chỉ có thể chặt hơn, không lỏng hơn. Cần gate {{SecurityProfileOCI}} và runtime hỗ trợ (CRI-O đã có, containerd đang làm). Hạn chế alpha: chỉ seccomp, container privileged không dùng được, namespace áp Pod Security Standards baseline hoặc restricted sẽ từ chối.",
+      "why": "Profile kiểu Localhost phải có sẵn trên từng node, rất khó phân phối. Đưa profile lên registry giúp versioning, ký và mirror cùng cách với image, phù hợp quy trình bảo mật container của team backend.",
+      "interview_q": "Bạn sẽ hardening container chạy service Java trên Kubernetes thế nào (seccomp, non-root, read-only filesystem, capabilities) và phân phối policy cho hàng trăm node ra sao?",
+      "related": ["devops-001", "security-001"],
+      "tags": ["kubernetes", "seccomp", "security"]
+    },
+    {
+      "title_vi": "Cộng đồng Kubernetes cảnh báo trang giả danh kênh báo lỗi bảo mật",
+      "title": "Joint Statement on sorona.xyz and Vulnerability Disclosures",
+      "url": "https://kubernetes.io/blog/2026/12/15/sorona-statement/",
+      "source": "Kubernetes Blog",
+      "category": "devops",
+      "summary": "Ngày 10/12 các dự án Kubernetes và etcd phát hiện trang sorona.xyz tự giới thiệu là kênh nhận báo lỗi bảo mật kèm tiền thưởng mà không hỏi maintainer. Điều khoản của trang cho phép dùng, bán và công bố báo cáo cho mọi mục đích và không bảo mật, nên lỗ hổng có thể đến tay bên thứ ba mà dự án không hề biết. Chưa có lỗ hổng nào bị công bố. Người báo lỗi nên chỉ dùng kênh chính thức (HackerOne, form GitHub của etcd).",
+      "why": "Đây là bài học về coordinated disclosure: nếu bạn tìm ra lỗi trong thư viện đang dùng, hoặc công ty bạn có chương trình bug bounty, kênh báo cáo và điều khoản bảo mật quan trọng không kém bản vá.",
+      "interview_q": "Công ty bạn nhận được báo cáo lỗ hổng từ bên ngoài. Quy trình triage, vá và công bố (CVE, embargo) bạn sẽ thiết lập thế nào?",
+      "related": ["security-001"],
+      "tags": ["security", "disclosure", "kubernetes"]
+    },
+    {
+      "title_vi": "Vượt ra ngoài Vector API: hướng tới API cấp thấp hơn nhờ Panama và Babylon",
+      "title": "Beyond Java's Vector API: A Quest for a Lower Level API",
+      "url": "https://inside.java/2026/12/21/beyond-java-vector-api/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Bài tóm tắt talk JavaOne 2026 của Vladimir Ivanov. Vector API đạt mục tiêu hiệu năng gần phần cứng qua API đa nền tảng, nhưng vẫn có lớp thuật toán vector hoá nằm ngoài thiết kế. Talk điểm lại điểm mạnh yếu của API này và hướng kết hợp với FFM API cùng {{jextract}}. Các việc đang làm gồm auto-vectorization qua code reflection (Babylon), vector calling convention trong FFM API và hardware intrinsic trong JVM. Bài chỉ nêu đề cương, chưa có số liệu benchmark.",
+      "why": "Dev backend hiếm khi viết SIMD trực tiếp, nhưng hiểu hướng đi của Panama (FFM, jextract) giúp đánh giá khi nào gọi thư viện native từ Java thay cho JNI, và vì sao Vector API vẫn còn ở giai đoạn incubator.",
+      "interview_q": "Khi nào bạn dùng FFM API thay cho JNI để gọi thư viện native, và những rủi ro về an toàn bộ nhớ và hiệu năng cần cân nhắc là gì?",
+      "related": ["jvm-001"],
+      "tags": ["panama", "vector-api", "jvm"]
+    }
+  ]
+}
