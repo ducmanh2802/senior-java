@@ -5071,6 +5071,8 @@ window.DATA_INDEX = {
     {"id":"lesson-autotest-015","track":"autotest","order":15,"title":"Kiểm tra JSON Schema trong API test: type, required, enum, minimum, items và contract drift","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-autotest-016","track":"autotest","order":16,"title":"Playwright trace và debug test fail trên CI: Trace Viewer, --trace on-first-retry và chiến lược artifact","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-autotest-017","track":"autotest","order":17,"title":"Quản lý dữ liệu test và cô lập khi chạy song song: seed API hay DB, run id, cleanup idempotent và tài khoản dùng chung","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-autotest-018","track":"autotest","order":18,"title":"Xác thực API trong automation: token cache, refresh một lần, idempotency và 401/403/409/429","level":"senior","minutes":35,"ex":2},
+    {"id":"lesson-autotest-019","track":"autotest","order":19,"title":"Performance smoke test trong CI: mô hình tải, p95/p99, ngưỡng pass/fail và baseline","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-osnet-001","track":"osnet","order":1,"title":"TCP Connection Lifecycle & Backlog","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-osnet-002","track":"osnet","order":2,"title":"Connection Pool & Keep-Alive","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-osnet-003","track":"osnet","order":3,"title":"Ephemeral Port & TIME_WAIT","level":"lead","minutes":40,"ex":1},

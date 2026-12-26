@@ -1701,7 +1701,7 @@ Ràng buộc: chỉ dùng JDK, hàm static, không đọc file, không dùng th�
       explain: 'Thứ tự trở thành phụ thuộc: một thay đổi ở login kéo 10 test biến mất khỏi báo cáo (skip), và bạn không thể chạy song song. Thay bằng setup tự thân hoặc storage state đã đăng nhập.',
     },
   ],
-  related: ['autotest-007'],
+  related: [],
   tags: ['JUnit 5', 'TestNG', 'lifecycle', 'parameterized test', 'data-driven', 'tags', 'retry', 'CI'],
 },
 {
@@ -2423,7 +2423,7 @@ final class Then {
       explain: 'Dữ liệu đi tiếp phải đến từ response trước (extract) — đó là cách duy nhất chạy được trên mọi môi trường và mọi thứ tự chạy. id trong log thì không có hợp đồng, executor không liên quan.',
     },
   ],
-  related: ['autotest-008', 'autotest-009'],
+  related: [],
   tags: ['REST Assured', 'API test', 'JsonPath', 'schema validation', 'Playwright', 'APIRequestOptions', 'test data', 'WireMock'],
 },
 {
@@ -2961,7 +2961,7 @@ Hai chỗ mà bộ tự viết rất hay sai, và cũng là hai lỗi kinh đi�
       explain: 'Khi Gherkin chỉ là lớp vỏ của script UI, bạn trả thêm một tầng trừu tượng để bảo trì mà mất đi giá trị giao tiếp — thứ duy nhất BDD bán. Step phải mô tả ý định nghiệp vụ, thao tác nằm ở tầng dưới.',
     },
   ],
-  related: ['autotest-012'],
+  related: [],
   tags: ['BDD', 'Cucumber', 'Gherkin', 'step definition', 'Cucumber Expression', 'regex', 'hook', 'DataTable'],
 },
 {
@@ -3693,7 +3693,7 @@ Lỗi phổ biến khi làm bài: (1) quên {{indexOf(needle, i)}} có tham số
       explain: 'Nếu id null mà vẫn chạy tiếp, bạn nhận thêm 8 lỗi vô nghĩa che mất 1 lỗi thật, và người đọc không phân biệt được ứng dụng sai hay dữ liệu test sai. Fail sớm ở bước tiền đề là đúng. Các trường hợp còn lại không liên quan đến tính mềm/cứng của assert.',
     },
   ],
-  related: ['autotest-011', 'autotest-012'],
+  related: [],
   tags: ['assertion', 'soft assert', 'AssertJ', 'TestNG SoftAssert', 'Playwright assertion', 'screenshot', 'trace', 'Allure', 'JUnit XML', 'CI'],
 },
 {
@@ -4294,7 +4294,7 @@ Bài test cuối ({{created() <= 2}}) dạy một điều quan trọng khi đọ
       explain: 'Giá trị của fixture/extension là **tính bắt buộc**: code nằm trong framework thì luôn chạy, còn code buộc mỗi QA nhớ viết trong từng test thì sớm muộn cũng có người quên — và quên dọn tài nguyên hoặc quên chụp screenshot khi fail là hai loại bug tốn tiền nhất.',
     },
   ],
-  related: ['autotest-016', 'autotest-009', 'autotest-017'],
+  related: ['autotest-016', 'autotest-017'],
   tags: ['framework', 'driver factory', 'ThreadLocal', 'BrowserContext', 'storageState', 'JUnit 5 extension', 'config', 'Playwright Java'],
 },
 {
@@ -4760,7 +4760,7 @@ Lỗi phổ biến khi làm bài: (1) sort bằng {{Comparator.comparingLong(d -
       explain: 'Seed/reset schema là tài nguyên chia sẻ: trong khi test đó đang xóa bảng, mọi test khác đọc cùng DB sẽ fail vô nghĩa. JUnit 5 giải quyết bằng {{@ResourceLock("shared-db")}} để nhóm này chạy lần lượt, thay vì tắt parallel cho cả suite.',
     },
   ],
-  related: ['autotest-017', 'autotest-014', 'autotest-019', 'autotest-009'],
+  related: ['autotest-017', 'autotest-019'],
   tags: ['parallel', 'JUnit 5 parallel', 'sharding', 'LPT', 'makespan', 'Docker', 'mcr.microsoft.com', 'GitHub Actions', 'Jenkins', 'Selenium Grid', 'CI'],
 },
 {
@@ -5268,7 +5268,7 @@ Lỗi hay gặp khác: (1) so {{Double}} bằng {{==}} với giá trị sinh ra 
       explain: 'Không tái hiện được thì mọi thay đổi đều là đoán. {{@RepeatedTest(50)}} cho tỉ lệ đỏ; tắt song song là phép thử phân biệt race/chia sẻ trạng thái với lỗi chờ đợi. Hai dữ kiện này quyết định hướng sửa, và rẻ hơn nhiều so với việc sửa mò rồi chờ nightly tuần sau.',
     },
   ],
-  related: ['autotest-018', 'autotest-027', 'autotest-014'],
+  related: ['autotest-018', 'autotest-027'],
   tags: ['flaky', 'quarantine', 'flaky rate', 'retry', 'regression', 'RepeatedTest', 'diagnose', 'CI'],
 },
 {
@@ -5878,7 +5878,7 @@ Lỗi phổ biến khi làm bài: (1) lưu {{requiredHeaders}} trực tiếp tha
       explain: 'Stub được viết theo **đoán** của QA, nên nó không bao giờ bắt được lỗi tích hợp thật (schema đổi, migration thiếu, hành vi khóa). Testcontainers cho hệ thống thật với chi phí: cần Docker daemon, 1–10 giây khởi động, và phải dọn ảnh container trên runner.',
     },
   ],
-  related: ['autotest-025', 'autotest-023', 'autotest-009'],
+  related: ['autotest-025', 'autotest-023'],
   tags: ['service virtualization', 'WireMock', 'stub', 'verify', 'Playwright route', 'Testcontainers', 'test data builder', 'contract test'],
 },
 {
@@ -6331,7 +6331,7 @@ Gợi ý triển khai: biểu diễn mỗi route bằng một record nhỏ (glob
       explain: 'Đúng là HAR ghi cả request và response, dùng được offline; vấn đề là tính **nguồn** của nó. Phải scrub secret trước khi commit, và cập nhật/regenerate HAR khi contract đổi — hoặc giới hạn HAR cho test khám phá, không dùng làm smoke.',
     },
   ],
-  related: ['autotest-023', 'autotest-025', 'autotest-008'],
+  related: ['autotest-023', 'autotest-025'],
   tags: ['page.route', 'network mock', 'glob', 'fulfill', 'abort', 'timeout', 'HAR replay', 'Playwright', 'UI test'],
 },
 {
@@ -6798,7 +6798,7 @@ Bẫy: nếu bạn so nguyên giá trị {{0xRRGGBB}} bằng {{!=}} thì {{chann
       explain: 'Đây là lỗi kinh điển của visual test. Khắc phục: sinh baseline **bằng đúng image dùng để chạy test** (lưu artifact, không lưu trên máy cá nhân), cài font cố định trong image, khóa device scale factor và chế độ chụp (viewport hay full-page).',
     },
   ],
-  related: ['autotest-020', 'autotest-013', 'autotest-018'],
+  related: ['autotest-020', 'autotest-018'],
   tags: ['visual regression', 'pixel diff', 'baseline', 'threshold', 'maxDiffPixelRatio', 'mask', 'anti-aliasing', 'flaky', 'screenshot'],
 },
 {
@@ -7270,7 +7270,7 @@ Chú ý {{total: "25"}}: nó là **chuỗi**, không phải số, nên chỉ có
       explain: 'Đó là lý do contract testing tồn tại: hợp đồng phải do phía **dùng** dữ liệu khai báo (Pact) hoặc phía **cung cấp** publish (OpenAPI). Schema tự viết vẫn có giá trị, nhưng hãy coi nó là bài kiểm tra hình dạng, không phải nguồn của hợp đồng.',
     },
   ],
-  related: ['autotest-008', 'autotest-021', 'autotest-023'],
+  related: ['autotest-021', 'autotest-023'],
   tags: ['JSON Schema', 'type', 'required', 'enum', 'minimum', 'items', 'contract drift', 'REST Assured', 'API test', 'Pact'],
 },
 {
@@ -7649,7 +7649,7 @@ class TraceAnalyzer {
       explain: 'Mỗi action kèm ảnh và DOM snapshot nên chi phí tăng theo số action và kích thước DOM; bật cho mọi test cộng thêm upload/retention dài sẽ đầy kho và làm chậm job. on-first-retry/retain-on-failure, retention ngắn và tắt bớt screenshot/snapshot là các cách giảm chi phí; nơi mở trace (web hay CLI) không làm file nhẹ đi.',
     },
   ],
-  related: ['autotest-035', 'autotest-013', 'autotest-014'],
+  related: ['autotest-035'],
   tags: ['trace', 'Trace Viewer', 'Playwright', 'debug', 'CI', 'artifact', 'on-first-retry', 'PWDEBUG', 'headless'],
 },
 {
@@ -8011,7 +8011,888 @@ Không đổi chữ ký các phương thức.`,
       explain: 'Trạng thái tài khoản (mật khẩu, session, giỏ hàng, số dư) là dữ liệu dùng chung; tách tài khoản hoặc pool có lease mới loại bỏ xung đột. Đảo thứ tự chỉ tạm tránh khi chạy tuần tự, sẽ vỡ lại khi chạy song song/random/sharding; timeout và bỏ assertion chỉ che triệu chứng.',
     },
   ],
-  related: ['autotest-009', 'autotest-017', 'autotest-010'],
+  related: ['autotest-017'],
   tags: ['test data', 'isolation', 'parallel', 'sharding', 'cleanup', 'idempotent', 'run id', 'seed', 'test account'],
+},
+{
+  id: 'lesson-autotest-018',
+  track: 'autotest',
+  order: 18,
+  title: 'Xác thực API trong automation: token cache, refresh một lần, idempotency và 401/403/409/429',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Giải thích luồng login → access token → header Bearer và vì sao không nên đăng nhập lại cho từng test',
+    'Thiết kế token cache có hạn, refresh trước khi hết hạn và single-flight để nhiều luồng không refresh cùng lúc',
+    'Tìm secret trong secret store/CI, không hard-code, và hạn chế lộ token trong log/artifact',
+    'Phân biệt 401/403/409/429, quy ra lỗi tạm thời/không tạm thời và thiết kế retry có idempotency',
+  ],
+  body: `**Tóm tắt:** API bảo mật dùng token: client đăng nhập một lần, nhận access token (giấy ra vào có hạn), gửi kèm header Authorization: Bearer <token>, và server từ chối với 401 khi token sai hoặc hết hạn. Trong automation không nên đăng nhập lại cho từng test: hãy cache token theo tài khoản/vai trò, refresh trước khi hết hạn (ví dụ 30–60 giây), và quan trọng hơn là **chỉ refresh một lần** khi nhiều luồng cùng thấy token sắp hết (single-flight), vì refresh token thường xoay vòng và dùng chung có thể làm vô hiệu hoá refresh của luồng khác. Kèm theo: secret lấy từ secret store/CI, không hard-code; idempotency key sinh một lần cho mỗi thao tác logic và tái dùng khi retry; hiểu 401 (chưa xác thực) khác 403 (đã xác thực nhưng không có quyền), 409 (xung đột trạng thái), 429 (hết hạn mức) và retry chỉ cho lỗi tạm thời.
+
+### Vì sao automation API phải xác thực, và vì sao không login lại cho từng test
+**Xác thực (authentication)** là trả lời "bạn là ai" — ví dụ nhập email/mật khẩu, hoặc gửi token để server kiểm tra danh tính. **Phân quyền (authorization)** là trả lời "bạn được làm gì" — ví dụ người dùng thường không xóa được đơn của người khác, admin thì có. Hai khái niệm này khác nhau và server phải kiểm tra cả hai; client chỉ gửi token, còn quyết định quyền nằm ở server.
+
+Luồng điển hình: {{POST /auth/login}} với email/mật khẩu (hoặc token client, OTP) → server trả JSON có access token, đôi khi refresh token và độ sống còn (ví dụ {{expiresIn: 900}} giây). Client gửi mỗi request bảo vệ bằng header {{Authorization: Bearer <token>}}. **Bearer** nghĩa là ai cầm giấy này được dùng; token chính là giấy, không có mật khẩu kèm theo. Nhiều hệ thống dùng **JWT** (chuỗi ba phần đã ký, chứa claim như {{sub}}, {{exp}}), nhưng token cũng có thể là chuỗi ngẫu nhiên không đọc được (opaque) — điều quan trọng không phải format mà là server biết token thuộc ai và hết khi nào. Vì vậy đừng tự giải mã JWT để làm logic nghiệp vụ; hãy tin server.
+
+Vì sao không login lại mỗi test: nếu suite 200 test, mỗi test login mất 1,5 giây, chỉ login tốn 300 giây tính tổng; chạy 8 worker thì wall clock khoảng 38 giây, nhưng còn 429 trên endpoint login, chậm hơn, và thêm một điểm gãy flaky không liên quan đến tính năng đang test. Hãy đăng nhập một lần cho mỗi worker (hoặc mỗi tài khoản) và tái dùng token, nhưng giữ 1–2 smoke test login thật để phủ luồng xác thực chính: nếu token cache sai, smoke bắt được; nếu mọi test đều dùng cache và smoke không có, lỗi cache có thể lọt cả suite.
+
+Ước lượng: token access có hạn 15 phút, suite worker chạy 12 phút → một login là đủ cho phần lớn run; nếu suite 40 phút thì phải refresh 2–3 lần. Số lần refresh nên nhỏ so với số request: 50.000 request, 4 lần refresh là bình thường; 50.000 lần refresh là dấu hiệu cache không hoạt động.
+
+### Token, TTL và refresh: cái gì → vì sao cần → hoạt động thế nào
+**TTL (time to live)** là thời gian một thứ còn có hiệu lực. Access token có TTL ngắn (ví dụ 15 phút) để nếu lộ thì cửa sổ tổn thất nhỏ; refresh token có TTL dài hơn (ví dụ 30 ngày) nhưng thường được bảo vệ chặt hơn và **xoay vòng**: mỗi lần refresh trả refresh token mới, token cũ bị vô hiệu. Cơ chế này giới hạn thiệt hại nếu refresh token lộ: kẻ tấn công chỉ dùng được trong một lần, và server có thể phát hiện dùng lại token cũ để thu hồi cả chuỗi.
+
+Hai cách refresh:
+- **Proactive (trước khi hết hạn):** trước khi gửi request, kiểm tra thời gian còn lại; nếu dưới ngưỡng an toàn (ví dụ 30–60 giây) thì refresh trước. Ưu điểm: không bao giờ để request rơi vào 401 do hết hạn giữa đường; nhược điểm cần đồng hồ và logic cache.
+- **Reactive (khi nhận 401):** gửi request, gặp 401 thì refresh và gửi lại một lần. Ưu điểm: ít refresh hơn, đơn giản; nhược điểm tốn một request thất bại và cần chắc chắn chỉ retry lại một lần, nếu không sẽ vòng lặp 401 → refresh → 401.
+
+Thực dụng dùng kết hợp: proactive cho token sắp hết, reactive làm lưới an toàn khi đồng hồ lệch hoặc server thu hồi token sớm. Khi refresh thất bại với 401/403 và refresh token cũng không còn, phải đăng nhập lại bằng credentials test (không loop vô hạn); nếu refresh lỗi 5xx/timeout thì coi như lỗi tạm thời, retry theo backoff, nhưng không lặp vô hạn.
+
+Cùng một access token có thể bị server thu hồi sớm (admin logout tất cả, đổi mật khẩu, thu hồi revoke). Vì vậy 401 không luôn đồng nghĩa "token của tôi sắp hết"; nó có thể là "token đã bị dùng lại/không còn". Cần phân biệt: 401 + lỗi refresh token → đăng nhập lại; 401 + refresh thành công mà vẫn 401 → có thể token bị thu hồi hoặc endpoint yêu cầu quyền/scope khác (nhiều hệ thống dùng 401 cho lỗi scope, nhưng không giả định; đọc tài liệu API).
+
+Thời gian nên dùng là **thời điểm tuyệt đối** lấy từ server (ví dụ {{expiresAt}} epoch millis) chứ không chỉ đếm 900 giây từ lúc nhận, vì client/server có thể lệch đồng hồ. Trong test hãy đổ đồng hồ giả (injected clock) để kiểm tra biên; trên production dùng giờ hệ thống và chấp nhận lệch nhỏ, thêm skew refresh. Nếu NTP nhảy giờ, proactive refresh có thể sớm/muộn; reactive 401 vẫn cứu được, nên đừng phụ thuộc 100% vào proactive.
+
+~~~java
+// Ý tưởng cache tối giản: khóa quanh cả nhánh refresh để chỉ một luồng refresh
+final class TokenCache {
+    private final Object lock = new Object();
+    private String token;
+    private long expiresAt;          // thời điểm tuyệt đối (epoch millis)
+
+    String token() {
+        synchronized (lock) {
+            if (token == null || now() + SKEW_MS >= expiresAt) {
+                // trong code thật: login lần đầu, refresh khi đã có token
+                token = provider.refreshOrLogin(token);
+                expiresAt = provider.expiryMillis();
+            }
+            return token;
+        }
+    }
+}
+
+~~~
+
+Đoạn trên là **pseudo-code** để thấy hình dạng: khóa (lock) bảo vệ trạng thái token, và nhánh refresh nằm trong khóa. Bài tập bên dưới làm đầy đủ hơn với provider có login/refresh và đồng hồ giả. Một chi tiết quan trọng: nếu chỉ khóa gửi HTTP nhưng cho luồng khác đọc token ngoài khóa, vẫn có thể đọc token cũ trong lúc refresh; hãy đảm bảo mọi đường đọc/ghi token đi qua cùng một trạng thái được bảo vệ (hoặc dùng một future/đồng bộ để luồng chờ kết quả mới). Cả "chỉ một refresh" và "tất cả luồng nhận token mới" đều cần đúng, không chỉ đếm số lần refresh.
+
+Vì sao single-flight không chỉ là tối ưu: nhiều hệ thống xoay vòng refresh token. Nếu 8 luồng cùng dùng một refresh token, luồng A refresh thành công và server vô hiệu refresh token cũ; luồng B dùng lại token cũ nhận 401, có thể bị coi là dấu hiệu bị hack và thu hồi cả chuỗi. Nếu 8 luồng refresh song song, bạn vừa tốn 8 lần, vừa có nguy cơ lỗi correctness. Với token không xoay vòng (một số hệ thống), 8 refresh vẫn lãng phí và có thể vượt giới hạn tần suất. Single-flight giải quyết cả hai: một refresh, các luồng chờ hoặc dùng token mới.
+
+Bảng tình huống (ví dụ số, không phải mặc định API):
+
+| Thời điểm (t=0 là login) | Token còn lại | Hành động đúng |
+|---|---|---|
+| t=0 | 15 phút | dùng token cache, không refresh |
+| t=14 phút 59 giây | ~1 giây, ngưỡng 60 giây | refresh trước khi gửi request |
+| t=15 phút 01 giây | 0, đã hết | refresh (hoặc nhận 401 rồi refresh) |
+| t=15 phút, refresh lỗi 5xx | 0 | retry refresh với backoff, không retry request API lặp lại vô hạn |
+
+### Cache token trong framework: lưu ở đâu, secret ở đâu
+Token cache nên nằm **trong bộ nhớ của worker/run**, khóa theo khoá xác thực (tài khoản + vai trò + môi trường + audience/scope nếu có). Ví dụ key: {{customer|worker-3}}, {{admin|worker-3}}. Đừng dùng một file token chung cho tất cả worker nếu server có thể logout/đổi mật khẩu tài khoản đó: worker A đăng xuất hoặc đổi mật khẩu có thể làm worker B mất quyền, và cùng một giỏ hàng/state cũng bị chia sẻ. Nếu nhiều test cần cùng tài khoản, hãy dùng tài khoản riêng cho mỗi worker hoặc pool tài khoản có lease (bài 017 nói chi tiết về cleanup và pool). Token cache giống nhau không giải quyết được xung đột **trạng thái tài khoản** (giỏ hàng, mật khẩu, session).
+
+Secret (mật khẩu tài khoản test, client secret, refresh token) không được hard-code trong code test hay commit. Nguồn đúng: secret store của CI (GitHub Actions secrets, Jenkins credentials, Vault...), truyền vào process bằng biến môi trường hoặc chính secret store, và chỉ trong thời gian chạy. Ví dụ GitHub Actions: secret có tên {{TEST_PASSWORD}} được đưa vào biến môi trường của job; code đọc {{System.getenv("TEST_PASSWORD")}}. Trong template literal của app này ta không cần nhắc cú pháp CI cụ thể; nguyên tắc là secret từ ngoài, không nằm trong file dữ liệu. Hãy thêm file .gitignore cho file local chứa secret, và nếu lỡ commit thì coi như secret đã lộ: rotate ngay, không chỉ xóa commit.
+
+Rủi ro lộ token thường đến từ nơi ta ít để ý: log request/response (nếu bật full header), report Allure, trace/HTTP archive, screenshot, URL query (?token=...), và file artifact upload. Nguyên tắc: token đi trong header, không trong query; log chỉ có metadata (status, request id, thời lượng), mask/redact header Authorization và cookie; tắt body log khi chạy CI nếu không cần, hoặc dùng logger có redaction; khi upload artifact, không kèm file token thô. Với Playwright trace, trace có thể chứa request headers — kiểm tra trước khi upload lên public, và dùng môi trường test không có dữ liệu nhạy cảm.
+
+| Nơi lưu | Rủi ro | Cách dùng an toàn |
+|---|---|---|
+| Biến môi trường CI | lộ trong log nếu in ra | đọc, không in giá trị; mask |
+| Secret store/Vault | cấu hình sai quyền | chỉ runner/job cần truy cập, rotate |
+| File trong workspace | commit nhầm | .gitignore, không commit, xóa sau run |
+| Bộ nhớ worker | crash để lại token | hết vòng đời là mất; không ghi ra đĩa |
+| Cookie/storage trình duyệt | lộ trong trace/artifact | chỉ cho UI test, mask, không dùng cho API thuần |
+
+### Chạy song song nhiều vai trò: tài khoản, quyền và idempotency
+Vai trò (role) là tập quyền, không phải một con người. Test admin cần token admin; test customer cần token customer. Đừng dùng token admin cho test nghiệp vụ thường vì nó che lỗi phân quyền (test pass dù customer không nên truy cập được). Ngược lại, đừng dùng token customer cho test xóa/admin. Hãy có ít nhất 3 tệp/credential test: customer, admin, và một tài khoản quyền hạn chế (nếu API có), mỗi tài khoản một token cache riêng.
+
+Với request ghi dữ liệu, **idempotency** là khả năng gọi nhiều lần mà kết quả business chỉ xảy ra một lần. Cách phổ biến: client sinh **Idempotency-Key** (ví dụ UUID) cho mỗi thao tác logic (tạo đơn, chuyển tiền), lưu nó cùng ngữ cảnh, và **tái dùng đúng key** khi retry lần nữa vì cùng một thao tác bị lỗi mạng. Server lưu key → response đã trả (hoặc trạng thái đang xử lý); cùng key + cùng payload trả lại kết quả cũ (200/201 + cùng id), không tạo bản ghi mới; cùng key + payload khác thường trả 409/422 (tùy API), vì đó là xung đột tham số. Nếu không có idempotency key, retry một POST tạo đơn có thể tạo hai đơn — đúng loại bug kinh điển.
+
+Ví dụ: khách bấm "Thanh toán" nhưng mất kết nối sau khi server đã trừ tiền; client timeout và retry. Nếu có Idempotency-Key cố định cho lần thanh toán đó, server nhận lại key cũ, trả kết quả giao dịch cũ, không trừ hai lần. Nếu key mới (ví dụ sinh mỗi retry), bạn đã mất tính idempotency. Vì vậy key phải sinh **một lần khi bắt đầu thao tác logic**, không phải một lần mỗi HTTP call.
+
+Quy tắc test idempotency:
+- Gửi cùng key + cùng payload 2 lần (tuần tự) → một tác động, response/id giống nhau (hoặc server trả conflict nếu API không cho duplicate; phải biết tài liệu API).
+- Gửi cùng key + payload khác → server phải từ chối (409/422), không tạo tác động thứ hai.
+- Gửi song song cùng key → server phải serialize hoặc trả trạng thái "đang xử lý"; test không được giả định thứ tự, chỉ assert cuối cùng không có 2 giao dịch.
+- Thiếu key trên endpoint yêu cầu → API phải 400; nếu API không hỗ trợ, tài liệu/test nên ghi rõ và dùng cách khác (unique business key) thay vì giả định.
+- Kiểm tra số bản ghi/dối soát sau 2 lần, không chỉ nhìn response; vì response có thể cache nhưng side effect vẫn lặp.
+
+Bảng mã trạng thái và hành động automation:
+
+| Mã | Nghĩa | Retry? | Hành động test |
+|---|---|---|---|
+| 401 | Chưa xác thực / token sai hoặc hết hạn | Có, nhưng phải refresh/login lại trước, chỉ một lần | Refresh token; nếu vẫn 401 → fail rõ, kiểm tra credentials/scope |
+| 403 | Đã xác thực nhưng không có quyền | Thường không | Fail kèm expected role/permission; đừng tăng timeout hay retry |
+| 409 | Xung đột trạng thái (trùng key, version, resource state) | Tuny: nếu là conflict idempotency/duplicate thì có thể coi là success; nếu version conflict thì fetch lại và retry một lần | Đọc body/message; không retry mù; với version conflict, refetch rồi thử lại |
+| 429 | Hết hạn mức tần suất | Có, tuân thủ Retry-After | Giảm tải, backoff, đợi đúng header; không dùng timeout nhỏ để "cố" |
+| 5xx | Lỗi server tạm thời (thường) | Có, có idempotency | Exponential backoff + jitter, giới hạn số lần; với POST không idempotent thì không retry trừ khi có key |
+| 4xx khác | Lỗi request/client | Không | Fail ngay, in payload đã mask để debug |
+
+Lưu ý: 409 không phải lúc nào cũng không retry. Nếu là conflict do bạn vừa tạo resource và timeout, hãy query lại theo business key/idempotency key rồi kết luận; nếu là version conflict (ETag/If-Match), fetch phiên bản mới và retry với version mới. Nguyên tắc: retry phải có lý do nghiệp vụ và khả năng hoàn tác/đề tài, không phải "thử lại cho nhanh".
+
+Retry policy khuyến nghị: chỉ retry lỗi tạm thời (network timeout/connection reset, 429, 502/503/504, đôi khi 500 nếu API tài liệu cho phép); dùng exponential backoff (ví dụ 0,5s, 1s, 2s) cộng jitter (số ngẫu nhiên nhỏ để các luồng không retry đồng bộ), giới hạn 3–5 lần và tổng thời gian; tuân thủ {{Retry-After}} (có thể là số giây hoặc HTTP-date) khi có. Không retry 400/401/403/409 một cách mù; với 401 thì refresh/login rồi gửi lại **một** lần. Đo số retry và tỉ lệ 429/5xx trong report; nếu 429 tăng khi tăng số worker, hãy giảm concurrency hoặc xin quota, không tăng timeout.
+
+### Ví dụ đời thực có số liệu
+Một team có 420 test API, 8 worker, staging dùng chung. Token access hết hạn sau 15 phút, suite chạy 12 phút, mỗi worker login một lần ở đầu. Khoảng 6% test đỏ, tập trung vào các test chạy sau 14 phút: chúng nhận 401 dù token cũ còn 20 giây. Nguyên nhân: mỗi worker không có cache, hoặc cache refresh không khóa nên 3–4 luồng trong cùng worker refresh cùng lúc; hệ thống xoay vòng refresh token, luồng sau dùng refresh token cũ nhận 401, và một số lần bị thu hồi chuỗi. Thêm nữa, login endpoint bị 429 khi 8 worker login đồng thời sau khi cache hết hạn.
+
+Họ sửa: mỗi worker có TokenCache với clock giả/đồng hồ hệ thống, ngưỡng refresh 60 giây, khóa single-flight; token theo tài khoản/vai trò, tài khoản riêng cho từng worker ghi dữ liệu, tài khoản read-only dùng chung cho test chỉ đọc; secret lấy từ CI secret; retry chỉ cho 429/5xx/mạng tạm thời với backoff và Retry-After; smoke login 2 test vẫn chạy. Kết quả sau 2 tuần: fail 6% xuống 0,4% (phần còn lại là bug thật và 2 test chờ data chưa seed), số refresh trung bình mỗi run từ ~240 xuống ~12, login 429 về 0, thời gian suite 12 phút xuống 10,5 phút nhờ không lặp login. Một số test vẫn đỏ khi chạy song song vì dùng chung tài khoản ghi dữ liệu; họ tách pool và tỉ lệ đó về 0.
+
+Lưu ý con số là ví dụ để thấy quy mô; điều quan trọng là đo số refresh, số 401 do hết hạn, và 429/5xx theo endpoint, không đo bằng cảm giác.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi sẽ nói: automation API nên login một lần theo worker/role, cache access token kèm thời điểm hết hạn tuyệt đối, và refresh trước khi hết hạn một chút. Điểm quan trọng nhất là single-flight: nếu nhiều luồng cùng thấy token sắp hết, chỉ một luồng gọi refresh, các luồng khác chờ và dùng token mới; điều này quan trọng vì refresh token hay xoay vòng, refresh song song có thể làm vô hiệu token của nhau. Secret tôi lấy từ secret store/CI, không hard-code, và không log token. Với lỗi, tôi phân biệt 401 (refresh/relogin), 403 (không retry, kiểm tra quyền), 409 (đọc lý do: duplicate idempotency hay version conflict) và 429 (đợi Retry-After, giảm tải). Mỗi POST tạo dữ liệu tôi dùng Idempotency-Key sinh một lần cho thao tác logic và tái dùng khi retry; test idempotency gửi hai lần và kiểm tra chỉ một tác động.
+
+### Liên hệ phỏng vấn
+- "Token cache của bạn nằm ở đâu?" → bộ nhớ theo worker, khoá theo tài khoản/vai trò/môi trường; không file chung cho mọi worker nếu tài khoản có thể đổi trạng thái; secret ngoài, không log.
+- "Nếu 8 luồng cùng refresh thì sao?" → single-flight: một refresh, các luồng chờ; với refresh token xoay vòng đây là vấn đề correctness, không chỉ efficiency.
+- "401 và 403 khác gì?" → 401 chưa xác thực/thiếu token, refresh hoặc login lại; 403 đã xác thực nhưng thiếu quyền, không retry mù.
+- "Khi nào retry 409?" → khi hiểu nguyên nhân: duplicate idempotency có thể coi là success, version conflict thì refetch rồi retry một lần; không retry mù.
+- "Làm sao test idempotency?" → cùng key/cùng payload hai lần, cùng key/payload khác phải từ chối, song song cùng key phải không tạo hai tác động; kiểm tra side effect/dối soát, không chỉ response.
+
+> Senior tip: đặt ngưỡng refresh theo **thời gian còn lại** chứ không theo "đã refresh X giây rồi", và luôn có reactive 401 làm lưới. Đo hai chỉ số: số refresh trên 1000 request và tỉ lệ 401 do hết hạn; nếu refresh dày bất thường, thường là cache key sai (lẫn tài khoản) hoặc clock không đồng bộ, không phải server chậm.
+~~~flow
+title: Refresh một lần cho nhiều luồng
+dir: TB
+t1[Thread 1] -> chk{Token còn đủ?}
+t2[Thread 2..N] -> chk
+chk -> ok{Token còn đủ?}
+ok -> use[Dùng token cache]: có
+ok -> lock{Lock refresh}: không
+lock -> refresh[Refresh token 1 lần]
+refresh -> save[Cập nhật cache]
+save -> use
+use -> api[Gọi API]
+~~~`,
+  exercises: [
+    {
+      title: 'TokenCache: refresh trước khi hết hạn và single-flight',
+      prompt: `Viết {{TokenCache}} mô phỏng cache token có hạn và refresh an toàn khi nhiều luồng cùng dùng.
+
+{{TokenProvider}} (đã cho sẵn ở starter) có 2 hàm:
+- {{String[] login()}} trả về một mảng 2 phần tử: access token và expiresAtMillis; {{expiresAtMillis}} là thời điểm tuyệt đối (epoch millis).
+- {{String[] refresh(String currentToken)}} trả về dạng tương tự, dùng {{currentToken}} để refresh.
+
+Viết {{TokenCache}} có:
+- Constructor {{TokenCache(TokenProvider provider, long refreshThresholdMillis, LongSupplier now)}}: {{now}} là hàm trả thời điểm hiện tại (test đổ bằng {{now.getAsLong()}}), {{refreshThresholdMillis}} là khoảng cách an toàn so với hạn.
+- {{String token()}}: nếu chưa có token thì login; nếu còn thời gian **lớn hơn** {{refreshThresholdMillis}} thì trả token hiện tại; nếu còn thời gian **nhỏ hơn hoặc bằng** {{refreshThresholdMillis}} (kể cả đã hết hạn) thì refresh với token hiện tại, lưu token/expiry mới và trả token mới.
+- Mọi luồng gọi {{token()}} phải được bảo vệ bằng một khóa để chỉ **một** luồng refresh khi token sắp hết/hết hạn; các luồng khác chờ và nhận token mới. Không được mỗi luồng refresh riêng.
+- Nếu provider trả token rỗng/null hoặc expiry không hợp lệ (<= 0) thì ném {{IllegalStateException}}. Nếu {{login/refresh}} ném lỗi thì để lỗi đó đi qua (không nuốt).
+- Không dùng {{Thread.sleep}}, không đọc thời gian hệ thống trực tiếp; chỉ dùng {{now}} được tiêm.
+
+Ví dụ: expiry {{200000}}, {{now=140000}}, threshold {{60000}} → còn 60000 nên refresh. Với {{now=139999}} → còn 60001 nên không refresh.`,
+      starter: `interface TokenProvider {
+    String[] login();
+    String[] refresh(String currentToken);
+}
+
+final class TokenCache {
+    TokenCache(TokenProvider provider, long refreshThresholdMillis, LongSupplier now) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String token() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t.getMessage()); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + ", got " + actual);
+    }
+
+    static class Provider implements TokenProvider {
+        int logins, refreshes;
+        String lastRefresh;
+        String loginToken = "login-1";
+        long loginExpiry = 1_000_000;
+        String refreshToken = "refresh-1";
+        long refreshExpiry = 2_000_000;
+        boolean badLogin, badRefresh, badRefreshExpiry;
+
+        public String[] login() {
+            logins++;
+            if (badLogin) throw new IllegalStateException("login 500");
+            return new String[] {loginToken, String.valueOf(loginExpiry)};
+        }
+
+        public String[] refresh(String currentToken) {
+            refreshes++;
+            lastRefresh = currentToken;
+            if (badRefresh) throw new IllegalStateException("refresh 401");
+            long exp = badRefreshExpiry ? 0 : refreshExpiry;
+            return new String[] {refreshToken, String.valueOf(exp)};
+        }
+    }
+
+    static void expectIAE(Runnable r) {
+        try { r.run(); throw new AssertionError("khong nem IllegalArgumentException"); }
+        catch (IllegalArgumentException expected) { }
+    }
+
+    public static void main(String[] args) {
+        java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong(0);
+        LongSupplier clock = now::get;
+
+        check("first call logs in once and returns token", () -> {
+            Provider p = new Provider();
+            TokenCache c = new TokenCache(p, 60_000, clock);
+            eq("login-1", c.token());
+            eq(1, p.logins);
+            eq(0, p.refreshes);
+        });
+
+        check("valid token is reused without refresh", () -> {
+            Provider p = new Provider();
+            TokenCache c = new TokenCache(p, 60_000, clock);
+            eq("login-1", c.token());
+            eq("login-1", c.token());
+            eq("login-1", c.token());
+            eq(1, p.logins);
+            eq(0, p.refreshes);
+        });
+
+        check("refresh when remaining equals threshold", () -> {
+            now.set(0);
+            Provider p = new Provider();
+            TokenCache c = new TokenCache(p, 60_000, clock);
+            eq("login-1", c.token());
+            now.set(940_000);
+            eq("refresh-1", c.token());
+            eq(1, p.refreshes);
+            eq("login-1", p.lastRefresh);
+        });
+
+        check("no refresh when remaining is one millisecond more", () -> {
+            now.set(0);
+            Provider p = new Provider();
+            TokenCache c = new TokenCache(p, 60_000, clock);
+            eq("login-1", c.token());
+            now.set(939_999);
+            eq("login-1", c.token());
+            eq(0, p.refreshes);
+        });
+
+        check("expired token refreshes and uses old token", () -> {
+            now.set(0);
+            Provider p = new Provider();
+            TokenCache c = new TokenCache(p, 60_000, clock);
+            eq("login-1", c.token());
+            now.set(1_000_000);
+            eq("refresh-1", c.token());
+            eq(1, p.refreshes);
+            eq("login-1", p.lastRefresh);
+        });
+
+        check("eight threads cause exactly one refresh", () -> {
+            now.set(900_000);
+            Provider p = new Provider();
+            TokenCache c = new TokenCache(p, 60_000, clock);
+            eq("login-1", c.token());
+            now.set(950_000);
+            java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(8);
+            java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+            java.util.List<java.util.concurrent.Future<String>> fs = new java.util.ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                fs.add(pool.submit(() -> {
+                    start.await();
+                    return c.token();
+                }));
+            }
+            start.countDown();
+            StringBuilder got = new StringBuilder();
+            for (java.util.concurrent.Future<String> f : fs) {
+                try { got.append(f.get(5, java.util.concurrent.TimeUnit.SECONDS)).append('|'); }
+                catch (Exception e) { got.append("ERR").append('|'); }
+            }
+            pool.shutdown();
+            eq("refresh-1|refresh-1|refresh-1|refresh-1|refresh-1|refresh-1|refresh-1|refresh-1|", got.toString());
+            eq(1, p.logins);
+            eq(1, p.refreshes);
+            eq("login-1", p.lastRefresh);
+        });
+
+        check("bad login or refresh expiry throws IllegalStateException", () -> {
+            Provider p1 = new Provider();
+            p1.badLogin = true;
+            String k1 = "";
+            try { new TokenCache(p1, 60_000, clock).token(); k1 = "khong nem"; }
+            catch (IllegalStateException e) { k1 = "ok"; }
+            catch (Throwable t) { k1 = "sai loai: " + t.getClass().getSimpleName(); }
+            eq("ok", k1);
+
+            Provider p2 = new Provider();
+            p2.refreshExpiry = 0;
+            TokenCache c2 = new TokenCache(p2, 60_000, clock);
+            now.set(0);
+            c2.token();
+            now.set(1_000_000);
+            String k2 = "";
+            try { c2.token(); k2 = "khong nem"; }
+            catch (IllegalStateException e) { k2 = "ok"; }
+            catch (Throwable t) { k2 = "sai loai: " + t.getClass().getSimpleName(); }
+            eq("ok", k2);
+        });
+
+        check("after refresh it does not refresh again until next threshold", () -> {
+            now.set(0);
+            Provider p = new Provider();
+            TokenCache c = new TokenCache(p, 60_000, clock);
+            eq("login-1", c.token());
+            now.set(950_000);
+            eq("refresh-1", c.token());
+            eq(1, p.refreshes);
+            now.set(950_001);
+            eq("refresh-1", c.token());
+            eq(1, p.refreshes);
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `interface TokenProvider {
+    String[] login();
+    String[] refresh(String currentToken);
+}
+
+final class TokenCache {
+    private final TokenProvider provider;
+    private final long refreshThresholdMillis;
+    private final LongSupplier now;
+    private final Object lock = new Object();
+    private String token;
+    private long expiresAt;
+
+    TokenCache(TokenProvider provider, long refreshThresholdMillis, LongSupplier now) {
+        this.provider = provider;
+        this.refreshThresholdMillis = refreshThresholdMillis;
+        this.now = now;
+    }
+
+    String token() {
+        synchronized (lock) {
+            if (token == null) {
+                String[] r = provider.login();
+                token = requireToken(r, "login");
+                expiresAt = requireExpiry(r, "login");
+                return token;
+            }
+            if (now.getAsLong() + refreshThresholdMillis >= expiresAt) {
+                String[] r = provider.refresh(token);
+                token = requireToken(r, "refresh");
+                expiresAt = requireExpiry(r, "refresh");
+            }
+            return token;
+        }
+    }
+
+    private static String requireToken(String[] r, String op) {
+        if (r == null || r.length < 2 || r[0] == null || r[0].isEmpty()) throw new IllegalStateException(op + " returned no token");
+        return r[0];
+    }
+
+    private static long requireExpiry(String[] r, String op) {
+        long exp = Long.parseLong(r[1]);
+        if (exp <= 0) throw new IllegalStateException(op + " returned no expiry");
+        return exp;
+    }
+}`,
+      hints: [
+        'Dùng {{synchronized (lock)}} quanh toàn bộ {{token()}} để một luồng refresh tại một thời điểm; luồng sau vào sẽ thấy token mới và không refresh. Kiểm tra điều kiện bằng {{now.getAsLong() + refreshThresholdMillis >= expiresAt}}.',
+        'Trước khi refresh, lưu token cũ vào biến rồi truyền cho {{provider.refresh(token)}}; sau khi nhận mảng 2 phần tử, kiểm tra token không rỗng và expiry > 0 trước khi gán.',
+        'Nếu gọi {{provider.login()}} khi token null, lưu luôn expiry; đừng quên return token ngay trong nhánh login để không refresh lại.',
+      ],
+      explain: `Vì sao khóa quanh cả nhánh refresh: nếu chỉ khóa khi đọc/ghi token nhưng để phần HTTP refresh ngoài khóa, hai luồng có thể cùng đọc token cũ, cùng thấy "sắp hết" và cùng gọi refresh. Khóa bảo vệ **toàn bộ quyết định + cập nhật**, nên thứ tự luồng không thay đổi kết quả: một refresh, các luồng sau thấy token mới.
+
+Vì sao dùng thời điểm tuyệt đối thay vì "đã refresh bao lâu": token có hạn do server quyết định; thời điểm còn lại là {{expiresAt - now}}. So sánh {{now + threshold >= expiresAt}} tương đương "còn ≤ threshold", đúng yêu cầu và dễ kiểm tra biên. Với {{now=139999}}, còn 60001 > 60000 nên không refresh; với {{now=140000}}, còn 60000 nên refresh.
+
+Lỗi hay gặp: refresh bằng token cũ sau khi đã refresh xong (dùng biến tĩnh/field cũ); không kiểm tra expiry <= 0 khiến token lỗi bị dùng tiếp; không có khóa nên 8 luồng refresh 8 lần; hoặc khóa nhưng vẫn gọi refresh ngoài khóa. Trong test song song, chỉ đếm {{refreshes}} là chưa đủ: phải assert **tất cả luồng nhận cùng token mới**, vì một luồng nhận token cũ vẫn có thể pass nếu chỉ đếm.`,
+    },
+    {
+      title: 'ApiStatus: phân loại 401/403/409/429 và key idempotency ổn định',
+      prompt: `Viết {{ApiStatus}} giúp automation quyết định retry và sinh idempotency key đúng cách.
+
+Viết 3 hàm tĩnh:
+- {{String category(int status)}}: 2xx → {{SUCCESS}}; 401 → {{UNAUTHENTICATED}}; 403 → {{FORBIDDEN}}; 409 → {{CONFLICT}}; 429 → {{RATE_LIMITED}}; các 4xx khác → {{CLIENT_ERROR}}; 5xx → {{SERVER_ERROR}}; còn lại (kể cả 3xx, 1xx, 600) → {{UNKNOWN}}.
+- {{boolean retryable(int status)}}: true cho 429 và 500/502/503/504; false cho mọi mã khác (kể cả 200, 401, 403, 404, 409, 501).
+- {{String idempotencyKey(String operation, String resourceId, String attempt)}}: trả về chuỗi {{operation + ":" + resourceId + ":" + attempt}}. Nếu bất kỳ tham số nào null hoặc rỗng/chỉ khoảng trắng thì ném {{IllegalArgumentException}}. Cùng bộ ba tham số phải cho cùng key; tham số khác (kể cả attempt) phải cho key khác.
+
+Không sinh timestamp/random trong hàm này: key phải ổn định để retry dùng lại.`,
+      starter: `final class ApiStatus {
+    static String category(int status) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static boolean retryable(int status) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static String idempotencyKey(String operation, String resourceId, String attempt) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t.getMessage()); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + ", got " + actual);
+    }
+    static void expectIAE(Runnable r) {
+        try { r.run(); throw new AssertionError("khong nem IllegalArgumentException"); }
+        catch (IllegalArgumentException expected) { }
+    }
+
+    public static void main(String[] args) {
+        check("category maps auth, conflict, rate and other codes", () -> {
+            eq("SUCCESS", ApiStatus.category(200));
+            eq("SUCCESS", ApiStatus.category(204));
+            eq("UNAUTHENTICATED", ApiStatus.category(401));
+            eq("FORBIDDEN", ApiStatus.category(403));
+            eq("CONFLICT", ApiStatus.category(409));
+            eq("RATE_LIMITED", ApiStatus.category(429));
+            eq("CLIENT_ERROR", ApiStatus.category(400));
+            eq("CLIENT_ERROR", ApiStatus.category(404));
+            eq("CLIENT_ERROR", ApiStatus.category(422));
+            eq("SERVER_ERROR", ApiStatus.category(500));
+            eq("SERVER_ERROR", ApiStatus.category(502));
+            eq("SERVER_ERROR", ApiStatus.category(503));
+            eq("SERVER_ERROR", ApiStatus.category(504));
+            eq("UNKNOWN", ApiStatus.category(302));
+            eq("UNKNOWN", ApiStatus.category(100));
+            eq("UNKNOWN", ApiStatus.category(600));
+        });
+
+        check("retryable only transient statuses", () -> {
+            eq(true, ApiStatus.retryable(429));
+            eq(true, ApiStatus.retryable(500));
+            eq(true, ApiStatus.retryable(502));
+            eq(true, ApiStatus.retryable(503));
+            eq(true, ApiStatus.retryable(504));
+            eq(false, ApiStatus.retryable(200));
+            eq(false, ApiStatus.retryable(401));
+            eq(false, ApiStatus.retryable(403));
+            eq(false, ApiStatus.retryable(404));
+            eq(false, ApiStatus.retryable(409));
+            eq(false, ApiStatus.retryable(501));
+        });
+
+        check("idempotency key is stable and scoped", () -> {
+            String k1 = ApiStatus.idempotencyKey("createOrder", "ord-1", "attempt-1");
+            String k2 = ApiStatus.idempotencyKey("createOrder", "ord-1", "attempt-1");
+            eq(k1, k2);
+            eq("createOrder:ord-1:attempt-1", k1);
+            eq(false, k1.equals(ApiStatus.idempotencyKey("createOrder", "ord-1", "attempt-2")));
+            eq(false, k1.equals(ApiStatus.idempotencyKey("cancelOrder", "ord-1", "attempt-1")));
+        });
+
+        check("idempotency key rejects null and blank", () -> {
+            String[] bad = {null, "", "   "};
+            for (String b : bad) {
+                expectIAE(() -> ApiStatus.idempotencyKey(b, "ord-1", "a"));
+                expectIAE(() -> ApiStatus.idempotencyKey("createOrder", b, "a"));
+                expectIAE(() -> ApiStatus.idempotencyKey("createOrder", "ord-1", b));
+            }
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `final class ApiStatus {
+    static String category(int status) {
+        if (status >= 200 && status < 300) return "SUCCESS";
+        if (status == 401) return "UNAUTHENTICATED";
+        if (status == 403) return "FORBIDDEN";
+        if (status == 409) return "CONFLICT";
+        if (status == 429) return "RATE_LIMITED";
+        if (status >= 400 && status < 500) return "CLIENT_ERROR";
+        if (status >= 500 && status < 600) return "SERVER_ERROR";
+        return "UNKNOWN";
+    }
+
+    static boolean retryable(int status) {
+        if (status == 429) return true;
+        return status == 500 || status == 502 || status == 503 || status == 504;
+    }
+
+    static String idempotencyKey(String operation, String resourceId, String attempt) {
+        if (operation == null || operation.isBlank()) throw new IllegalArgumentException("operation required");
+        if (resourceId == null || resourceId.isBlank()) throw new IllegalArgumentException("resourceId required");
+        if (attempt == null || attempt.isBlank()) throw new IllegalArgumentException("attempt required");
+        return operation + ":" + resourceId + ":" + attempt;
+    }
+}`,
+      hints: [
+        'Kiểm tra 2xx trước, rồi các mã đặc biệt 401/403/409/429, rồi 4xx/5xx; mặc định trả UNKNOWN cho mã ngoài 100–599 hoặc 3xx.',
+        '{{retryable}} liệt kê rõ 429 và 500/502/503/504; đừng dùng "5xx" chung để vô tình retry 501/505, và đừng retry 401/403/409.',
+        'Trộn tham số với {{isBlank()}} (Java 11+) trước khi nối; {{isBlank}} kiểm tra cả null? Không — null phải kiểm tra riêng, vì {{null.isBlank()}} báo lỗi.',
+      ],
+      explain: `Vì sao tách 401/403/409/429 thành tên riêng: automation quyết định hành động khác nhau. 401 cần refresh/login; 403 cần kiểm tra quyền/expected role và không retry; 409 cần đọc lý do (duplicate idempotency hay version conflict); 429 cần chờ/giảm tải. Gộp tất cả thành "lỗi" sẽ khiến retry đúng bị chặn hoặc sai bị lặp.
+
+Vì sao idempotency key phải ổn định: key là tên của **thao tác logic**, không phải của một HTTP call. Nếu retry sinh key mới, server coi là thao tác mới và tạo hai bản ghi. Hàm chỉ nối 3 phần đã có; sinh UUID/timestamp nên nằm ở nơi gọi, một lần cho mỗi thao tác, và lưu lại để retry tái dùng.
+
+Lỗi hay gặp: chỉ kiểm tra null nhưng quên rỗng/chỉ khoảng trắng ('' hoặc '   '); dùng {{contains}}/{{indexOf}} khiến key phụ thuộc thứ tự khác; retry 409 mù có thể hai lần tạo đơn nếu key không được gửi lại; hoặc key thiếu operation/resource nên hai thao tác khác nhau trùng key.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Điểm khác biệt cốt lõi giữa 401 và 403 khi xử lý trong automation?',
+      options: [
+        '401 là chưa xác thực, nên refresh/login lại rồi gửi lại một lần; 403 đã xác thực nhưng thiếu quyền, thường không retry mù',
+        'Cả hai đều nên retry với backoff dài',
+        '403 là token hết hạn, 401 là tài khoản bị khóa',
+        'Không cần phân biệt, đều coi là lỗi test',
+      ],
+      answer: 0,
+      explain: '401 = chưa xác thực (token sai/hết hạn), nên refresh/login rồi gửi lại một lần. 403 = đã xác thực nhưng server không cho phép, retry không tạo quyền; fail kèm expected role/permission. Tên 401 là "Unauthorized" theo HTTP nhưng nghĩa là unauthenticated.',
+    },
+    {
+      q: 'Vì sao refresh token xoay vòng làm single-flight quan trọng?',
+      options: [
+        'Vì refresh token chỉ dùng được một lần; nhiều luồng refresh song song có thể làm token cũ bị vô hiệu và một số nhận 401',
+        'Vì refresh token có thể bị đọc từ client nên phải mã hoá',
+        'Vì refresh chậm hơn login nên phải giảm số lần',
+        'Vì refresh token không có hạn',
+      ],
+      answer: 0,
+      explain: 'Khi xoay vòng, refresh cũ bị thu hồi sau khi refresh thành công; 8 luồng cùng dùng token cũ sẽ có luồng dùng lại token cũ và nhận 401, có thể bị thu hồi chuỗi. Single-flight đảm bảo một refresh, các luồng chờ token mới.',
+    },
+    {
+      q: 'Cách làm idempotency key đúng khi retry một POST tạo đơn?',
+      options: [
+        'Sinh UUID mới cho mỗi lần retry để chắc chắn không trùng',
+        'Sinh UUID một lần cho thao tác logic, lưu lại và tái dùng cho mọi retry của thao tác đó',
+        'Dùng timestamp hiện tại mỗi lần gửi',
+        'Dùng email khách làm key cho mọi đơn',
+      ],
+      answer: 1,
+      explain: 'Key phải ổn định trong cùng thao tác logic để server nhận ra retry và không tạo tác động thứ hai. Key mới mỗi retry làm mất idempotency; timestamp/email cũng dễ trùng hoặc phụ thuộc ngữ cảnh và không phải khóa của thao tác.',
+    },
+    {
+      q: 'Thiết kế retry nào phù hợp cho 429 và 503?',
+      options: [
+        'Retry ngay lập tức nhiều lần cho đến khi thành công',
+        'Tuân thủ Retry-After nếu có, dùng exponential backoff cộng jitter, giới hạn số lần/tổng thời gian; với POST không idempotent thì không retry trừ khi có idempotency key',
+        'Tăng timeout request rồi gửi lại đồng thời',
+        'Retry 429 nhưng không retry 503',
+      ],
+      answer: 1,
+      explain: '429/503 là lỗi tạm thời do tải/server; backoff có jitter tránh retry đồng bộ, Retry-After ưu tiên, giới hạn để không treo test. POST không idempotent phải có key hoặc không retry; 501/401/403/409 mặc định không retry.',
+    },
+  ],
+  related: [],
+  tags: ['api auth', 'token', 'JWT', 'refresh token', 'single-flight', 'idempotency', '401', '403', '409', '429', 'CI secrets'],
+},
+{
+  id: 'lesson-autotest-019',
+  track: 'autotest',
+  order: 19,
+  title: 'Performance smoke test trong CI: mô hình tải, p95/p99, ngưỡng pass/fail và baseline',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Phân biệt performance smoke với load/soak/stress và chọn mục tiêu cho từng loại',
+    "Đọc mô hình tải: virtual user, think time, ramp-up, throughput và Little's Law để tính cỡ test",
+    'Tính p95/p99 bằng nearest-rank và hiểu giới hạn của mẫu nhỏ, error rate và thời gian đo',
+    'Đặt ngưỡng tuyệt đối/so baseline, seed data thực tế và quyết định gate CI cho smoke vs load',
+  ],
+  body: `**Tóm tắt:** Performance smoke test là một bài kiểm tra hiệu năng **nhỏ, nhanh, lặp lại được** chạy trong CI để phát hiện hệ thống bị gãy hoặc chẩn không còn chấp nhận được ở luồng quan trọng; nó **không** phải test công suất. Nó khác load test (tải duy trì ở mức dự kiến/cao hơn), stress test (vượt ngưỡng đến khi vỡ) và soak test (chạy lâu để tìm rò rỉ/giãn). Để có số liệu có nghĩa, phải mô hình tải bằng virtual user, think time, ramp-up và đo throughput, p95/p99, error rate trên dữ liệu seed đủ thực tế; rồi biến thành ngưỡng pass/fail và baseline so với bản trước. Bài tập Java tính p95/p99 theo nearest-rank và quyết định đạt/không đạt ngưỡng.
+
+### Performance smoke test là gì và khác gì load/soak/stress
+**Performance test** là kiểm thử đo hành vi hệ thống dưới tải: thời gian phản hồi (latency), lượng request xử lý (throughput), lỗi và tài nguyên (CPU, bộ nhớ, pool DB). **Smoke** trong ngữ cảnh này là phiên bản rất nhỏ: ít user/request, thời lượng ngắn, chỉ vài luồng critical, mục tiêu là "hệ sống còn vẫn ổn" sau deploy/migration/config change, chứ không đẩy tải đến giới hạn.
+
+| Loại | Mục tiêu | Thời lượng/ví dụ | Phát hiện gì |
+|---|---|---|---|
+| Smoke | Chức năng + hiệu năng nhẹ ở luồng critical | 1–3 phút, vài trăm đến ~2.000 request, vài user/arrival rate nhỏ | Deploy hỏng, migration sai, dependency chết, p95 vượt ngưỡng cứng |
+| Load | Tải duy trì ở mức kỳ vọng/cao hơn peak, đo độ ổn định | 10–60 phút, 100–1.000+ request/giây tuỳ hệ | Throughput, p95/p99 ổn định, error rate, tài nguyên bão hoà |
+| Stress | Tải tăng dần vượt kỳ vọng đến khi vỡ/find breaking point | Tiếp ramp đến khi error/latency bùng | Nút thắt, hành vi khi quá tải, việc có graceful degradation |
+| Soak | Chạy lâu ở tải thấp/vừa để tìm rò rỉ, fragment, cache/connection leak | 2–8 giờ hoặc nhiều ngày | Bộ nhớ tăng, pool cạn, latency tăng dần, disk/log đầy |
+
+Số liệu là ví dụ để hình dung, không phải mặc định của công cụ. Smoke 2 phút với 10 user và think time 2 giây có thể chỉ tạo vài trăm request; nếu muốn p99 có ý nghĩa, cần nhiều sample hơn (xem phần percentile). Vì vậy smoke thường dùng **p95 và error rate** làm ngưỡng chính, còn p99 để theo dõi/alert chứ không nên fail quá cứng trên mẫu nhỏ.
+
+Vì sao smoke trong CI: phản hồi nhanh (dưới vài phút) để dev biết ngay deploy/migration làm hỏng gì; chạy trên môi trường ephemeral hoặc staging giống production về cấu hình; upload kết quả/artifact; fail job khi vượt ngưỡng. Đừng chạy smoke nặng trên PR nếu làm chậm merge; tách smoke nhanh ở PR, load/soak/nightly hoặc pre-release. Và chỉ chạy smoke/load trên môi trường được phép, không tự động chạy trên production không có phê duyệt.
+
+### Model tải: virtual user, think time, ramp-up, throughput
+**Virtual user** (user ảo) là một luồng/connection trong load generator mô phỏng một người dùng. **Think time** là khoảng nghỉ có chủ đích giữa hai hành động, giống người dùng thật đọc trang/suy nghĩ trước khi bấm tiếp. Không có think time, mỗi user ảo gửi request nhanh nhất có thể, tải thực tế lớn hơn nhiều so với người thật và kết quả không dùng được để dự đoán.
+
+Với **closed model** (số user cố định, họ nghỉ rồi gửi tiếp), thông lượng xấp xỉ: throughput ≈ số user / (thời gian phản hồi trung bình + think time). Ví dụ: 100 user, phản hồi 0,4 giây, think time 2 giây → 100 / 2,4 ≈ 41,7 request/giây. Nếu mục tiêu 300 request/giây, cần xấp xỉ 300 × 2,4 = 720 user (giả sử mô hình tuyến tính và không bão hoà). Công thức này là **Little's Law** ở dạng đơn giản: số request đang ở hệ thống (concurrency) ≈ throughput × thời gian phản hồi. Ví dụ 300 request/giây × 0,4 giây = 120 request đang xử lý đồng thời (không phải 300 connection luôn bận; đây là số trung bình trong cửa sổ đo).
+
+**Open model** cố định tốc độ arrival (ví dụ 300 request/giây) thay vì cố định user; nó phù hợp khi muốn test khả năng phục vụ của server, nhưng cần load generator đủ mạnh và phải quan sát cả lỗi generator. **Ramp-up** là tăng dần số user/arrival từ 0 tới mục tiêu trong một khoảng thời gian (ví dụ 5–10 phút). Mục đích: warm-up cache, connection pool, DB; tránh sốc khiến server trả 503/connection refused không đại diện. Sau ramp-up cần **steady state** đủ dài để bỏ qua giai đoạn chuyển động, rồi mới đọc percentile. Ramp-up quá nhanh có thể làm fail do sốc; quá chậm có thể không đạt tải mục tiêu trong thời gian cho phép.
+
+Ví dụ model e-commerce (số minh hoạ): 300 request/giây, mix 60% xem sản phẩm, 25% tìm kiếm, 10% thêm giỏ, 5% thanh toán; think time 3–10 giây theo hành động; ramp-up 10 phút, steady 30 phút, tổng ~40 phút. Ước lượng rough: 300 rps × 2.400 giây ≈ 720.000 request; nếu 5% là checkout thì ~36.000 giao diện thanh toán, cần seed dữ liệu và tính sẵn idempotency/ngân hàng test. Con số này giúp hiểu vì sao smoke 2 phút không thay được load 30 phút.
+
+### Đo latency và throughput: p50/p95/p99, error rate
+**Percentile** (phân vị) là giá trị mà một tỷ lệ phần trăm các quan sát nằm **ở dưới hoặc bằng** nó. Sắp xếp latency tăng dần; p95 là giá trị mà 95% request có latency ≤ nó; p99 là giá trị mà 99% request ≤ nó. Trung bình che phần đuôi: p50 100 ms, p99 5 giây vẫn có thể có trung bình "khỏe" nhưng 1% user chịu 5 giây. Vì vậy QA/SDET đọc p95 (trải nghiệm đa số) và p99 (phần đuôi, thường lộ lock/GC/query chậm), đôi khi p999.
+
+Bài tập dùng **nearest-rank**: sắp xếp bản sao, rank = ceil(p/100 × n), clamp 1..n, lấy phần tử index rank-1. Ví dụ n=100, p95: rank = ceil(95) = 95, lấy phần tử thứ 95 (index 94). Đây là một cách tính hợp lệ; công cụ khác có thể nội suy giữa hai giá trị, nên p95 có thể lệch nhẹ — hãy ghi rõ công cụ/cách tính khi so sánh. Đừng lấy trung bình của các p95 từ nhiều vòng và gọi là p95 của toàn bộ; phải gộp raw samples (hoặc dùng histogram có thể merge đúng cách) nếu cần tổng hợp.
+
+Với n nhỏ, percentile rất nhạy: n=10, p99 = max (rank 10), nên một request chậm làm p99 nhảy; n=100, p99 là request thứ 99, chỉ ~1 request ở trên. Vì vậy p99 cần đủ sample (thường hàng nghìn request) để kết luận; smoke vài trăm request nên dùng p95/error rate và coi p99 là chỉ báo tham khảo, không đặt ngưỡng fail cứng. Nếu đo lỗi: quyết định trước request nào được tính (chỉ thành công, hay cả timeout/lỗi); error rate = số request fail / tổng request (thường gồm timeout và 5xx; 4xx client error có thể tách riêng). Throughput = request hoàn thành / thời gian; đo cùng cửa sổ với latency, đừng so throughput của một phiên với latency của phiên khác.
+
+Ví dụ số: 10.000 request, p50 120 ms, p95 420 ms, p99 1,4 s, max 3,2 s, error 0,2% (20 request), throughput 290 rps. Nghĩa là đa số nhanh, 5% chậm hơn 420 ms, 1% chậm hơn 1,4 s; 20 request lỗi. Nếu ngưỡng p95 < 500 ms, p99 < 1.500 ms, error < 1%, throughput ≥ 280 rps → pass; nếu p99 2,8 s và throughput 240 rps, error 3% → fail, và phải tìm nguyên nhân (index, lock, pool, external dependency).
+
+### Công cụ: k6, JMeter, Gatling và chạy trong CI
+**k6** viết script JavaScript, chạy CLI, nhẹ, dễ đưa vào Docker/CI; có cơ chế threshold để kết luận pass/fail trong script (ví dụ điều kiện p95/error/throughput) và xuất kết quả JSON. **JMeter** có giao diện/desktop, file test .jmx, nhiều protocol/plugin, chạy non-GUI trong CI; kết quả thường là JTL/HTML report, phù hợp doanh nghiệp đã có chuẩn bị. **Gatling** dùng DSL (Scala/Java) và báo cáo tốt, ít phổ biến hơn ở nhiều đội. Công cụ không quan trọng bằng mô hình tải, dữ liệu và cách đọc metric; chọn cái team vận hành được.
+
+Ví dụ lệnh (giá trị/ví dụ, cấu hình thật tùy script):
+~~~bash
+k6 run smoke.js
+k6 run -e TARGET_RPS=300 -e DURATION=10m load.js
+jmeter -n -t load.jmx -l results.jtl
+~~~
+
+Trong CI: cài công cụ qua image/action (không tự cài thất bại), chạy trên môi trường ephemeral/staging được phép, truyền tham số/secret qua env, lưu result/report/artifact, và để exit code/ngưỡng quyết định job. Smoke trên PR: nhỏ, dưới ~3–5 phút, gate merge khi fail rõ ràng. Load/soak: nightly/pre-release, có người xem, có baseline; kết quả có thể báo cáo thay vì block nếu quy định đã định. Đừng chạy load nặng trên production không có phê duyệt và không có kế hoạch giảm tải; đừng dùng dữ liệu thật/nhạy cảm.
+
+### Ngưỡng pass/fail và baseline: biến số liệu thành quyết định CI
+Ngưỡng nên có **hướng** và **lý do**: p95 < 500 ms, p99 < 1.500 ms, error rate < 1%, throughput ≥ 280 rps (hoặc ≥ 95% target), có thể thêm CPU/DB pool không vượt ngưỡng. Ngưỡng tuyệt đối dễ hiểu nhưng phụ thuộc môi trường; ngưỡng **tương đối so baseline** (ví dụ p95 > baseline × 1,2 hoặc tăng > 100 ms) bắt regression giữa các bản, nhưng phải cùng môi trường/cấu hình/dữ liệu. Chạy lần đầu: thiết lập baseline, không fail chỉ vì "chưa so"; lưu kết quả theo commit/environment và hiển thị so sánh.
+
+Cạm bẫy: so laptop/local với staging/production; đổi độ lớn dữ liệu giữa các run; ramp-up khác nhau; chưa warm-up; chạy song song trên cùng máy/DB; sample nhỏ cho p99; retry che lỗi flaky rồi tăng ngưỡng. Performance test flaky cần xử lý gốc: đủ thời gian steady, warm-up, đủ sample, môi trường ổn định, chạy lại có kiểm soát và ghi **tất cả** lần chạy; nếu vẫn dao động, hãy dùng ngưỡng/statistical check hợp lý và theo dõi nhiều vòng, không chỉ nới ngưỡng mỗi lần đỏ.
+
+Bảng quyết định gợi ý (ví dụ):
+
+| Chỉ số | Ngưỡng smoke | Ngưỡng load/soak | Ghi chú |
+|---|---|---|---|
+| p95 | < 500 ms | < 400–500 ms | theo SLO của luồng |
+| p99 | theo dõi, fail chỉ nếu vượt rất xa (ví dụ > 2.000 ms) | < 1.500 ms | cần đủ sample |
+| Error rate | < 1% | < 0,5–1% | định nghĩa lỗi gồm gì |
+| Throughput | đạt ít nhất target nhỏ | ≥ target/95% | đo cùng cửa sổ |
+| CPU/DB pool | không dấu hiệu bão hoà | không vượt ngưỡng | metric phía server |
+
+Quyết định gate: smoke fail → block merge/stop deploy; load/soak fail → không deploy/pre-release cho tới khi hiểu; nếu là môi trường không ổn định, chạy lại và phân loại flaky, đừng "pass" bằng cách bỏ qua.
+
+### Seed data và môi trường: data sai thì kết luận sai
+Load test cần dữ liệu **đủ lớn và đủ shape**: số user/orders/products, phân bố độ dài, trạng thái (đơn đã giao, giỏ rỗng), index/partition, cache sạch hoặc có warm-up. Nếu data quá nhỏ, DB có thể cache/plan chọn kế hoạch rất khác, latency tốt giả tạo; nếu quá lớn, generator/setup chiếm tài nguyên hoặc test không finish. Ví dụ: 10.000 orders, 100.000 sản phẩm, 1.000 user hoạt động là ví dụ cho một hệ thống nhỏ/trung bình; hệ thật cần dựa trên dữ liệu production đã ẩn danh/tổng hợp hoặc môi trường ephemeral có volume tương tự.
+
+Tạo data qua API/DB có chủ đích: dữ liệu giao dịch qua API để đúng nghiệp vụ; reference data/bulk có thể seed SQL/DB trong môi trường ephemeral; mỗi run dùng namespace/run id và cleanup idempotent (bài 017). Đừng dùng production data thật (PII, dữ liệu thanh toán); nếu cần độ khớp, dùng dữ liệu ẩn danh/đồng phân loại. Đảm bảo phụ thuộc (payment/email/OTP) là sandbox/mock, tránh gửi mail thật và tránh 429 từ external. Warm-up cache/connection pool theo cách có kiểm soát; nếu smoke chạy ngay sau deploy cold, ghi rõ đó là cold test và đừng so trực tiếp với run warm.
+
+### Ví dụ đời thực có số liệu
+Một sàn TMĐT có smoke 2 phút trên PR (10 user, mix 60/25/10/5, ramp 30 giây, ~800 request) và load nightly 300 rps, ramp 10 phút, steady 30 phút. Baseline 3 tháng trước: p95 380 ms, p99 1,4 s, throughput 290 rps, error 0,2%. Sau một bản đổi schema tìm kiếm, smoke vẫn pass (p95 420 ms) nhưng load fail: p95 900 ms, p99 2,8 s, throughput 240 rps, error 3%. Đội ngũ xem dashboard thấy CPU thấp nhưng DB wait cao và query tìm kiếm không dùng index mới; họ EXPLAIN/observed plan, thêm index và cập nhật thống kê, chạy lại: p95 420 ms, p99 650 ms, throughput 305 rps, error 0,1%. Smoke gate pass, load gate fail đúng lúc (không lọt pre-release). Bài học: smoke không phải lúc nào cũng bắt được regression hiệu năng; cần load/soak theo dõi p99/throughput và baseline, đồng thời seed data đủ gần production.
+
+Một ca khác: smoke chạy trên DB staging có chỉ 200 order nên p95 150 ms "rất tốt", nhưng production có 2 triệu order và p95 900 ms. Root cause không phải code mà là volume/index/plan; sửa bằng cách tạo môi trường/seed volume phù hợp hoặc chạy load trên staging có volume đại diện, không tăng ngưỡng.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng performance smoke như một gate nhanh: vài trăm đến ~2.000 request, vài luồng critical, 1–3 phút, trên môi trường cấu hình giống production, với p95/error/throughput ngưỡng và p99 theo dõi. Nó khác load test vì smoke không cố đạt tải cao, mà kiểm tra hệ sống còn còn ổn sau deploy/migration. Load/soak/stress thì tải lớn hơn/dài hơn/vượt ngưỡng để đo công suất, độ ổn định, điểm vỡ. Tôi mô hình tải bằng virtual user và think time, dùng Little's Law để ước user/throughput, ramp-up để warm-up, đo trên steady state; p95/p99 tính từ raw samples bằng nearest-rank (công cụ có thể nội suy, cần ghi rõ), và đừng đặt p99 fail cứng khi sample quá nhỏ. Ngưỡng có tuyệt đối và so baseline cùng môi trường; seed data đủ volume/shape, cleanup idempotent; smoke fail thì block, load/pre-release fail thì không deploy tới khi nguyên nhân rõ.
+
+### Liên hệ phỏng vấn
+- "Smoke khác load test gì?" → smoke nhỏ/nhanh/gate sau deploy; load tải duy trì mục tiêu/cao hơn để đo công suất và ổn định.
+- "Vì sao p95/p99 thay vì trung bình?" → trung bình che phần đuôi; p95 đa số, p99 1% chậm nhất, thường lộ lock/GC/query.
+- "Tính p99 bằng cách nào?" → sort/nearest-rank (hoặc histogram/công cụ nội suy), n đủ lớn; n nhỏ p99 ≈ max và nhạy.
+- "Ramp-up và think time dùng để làm gì?" → warm-up, tránh sốc; think time để tải thực tế giống người dùng, không đẩy quá cao.
+- "Đặt ngưỡng thế nào?" → tuyệt đối theo SLO + so baseline cùng môi trường/dữ liệu; smoke gate chặt, load/pre-release có người xem; xử lý flaky gốc.
+
+> Senior tip: hãy nghĩ của smoke là **test hỏng sớm**, không phải test hiệu năng chính thức. Đo p95/error/throughput trong steady state, lưu baseline theo môi trường/commit, và luôn hỏi "nếu số này xấu thì tôi sẽ sửa gì" — nếu không có hành động, ngưỡng chỉ tạo màu xanh/đỏ vô nghĩa.
+~~~flow
+title: Smoke test trong CI
+dir: TB
+pr[PR] -> build[Build + deploy môi trường]
+build -> seed[Seed dữ liệu mẫu]
+seed -> smoke[Smoke: ít user, 1-3 phút]
+smoke -> gate{Ngưỡng p95/error/throughput?}
+gate -> report[Upload kết quả, fail job]: không
+gate -> merge[Cho merge]: có
+~~~`,
+  exercises: [
+    {
+      title: 'SmokeCheck: tính p95/p99 bằng nearest-rank và quyết định ngưỡng',
+      prompt: `Viết {{SmokeCheck}} với 4 hàm tĩnh để tính phân vị latency và quyết định smoke pass/fail.
+
+1. {{double percentile(double[] values, double p)}}: p là 0–100. Nếu {{values}} null hoặc rỗng, hoặc {{p < 0}} hoặc {{p > 100}} thì ném {{IllegalArgumentException}}. Sắp xếp **một bản sao** (không sửa {{values}}) tăng dần, tính rank = ceil(p/100 × n), clamp rank trong [1, n], trả về phần tử index rank-1. (Đây là nearest-rank; công cụ khác có thể nội suy.)
+2. {{double p95(double[] values)}} và {{double p99(double[] values)}}: gọi {{percentile}} với 95/99.
+3. {{boolean passes(double[] values, double p95Limit, double p99Limit)}}: true khi {{p95(values) <= p95Limit}} **và** {{p99(values) <= p99Limit}} (đúng ngưỡng là đạt); nếu input lỗi thì lỗi của {{percentile}} phải đi qua.
+
+Ví dụ: 100 giá trị 100, 101, ..., 199 thì p95 = 194, p99 = 198. Với 10 giá trị 1..10, p95 và p99 đều = 10 (mẫu nhỏ).`,
+      starter: `final class SmokeCheck {
+    static double percentile(double[] values, double p) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static double p95(double[] values) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static double p99(double[] values) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static boolean passes(double[] values, double p95Limit, double p99Limit) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t.getMessage()); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + ", got " + actual);
+    }
+    static void expectIAE(Runnable r) {
+        try { r.run(); throw new AssertionError("khong nem IllegalArgumentException"); }
+        catch (IllegalArgumentException expected) { }
+    }
+
+    public static void main(String[] args) {
+        check("p50/p95/p99 with nearest-rank on 100 values", () -> {
+            double[] v = new double[100];
+            for (int i = 0; i < v.length; i++) v[i] = 100 + i;
+            eq(149.0, SmokeCheck.percentile(v, 50));
+            eq(194.0, SmokeCheck.percentile(v, 95));
+            eq(198.0, SmokeCheck.percentile(v, 99));
+            eq(194.0, SmokeCheck.p95(v));
+            eq(198.0, SmokeCheck.p99(v));
+        });
+
+        check("percentile sorts a copy and does not mutate input", () -> {
+            double[] v = {300, 100, 200};
+            eq(200.0, SmokeCheck.percentile(v, 50));
+            eq(300.0, v[0]);
+            eq(100.0, v[1]);
+            eq(200.0, v[2]);
+        });
+
+        check("single value and p0/p100 edges", () -> {
+            double[] one = {7};
+            eq(7.0, SmokeCheck.percentile(one, 0));
+            eq(7.0, SmokeCheck.percentile(one, 100));
+            eq(7.0, SmokeCheck.percentile(one, 99));
+        });
+
+        check("percentile rejects empty, null and out-of-range p", () -> {
+            expectIAE(() -> SmokeCheck.percentile(new double[0], 95));
+            expectIAE(() -> SmokeCheck.percentile(null, 95));
+            expectIAE(() -> SmokeCheck.percentile(new double[] {1}, -0.1));
+            expectIAE(() -> SmokeCheck.percentile(new double[] {1}, 100.1));
+        });
+
+        check("passes when p95 and p99 are within limits", () -> {
+            double[] v = new double[100];
+            for (int i = 0; i < v.length; i++) v[i] = 100 + i;
+            eq(true, SmokeCheck.passes(v, 200, 250));
+        });
+
+        check("fails when p95 exceeds limit but p99 ok", () -> {
+            double[] v = new double[100];
+            for (int i = 0; i < v.length; i++) v[i] = 100 + i;
+            eq(false, SmokeCheck.passes(v, 190, 250));
+        });
+
+        check("fails when p99 exceeds limit but p95 ok", () -> {
+            double[] v = new double[100];
+            for (int i = 0; i < v.length; i++) v[i] = 100 + i;
+            eq(false, SmokeCheck.passes(v, 200, 190));
+        });
+
+        check("fails when both exceed limits", () -> {
+            double[] v = new double[100];
+            for (int i = 0; i < v.length; i++) v[i] = 100 + i;
+            eq(false, SmokeCheck.passes(v, 100, 150));
+        });
+
+        check("passes on equality with limits", () -> {
+            double[] v = new double[100];
+            for (int i = 0; i < v.length; i++) v[i] = 100 + i;
+            eq(true, SmokeCheck.passes(v, 194, 198));
+        });
+
+        check("small sample p95 and p99 can both be the maximum", () -> {
+            double[] v = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+            eq(10.0, SmokeCheck.p95(v));
+            eq(10.0, SmokeCheck.p99(v));
+            eq(true, SmokeCheck.passes(v, 10, 10));
+            eq(false, SmokeCheck.passes(v, 9, 10));
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `final class SmokeCheck {
+    static double percentile(double[] values, double p) {
+        if (values == null || values.length == 0) throw new IllegalArgumentException("latencies must not be empty");
+        if (p < 0 || p > 100) throw new IllegalArgumentException("p must be in 0..100");
+        double[] sorted = values.clone();
+        Arrays.sort(sorted);
+        int rank = (int) Math.ceil(p / 100.0 * sorted.length);
+        if (rank < 1) rank = 1;
+        if (rank > sorted.length) rank = sorted.length;
+        return sorted[rank - 1];
+    }
+
+    static double p95(double[] values) {
+        return percentile(values, 95);
+    }
+
+    static double p99(double[] values) {
+        return percentile(values, 99);
+    }
+
+    static boolean passes(double[] values, double p95Limit, double p99Limit) {
+        return p95(values) <= p95Limit && p99(values) <= p99Limit;
+    }
+}`,
+      hints: [
+        'Clone mảng trước khi sắp xếp: {{double[] sorted = values.clone; Arrays.sort(sorted);}} rồi dùng {{sorted[rank - 1]}}. Kiểm tra null/rỗng và p ngoài 0–100 trước.',
+        'rank = {{Math.ceil(p / 100.0 * sorted.length)}}; vì p=0 cho rank 0 nên clamp lên 1, p=100 cho rank n nên clamp xuống n.',
+        '{{p95}}/{{p99}} chỉ gọi {{percentile}}; {{passes}} so {{<=}} với cả hai ngưỡng, không dùng {{<}} nếu đúng ngưỡng là đạt.',
+      ],
+      explain: `Vì sao clone trước khi sort: {{Arrays.sort}} sắp xếp mảng theo thứ tự, nếu sort trực tiếp mảng input của test/người dùng thì dữ liệu gốc bị đổi, gây khó tái diễn và lỗi khó hiểu. Clone là rẻ hơn nhiều so với debug "vì sao mảng latency của tôi bị đảo".
+
+Vì sao nearest-rank và clamp: rank = ceil(p/100 × n) trả về vị trí 1-based; với p=0 rank 0 không tồn tại nên clamp 1 (min), p=100 rank n (max). Công cụ dùng linear interpolation có thể cho giá trị giữa hai mẫu, nên p95 có thể khác nhau vài ms; điều đó không sai, nhưng khi so sánh cần cùng cách tính.
+
+Lỗi hay gặp: sort trực tiếp input; dùng index p/100×n mà không ceil/clamp (với p=0 hoặc n nhỏ ra ngoài mảng); so {{<}} thay vì {{<}} khiến đúng ngưỡng bị fail; tính p95 bằng trung bình các p95 từng phiên; hoặc p99 với mẫu quá nhỏ rồi kết luận chắc chắn.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Performance smoke test khác load test ở điểm nào?',
+      options: [
+        'Smoke nhỏ/nhanh để kiểm hệ sống còn còn ổn sau deploy; load tải duy trì mục tiêu/cao hơn để đo công suất và độ ổn định',
+        'Smoke luôn đẩy tải đến vỡ; load test chỉ kiểm 1 request',
+        'Smoke không đo latency, chỉ kiểm status 200',
+        'Load test chạy trên production, smoke chạy trên laptop',
+      ],
+      answer: 0,
+      explain: 'Smoke là phiên bản nhỏ, nhanh, gate sau deploy/migration; load test tải duy trì ở mức kỳ vọng/cao hơn để đo throughput/p95/p99/ổn định. Smoke đo latency nhưng không thay load test công suất; môi trường không phải yếu tố phân biệt cốt lõi.',
+    },
+    {
+      q: 'Vì sao thiếu think time làm kết quả load test không dùng được?',
+      options: [
+        'Think time làm request chậm lại nên không đo được throughput',
+        'Không có think time, mỗi user ảo gửi request nhanh nhất có thể, tải thực tế lớn hơn nhiều người thật và mô hình mất tính đại diện',
+        'Think time bắt buộc với JMeter nhưng không cần với k6',
+        'Think time chỉ để giảm tải server, không ảnh hưởng kết quả',
+      ],
+      answer: 1,
+      explain: 'Think time là khoảng nghỉ giống người thật; thiếu nó thì throughput vọt lên và latency phản ánh tải nhân tạo, không phải tải người dùng. Công cụ khác nhau không đổi nguyên tắc; think time vẫn cần.',
+    },
+    {
+      q: 'Với 10.000 request, p99 nằm ở đâu trong danh sách latency sắp xếp (nearest-rank)?',
+      options: [
+        'Request thứ 99',
+        'Request thứ 9.900',
+        'Request thứ 10.000 (max)',
+        'Request thứ 500',
+      ],
+      answer: 1,
+      explain: 'rank = ceil(0.99 × 10000) = 9900, lấy phần tử thứ 9900 (index 9899). Với n=100, p99 là thứ 99; với n=10, p99 là max. Cách tính có thể khác nhau nếu công cụ nội suy.',
+    },
+    {
+      q: 'Cách đặt ngưỡng/baseline hợp lý cho performance test?',
+      options: [
+        'Một ngưỡng tuyệt đối duy nhất áp cho mọi môi trường, mọi cỡ dữ liệu',
+        'Ngưỡng tuyệt đối theo SLO plus so baseline cùng môi trường/cấu hình/dữ liệu; lần đầu thiết lập baseline, xử lý flaky gốc thay vì nới ngưỡng mỗi lần đỏ',
+        'Luôn fail khi p99 tăng bất kỳ ms nào',
+        'Bỏ qua p99 và chỉ báo cáo trung bình',
+      ],
+      answer: 1,
+      explain: 'Ngưỡng tuyệt đối phụ thuộc môi trường; baseline so sánh mới bắt regression, nhưng phải like-for-like. Lần đầu cần baseline; ngưỡng quá cứng trên mẫu nhỏ/flaky tạo đỏ giả. Trung bình không đủ vì che phần đuôi.',
+    },
+  ],
+  related: ['autotest-019', 'autotest-022'],
+  tags: ['performance', 'smoke', 'load test', 'k6', 'JMeter', 'p95', 'p99', 'ramp-up', 'think time', 'throughput', 'baseline', 'CI'],
 },
 );
