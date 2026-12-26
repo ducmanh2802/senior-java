@@ -1166,4 +1166,753 @@ Lỗi hay gặp: trả defaultValue trước khi kiểm tra env/systemProps (lu�
   related: [],
   tags: ['deploy', 'Vercel', 'preview', 'production', 'bien moi truong', 'build', 'CORS', 'Spring'],
 },
+{
+  id: 'lesson-frontend-007',
+  track: 'frontend',
+  order: 7,
+  title: 'Vue 3 reactivity và Pinia cho app lớn: ref/reactive, computed/watch, v-model, lifecycle và nơi đặt state',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Giải thích được cơ chế track/trigger qua Proxy và vì sao destructure hoặc gán lại biến làm mất reactivity',
+    'Phân biệt {{ref}} với {{reactive}}, {{computed}} với {{watch}}/{{watchEffect}} và biết khi nào dùng cái nào',
+    'Dùng đúng {{v-model}}, props/emit và dọn dẹp trong {{onUnmounted}} khi component unmount',
+    'Chọn đúng nơi đặt state (local, props/emit, provide/inject, Pinia) và tránh lỗi nhiều component cùng giữ bản sao state',
+  ],
+  body: `### Reactivity: track, trigger và xếp lịch cập nhật
+Trong Vue, giao diện chỉ nên là hàm của state: state đổi thì component phải render lại đúng phần phụ thuộc. Hệ thống reactivity của Vue 3 làm ba việc:
+
+1. **Track**: khi một effect đang chạy (render component, {{computed}}, {{watchEffect}} hay getter của {{watch}}) đọc một thuộc tính reactive, Vue ghi lại rằng effect này phụ thuộc vào thuộc tính đó.
+2. **Trigger**: khi thuộc tính đó được ghi giá trị mới, Vue tìm các effect đã đăng ký và đánh dấu chúng cần chạy lại.
+3. **Schedule**: effect của component được gom vào hàng đợi và chạy ở microtask ({{nextTick}}), nhờ vậy 100 lần gán liên tiếp trong một sự kiện chỉ gây một lần render.
+
+Cơ chế bên dưới là **Proxy**. Một object được bọc bằng {{reactive}} sẽ đi qua trap {{get}} mỗi lần đọc thuộc tính và trap {{set}} mỗi lần ghi. Với {{ref(0)}}, Vue tạo một object nhỏ có getter/setter trên thuộc tính {{value}}: getter gọi track, setter gọi trigger; nếu giá trị là object thì bên trong nó dùng {{reactive}} để bọc sâu. Với dev Java, hãy hình dung đây là observer pattern tự động: không cần tự gọi {{addPropertyChangeListener}}, không cần phát sự kiện thủ công, mà quan hệ phụ thuộc được phát hiện lại **từ đầu mỗi lần effect chạy**. Nhờ vậy một effect có nhánh điều kiện sẽ bỏ phụ thuộc cũ khi nhánh đổi — chi tiết quan trọng mà nhiều bạn trả lời thiếu khi phỏng vấn.
+
+~~~flow
+title: Reactivity: track khi đọc, trigger khi ghi
+dir: TB
+render[Effect render component] -> get[Proxy get trap]
+get -> track[track: gắn effect vào dep]
+set[Ghi qua Proxy set trap] -> trigger[trigger: đánh dấu dep bẩn]
+trigger -> sched[Gom vào microtask]
+sched -> render
+~~~
+
+### ref và reactive: chọn cái nào
+| Tiêu chí | ref | reactive |
+|---|---|---|
+| Giá trị nguyên thủy (số, chuỗi, boolean) | Dùng được, đọc/ghi qua {{.value}} | Không dùng được (dev cảnh báo, trả lại giá trị thường) |
+| Object, mảng, Map, Set | Dùng được; bên trong bọc sâu bằng {{reactive}} | Dùng được, trả về Proxy |
+| Trong script | Viết {{count.value}} | Viết trực tiếp {{state.count}} |
+| Trong template | Tự unwrap, viết {{count}} | Viết {{state.count}} |
+| Gán lại toàn bộ giá trị | {{count.value = newObj}} vẫn phản ứng | {{state = reactive(newObj)}} làm nơi khác mất kết nối với object cũ |
+| Destructure | Giữ nguyên ref là còn phản ứng | Destructure thường làm mất phản ứng của field nguyên thủy |
+
+Quy tắc thực dụng: dùng {{ref}} cho giá trị nguyên thủy và cho object mà bạn cần thay cả cục; dùng {{reactive}} cho object có nhiều field liên quan cập nhật cùng nhau (form, bộ lọc). Không cần phân vân quá nhiều: {{ref}} luôn hoạt động và là mặc định an toàn; {{reactive}} tiện hơn khi viết {{form.name}} thay vì {{form.name.value}}.
+
+~~~ts
+const count = ref(0);                         // dùng cho số, chuỗi, boolean
+const form = reactive({ name: '', age: 0 });  // object nhiều field liên quan
+count.value++;                                // trong script phải có .value
+form.name = 'An';                             // reactive truy cập trực tiếp
+~~~
+
+### Mất reactivity: ba cái bẫy kinh điển
+**1. Destructure hoặc spread object reactive.** Khi viết {{const count = state.count}} hoặc destructure {{reactive}}, field nguyên thủy được sao thành biến thường, mất liên kết với Proxy. Field object thì lấy ra một tham chiếu tới Proxy cũ: đổi field bên trong vẫn phản ứng, nhưng khi state thay cả object đó thì biến destructure vẫn trỏ bản cũ. Cách đúng là {{toRefs(state)}} hoặc {{toRef(state, 'count')}} để giữ liên kết dưới dạng ref; spread {{...state}} cũng tạo object thường chứa bản sao giá trị hiện tại.
+
+~~~ts
+const state = reactive({ count: 0, user: { name: 'An' } });
+const { count } = state;                         // count là bản sao 0, không cập nhật
+state.count++;                                   // count vẫn là 0
+const { count: countRef, user } = toRefs(state); // ref giữ liên kết với state
+~~~
+
+**2. Gán lại biến reactive.** {{let state = reactive(...)}} rồi {{state = reactive(...)}} chỉ đổi biến local sang object mới; template hoặc component con đang giữ object cũ vẫn đọc dữ liệu cũ, còn state mới thì không ai biết. Hãy mutate từng field của object hiện có, hoặc dùng {{ref}} chứa object và gán {{state.value = newObj}} để mọi nơi đang theo dõi ref nhận object mới.
+
+**3. Mỗi component giữ một bản sao.** Copy state vào {{ref}} riêng, truyền primitive xuống con rồi con tự lưu lại, hoặc tự gọi API ở nhiều component dẫn tới nhiều bản sao lệch nhau. Quy tắc: một nguồn sự thật cho một entity, component chỉ nhận props hoặc đọc store; con muốn sửa thì phát emit để cha/store cập nhật.
+
+### computed, watch và watchEffect
+**{{computed}}** tạo giá trị dẫn xuất có cache. Nó tự gom phụ thuộc mà getter đọc, đánh dấu bẩn khi phụ thuộc đổi nhưng chỉ tính lại khi có người đọc lại — lười (lazy) và có cache. Vì vậy lọc danh sách, tính tổng tiền, format ngày tháng nên dùng {{computed}}; bên trong nó không được gây side effect hay gán state (dễ lặp vô hạn và khó debug). Mặc định {{computed}} chỉ đọc; muốn ghi phải truyền getter/setter.
+
+**{{watch(source, callback)}}** theo dõi một nguồn tường minh (ref, getter, mảng nguồn) và chạy callback khi nguồn đổi, nhận giá trị mới và cũ. Nó **lười**: không chạy lần đầu trừ khi đặt {{immediate: true}}; với object lồng trong ref hoặc getter cần {{deep: true}} mới thấy thay đổi bên trong (watch trực tiếp reactive object thì mặc định đã deep). Dùng cho side effect: gọi API, ghi localStorage, điều hướng, đồng bộ URL. {{watchEffect}} chạy ngay, tự gom mọi thứ nó đọc một cách đồng bộ trong lần chạy; đọc sau một {{await}} sẽ không được theo dõi, nên đừng lạm dụng nó cho logic bất đồng bộ.
+
+~~~ts
+const total = computed(() => items.value.reduce((s, it) => s + it.price * it.qty, 0));
+watch(filters, loadPage, { deep: true, immediate: true });
+const stop = watch(query, async (q, _old, onCleanup) => {
+  const ctrl = new AbortController();
+  onCleanup(() => ctrl.abort());   // chạy trước lần chạy kế tiếp và khi component unmount
+  const res = await fetch('/api/search?q=' + encodeURIComponent(q), { signal: ctrl.signal });
+  results.value = (await res.json()).items;
+});
+~~~
+
+### v-model, props/emit và vòng đời component
+{{v-model}} là cú pháp đường tắt cho dữ liệu hai chiều có kiểm soát: trên input nó tương đương bind {{:value}} và nghe {{@input}}; trên component con nó tương đương prop {{modelValue}} và event {{update:modelValue}}. Con không sửa prop trực tiếp mà phát sự kiện để cha cập nhật; từ Vue 3.4 trong khối script setup có thể dùng {{defineModel()}} để khai báo nhanh, và nhiều v-model đặt tên được bằng {{v-model:title}}. Mảng/object trong form nên có key ổn định cho từng dòng để xoá dòng giữa không làm dữ liệu nhảy sang dòng khác.
+
+Vòng đời trong script setup thường gặp:
+
+- {{onMounted}}: DOM đã được tạo, dùng để gọi API lần đầu, đo kích thước phần tử, gắn sự kiện window hoặc bật polling.
+- {{onUpdated}}: chạy sau mỗi lần component render lại; không dùng để gán state (gây vòng lặp), hãy dùng {{watch}}.
+- {{onBeforeUnmount}} / {{onUnmounted}}: dọn dẹp interval, {{removeEventListener}}, huỷ request bằng {{AbortController}}, ngắt subscription. Component mount/unmount nhiều lần khi điều hướng, khác hẳn bean singleton của Spring với {{@PostConstruct}}/{{@PreDestroy}} chạy một lần.
+- Khi SSR, {{onMounted}} và {{onUnmounted}} không chạy trên server; code truy cập {{window}}/{{document}} phải đặt trong {{onMounted}} hoặc kiểm tra môi trường.
+
+Lỗi production: một component đặt {{setInterval}} 5 giây để refresh mà quên {{clearInterval}} trong {{onUnmounted}}. Mỗi lần người dùng chuyển trang, một timer mới ra đời; sau 20 lần điều hướng có 20 timer cùng gọi API mỗi 5 giây, tăng gấp 20 lần tải server cho tới khi tải lại trang. Huỷ interval và request trong {{onUnmounted}} là bắt buộc.
+
+### Đặt state ở đâu và khi nào dùng Pinia
+| Loại state | Nơi nên đặt |
+|---|---|
+| UI cục bộ: mở/đóng modal, tab đang chọn, chữ đang gõ | {{ref}}/{{reactive}} ngay trong component |
+| Quan hệ cha-con một cấp (ví dụ một dòng form) | Cha giữ state, con nhận props và phát emit/update:modelValue |
+| Cần cho cả nhánh cây, ít thay đổi (theme, locale) | {{provide}}/{{inject}} |
+| Dùng chung nhiều màn hình, cache dữ liệu server, giỏ hàng, phiên đăng nhập | Pinia store |
+| Bộ lọc, trang, sort muốn F5 hoặc share link giữ nguyên | URL query params |
+
+Pinia store là một singleton reactive, cài một lần bằng {{app.use(pinia)}} và dùng được ở mọi component mà không cần khai báo provider. Store có state (ref), getters (computed) và actions (hàm, có thể async — nơi nên ghi state để dễ audit).
+
+~~~ts
+export const useCartStore = defineStore('cart', () => {
+  const items = ref([]);
+  const count = computed(() => items.value.reduce((n, it) => n + it.qty, 0));
+  async function load() { items.value = (await fetch('/api/cart').then(r => r.json())).items; }
+  function remove(id) { items.value = items.value.filter(it => it.id !== id); }
+  return { items, count, load, remove };
+});
+
+// trong component
+const cart = useCartStore();
+const { items, count } = storeToRefs(cart);  // state/getter giữ phản ứng
+const { load, remove } = cart;               // action destructure bình thường
+~~~
+
+Trong SSR, mỗi request phải có một Pinia instance mới ({{createPinia()}} trong request handler) để state của người dùng này không rò sang người dùng khác. Khi đăng xuất, gọi action reset store (hoặc {{$reset}} với options store) để không còn dữ liệu của phiên cũ. Không nên dùng Pinia cho mọi thứ: state UI ngắn hạn để trong component, bộ lọc/trang để trên URL, còn store chỉ giữ state thực sự dùng chung hoặc cache server.
+
+### Lỗi kinh điển: nhiều component cùng giữ bản sao state
+Tình huống thực tế: trang bán hàng có header hiển thị badge số lượng, trang giỏ hàng và trang thanh toán cùng cần dữ liệu giỏ. Mỗi component tự gọi {{GET /api/cart}} và giữ một {{ref}} riêng. Người dùng xoá một sản phẩm ở giỏ hàng: chỉ bản sao của trang giỏ đổi, badge header vẫn hiện 4 trong khi giỏ còn 3. Ngoài lỗi giao diện, mỗi lần mở trang gọi API 3 lần thay vì 1: với 2.000 lượt xem mỗi ngày, gom về một store gọi một lần tiết kiệm khoảng 4.000 request/ngày và loại bỏ hẳn trạng thái lệch giữa các màn hình.
+
+Cách chữa: một store duy nhất giữ {{items}} theo id, component chỉ đọc qua {{storeToRefs}} và gọi action khi cần thay đổi; giá trị dẫn xuất như tổng tiền để trong getter {{computed}} thay vì mỗi component tự tính. Nếu một entity xuất hiện ở nhiều store (giỏ, đơn hàng, admin), chuẩn hoá theo id và chỉ một store giữ bản gốc.
+
+### Liên hệ phỏng vấn
+Interviewer thường đào sâu: vì sao destructure {{reactive}} mất phản ứng và {{toRefs}} khác gì, {{computed}} cache ra sao so với {{watch}}, khi nào dùng {{watchEffect}} và bẫy đọc sau {{await}}, vì sao {{storeToRefs}} cần thiết khi destructure store, vì sao Pinia phải tạo lại theo request khi SSR, và tiêu chí nào khiến bạn **không** dùng Pinia. Làm xong bài tập bên dưới, bạn tự tay cài track/trigger/cleanup nên trả lời được cả câu hỏi cơ chế lẫn câu hỏi thiết kế state cho app lớn.`,
+  exercises: [
+    {
+      title: 'Mini reactivity: track, rerun effect, thu lại dependency và cleanup khi unmount',
+      prompt: `Viết mô phỏng nhỏ cho hệ thống reactivity của Vue 3: một ref phản ứng, một runtime quản lý các effect, tự ghi nhận phụ thuộc khi effect đọc dữ liệu, chạy lại effect khi dữ liệu đổi và dọn dẹp khi unmount.
+
+Hãy triển khai:
+
+- {{ReactiveRuntime.ref(int initial)}} tạo một {{ReactiveValue}} mới.
+- {{ReactiveValue.get()}} trả về giá trị hiện tại; nếu đang có một effect chạy thì ghi nhận effect đó phụ thuộc vào ref này.
+- {{ReactiveValue.set(int newValue)}} cập nhật giá trị; nếu giá trị mới bằng giá trị cũ thì không làm gì; ngược lại chạy lại các effect đã đăng ký phụ thuộc vào ref này (đồng bộ, trước khi set trả về).
+- {{ReactiveRuntime.watch(EffectBody body)}} tạo effect, chạy {{body.run()}} ngay lần đầu để gom phụ thuộc, và trả về một {{Runnable}} để dừng effect (giống onUnmounted). {{body.run()}} trả về một {{Runnable}} là hàm cleanup (có thể null).
+- Mỗi lần effect chạy lại: gọi cleanup của lần chạy trước (nếu có) trước khi chạy {{body.run()}}, rồi thu lại toàn bộ phụ thuộc từ đầu (phụ thuộc cũ không còn được đọc sẽ bị bỏ, giống nhánh if trong effect).
+- Khi dừng effect: gọi cleanup lần cuối (nếu có), gỡ effect khỏi mọi ref và không chạy lại nữa dù ref đổi. Gọi dừng lần hai không được chạy cleanup lần hai.
+
+Không cần bận tâm về đa luồng; mọi thao tác chạy tuần tự trên một thread.`,
+      starter: `interface EffectBody {
+    Runnable run();
+}
+
+class ReactiveValue {
+    private final ReactiveRuntime runtime;
+    private int value;
+
+    ReactiveValue(ReactiveRuntime runtime, int initial) {
+        this.runtime = runtime;
+        this.value = initial;
+    }
+
+    int get() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void set(int newValue) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class ReactiveRuntime {
+    ReactiveValue ref(int initial) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Runnable watch(EffectBody body) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("mong doi " + expected + ", nhan " + actual);
+    }
+    public static void main(String[] args) {
+        check("effect chay ngay va chay lai khi ref doi", () -> {
+            ReactiveRuntime rt = new ReactiveRuntime();
+            ReactiveValue a = rt.ref(1);
+            List<String> log = new ArrayList<>();
+            Runnable stop = rt.watch(() -> { log.add("a=" + a.get()); return null; });
+            eq(List.of("a=1"), log);
+            a.set(2);
+            a.set(2);
+            eq(List.of("a=1", "a=2"), log);
+            stop.run();
+            a.set(3);
+            eq(List.of("a=1", "a=2"), log);
+        });
+        check("chi effect phu thuoc moi chay lai", () -> {
+            ReactiveRuntime rt = new ReactiveRuntime();
+            ReactiveValue a = rt.ref(1);
+            ReactiveValue b = rt.ref(1);
+            List<String> log = new ArrayList<>();
+            rt.watch(() -> { log.add("A" + a.get()); return null; });
+            rt.watch(() -> { log.add("B" + b.get()); return null; });
+            rt.watch(() -> { log.add("S" + (a.get() + b.get())); return null; });
+            eq(List.of("A1", "B1", "S2"), log);
+            b.set(10);
+            eq(List.of("A1", "B1", "S2", "B10", "S11"), log);
+        });
+        check("phu thuoc dong theo nhanh re", () -> {
+            ReactiveRuntime rt = new ReactiveRuntime();
+            ReactiveValue flag = rt.ref(1);
+            ReactiveValue x = rt.ref(10);
+            ReactiveValue y = rt.ref(20);
+            List<String> log = new ArrayList<>();
+            rt.watch(() -> {
+                log.add(flag.get() == 1 ? "x=" + x.get() : "y=" + y.get());
+                return null;
+            });
+            eq(List.of("x=10"), log);
+            y.set(21);
+            eq(List.of("x=10"), log);
+            x.set(11);
+            eq(List.of("x=10", "x=11"), log);
+            flag.set(0);
+            eq(List.of("x=10", "x=11", "y=21"), log);
+            x.set(12);
+            eq(List.of("x=10", "x=11", "y=21"), log);
+            y.set(22);
+            eq(List.of("x=10", "x=11", "y=21", "y=22"), log);
+        });
+        check("cleanup truoc khi chay lai va khi dung", () -> {
+            ReactiveRuntime rt = new ReactiveRuntime();
+            ReactiveValue a = rt.ref(0);
+            List<String> log = new ArrayList<>();
+            Runnable stop = rt.watch(() -> {
+                int v = a.get();
+                log.add("run " + v);
+                return () -> log.add("cleanup " + v);
+            });
+            a.set(1);
+            stop.run();
+            stop.run();
+            a.set(2);
+            eq(List.of("run 0", "cleanup 0", "run 1", "cleanup 1"), log);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `interface EffectBody {
+    Runnable run();
+}
+
+class ReactiveValue {
+    private final ReactiveRuntime runtime;
+    private int value;
+
+    ReactiveValue(ReactiveRuntime runtime, int initial) {
+        this.runtime = runtime;
+        this.value = initial;
+    }
+
+    int get() {
+        runtime.track(this);
+        return value;
+    }
+
+    void set(int newValue) {
+        if (newValue == value) return;
+        value = newValue;
+        runtime.trigger(this);
+    }
+}
+
+class ReactiveRuntime {
+    private static final class Effect {
+        final EffectBody body;
+        final Set<ReactiveValue> deps = new LinkedHashSet<>();
+        Runnable cleanup;
+        boolean stopped;
+
+        Effect(EffectBody body) { this.body = body; }
+    }
+
+    private final Map<ReactiveValue, Set<Effect>> subscribers = new HashMap<>();
+    private final Deque<Effect> queue = new ArrayDeque<>();
+    private Effect active;
+    private boolean flushing;
+
+    ReactiveValue ref(int initial) {
+        return new ReactiveValue(this, initial);
+    }
+
+    void track(ReactiveValue source) {
+        if (active == null) return;
+        subscribers.computeIfAbsent(source, k -> new LinkedHashSet<>()).add(active);
+        active.deps.add(source);
+    }
+
+    void trigger(ReactiveValue source) {
+        Set<Effect> effects = subscribers.get(source);
+        if (effects == null) return;
+        for (Effect e : new ArrayList<>(effects)) {
+            if (!e.stopped && !queue.contains(e)) queue.add(e);
+        }
+        if (flushing) return;
+        flushing = true;
+        try {
+            while (!queue.isEmpty()) {
+                runEffect(queue.poll());
+            }
+        } finally {
+            flushing = false;
+        }
+    }
+
+    private void runEffect(Effect e) {
+        if (e.stopped) return;
+        if (e.cleanup != null) {
+            Runnable c = e.cleanup;
+            e.cleanup = null;
+            c.run();
+        }
+        clearDeps(e);
+        Effect prev = active;
+        active = e;
+        try {
+            e.cleanup = e.body.run();
+        } finally {
+            active = prev;
+        }
+    }
+
+    private void clearDeps(Effect e) {
+        for (ReactiveValue src : e.deps) {
+            Set<Effect> set = subscribers.get(src);
+            if (set != null) {
+                set.remove(e);
+                if (set.isEmpty()) subscribers.remove(src);
+            }
+        }
+        e.deps.clear();
+    }
+
+    Runnable watch(EffectBody body) {
+        Effect e = new Effect(body);
+        runEffect(e);
+        return () -> stop(e);
+    }
+
+    private void stop(Effect e) {
+        if (e.stopped) return;
+        e.stopped = true;
+        clearDeps(e);
+        queue.remove(e);
+        if (e.cleanup != null) {
+            Runnable c = e.cleanup;
+            e.cleanup = null;
+            c.run();
+        }
+    }
+}`,
+      hints: [
+        'Mỗi ReactiveValue cần một tập effect đã đọc nó; runtime giữ effect hiện đang chạy (active) để get() đăng ký. Nên dùng LinkedHashSet và hàng đợi để thứ tự chạy ổn định.',
+        'Mỗi lần chạy lại effect: gọi cleanup cũ, xoá danh sách phụ thuộc cũ khỏi các ref, rồi chạy body với active = effect để gom lại từ đầu. stop() đánh dấu stopped, gỡ khỏi mọi ref và gọi cleanup đúng một lần.',
+      ],
+      explain: `Ý chính: đây là phần lõi của Vue reactivity. Khi effect chạy, lần lượt mỗi {{get}} đăng ký effect vào dep của ref rồi {{set}} tìm các effect đã đăng ký để chạy lại. Điểm nhiều bạn làm sai là giữ danh sách phụ thuộc cũ: Vue thu lại từ đầu mỗi lần chạy, nên khi điều kiện {{flag}} đổi nhánh, effect bỏ phụ thuộc vào {{a}} và chỉ còn phụ thuộc {{b}}; nếu không xoá phụ thuộc cũ, effect sẽ chạy thừa mãi mãi.
+
+Hai chi tiết nữa cũng quan trọng trong production:
+
+- **Cleanup**: trước khi chạy lại, gọi cleanup của lần trước để huỷ request cũ, clear timer hoặc gỡ listener; khi unmount cũng gọi cleanup lần cuối. Không kiểm tra cờ {{stopped}} sẽ khiến effect chạy lại sau khi dừng.
+- **Bỏ qua gán trùng giá trị**: {{set(2)}} khi đang là 2 không được trigger, tương tự {{hasChanged}} dùng {{Object.is}} của Vue 3; nếu không kiểm tra, một vòng gán lại cùng giá trị có thể gây chạy lại hàng loạt effect.
+
+Phiên bản đồng bộ trong bài khác Vue thật ở chỗ Vue gom các lần render vào microtask ({{nextTick}}) và có cơ chế cho {{computed}} lười; còn trên đây chạy ngay để bạn thấy rõ track/trigger.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Cho {{state = reactive(countObject)}} với field count ban đầu bằng 0. Chạy {{const count = state.count}} rồi {{state.count++}}. Biến count bằng bao nhiêu và vì sao?',
+      options: [
+        'Bằng 1, vì count dùng chung tham chiếu với state.count',
+        'Bằng 0, vì destructure lấy bản sao giá trị nguyên thủy nên mất liên kết reactive',
+        'Bằng undefined vì reactive xoá field sau khi destructure',
+        'Ném lỗi TypeError khi truy cập state.count',
+      ],
+      answer: 1,
+      explain: `Reactive object trả về Proxy; khi destructure field nguyên thủy, biến count chỉ nhận giá trị 0 tại thời điểm đó, không còn qua Proxy nên không cập nhật. Muốn giữ liên kết dùng {{toRefs(state)}} rồi đọc {{count.value}} hoặc dùng {{toRef(state, 'count')}}. Với field là object, biến destructure giữ Proxy cũ nên đổi field bên trong vẫn phản ứng, nhưng thay cả object trong state thì không được cập nhật.`,
+    },
+    {
+      q: 'Trong component có {{const cart = useCartStore()}}, một bạn viết {{const items = cart.items; const total = cart.total; const load = cart.load;}}. Điều gì xảy ra với tính phản ứng?',
+      options: [
+        'Cả items, total và load đều giữ nguyên tính phản ứng',
+        'items và total (state/getter) mất tính phản ứng, còn load (action) vẫn dùng được',
+        'Chỉ load mất tính phản ứng, state và getter vẫn phản ứng',
+        'Code không biên dịch vì không được destructure store',
+      ],
+      answer: 1,
+      explain: `Store Pinia là reactive object. Destructure trực tiếp state/getter lấy giá trị hiện tại nên mất phản ứng; phải dùng {{storeToRefs(store)}} cho state và getter. Action là hàm đã gắn với store (hoặc closure trên ref trong setup store) nên destructure vẫn gọi đúng. Đây là lỗi rất hay gặp khiến giỏ hàng không cập nhật trên giao diện.`,
+    },
+    {
+      q: 'Một {{watchEffect}} chạy hàm async, đọc {{params.value}} trước {{await fetch(...)}} và đọc {{page.value}} sau {{await}}. Phụ thuộc nào được theo dõi?',
+      options: [
+        'Cả params.value và page.value đều được theo dõi',
+        'Chỉ params.value được theo dõi; page.value đọc sau await không được track tự động',
+        'Chỉ page.value được theo dõi vì đó là lần đọc cuối',
+        'Không phụ thuộc nào được theo dõi vì watchEffect không chạy hàm async',
+      ],
+      answer: 1,
+      explain: `watchEffect chỉ gom các lần đọc reactive xảy ra đồng bộ trong lúc chạy effect. Sau {{await}}, phần code còn lại chạy ở microtask khác, ngoài phạm vi tracking, nên {{page.value}} không thành phụ thuộc. Nếu cần theo dõi cả hai, tách thành nguồn rõ ràng bằng {{watch([params, page], ...)}} hoặc đọc {{page.value}} trước await.`,
+    },
+  ],
+  related: ['frontend-006', 'frontend-008', 'frontend-026', 'frontend-027', 'frontend-032'],
+  tags: ['Vue 3', 'reactivity', 'ref', 'reactive', 'computed', 'watch', 'v-model', 'lifecycle', 'Pinia', 'state'],
+},
+{
+  id: 'lesson-frontend-008',
+  track: 'frontend',
+  order: 8,
+  title: 'Bảng 10.000+ dòng và form lớn: key, virtual scroll, phân trang server, debounce và huỷ request cũ',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Giải thích được vì sao 10.000 dòng làm chậm trình duyệt và vì sao key phải ổn định',
+    'Cài đặt đúng cửa sổ dòng cần render cho virtual scroll chiều cao cố định và chiều cao động',
+    'Chọn giữa phân trang server-side, virtual scroll hay kết hợp cả hai; biết mô hình keyset pagination',
+    'Xử lý debounce, huỷ request cũ và tránh response cũ ghi đè kết quả mới khi gõ tìm kiếm',
+  ],
+  body: `### 10.000 dòng tốn ở đâu
+Một bảng 10.000 dòng, mỗi dòng khoảng 14 thẻ DOM (checkbox, mã đơn, khách hàng, trạng thái, ngày, nút thao tác...) nghĩa là khoảng 140.000 node trong DOM. Trình duyệt phải:
+
+1. Tạo node, gắn vào cây DOM và chạy reactive/patch cho từng component dòng.
+2. Tính lại style và layout cho toàn bộ bảng mỗi khi có thay đổi kích thước, nội dung hoặc dữ liệu.
+3. Paint và composite các pixel nhìn thấy; dù màn hình chỉ hiện 20 dòng, bảng vẫn giữ 10.000 component trong bộ nhớ.
+
+Trên laptop văn phòng, mount 10.000 dòng thường mất 1–3 giây, trên điện thoại có thể chậm gấp 4–6 lần; mỗi lần gõ bộ lọc hoặc sắp xếp lại, Vue phải diff 10.000 vnode nên giao diện giật 500–1.000 ms. Phía mạng cũng vậy: mỗi dòng 200 byte JSON thì 10.000 dòng là khoảng 2 MB, chưa kể chi phí parse và bộ nhớ phía client. Với dev Java, hãy hình dung controller trả nguyên {{findAll()}} 10.000 entity thay vì một trang 50 phần tử: client chậm vì serialize/parse, server chậm vì quét và sắp xếp toàn bảng.
+
+Ngay cả khi đã dùng virtual scroll, chi phí lọc/sắp xếp toàn bộ 10.000 dòng trên client vẫn còn; virtual scroll chỉ giảm số DOM node được render, không làm phép tính nhanh hơn.
+
+### v-for và key: đúng trước khi tối ưu
+{{v-for}} bắt buộc có {{:key}} ổn định, tốt nhất là id của dòng ({{:key="order.id"}}), không dùng chỉ số mảng ({{:key="index"}}) khi danh sách có thể xoá, chèn, lọc hoặc sắp xếp. Với key là index, xoá dòng giữa bảng làm Vue tái sử dụng DOM/component ở cùng vị trí: ô input, checkbox, state nội bộ của dòng cũ dính sang dữ liệu dòng mới, gây lỗi "chọn nhầm đơn". Trùng key cũng làm patch sai; key phải duy nhất trong danh sách.
+
+Không đặt {{v-if}} và {{v-for}} trên cùng một phần tử; hãy lọc trước bằng {{computed}} rồi mới {{v-for}} để ý định rõ ràng và tránh render thừa. Trong virtual scroll, key ổn định còn quan trọng hơn: khi cửa sổ cuộn dịch đi, Vue cần biết dòng nào tương ứng với component nào để giữ focus và state của ô đang nhập.
+
+### Virtual scroll với chiều cao cố định
+Ý tưởng: container có chiều cao cố định và {{overflow: auto}}; bên trong tạo một khoảng trống đủ cao bằng {{totalRows * rowHeight}} để thanh cuộn phản ánh toàn bộ dữ liệu, nhưng chỉ render các dòng nằm trong vùng nhìn thấy cộng thêm một ít đệm (overscan) hai phía. Các dòng được định vị tuyệt đối bằng {{transform: translateY(start * rowHeight)}} hoặc dùng hai spacer trên/dưới.
+
+~~~flow
+title: Virtual scroll với chiều cao cố định
+dir: TB
+scroll[Cuộn tới scrollTop] -> first[first = floor(scrollTop / rowHeight)]
+scroll -> last[last = ceil((scrollTop + viewport) / h)]
+first -> clampS[Kẹp start = max(0, first - overscan)]
+last -> clampE[Kẹp end = min(total, last + overscan)]
+clampS -> top[Spacer trên = start * rowHeight]
+clampE -> bottom[Spacer dưới = (total - end) * rowHeight]
+top -> dom[Chỉ render rows[start..end)]
+bottom -> dom
+~~~
+
+Công thức (h là {{rowHeight}}, viewport là chiều cao vùng cuộn):
+
+~~~ts
+const start = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW_H) - OVERSCAN));
+const end = computed(() => Math.min(total.value, Math.ceil((scrollTop.value + viewportH.value) / ROW_H) + OVERSCAN));
+const offsetY = computed(() => start.value * ROW_H);
+// trong template: height = total * ROW_H cho khung chứa, mỗi dòng translateY((start + i) * ROW_H)
+~~~
+
+Ví dụ với 10.000 dòng cao 36px, tổng chiều cao 360.000px, viewport 600px, overscan 5:
+
+- Ở đầu bảng ({{scrollTop = 0}}): first = 0, last = ceil(600 / 36) = 17, render {{[0, 22)}} tức 22 dòng (khoảng 308 node) thay vì 140.000 node.
+- Ở giữa bảng ({{scrollTop = 180000}}): first = 5000, last = ceil(180600 / 36) = 5017, render {{[4995, 5022)}} tức 27 dòng vì có cả 5 dòng đệm phía trên và 5 dòng phía dưới.
+
+Lưu ý hiệu năng: đọc {{scrollTop}} trong sự kiện {{scroll}} rất rẻ nhưng sự kiện bắn rất dày; nên đăng ký listener với {{passive: true}} và gom cập nhật vào một lần vẽ bằng {{requestAnimationFrame}} để tránh layout thrashing. Đừng quên overscan đủ để cuộn nhanh không thấy khoảng trắng, nhưng quá lớn (ví dụ 50 dòng) thì lợi ích virtual scroll giảm.
+
+### Chiều cao động: prefix offsets và tìm kiếm nhị phân
+Khi mỗi dòng cao khác nhau (mô tả dài ngắn khác nhau, xuống dòng), không thể tính {{scrollTop / rowHeight}}. Cách làm chuẩn:
+
+1. Giữ mảng {{offsets}} độ dài n + 1: {{offsets[0] = 0}}, {{offsets[i + 1] = offsets[i] + heights[i]}}. Dòng i chiếm khoảng {{[offsets[i], offsets[i + 1])}}.
+2. Dòng đầu tiên còn nhìn thấy: tìm vị trí nhỏ nhất j sao cho {{offsets[j] > scrollTop}}, dòng đó là j - 1 (nếu scrollTop vượt tổng chiều cao thì không có dòng nào). Dòng cuối (không gồm): vị trí nhỏ nhất j sao cho {{offsets[j] >= scrollTop + viewportHeight}}. Cả hai phép tìm đều là tìm kiếm nhị phân O(log n) trên mảng cộng dồn.
+3. Nới thêm overscan và kẹp vào {{[0, n]}} giống trường hợp cố định.
+4. Với dòng chưa đo được thì dùng chiều cao ước lượng; khi dòng vào vùng nhìn thấy, đo thực tế bằng {{getBoundingClientRect}} hoặc {{ResizeObserver}}, cập nhật {{heights[i]}} và tính lại offsets. Nếu một dòng phía trên viewport đổi chiều cao, phải cộng phần chênh vào {{scrollTop}} (anchor compensation) để nội dung đang đọc không nhảy lên/xuống.
+
+Ví dụ heights = [40, 80, 20, 60, 100], offsets = [0, 40, 120, 140, 200, 300], scrollTop = 100, viewport = 100, overscan = 0: dòng đầu có đáy > 100 là dòng 1 (đáy 120); đáy viewport là 200, vị trí nhỏ nhất có offset >= 200 là 4, nên render dòng {{[1, 4)}} là dòng 1, 2, 3. Chú ý dòng 4 bắt đầu đúng tại 200 nên không nằm trong viewport.
+
+Trong production nên dùng thư viện đã kiểm thử như TanStack Virtual ({{@tanstack/vue-virtual}}) hoặc {{useVirtualList}} của VueUse thay vì tự viết lại toàn bộ, nhưng vẫn phải hiểu các khái niệm trên để cấu hình và debug. Với dòng cao động, hạn chế thay đổi chiều cao liên tục (ảnh tải xong đổi kích thước) bằng cách đặt trước chiều cao ảnh; nếu hàng luôn ngắn, cố định chiều cao hoặc cắt bớt nội dung sẽ đơn giản và ổn định hơn nhiều.
+
+### Phân trang, lọc và sắp xếp phía server
+Nếu người dùng không cần thấy cả 10.000 dòng cùng lúc, cách rẻ nhất là **phân trang server-side**: mỗi request chỉ trả 20–100 dòng kèm tổng số (hoặc con trỏ trang kế tiếp). Server lọc và sắp xếp theo index phù hợp thay vì gửi hết dữ liệu xuống client. Với trang báo cáo cần nhảy trang, tổng số và in ấn thì phân trang rõ ràng hơn virtual scroll. Với nhật ký, feed cuộn liên tục thì virtual scroll kết hợp tải thêm khi gần cuối (infinite scroll) hợp hơn.
+
+Hai lưu ý phía server và dữ liệu:
+
+- {{OFFSET}} lớn (ví dụ trang 500) phải quét bỏ qua nhiều dòng và chậm dần; keyset pagination dùng {{WHERE (created_at, id) < (lastCreatedAt, lastId) ORDER BY created_at DESC, id DESC LIMIT 50}} ổn định hơn khi dữ liệu lớn, với điều kiện luôn có tie-breaker id để thứ tự không nhảy giữa các trang.
+- Đếm tổng {{COUNT(*)}} trên bảng chục triệu dòng cũng tốn kém; nhiều hệ thống trả tổng ước lượng hoặc chỉ báo "còn nữa" thay vì đếm chính xác mỗi lần cuộn. Lọc/sắp xếp phải khớp với index; đổi bộ lọc thì đặt lại về trang 1 và đưa tham số lên URL query để F5 hoặc share link giữ nguyên.
+
+Chỉ nên lọc/sắp xếp ở client khi dữ liệu nhỏ (vài trăm tới vài nghìn dòng), đã tải một lần hoặc cần hoạt động offline; lúc đó kết hợp {{computed}} để lọc và virtual scroll để render. Khi dữ liệu lớn và thay đổi liên tục, đẩy lọc/sắp xếp lên server rồi virtual hoá kết quả trả về.
+
+### Debounce và huỷ request cũ
+Gõ tìm kiếm không debounce: gõ 8 ký tự phát 8 request; mạng chậm làm response của lần gõ trước về sau lần sau và ghi đè kết quả mới, khiến bảng hiển thị dữ liệu của từ khoá cũ. Cách xử lý hai lớp:
+
+1. **Debounce** 250–400 ms: mỗi lần gõ đặt lại hẹn giờ, chỉ gửi request khi người dùng ngừng gõ; 8 ký tự chỉ còn 1 request.
+2. **Huỷ và kiểm tra thứ tự**: mỗi lần gửi tạo một {{AbortController}} mới, abort request trước; đồng thời tăng số thứ tự {{seq}} và trước khi gán kết quả kiểm tra request đó còn là mới nhất không. Abort một mình chưa đủ vì có thể response đã về và đang chờ xử lý, hoặc request không nhận được tín hiệu huỷ do proxy.
+
+~~~ts
+let seq = 0;
+let controller: AbortController | null = null;
+let timer: number | undefined;
+
+watch(query, (q) => {
+  window.clearTimeout(timer);
+  timer = window.setTimeout(async () => {
+    controller?.abort();
+    controller = new AbortController();
+    const mine = ++seq;
+    try {
+      const res = await fetch('/api/orders?q=' + encodeURIComponent(q), { signal: controller.signal });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      if (mine !== seq) return;          // response của request cũ thì bỏ
+      rows.value = data.items;
+      total.value = data.total;
+    } catch (e) {
+      if (mine === seq && (e as Error).name !== 'AbortError') error.value = 'Không tải được';
+    }
+  }, 300);
+});
+
+onUnmounted(() => { window.clearTimeout(timer); controller?.abort(); });
+~~~
+
+So sánh nhanh: {{AbortController}} huỷ request còn đang bay; số thứ tự {{seq}} đảm bảo response cũ không ghi đè state; debounce giảm số request; còn {{watch}} với cleanup tự động huỷ khi component unmount.
+
+### Form lớn: chỗ dễ chậm và dễ sai
+Form 50–60 trường cũng gặp vấn đề tương tự bảng lớn nhưng ở góc khác: nếu dùng một object reactive và {{watch}} cả object form với tuỳ chọn {{deep: true}} thì mỗi ký tự gõ vào sẽ kích hoạt duyệt toàn bộ 60 field và chạy callback, rất tốn nếu callback gọi API validate. Hãy:
+
+- Validate theo từng field khi {{@blur}} (hoặc debounce {{@input}} 300 ms) thay vì deep-watch cả form; tính các giá trị chéo như tổng tiền hay "mật khẩu khớp" bằng {{computed}}.
+- Tách form thành các component con theo nhóm (thông tin cá nhân, địa chỉ, thanh toán) để một field đổi chỉ render lại nhóm liên quan; giữ state ở cha hoặc Pinia nếu cần chia sẻ giữa các bước.
+- Với danh sách dòng động trong form, dùng key là id ổn định, không dùng index; xoá dòng giữa không làm dữ liệu của dòng sau dính vào dòng trước.
+- Lỗi từ server trả theo field (ví dụ {{lines[0].sku}}) cần map vào đúng ô và xoá lỗi cũ khi người dùng sửa; khi submit thì disable nút và dùng {{seq}} như trên để bỏ response của lần submit cũ.
+
+### Ví dụ đời thực có số liệu
+Một trang quản lý đơn hàng hiển thị 12.000 dòng, mỗi dòng khoảng 14 DOM node (168.000 node), mỗi dòng JSON khoảng 200 byte (tổng khoảng 2,4 MB). Trên laptop văn phòng, mount mất 2,3 giây và mỗi lần gõ vào ô lọc mất 1,1 giây vì phải lọc và render lại toàn bộ bảng.
+
+Cách sửa: chuyển lọc, sắp xếp và phân trang về server; chế độ báo cáo dùng phân trang 50 dòng mỗi trang (khoảng 10 KB JSON, mount còn 60 ms); chế độ cuộn liên tục dùng virtual scroll với dòng cao 36px, viewport 600px, overscan 5 nên chỉ render tối đa 27 dòng (khoảng 378 node), kèm debounce 300 ms và AbortController. Sau khi sửa, gõ 8 ký tự chỉ gửi 1 request thay vì 8, response cũ bị huỷ hoặc bỏ qua nhờ {{seq}}, và lỗi "bảng hiện kết quả của từ khoá trước" biến mất.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi tiếp: vì sao key không nên là index, phân biệt virtual scroll với phân trang server-side và khi nào kết hợp cả hai, công thức cửa sổ dòng với chiều cao cố định, cách xử lý chiều cao động và anchor khi dòng phía trên đổi kích thước, cũng như vì sao debounce và AbortController phải đi cùng kiểm tra thứ tự request. Làm xong hai bài tập bên dưới, bạn có công thức và code mẫu để trả lời tự tin ở mức senior.`,
+  exercises: [
+    {
+      title: 'Cửa sổ dòng cho virtual scroll chiều cao cố định',
+      prompt: `Viết lớp {{WindowCalculator}} tính cửa sổ dòng cần render cho bảng dùng virtual scroll với chiều cao dòng cố định:
+
+- {{int[] visibleRange(int totalRows, int rowHeight, int scrollTop, int viewportHeight, int overscan)}} trả về mảng hai phần tử {{[start, end)}} (start gồm, end không gồm) là các dòng cần render.
+  * Vùng nhìn thấy bắt đầu ở dòng {{first = scrollTop / rowHeight}} (chia lấy phần nguyên, scrollTop không âm).
+  * Vùng nhìn thấy kết thúc (không gồm) ở dòng {{last = ceil((scrollTop + viewportHeight) / rowHeight)}}: tức là số dòng có đỉnh nhỏ hơn scrollTop + viewportHeight.
+  * Nới rộng mỗi phía thêm {{overscan}} dòng để cuộn nhanh không thấy trắng: start = first - overscan, end = last + overscan.
+  * Kẹp start và end vào [0, totalRows], luôn đảm bảo start <= end. Nếu totalRows <= 0 trả về mảng {0, 0}.
+
+Ví dụ: totalRows = 10000, rowHeight = 36, scrollTop = 0, viewportHeight = 600, overscan = 5 thì first = 0, last = 17, kết quả là {0, 22}.`,
+      starter: `class WindowCalculator {
+    int[] visibleRange(int totalRows, int rowHeight, int scrollTop, int viewportHeight, int overscan) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("mong doi " + expected + ", nhan " + actual);
+    }
+    static void range(String name, WindowCalculator c, int totalRows, int rowHeight, int scrollTop, int viewportHeight, int overscan, int start, int end) {
+        check(name, () -> {
+            int[] r = c.visibleRange(totalRows, rowHeight, scrollTop, viewportHeight, overscan);
+            eq(2, r.length);
+            eq(List.of(start, end), List.of(r[0], r[1]));
+        });
+    }
+    public static void main(String[] args) {
+        WindowCalculator c = new WindowCalculator();
+        range("dinh bang 22 dong dau", c, 10000, 36, 0, 600, 5, 0, 22);
+        range("o giua bang", c, 10000, 36, 180000, 600, 5, 4995, 5022);
+        range("cuoi bang bi kep", c, 100, 30, 2850, 600, 5, 90, 100);
+        range("danh sach rong", c, 0, 30, 0, 600, 5, 0, 0);
+        range("overscan 0 dung bien", c, 1000, 40, 400, 200, 0, 10, 15);
+        range("cuon qua day", c, 10, 30, 1000, 300, 2, 10, 10);
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class WindowCalculator {
+    int[] visibleRange(int totalRows, int rowHeight, int scrollTop, int viewportHeight, int overscan) {
+        if (totalRows <= 0) return new int[] {0, 0};
+        int firstVisible = scrollTop / rowHeight;
+        int lastVisibleExclusive = (scrollTop + viewportHeight + rowHeight - 1) / rowHeight;
+        int start = Math.min(totalRows, Math.max(0, firstVisible - overscan));
+        int end = Math.min(totalRows, lastVisibleExclusive + overscan);
+        if (start > end) start = end;
+        return new int[] {start, end};
+    }
+}`,
+      hints: [
+        'first = scrollTop / rowHeight (chia nguyên). Với số nguyên không âm, ceil(a / b) = (a + b - 1) / b, nên last (không gồm) = (scrollTop + viewportHeight + rowHeight - 1) / rowHeight.',
+        'Nới overscan hai phía rồi kẹp: start = min(totalRows, max(0, first - overscan)); end = min(totalRows, last + overscan); nếu start > end thì đặt start = end.',
+      ],
+      explain: `Ý chính: virtual scroll không render toàn bộ dữ liệu mà chỉ render cửa sổ nhìn thấy cộng overscan. Công thức dùng chia nguyên và làm tròn lên đúng để không bỏ sót dòng nằm lấp ló ở mép dưới viewport. Ví dụ 10.000 dòng cao 36px, ở giữa bảng scrollTop = 180.000: first = 5000, last = ceil(180600/36) = 5017, overscan 5 cho [4995, 5022) — đúng 27 dòng thay vì 10.000.
+
+Lỗi hay gặp: dùng {{last = (scrollTop + viewportHeight) / rowHeight}} chia nguyên thay vì làm tròn lên nên bỏ mất dòng cuối đang lộ một phần; quên kẹp start/end vào [0, totalRows] nên trả chỉ số âm hoặc vượt số dòng khi cuộn tới đáy; với danh sách rỗng mà không kiểm tra totalRows <= 0 thì end có thể nhỏ hơn start. Trong code thật hãy nhớ tổng chiều cao khung chứa = totalRows * rowHeight và dịch các dòng bằng translateY(start * rowHeight).`,
+    },
+    {
+      title: 'Cửa sổ dòng cho virtual scroll chiều cao động',
+      prompt: `Viết lớp {{DynamicRowWindow}} tính cửa sổ dòng cần render khi mỗi dòng có chiều cao khác nhau:
+
+- {{int[] visibleRange(int[] heights, int scrollTop, int viewportHeight, int overscan)}} trả về {{[start, end)}} (start gồm, end không gồm).
+  * Dòng i chiếm khoảng {{[offsets[i], offsets[i + 1])}} với offsets là tổng chiều cao các dòng trước nó (offsets[0] = 0). Giả sử mọi heights[i] > 0.
+  * Dòng đầu còn nhìn thấy là dòng đầu tiên có đáy lớn hơn scrollTop; nếu scrollTop >= tổng chiều cao thì không có dòng nào.
+  * Dòng cuối (không gồm) là vị trí đầu tiên có đỉnh (offset) lớn hơn hoặc bằng scrollTop + viewportHeight.
+  * Nới mỗi phía thêm overscan dòng rồi kẹp start, end vào [0, heights.length]. Mảng rỗng trả về {0, 0}.
+
+Ví dụ: heights = {40, 80, 20, 60, 100}, scrollTop = 100, viewportHeight = 100, overscan = 0 thì offsets = {0, 40, 120, 140, 200, 300}, kết quả là {1, 4}.`,
+      starter: `class DynamicRowWindow {
+    int[] visibleRange(int[] heights, int scrollTop, int viewportHeight, int overscan) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) throw new AssertionError("mong doi " + expected + ", nhan " + actual);
+    }
+    static void range(String name, DynamicRowWindow w, int[] heights, int scrollTop, int viewportHeight, int overscan, int start, int end) {
+        check(name, () -> {
+            int[] r = w.visibleRange(heights, scrollTop, viewportHeight, overscan);
+            eq(2, r.length);
+            eq(List.of(start, end), List.of(r[0], r[1]));
+        });
+    }
+    public static void main(String[] args) {
+        DynamicRowWindow w = new DynamicRowWindow();
+        int[] h = new int[] {40, 80, 20, 60, 100};
+        range("dinh bang viewport 100", w, h, 0, 100, 0, 0, 2);
+        range("o giua", w, h, 100, 100, 0, 1, 4);
+        range("co overscan 1", w, h, 100, 100, 1, 0, 5);
+        range("gan cuoi", w, h, 260, 100, 0, 4, 5);
+        range("qua day tra rong", w, h, 300, 100, 0, 5, 5);
+        range("mang deu overscan bi kep", w, new int[] {30, 30, 30, 30, 30}, 0, 30, 2, 0, 3);
+        range("mang rong", w, new int[] {}, 0, 100, 2, 0, 0);
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class DynamicRowWindow {
+    int[] visibleRange(int[] heights, int scrollTop, int viewportHeight, int overscan) {
+        int n = heights == null ? 0 : heights.length;
+        if (n == 0) return new int[] {0, 0};
+        int[] offsets = new int[n + 1];
+        for (int i = 0; i < n; i++) offsets[i + 1] = offsets[i] + heights[i];
+        int top = Math.max(0, scrollTop);
+        int bottom = top + viewportHeight;
+
+        int lo = 1, hi = n;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (offsets[mid] > top) hi = mid;
+            else lo = mid + 1;
+        }
+        int first = offsets[n] <= top ? n : lo - 1;
+
+        int left = 0, right = n;
+        while (left < right) {
+            int mid = (left + right) >>> 1;
+            if (offsets[mid] >= bottom) right = mid;
+            else left = mid + 1;
+        }
+        int endExclusive = Math.max(first, left);
+
+        int start = Math.min(n, Math.max(0, first - overscan));
+        int end = Math.min(n, endExclusive + overscan);
+        if (start > end) start = end;
+        return new int[] {start, end};
+    }
+}`,
+      hints: [
+        'Dựng mảng offsets độ dài n + 1: offsets[0] = 0, offsets[i + 1] = offsets[i] + heights[i]. Dòng i nằm trong [offsets[i], offsets[i + 1]).',
+        'Tìm kiếm nhị phân trên offsets: first ứng với vị trí nhỏ nhất j có offsets[j] > scrollTop rồi trừ 1 (nếu tổng chiều cao <= scrollTop thì first = n); endExclusive là vị trí nhỏ nhất j có offsets[j] >= scrollTop + viewportHeight. Sau đó nới overscan và kẹp vào [0, n].',
+      ],
+      explain: `Ý chính: với chiều cao động, vị trí dòng không còn là chỉ số nhân chiều cao cố định. Prefix offsets biến bài toán thành tìm kiếm nhị phân trên mảng cộng dồn: first = dòng đầu có đáy > scrollTop, last (không gồm) = vị trí đầu tiên có đỉnh >= đáy viewport. Độ phức tạp tìm kiếm là O(log n), còn dựng offsets O(n) mỗi lần gọi; trong production bạn giữ offsets và cập nhật gia tăng khi đo được chiều cao mới (cập nhật phần còn lại của mảng hoặc dùng cây Fenwick).
+
+Ví dụ heights {40, 80, 20, 60, 100}, offsets {0, 40, 120, 140, 200, 300}: với scrollTop = 100 thì dòng 0 có đáy 40 <= 100 nên bị bỏ, dòng 1 có đáy 120 > 100 là first = 1; đáy viewport là 200, offset >= 200 đầu tiên là vị trí 4 nên end = 4, kết quả {1, 4} gồm dòng 1, 2, 3.
+
+Lỗi hay gặp: dùng {{scrollTop / estimatedHeight}} cho dòng cao động làm cửa sổ lệch dần, nhảy vị trí khi cuộn; dùng {{<}} thay vì {{<=}} ở biên khiến dòng bắt đầu đúng tại đáy viewport bị render thừa (hoặc thiếu nếu so nhầm phía); quên kẹp khi cuộn quá đáy; và không bù scrollTop (anchor compensation) khi một dòng phía trên đổi chiều cao sau khi đo, khiến nội dung người dùng đang đọc bị nhảy.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Bảng {{v-for="row in rows" :key="index"}} có ô input nhập ghi chú trong mỗi dòng. Người dùng xoá dòng thứ 2 giữa bảng. Vấn đề gì xảy ra?',
+      options: [
+        'Không có vấn đề gì vì index luôn duy nhất',
+        'Vue tái sử dụng DOM/component theo vị trí nên ghi chú và focus của dòng cũ dính sang dòng mới; key nên là id của dòng',
+        'Vue ném lỗi duplicate key ngay lập tức',
+        'Bảng tự sắp xếp lại và xoá đúng dòng nhưng chậm hơn',
+      ],
+      answer: 1,
+      explain: `Index chỉ duy nhất tại một thời điểm nhưng sau khi xoá dòng 2, dòng 3 cũ thành index 2 nên Vue giữ component cũ ở vị trí 2 và chỉ đổi props: input/ghi chú của dòng cũ còn nguyên trên dòng mới. Key theo id ({{:key="row.id"}}) giúp Vue xoá đúng component của dòng bị xoá và giữ state đúng dòng. Không có lỗi duplicate key vì index vẫn khác nhau; bảng cũng không tự xoá đúng dữ liệu nội bộ của component.`,
+    },
+    {
+      q: 'Virtual scroll chiều cao cố định: totalRows = 10.000, rowHeight = 36, scrollTop = 180.000, viewportHeight = 600, overscan = 0. Cửa sổ dòng cần render là?',
+      options: [
+        '[5000, 5016)',
+        '[5000, 5017)',
+        '[4994, 5017)',
+        '[5000, 5000)',
+      ],
+      answer: 1,
+      explain: `first = floor(180000 / 36) = 5000. last = ceil((180000 + 600) / 36) = ceil(5016,67) = 5017. Không overscan nên kết quả [5000, 5017) gồm 17 dòng (5000 đến 5016). [5000, 5016) bỏ mất dòng 5016 đang lộ một phần ở đáy viewport; 4994 là trừ nhầm 6 dòng không có overscan; [5000, 5000) là rỗng sai.`,
+    },
+    {
+      q: 'Vì sao không thể dùng công thức {{scrollTop / rowHeight}} cho bảng có chiều cao dòng động?',
+      options: [
+        'Vì scrollTop luôn là số thực còn rowHeight là số nguyên',
+        'Vì mỗi dòng cao khác nhau nên vị trí dòng là tổng chiều cao các dòng trước, cần prefix offsets và tìm kiếm nhị phân (kèm đo/ước lượng chiều cao)',
+        'Vì trình duyệt không cho cuộn bảng có chiều cao động',
+        'Vì khi chiều cao động thì không dùng được virtual scroll',
+      ],
+      answer: 1,
+      explain: `Với chiều cao cố định, offset của dòng i là i * rowHeight nên chia là ra. Với chiều cao động, offset là tổng heights[0..i-1]; phải giữ mảng cộng dồn offsets và tìm nhị phân vị trí có đáy > scrollTop / đỉnh >= đáy viewport. Dòng chưa đo dùng chiều cao ước lượng, khi đo được thì cập nhật offsets và bù scrollTop nếu dòng phía trên đổi kích thước.`,
+    },
+    {
+      q: 'Người dùng gõ tìm kiếm rất nhanh trên bảng lấy dữ liệu từ server. Tổ hợp nào xử lý chắc chắn nhất để không hiển thị kết quả của từ khoá cũ?',
+      options: [
+        'Chỉ tăng timeout lên 1 giây cho mỗi request',
+        'Debounce 250–400 ms, tạo AbortController để huỷ request trước, và kiểm tra số thứ tự request trước khi gán kết quả',
+        'Chỉ dùng {{:key="index"}} cho các dòng kết quả',
+        'Chỉ đặt {{cache: "no-store"}} cho fetch',
+      ],
+      answer: 1,
+      explain: `Debounce giảm số request khi gõ nhanh; AbortController huỷ request cũ còn đang bay; số thứ tự (sequence/request id) kiểm tra trước khi gán state bảo đảm response cũ về muộn không ghi đè kết quả mới, kể cả khi response đã về hoặc proxy không huỷ được request. Tăng timeout chỉ làm chậm; key index liên quan render DOM; no-store liên quan cache HTTP chứ không giải quyết thứ tự response.`,
+    },
+  ],
+  related: ['frontend-019', 'frontend-039', 'frontend-042', 'frontend-057', 'frontend-063'],
+  tags: ['virtual scroll', '10.000 dòng', 'v-for', 'key', 'phân trang server', 'debounce', 'AbortController', 'form lớn'],
+},
 );
