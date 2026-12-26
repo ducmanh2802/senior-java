@@ -11716,81 +11716,120 @@ Tôi dùng offset/limit khi dữ liệu nhỏ và cần nhảy trang bất kỳ,
   topic: 'microservices',
   level: 'senior',
   q: 'Team đề xuất GraphQL BFF để frontend thôi gọi nhiều REST endpoint rồi tự ghép dữ liệu. Bạn xử lý N+1 của resolver và chặn query lạm dụng thế nào (DataLoader, persisted query, query cost analysis), và khi nào GraphQL BFF tệ hơn REST BFF?',
-  a: `**Tóm tắt:** GraphQL là ngôn ngữ truy vấn do client viết: client khai báo đúng các trường cần, server trả đúng hình dạng đó qua một endpoint duy nhất, nên hết over/under-fetch. Server thực thi bằng resolver (hàm lấy dữ liệu cho từng trường); nếu mỗi trường lại gọi DB riêng thì sinh N+1 (một query cha kéo N query con). **DataLoader** gom các lời gọi trong cùng một request rồi gộp thành một truy vấn. **Persisted queries** chỉ cho phép query đã đăng ký (chống client gửi query lạ), còn **query cost analysis** chặn query quá sâu/phức tạp. GraphQL BFF tệ khi chỉ có vài màn hình và dữ liệu ổn định — REST BFF đơn giản hơn.
+  a: `**Tóm tắt:** Ở GraphQL BFF, N+1 là N lời gọi HTTP sang service khác: 20 đơn × 5 item thành 100 lần gọi product-service mỗi request. Sửa bằng DataLoader đăng ký qua {{BatchLoaderRegistry}} (hoặc {{@BatchMapping}}): resolver chỉ gọi {{load(productId)}}, graphql-java gom key của cả một tầng (level) rồi dispatch một lần thành một lời gọi batch endpoint; cache chỉ sống trong request vì Spring tạo {{DataLoaderRegistry}} mới cho mỗi request. Chặn query lạ bằng trusted documents (allowlist hash sinh lúc build frontend) chứ không bằng APQ, cộng giới hạn depth/complexity. GraphQL BFF tệ hơn REST BFF khi ít client và màn hình ổn định, khi cần cache CDN, hoặc khi downstream không có batch endpoint.
 
-### Hiểu nhanh
-REST BFF giống đầu bếp nấu sẵn món cố định; khách muốn ít hành thì phải nhờ bếp nấu lại. GraphQL giống buffet: khách tự gắp đúng món mình ăn, nhưng nếu mỗi món lại chạy xuống kho lấy một lần thì một mâm 50 món là 50 chuyến (N+1). DataLoader giống gom hết yêu cầu rồi một chuyến xe chở tất cả.
-
-### Thuật ngữ
-- **Schema**: hợp đồng kiểu dữ liệu và các truy vấn/mutation server hỗ trợ.
-- **Query**: yêu cầu đọc dữ liệu do client viết, chọn trường cụ thể.
-- **Resolver**: hàm lấy dữ liệu cho một trường trong schema.
-- **N+1**: một truy vấn cha gây N truy vấn con, thường vì resolver gọi DB từng phần tử.
-- **DataLoader**: thư viện gom (batch) và cache các lời gọi trong một request.
-- **Persisted query (APQ)**: client gửi hash của query, server tra query đã duyệt.
-- **Query cost analysis**: ước lượng độ phức tạp/độ sâu để từ chối query quá nặng.
-
-### Cơ chế resolver và vì sao N+1
-1. Client gửi query lồng (orders chứa items, mỗi item chứa product):
+### N+1 ở BFF là N+1 lời gọi mạng
 ~~~graphql
-orders { items { product { name } } }
-~~~
-2. Resolver {{orders}} trả 20 đơn; với mỗi đơn, resolver {{items}} chạy; mỗi item lại gọi {{product}}.
-3. 20 đơn × 5 item = 100 lần gọi product → 100 query DB (N+1).
-4. DataLoader gom 100 lời gọi {{load(productId)}} trong cùng tick, gộp thành một {{findAllById(ids)}}.
-
-### DataLoader gom batch (Java, Spring for GraphQL)
-~~~java
-@Component
-class ProductLoader {
-  ProductLoader(ProductRepository repo, DataLoaderRegistry reg) {
-    var loader = DataLoader.newMappedDataLoader(
-        ids -> CompletableFuture.supplyAsync(() ->
-            repo.findAllById(ids).stream()
-                .collect(Collectors.toMap(Product::getId, Function.identity()))),
-        id -> id);      // gom N id -> 1 query
-    reg.registerDataLoader("productLoader", loader);
+query OrderHistory($n: Int!) {
+  orders(first: $n) {          # 1 lời gọi order-service, items nằm sẵn trong đơn
+    id
+    items {
+      quantity
+      product { name price }   # resolver chạy cho TỪNG item
+    }
   }
 }
-// Resolver dùng chung loader trong cùng request:
-@SchemaMapping
-CompletableFuture<Product> product(OrderItem it, @Argument String id) {
-  return dataLoaderRegistry.getDataLoader("productLoader").load(id);
+~~~
+Với {{n = 20}}, mỗi đơn 5 item, resolver {{product}} chạy 100 lần; gọi thẳng HTTP client thì một request tốn 1 + 100 lời gọi mạng. Ở 60 request/giây, product-service nhận thêm 6.000 request/giây chỉ vì một màn hình, pool kết nối của BFF cạn, các lời gọi xếp hàng chờ connection. Khác monolith, mỗi lần ở đây là một round-trip mạng, chịu timeout và rate limit riêng của service đích.
+
+### DataLoader trong graphql-java gom theo tầng, không theo tick
+1. Resolver gọi {{loader.load(item.productId())}}: DataLoader chỉ xếp key vào hàng đợi và trả {{CompletableFuture}}; key trùng nhận lại future đã cache, nên 100 lần load với 37 productId khác nhau còn 37 key.
+2. graphql-java 22–26 (Boot 3.4 đến 4.2) mặc định dispatch theo tầng ({{PerLevelDataLoaderDispatchStrategy}}): khi mọi field của tầng (100 field {{product}}) đã được gọi, engine mới {{dispatchAll()}} registry của request; batch function chạy một lần với 37 id và hoàn tất cả 100 future.
+3. Chạy thử trên Spring for GraphQL 1.3 (Boot 3.4) và 2.1 (Boot 4.2): 1 lời gọi order-service và 1 lời gọi product-service (37 id); bỏ DataLoader thì 100 lời gọi.
+4. "Gom trong cùng tick" là mô hình của DataLoader JavaScript (event loop), không đúng với graphql-java. Từ bản 25 có exhausted dispatching ({{@ExperimentalApi}}, tắt mặc định, bật cho từng request qua {{GraphQL.unusualConfiguration(executionInput).dataloaderConfig()}}): dispatch ngay khi không còn data fetcher hay batch loader nào đang chạy, gần với kiểu tick của JS.
+
+Hệ quả: không gọi {{join()}} hay {{block()}} trên future của loader trong resolver. Resolver chặn thread thì tầng không bao giờ gọi xong nên key không bao giờ được dispatch: chạy thử, request treo và product-service không nhận lời gọi nào.
+
+### Code đúng: BatchLoaderRegistry + tham số DataLoader
+~~~java
+record Product(String id, String name, int price) {}
+record OrderItem(String productId, int quantity) {}
+
+@Controller
+class OrderItemGraphController {
+    OrderItemGraphController(BatchLoaderRegistry registry, ProductClient products) {
+        // Chạy 1 lần lúc khởi động; mỗi request Spring tạo DataLoaderRegistry MỚI từ đăng ký này
+        registry.forTypePair(String.class, Product.class)          // tên loader = tên đầy đủ của class Product
+            .withOptions(o -> o.setMaxBatchSize(100))              // product-service nhận tối đa 100 id/lần
+            .registerMappedBatchLoader((ids, env) ->               // ids: Set đã khử trùng trong request
+                products.findByIds(ids));                          // 1 lời gọi GET /products?ids=...
+    }
+
+    @SchemaMapping(typeName = "OrderItem")                         // field OrderItem.product
+    CompletableFuture<Product> product(OrderItem item, DataLoader<String, Product> loader) {
+        return loader.load(item.productId());   // chỉ xếp key vào hàng đợi; KHÔNG join() ở đây
+    }
+}
+
+interface ProductClient {                                          // HTTP client tới product-service
+    Mono<Map<String, Product>> findByIds(Collection<String> ids); // id vắng trong Map → product = null
 }
 ~~~
+- Boot tạo sẵn bean {{BatchLoaderRegistry}}; mỗi request, Spring for GraphQL tạo {{DataLoaderRegistry}} mới rồi dựng DataLoader từ các đăng ký này. Chạy thử: request thứ hai lại gọi product-service, không dùng cache của request (hay user) khác.
+- Tham số {{DataLoader<String, Product>}} được tra theo tên đầy đủ của class value (tên mặc định của {{forTypePair}}), không thấy thì theo tên tham số (cần cờ {{-parameters}}, spring-boot-starter-parent và plugin Gradle của Boot bật sẵn) cho loader đăng ký bằng {{forName}}.
+- {{withOptions}} nhận {{DataLoaderOptions}} ở Spring for GraphQL 1.3 và {{DataLoaderOptions.Builder}} từ 1.4 (Boot 3.5) trở đi; lambda trên biên dịch được với cả hai. Mặc định batch không giới hạn; giới hạn 100 với 235 id khác nhau ra 3 lời gọi 100 + 100 + 35.
+- {{@BatchMapping}} gọn hơn nhưng key là object cha ({{OrderItem}}); key là productId thì mọi chỗ trỏ tới cùng sản phẩm trong request dùng chung cache.
 
-### Persisted queries và query cost
-- **Persisted queries**: client gửi {{hash}} (SHA-256 của query), server chỉ chạy query đã lưu; chặn query lạ và giảm kích thước request.
-- **Query cost analysis**: gán trọng số mỗi trường, cộng dồn theo độ sâu; vượt ngưỡng thì từ chối (HTTP 400) trước khi chạm DB.
-- Kết hợp: APQ chống lạm dụng kiểu mới, cost chặn query hợp lệ nhưng quá nặng.
+### Chặn query lạ: APQ không phải allowlist
+**APQ** (Automatic Persisted Queries, {{ApolloPersistedQuerySupport}} của graphql-java) chỉ làm request nhẹ và cache được qua GET: client gửi {{extensions.persistedQuery.sha256Hash}}; server chưa có hash thì trả {{PersistedQueryNotFound}}, client gửi lại hash kèm query đầy đủ và server lưu luôn; request không có hash chạy như thường. Chạy thử: query tự do không hash vẫn chạy, query lạ kèm hash mới được nhận và cache.
 
-### Bảng trade-off
-| Tiêu chí | REST BFF | GraphQL BFF |
-|---|---|---|
-| Over/under-fetch | Thường gặp | Hết (client chọn trường) |
-| Số endpoint | Nhiều | Một |
-| Học và vận hành | Dễ | Cần học schema, resolver |
-| Chống lạm dụng | Dễ (endpoint cố định) | Cần APQ + cost |
-| N+1 | Không | Có, phải DataLoader |
-| Cache HTTP | Dễ | Khó (POST một endpoint) |
-| Hợp với | Ít màn hình, dữ liệu ổn định | Nhiều frontend, dữ liệu phức tạp |
+Chặn query lạ cần **trusted documents** (graphql.org gọi là allowlist, tên cũ là persisted queries): lúc build, frontend xuất manifest hash SHA-256 → operation đã qua code review; pipeline đẩy manifest lên BFF trước khi phát hành client; runtime client chỉ gửi hash.
+~~~java
+class TrustedDocuments implements PreparsedDocumentProvider {
+    private final Map<String, String> manifest;                    // sha256 → document, sinh lúc build frontend
+    private final Map<String, PreparsedDocumentEntry> parsed = new ConcurrentHashMap<>();
+
+    TrustedDocuments(Map<String, String> manifest) { this.manifest = Map.copyOf(manifest); }
+
+    @Override
+    public CompletableFuture<PreparsedDocumentEntry> getDocumentAsync(
+            ExecutionInput input, Function<ExecutionInput, PreparsedDocumentEntry> parseAndValidate) {
+        Object pq = input.getExtensions().get("persistedQuery");
+        Object hash = pq instanceof Map<?, ?> m ? m.get("sha256Hash") : null;
+        String doc = hash == null ? null : manifest.get(hash.toString());
+        if (doc == null) {          // không có hash hoặc hash lạ: từ chối, bỏ qua query text client gửi kèm
+            return CompletableFuture.completedFuture(new PreparsedDocumentEntry(
+                    GraphqlErrorBuilder.newError().message("PersistedQueryNotAllowed").build()));
+        }
+        return CompletableFuture.completedFuture(parsed.computeIfAbsent(hash.toString(),
+                h -> parseAndValidate.apply(input.transform(b -> b.query(doc)))));   // parse + validate 1 lần mỗi hash
+    }
+}
+// Boot: bean GraphQlSourceBuilderCustomizer → builder.configureGraphQl(b -> b.preparsedDocumentProvider(trusted))
+~~~
+- {{GraphQlSourceBuilderCustomizer}} nằm ở {{org.springframework.boot.autoconfigure.graphql}} (Boot 3) hoặc {{org.springframework.boot.graphql.autoconfigure}} (Boot 4). Spring for GraphQL nhận body có {{extensions.persistedQuery}} mà không có {{query}}, nên client chỉ cần gửi hash.
+- Chạy thử: không hash hoặc hash lạ bị từ chối; hash đúng kèm query text khác thì BFF chạy operation trong manifest.
+- Chỉ hợp với client của chính mình: API công khai cho đối tác không biết trước operation, phải dựa vào cost limit và rate limit theo điểm.
+
+### Depth và cost limit vẫn cần
+Query đã duyệt vẫn bị lạm dụng qua variables: {{n = 500}} kéo 2.500 item. Khai báo bean {{MaxQueryDepthInstrumentation}} và {{MaxQueryComplexityInstrumentation(1000, calculator)}}, Boot tự gắn mọi bean {{Instrumentation}} vào {{GraphQlSource}}; complexity tính lúc bắt đầu execute, trên variables đã coerce, nên vẫn chạy khi document lấy từ cache. Calculator "mỗi field = 1 + điểm field con, nhân {{first}} nếu có": {{n = 20}} tốn 140 điểm, {{n = 500}} tốn 3.500 điểm và bị từ chối ({{maximum query complexity exceeded 3500 > 1000}}) trước khi resolver nào chạy. Thêm trần cho {{first}} trong resolver và timeout cho cả request.
 
 ### Pitfall thực tế trên production
-- **Quên DataLoader**: N+1 làm DB quá tải khi chỉ vài client; bắt buộc dùng batch cho mọi quan hệ lồng.
-- **Query quá sâu**: một query đệ quy 10 tầng join 8 bảng làm DB đứng; đặt max depth + cost limit.
-- **Không persisted query**: client gửi query tuỳ ý, khó cache và dễ bị khai thác; dùng APQ.
-- **Cache DataLoader per-request**: không thay thế cache Redis cho dữ liệu dùng chung; tách vai trò.
-- **Federation composition fail**: subgraph đổi schema phá vỡ; chạy kiểm tra compose trong CI.
+- **Tự giữ {{DataLoaderRegistry}} trong bean singleton**: Boot không có bean này nên inject qua constructor thì ứng dụng không khởi động; tự khai báo thì engine không dispatch nó (chỉ dispatch registry của request) và request treo. Kể cả tự gọi {{dispatch()}}, cache mặc định ({{DefaultCacheMap}}) không TTL và sống cùng bean: {{HashMap}} không thread-safe ở java-dataloader 3.x–5.x (Boot 3.x), {{ConcurrentHashMap}} từ 6.0 (Boot 4.x). Hậu quả: giá cũ, user B nhận object cache từ request của user A, heap tăng mãi.
+- **Chép code mẫu sai**: {{DataLoader.newMappedDataLoader(fn, id -> id)}} không biên dịch vì tham số thứ hai là {{DataLoaderOptions}} (factory tĩnh này deprecated từ java-dataloader 3.x, bị xoá từ 5.0); {{DataLoaderRegistry}} đăng ký bằng {{register(key, loader)}} (java-dataloader 5.x trở lên có thêm {{register(loader)}} cho DataLoader có tên), không có {{registerDataLoader}}.
+- **Field từ service khác khai báo non-null**: chạy thử với product-service lỗi (20 đơn × 5 item), {{product}} nullable thì đơn hàng vẫn hiển thị, {{product}} = null kèm 100 lỗi, mỗi field một lỗi với path riêng (như {{[orders, 14, items, 4, product]}}); {{Product!}} thì null lan lên tới cha nullable gần nhất, và vì {{items}}, {{orders}} đều là list non-null ({{[OrderItem!]!}}, {{[Order!]!}}) nên cả {{data}} thành null. Map lỗi thành mã rõ ràng bằng {{@GraphQlExceptionHandler}} trong {{@ControllerAdvice}}.
+- **Hai {{forTypePair}} cùng value type** (product theo id và theo sku): trùng tên loader, mọi request lỗi "More than one DataLoader named"; loader thứ hai dùng {{forName}}.
+
+### Khi nào GraphQL BFF tệ hơn REST BFF
+| Tiêu chí | REST BFF (endpoint theo màn hình) | GraphQL BFF |
+|---|---|---|
+| Client, màn hình | 1–2 client, màn hình ổn định: rẻ hơn | Nhiều client, màn hình đổi liên tục |
+| Downstream | Code tay, gọi song song có kiểm soát | Cần batch endpoint, nếu không DataLoader chỉ khử trùng key |
+| Cache HTTP/CDN | GET + ETag/Cache-Control | Thường POST /graphql; CDN cần GET + persisted query |
+| Chống lạm dụng | Endpoint cố định, rate limit theo route | Trusted documents + cost limit + timeout |
+| Lỗi từng phần | Tự viết fallback cho từng service | Field nullable: null + errors[] theo path |
+| Quan sát | Metric theo route | Gắn theo operationName, đếm lời gọi downstream mỗi operation |
+| Upload, stream file | Tự nhiên | Không có trong spec lõi, thường tách sang REST |
 
 ### Ví dụ đời thực
-Một app du lịch có web, iOS, Android. Trước (REST BFF): mỗi màn hình cần 3-5 endpoint, frontend chờ backend thêm endpoint 3-5 ngày; màn hình "chi tiết chuyến" over-fetch 40% dữ liệu không dùng. Sau GraphQL BFF: frontend tự viết query, DataLoader gộp N+1 (một màn hình từ 120 query xuống 6), APQ map 15 endpoint cũ, cost limit chặn query sâu. Kết quả: thời gian thêm màn hình từ 5 ngày xuống 4 giờ, payload màn hình chi tiết giảm 40%, p95 từ 620 ms xuống 380 ms. Chi phí: thêm 2 replica gateway, CI kiểm tra compose, đội frontend học schema.
+Sàn thương mại điện tử (web và hai app mobile) dựng GraphQL BFF trước order-service và product-service. Màn hình "Lịch sử đơn hàng" lên production: p95 từ 350 ms (REST BFF cũ) lên 1,9 s, product-service nhận thêm khoảng 6.000 request/giây giờ cao điểm. Trace một request: 1 span gọi order-service và 100 span gọi product-service xếp hàng chờ pool 50 connection. Product-service đã có {{GET /products?ids=...}} (tối đa 100 id), nên team đăng ký DataLoader với {{maxBatchSize}} 100: mỗi request còn 2 lời gọi downstream, p95 về 260 ms. Ba tuần sau CPU của BFF lên 90%: một bot gửi query tự do {{orders(first: 500)}} lồng nhiều tầng, không kèm hash; team tưởng APQ đã chặn query lạ, nhưng request không hash vẫn chạy. Sửa: trusted documents (manifest 146 operation cho web và ba phiên bản app) cộng complexity limit 1.000 điểm: OrderHistory thật tốn 140 điểm, bot dùng lại hash của nó với {{n = 500}} thì tốn 3.500 điểm và bị chặn trước khi resolver chạy. CPU về 35%, body request trung bình giảm từ khoảng 1,6 KB còn 200 byte vì client chỉ gửi hash và variables.
 
 ### Trả lời mẫu khi phỏng vấn
-GraphQL cho client viết query chọn đúng trường, nên hết over/under-fetch; server thực thi bằng resolver. Rủi ro lớn nhất là N+1: resolver mỗi phần tử gọi DB một lần. Tôi bắt buộc dùng DataLoader để gom mọi lời gọi trong cùng request thành một truy vấn, và cache per-request. Để chống lạm dụng, tôi dùng persisted queries: client gửi hash, server chỉ chạy query đã duyệt, nên không nhận query lạ và request nhỏ. Tôi thêm query cost analysis để từ chối query quá sâu hoặc phức tạp trước khi chạm DB, tránh một query làm sập database. Tôi vẫn dùng REST BFF khi chỉ có vài màn hình và dữ liệu ổn định, vì GraphQL thêm chi phí học schema và vận hành. Về cache, tôi dùng Redis cho dữ liệu chung, còn DataLoader chỉ lo batch trong request. Kinh nghiệm: DataLoader là bắt buộc chứ không tuỳ chọn, APQ và cost limit phải có từ đầu, và kiểm tra federation composition trong CI.
+Ở GraphQL BFF, N+1 đắt hơn monolith vì mỗi lần là một lời gọi mạng: màn hình 20 đơn, mỗi đơn 5 item, resolver product gọi product-service 100 lần cho một request. Tôi dùng DataLoader đăng ký qua BatchLoaderRegistry: resolver chỉ gọi load với productId, graphql-java gom key của cả tầng rồi dispatch một lần, DataLoader khử trùng còn 37 id và gọi batch endpoint đúng một lần. Lưu ý graphql-java gom theo tầng chứ không theo tick như bản JavaScript, nên không join future trong resolver, và không tự giữ DataLoaderRegistry singleton: Spring tạo registry mới cho từng request, loader nằm ngoài registry đó không bao giờ được dispatch. Để chặn lạm dụng, tôi không dựa vào APQ, vì APQ chỉ thay query bằng hash cho nhẹ và vẫn nhận query mới. Tôi dùng trusted documents: manifest sinh lúc build frontend, BFF chỉ chạy hash có trong đó, cộng complexity limit tính cả variables. Field lấy từ service khác để nullable, một service chết chỉ mất một phần màn hình. Nếu chỉ một hai client, màn hình ổn định hoặc cần cache CDN, tôi chọn REST BFF.
 
-> Senior tip: Đừng chọn GraphQL vì "frontend muốn tự chủ" nếu chỉ có 2-3 màn hình. GraphQL xứng đáng khi nhiều frontend và dữ liệu phức tạp. DataLoader, persisted queries và cost limit là ba thứ bắt buộc cho production, không phải tuỳ chọn.`,
+> Senior tip: Đo theo operationName chứ không theo URL: mỗi operation gọi từng service bao nhiêu lần và batch cỡ bao nhiêu. Tôi đặt alert khi một operation gọi cùng một service quá 3 lần trong một request, vì N+1 thường quay lại khi ai đó thêm field mới mà resolver gọi thẳng HTTP client. Manifest trusted documents duyệt trong CI như duyệt API: operation mới phải qua kiểm complexity với variables tối đa, và chỉ xoá operation của app mobile khi phiên bản đó không còn traffic.`,
   follow: [
-    'DataLoader cache per-request: nếu một request HTTP chứa nhiều GraphQL query (batch), các query đó dùng chung cache DataLoader hay tách, và vì sao?',
+    'product-service chỉ có endpoint lấy từng sản phẩm theo id, hai quý nữa mới có batch endpoint: trong lúc chờ, BFF giảm số lời gọi và bảo vệ service đó thế nào?',
     'Persisted query: client gửi hash nhưng server chưa có (query mới), bạn fallback thế nào mà không mở cửa cho query tuỳ ý?',
     'Query cost analysis: bạn gán trọng số và ngưỡng ra sao để chặn query tấn công mà không chặn nhầm query hợp lệ của frontend?'
   ],
