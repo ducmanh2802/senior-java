@@ -23888,7 +23888,69 @@ CREATED -> RESERVED -> PICKED -> PACKED -> SHIPPED -> OUT_FOR_DELIVERY -> DELIVE
     'Thiết kế ETA realtime cho khách dựa trên location + traffic?'
   ],
   related: ['design-006']
-}
+},
+{
+  id: 'sd-040',
+  title: 'Hệ thống tích điểm loyalty đa kênh cho chuỗi bán lẻ',
+  kind: 'bank',
+  level: 'lead',
+  prompt: `Bạn là kiến trúc sư cho chuỗi bán lẻ 3.000 cửa hàng. Thiết kế hệ thống tích điểm loyalty đa kênh: cộng/trừ điểm, hết hạn điểm theo lô, đổi quà, chống gian lận, báo cáo; nêu ước lượng tải, API, schema, consistency và failure modes. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: cộng điểm mua hàng, trừ điểm dùng quà, hết hạn theo lô, đổi quà, kiểm tra gian lận, báo cáo điểm cá nhân và toàn hệ thống. Non-functional: TPS peak, consistency (điểm phải đúng tuyệt đối), audit retention 7 năm, availability. Hỏi rõ: chính sách cộng/trừ điểm, quy đổi quà, hạn mức mỗi khách, khách hàng nhiều kênh (web, app, cửa hàng). Chốt out-of-scope: tích điểm đối tác bên ngoài, chương trình affiliate. Chốt giả định: mỗi giao dịch tạo điểm tức thì, client retry là chắc chắn.` },
+    { name: 'Estimation', minutes: 5, guide: `3.000 cửa hàng x 50 giao dịch/phút = 150.000 txn/s peak giờ cao điểm. Tổng giao dịch/ngày ~ 150.000 x 86.400 ~ 13 GB/ngày nếu mỗi giao dịch 100 byte. Tích điểm: mỗi giao dịch tạo 10 point => 1.300 point/ngày. Redis cache point khách: 3.000 x 10.000 khách trung bình = 30 triệu key, TTL 1 năm ~ 30 triệu key. Báo cáo hàng ngày ~ 300 KB/account => 900 MB/ngày. Kết luận: DB là bottleneck, cần sharding và materialized view cho balance point.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /loyalty/earn {amount, idempotency_key} -> {newBalance}, POST /loyalty/redeem {couponId, idempotency_key} -> {newBalance}, GET /loyalty/{customer_id}/balance. Bảng customer (id, name, tier, total_points, expired_points, last_activity_at), loyalty_ledger (append-only: earn, redeem, expire), loyalty_batch (lô_id, expired_at, status), transaction (id, customer_id, amount_minor, points_earned, created_at). Unique constraints để chống trùng điểm.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Client -> API gateway -> Loyalty service -> Ledger DB (primary) + Outbox -> Kafka -> Loyalty worker (balance update). API kiểm tra idempotency key trước khi ghi. Xem: luồng ghi point, quy trình expired point, luồng đổi quà. Giải thích vì sao dùng append-only ledger và materialized view cho balance.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: end-to-end idempotency (client key -> server -> external ref), xử lý expired point theo lô (batch hàng ngày), deadlock avoidance (khoá customer theo thứ tự id tăng dần), failure modes (DB failover, Kafka lag, duplicate earn), monitoring (pending count, mismatch, dashboard).` }
+  ],
+  rubric: [
+    'Làm rõ yêu cầu và con số scale, chốt out-of-scope',
+    'Idempotency key từ client đến server, xử lý retry an toàn',
+    'Append-only ledger cho lịch sử điểm, materialized view cho balance',
+    'Xử lý expired point theo lô, không xoá trực tiếp',
+    'Khoá customer theo thứ tự id tăng dần để tránh deadlock',
+    'Giám sát pending count, DLQ, alert khi mismatch',
+    'Tóm tắt trade-off và failure mode'
+  ],
+  reference: `**Tóm tắt:** Hệ thống tích điểm là bài toán **đúng đắn và truy vết**, không phải tốc độ. Ba trụ cột: idempotency key cho mọi lệnh ghi, append-only ledger làm nguồn sự thật, và reconciliation hằng ngày với balance. Không có exactly-once thần kỳ — chỉ có at-least-once cộng với xử lý idempotent. Ước lượng: 3.000 cửa hàng, peak 150k txn/s, mỗi txn tạo 10 point. DB bottleneck chính, cần partition theo thời gian và customer. Materialized view cập nhật balance trong cùng transaction.`,
+  followups: [
+    'Nếu traffic tăng x10 trong 1 giờ, kiến trúc thay đổi thế nào?',
+    'Mất một region, bạn khôi phục và đối soát ra sao?',
+    'Thêm điểm đối tác chiến lược, bạn điều chỉnh schema ra sao?',
+    'Khách hàng bỏ quà giữa chừng, xử lý refund point ra sao?'
+  ],
+  related: ['sd-001']
+},
+{
+  id: 'sd-041',
+  title: 'Hệ thống thu hộ và đối soát hóa đơn đa nhà cung cấp',
+  kind: 'bank',
+  level: 'lead',
+  prompt: `Bạn là kiến trúc sư cho hệ thống thu hộ điện, nước và học phí. Tích hợp nhiều nhà cung cấp: tra cứu hoá đơn, gạch nợ, timeout/retry khi đối tác chậm, đối sát cuối ngày, hoàn tiền khi lệch. Quy mô: 5 triệu hộ gia đình, 3 nhà cung cấp điện/nước/học phí, peak 10.000 đơn/giây. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: tra cứu hoá đơn theo mã/ngày, gạch nợ, timeout/retry khi đối tác chậm, đối sát cuối ngày, hoàn tiền khi lệch, bảo trì lịch sử. Non-functional: TPS peak, p99 tra cứu dưới 500 ms, availability 99,95%, audit retention 3 năm. Hỏi rõ: quy định đối sát (không khớp là bao nhiêu % cho phép), cơ chế hoàn tiền, timeout tối đa, nhà cung cấp có hỗ trợ idempotency key không. Chốt out-of-scope: tính tiền tự động, thay đổi nhà cung cấp liên tục. Chốt giả định: mỗi hóa đơn duy nhất theo mã nhà cung cấp + mã nội địa, client retry là chắc chắn.` },
+    { name: 'Estimation', minutes: 5, guide: `5 triệu hộ gia đình x 30 hóa đơn/ngày = 150M hoa đơn/ngày. Peak 10.000 đơn/giây. Mỗi hóa đơn ~ 500 byte => 75 GB/ngày thô. 3 nhà cung cấp: điện (tốc độ chậm), nước (trung bình), học phí (burst). Tích lũy 3 năm ~ 225 GB. Kết luận: DB là bottleneck, cần cache và partition.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /bills/query {provider, reference, idempotency_key} -> {status, amount, due_date}, POST /bills/settle {batch_id} -> {result}, GET /bills/{customer_id}/history. Bảng customer (id, name, electricity_ref, water_ref, tuition_ref, status), bill (id, provider_ref, customer_id, amount, due_date, status, provider, created_at), settlement_batch (id, status, started_at, finished_at, mismatch_count), provider_config (id, name, timeout, retry_policy, idempotency_key_support). Unique constraints để chống hoá đơn trùng.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Client -> API gateway -> Bill service -> Ledger DB (primary) + Outbox -> Kafka -> Settlement worker (đối sát cuối ngày). API kiểm tra idempotency key trước khi ghi. Xem: luồng ghi bill, quy trình timeout và retry, luồng đối sát hằng ngày. Giải thích vì sao dùng outbox pattern và không gọi provider đồng bộ.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: end-to-end idempotency (client key -> server -> provider ref), xử lý timeout và retry (exponential backoff), deadlock avoidance (khoá customer theo thứ tự id tăng dần), failure modes (provider down, DB failover, duplicate settlement), monitoring (pending count, mismatch, dashboard, alert khi reconciliation lỗi).` }
+  ],
+  rubric: [
+    'Làm rõ yêu cầu và con số scale, chốt out-of-scope',
+    'Idempotency key từ client đến provider, xử lý retry an toàn',
+    'Append-only ledger cho lịch sử bill, reconciliation hằng ngày',
+    'Xử lý timeout và retry với exponential backoff',
+    'Khoá customer theo thứ tự id tăng dần để tránh deadlock',
+    'Giám sát pending count, DLQ, alert khi mismatch',
+    'Tóm tắt trade-off và failure mode'
+  ],
+  reference: `**Tóm tắt:** Hệ thống thu hộ là bài toán **đúng đắn và truy vết**, không phải tốc độ. Ba trụ cột: idempotency key cho mọi lệnh ghi, append-only ledger làm nguồn sự thật, và reconciliation hằng ngày với file quyết toán nhà cung cấp. Không có exactly-once thần kỳ — chỉ có at-least-once cộng với xử lý idempotent. Ước lượng: 5M hộ gia đình, peak 10k đơn/giây, 3 nhà cung cấp. DB bottleneck chính, cần cache và partition. Append-only ledger, materialized view cho balance.`,
+  followups: [
+    'Nếu traffic tăng x10 trong 1 giờ, kiến trúc thay đổi thế nào?',
+    'Mất một region, bạn khôi phục và đối sát ra sao?',
+    'Thêm nhà cung cấp mới, bạn điều chỉnh schema ra sao?',
+    'Hoàn tiền khi lệch số dư: xử lý ra sao?'
+  ],
+  related: ['sd-001']
+},
 ];
 
 
