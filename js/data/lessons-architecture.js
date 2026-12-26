@@ -6526,6 +6526,825 @@ class Wallet {
   ],
   related: ['architecture-027'],
   tags: ['event-sourcing', 'snapshot', 'replay', 'upcasting'],
+},
+{
+  id: 'lesson-architecture-023',
+  track: 'architecture',
+  order: 23,
+  title: 'DDD chiến lược: subdomain, bounded context, context map và anti-corruption layer',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Phân biệt subdomain (core/supporting/generic) với bounded context và giải thích vì sao không gộp mọi khái niệm vào một model chung',
+    'Đọc và vẽ context map: customer/supplier, conformist, shared kernel, open host service, anti-corruption layer, separate ways',
+    'Cài anti-corruption layer bằng Java thuần: chuyển model đối tác sang model domain, bỏ field lạ, chuẩn hoá mã và tiền tệ, chặn mã lạ rò vào domain',
+    'Tổ chức code theo bounded context (nghiệp vụ) thay vì theo tầng kỹ thuật và kiểm tra ranh giới tự động',
+  ],
+  body: `**Tóm tắt:** DDD chiến lược (strategic design) trả lời hai câu hỏi ở mức hệ thống trước khi viết code: **chia bài toán thành những phần nào** (subdomain) và **đặt ranh giới cùng quan hệ giữa các phần đó ra sao** (bounded context, context map). Subdomain phân loại theo giá trị cạnh tranh: core (tự làm, đầu tư người giỏi), supporting (làm vừa đủ), generic (mua hoặc dùng giải pháp chuẩn). Bounded context (BC) là nơi một mô hình nghiệp vụ và một ngôn ngữ chung (ubiquitous language) có nghĩa nhất quán. Giữa các context, anti-corruption layer (ACL) là lớp dịch bảo vệ model của mình khỏi model lạ của đối tác hoặc hệ legacy. Output của bước này là context map, quy tắc module theo nghiệp vụ và test kiểm tra ranh giới; thiếu nó thì entity, value object, aggregate (DDD chiến thuật) chỉ còn là boilerplate.
+
+### Subdomain: phân loại theo giá trị kinh doanh
+Subdomain là một mảng bài toán nghiệp vụ (problem space), nhìn từ phía công ty chứ không từ phía công nghệ. Cùng một chức năng có thể là core ở công ty này và generic ở công ty khác. Câu hỏi phân loại nhanh: "Nếu mảng này yếu hoặc chậm hơn đối thủ, khách có rời đi không?"
+
+| Loại | Vai trò | Cách đầu tư | Ví dụ ở sàn thương mại điện tử |
+|---|---|---|---|
+| Core | Tạo khác biệt cạnh tranh, khó sao chép | Tự làm, người giỏi nhất, domain model giàu, cải tiến liên tục | Luật giá và khuyến mãi, gợi ý combo, tính phí theo hợp đồng seller |
+| Supporting | Cần để vận hành nhưng không phải lợi thế | Làm vừa đủ, có thể thuê ngoài, CRUD cộng vài luật | Onboarding seller, quản trị ca làm, đối soát nội bộ |
+| Generic | Bài toán phổ biến, đã có giải pháp chuẩn | Mua hoặc dùng thư viện/dịch vụ, không tự xây | Đăng nhập, gửi email/SMS, tìm kiếm cơ bản, cổng thanh toán |
+
+Lỗi phổ biến là coi mọi thứ là core: đội ngũ bị kéo đi viết lại đăng nhập, gửi mail hay quản lý ca làm trong khi luật khuyến mãi — phần thực sự kiếm tiền — bị bỏ mặc. Ngược lại, mua giải pháp cho phần core thường không mua được vì không ai hiểu nghiệp vụ đặc thù của mình.
+
+### Bounded context: nơi một ngôn ngữ có nghĩa nhất quán
+Subdomain thuộc **không gian vấn đề** (problem space), còn bounded context thuộc **không gian giải pháp** (solution space): một hoặc vài subdomain được cài đặt trong một BC với một model riêng. Một subdomain có thể đang được cài bởi hai BC (legacy và hệ mới song song khi migrate), và một BC có thể chứa nhiều subdomain. Đừng máy móc ép quan hệ 1-1.
+
+Vì sao không gộp mọi khái niệm vào một model? Cùng chữ "đơn" nhưng mang nghĩa khác nhau:
+
+| Bounded context | "Đơn" ở đây là | Trạng thái / luật tiêu biểu |
+|---|---|---|
+| Bán hàng (Sales) | Ý định mua đã chốt giá | NEW, CONFIRMED, CANCELLED; giữ giá, mã giảm |
+| Giao hàng (Shipping) | Kiện hàng cần lấy và giao | PICKUP_PENDING, IN_TRANSIT, DELIVERED; trọng lượng, tuyến |
+| Kế toán (Billing) | Chứng từ doanh thu | DRAFT, POSTED, REVERSED; tiền, thuế, kỳ kế toán |
+
+Nếu gộp thành một class Order với 80 field, mỗi lần thêm trạng thái giao hàng lại phải sửa cả enum dùng chung; invariant nghiệp vụ nằm rải rác; ghi đơn và giao hàng khóa cùng một dòng; team nào cũng sửa chung một file. Tách BC cho mỗi model nhỏ, đúng ngôn ngữ, đúng luật, và chỉ nói chuyện qua API hoặc event.
+
+Cách tìm ranh giới:
+- **Event Storming:** cùng domain expert liệt kê event đã xảy ra theo trục thời gian (Đơn đã đặt, Đơn đã giao, Chứng từ đã ghi), actor và command. Chỗ nào từ đổi nghĩa, actor đổi, luật đổi rõ rệt thì vẽ một đường biên.
+- **Dữ liệu và transaction:** bảng nào bị nhiều nhóm ghi vì mục đích khác nhau, luồng nào khóa hàng chéo; phần cần nhất quán cùng aggregate thường nằm trong một BC.
+- **Tổ chức và team (Conway):** nhóm nào sở hữu model nào. Ranh giới sai lộ ra qua thời gian xử lý: một thay đổi nhỏ phải hỏi 3 team và sửa 4 module.
+
+### Context map: đặt tên quan hệ giữa các BC
+Khi đã có các BC, cần vẽ context map để nói rõ **ai phụ thuộc ai** và **model của ai được phép lộ sang ai**.
+
+| Pattern | Cơ chế | Khi dùng | Rủi ro / lưu ý |
+|---|---|---|---|
+| Customer/Supplier | Upstream cung cấp, downstream có tiếng nói và thỏa thuận | Hai team hợp tác được, cần đặt lịch phát hành | Downstream vẫn phụ thuộc lịch upstream |
+| Shared Kernel | Hai BC dùng chung một phần model nhỏ (Money, OrderId) | Thật sự ổn định và ít đổi | Phải phối hợp mọi thay đổi; dễ phình thành bãi rác dùng chung |
+| Conformist | Downstream chấp nhận nguyên model upstream | Upstream không thể sửa (đối tác lớn) và bạn chịu được rò khái niệm | Upstream đổi là downstream vỡ |
+| Anti-Corruption Layer | Downstream có lớp dịch riêng, chỉ thấy model của mình | Legacy, SDK, đối tác bên thứ ba | Thêm lớp mapping cần bảo trì; phải làm đủ chặt mới có tác dụng |
+| Open Host Service + Published Language | Upstream mở API/schema chuẩn, có version, tài liệu | Một upstream phục vụ nhiều downstream | Nặng khi chỉ có một consumer |
+| Separate Ways | Không tích hợp | Lợi ích tích hợp thấp hơn chi phí | Có thể phải làm lại nếu nghiệp vụ sau này cần chung |
+| Partnership | Hai bên cùng thành bại, cùng phát hành | Hai BC phụ thuộc chéo chặt | Chi phí phối hợp cao, dễ làm chậm cả hai |
+
+Context map là tài liệu sống: mỗi mũi tên ghi rõ hướng phụ thuộc và pattern. Khi một BC được tách ra service riêng hoặc đổi đối tác, bản đồ phải được cập nhật.
+
+### Anti-corruption layer: không chỉ là đổi tên field
+Đối tác gửi dữ liệu thô như sau (field lạ, mã lạ, định dạng tiền riêng):
+~~~json
+{
+  "order_id": " P-1001 ",
+  "state": "A",
+  "amount": "1.234,50",
+  "currency": "840",
+  "campaign": "Tet2026",
+  "debug": { "retry": 2 }
+}
+~~~
+Nếu đưa thẳng object này vào domain: mọi chỗ dùng {{order_id}} hay chuỗi trạng thái "A", "PENDING", "X" của đối tác sẽ xuất hiện khắp service; đối tác thêm field hoặc đổi mã là phải sửa nhiều nơi; test domain phải dựng JSON của đối tác; model nhỏ bé của mình biến thành model chung của hai bên.
+
+ACL đứng giữa và làm ba việc:
+1. **Biên nhận (adapter):** parse JSON/DTO thô, chỉ đọc các field cần, bỏ qua field lạ ({{campaign}}, {{debug}}) và không giữ Map thô trong domain.
+2. **Dịch model (translator):** {{state}} được trim và viết hoa: "N"/"PENDING" thành NEW, "A"/"APPROVED" thành APPROVED, "R"/"DECLINED" thành REJECTED, mã còn lại thành UNKNOWN (hoặc từ chối nếu luật bắt buộc) — không đoán im lặng; {{amount}} và {{currency}} thành {{Money(123450, "USD")}} sau khi chuẩn hoá dấu ngăn nghìn, dấu thập phân và số chữ số lẻ theo từng loại tiền (USD/EUR 2 chữ số, VND/JPY 0).
+3. **Dịch lỗi và hành vi:** mã lỗi đối tác thành enum của domain (Rejected, Duplicate, TemporarilyUnavailable); timeout trở thành "không rõ kết quả" cần tra soát, không phải thất bại chắc chắn; lời gọi ra ngoài mang idempotency key để retry không trừ tiền hai lần.
+
+~~~seq
+title: ACL dich model doi tac sang model domain
+actors: OrderApp | ShippingACL | PartnerAPI | Domain
+OrderApp -> ShippingACL: ship(orderId, address)
+ShippingACL -> PartnerAPI: POST /orders
+PartnerAPI --> ShippingACL: JSON state=A, fee=1.234,50
+ShippingACL -> ShippingACL: bo field la, chuan hoa ma
+ShippingACL --> Domain: Shipment(status=APPROVED)
+~~~
+
+ACL chỉ dịch, không chứa nghiệp vụ của domain: domain vẫn sở hữu port/interface, adapter nằm ở tầng infrastructure. Raw payload cần log lại để điều tra nhưng không log token hay bí mật; mã lạ phải được đếm và alert để phát hiện đối tác âm thầm đổi mã.
+
+### Chia module theo nghiệp vụ thay vì theo tầng kỹ thuật
+Sai lầm phổ biến ở monolith lớn: chia package cấp cao nhất theo tầng. Thêm một tính năng chạm mọi tầng, còn boundary giữa các nghiệp vụ thì không tồn tại.
+
+~~~text
+layer-first:                          bounded-context-first:
+com.shop                              com.shop
+  controller/ OrderController           order/    api application domain infrastructure
+              ShippingController        shipping/ api application domain
+  service/    OrderService                  infrastructure/acl/PartnerCarrierAdapter
+              ShippingService           billing/  api application domain
+  repository/ OrderRepository           shared/   Money, OrderId (chi value object on dinh)
+              ShippingRepository
+  model/      Order, Shipment
+~~~
+Trong mỗi bounded context vẫn có thể chia tầng (api/application/domain/infrastructure) — đó là chuyện bình thường. Điều sai là chia tầng ở **cấp cao nhất của cả hệ thống**. Quy tắc giữa các BC: chỉ gọi qua public API hoặc event; không import package internal, không join bảng chéo, không dùng chung repository, không phụ thuộc vòng. Có thể kiểm tra tự động bằng ArchUnit hoặc Spring Modulith test; {{shared}} chỉ chứa value object ổn định, không chứa entity hay CommonService.
+
+### Ví dụ đời thực
+Một công ty bán hàng tích hợp 4 đối tác giao hàng; mỗi đối tác có bộ mã trạng thái, mã tỉnh và định dạng phí riêng. Ban đầu code dùng một enum ShipmentStatus gồm 38 hằng số trộn mã của cả 4 đối tác, kèm chuỗi if theo tên đối tác. Hệ quả: 4 tháng có 11 sự cố khi một đối tác thêm trạng thái mới (API trả 500 hoặc map sai thành DELIVERED), thêm đối tác thứ 5 mất 3 tuần, test domain phải mock HTTP.
+
+Sau khi vẽ context map, nhóm tách bounded context Shipping với domain enum 6 giá trị (CREATED, PICKED, IN_TRANSIT, DELIVERED, FAILED, UNKNOWN). Mỗi đối tác có một adapter ACL riêng: bỏ field lạ, map mã trạng thái, chuẩn hoá phí và mã tỉnh; mã lạ thành UNKNOWN kèm log và alert; lời gọi có idempotency key. ArchUnit cấm domain import SDK đối tác. Kết quả đo được: thêm đối tác thứ 5 mất 2 ngày chủ yếu viết bảng mapping và test; 6 tháng không còn sự cố rò mã đối tác vào domain; test domain chạy không cần mock HTTP; chi phí thêm một lớp mapping nhỏ (dưới 1 ms mỗi chiều) đổi lấy việc đổi đối tác không lan vào nghiệp vụ.
+
+### Lỗi hay gặp
+- Tách BC theo tầng kỹ thuật (controller/service/repository) hoặc theo bảng DB thay vì theo ngôn ngữ nghiệp vụ.
+- Nghĩ bounded context phải là microservice: BC sống tốt trong modular monolith; tách service chỉ khi có lý do scale, deploy hoặc tổ chức.
+- Mỗi subdomain một service một DB ngay từ ngày đầu: chi phí phân tán khi chưa cần.
+- Shared kernel phình to thành thư mục Common chứa entity, DTO, tiện ích của mọi BC.
+- ACL nhão: trả DTO hoặc Map thô vào domain; mã lạ fallback im lặng thành một trạng thái hợp lệ; gọi HTTP đối tác ngay trong transaction DB của domain; không có idempotency key.
+- Coi context map là tài liệu trang trí một lần rồi bỏ, không cập nhật khi quan hệ thay đổi.
+
+### Liên hệ phỏng vấn
+Trả lời mẫu: "DDD chiến lược đi trước DDD chiến thuật. Tôi bắt đầu bằng việc phân loại subdomain theo giá trị cạnh tranh: core thì tự làm và đầu tư domain model giàu; supporting làm vừa đủ; generic mua hoặc dùng giải pháp chuẩn. Tiếp theo tôi tìm bounded context bằng cách nói chuyện với domain expert, liệt kê event và actor, chỗ nào từ đổi nghĩa thì tách. Ví dụ cùng chữ đơn nhưng bên bán hàng là ý định mua, bên giao hàng là kiện hàng, bên kế toán là chứng từ; gộp lại sẽ thành một entity 80 field và khóa chéo. Tôi vẽ context map ghi rõ quan hệ: customer/supplier khi hai nhóm hợp tác được, conformist khi upstream không sửa được, shared kernel chỉ cho vài value object ổn định, và anti-corruption layer khi tích hợp legacy hoặc đối tác để model của tôi không bị rò mã lạ. Về code, tôi chia package cấp cao nhất theo bounded context, bên trong mỗi context mới chia tầng, và dùng ArchUnit hoặc Spring Modulith để chặn import chéo. Khi làm ACL, tôi bỏ field lạ, chuẩn hoá mã, đổi tiền về đơn vị nhỏ nhất, mã lạ thành UNKNOWN kèm alert chứ không đoán bừa, và đặt idempotency key cho lời gọi ra ngoài."
+
+> Senior tip: Hỏi "nếu tách đối tác giao hàng thứ 5 thì code nghiệp vụ phải sửa bao nhiêu file?" là cách nhanh nhất để kiểm tra ACL có thật hay chỉ là tên gọi. ACL tốt thì câu trả lời chỉ nằm trong package adapter của đối tác mới cùng bảng mapping và test của nó; grep codebase phần domain không thấy một mã trạng thái hay tên field JSON nào của đối tác.`,
+  exercises: [
+    {
+      title: 'ACL chuyển order của đối tác sang model domain',
+      prompt: `Đối tác gửi đơn hàng dạng cặp key-value thô trong {{PartnerOrder}}. Viết {{PartnerAcl.translate}} trả về {{DomainOrder}} đã chuẩn hoá:
+- Bắt buộc có {{order_id}}, {{state}}, {{amount}}, {{currency}}; thiếu, null hoặc chỉ toàn khoảng trắng thì ném {{IllegalArgumentException}}.
+- {{orderId}} = {{order_id}} sau trim.
+- Trạng thái (trim, không phân biệt hoa thường): N/NEW/PENDING → NEW; A/APPROVED/CONFIRMED → APPROVED; R/REJECTED/DECLINED → REJECTED; mã khác → UNKNOWN.
+- Tiền tệ (trim, viết hoa): 704/VND → VND; 840/USD → USD; 978/EUR → EUR; 392/JPY → JPY; mã khác → IllegalArgumentException.
+- {{amount}} dùng dấu chấm ngăn nghìn, dấu phẩy thập phân (ví dụ 1.234,50 hoặc 1.234.567). Phần dấu phẩy (nếu có) chỉ được chứa chữ số và tối đa số chữ số lẻ của tiền tệ: VND/JPY là 0, USD/EUR là 2; vượt hoặc ký tự lạ thì ném IllegalArgumentException. Đổi về đơn vị nhỏ nhất dưới dạng {{long}}.
+- Bỏ qua mọi field khác (campaign, debug…) và không mang dữ liệu thô của đối tác vào {{DomainOrder}}.`,
+      starter: `import java.util.*;
+
+enum OrderStatus { NEW, APPROVED, REJECTED, UNKNOWN }
+
+final class Money {
+    final long amountMinor;
+    final String currency;
+    Money(long amountMinor, String currency) {
+        this.amountMinor = amountMinor;
+        this.currency = currency;
+    }
+}
+
+final class DomainOrder {
+    final String orderId;
+    final Money total;
+    final OrderStatus status;
+    DomainOrder(String orderId, Money total, OrderStatus status) {
+        this.orderId = orderId;
+        this.total = total;
+        this.status = status;
+    }
+}
+
+class PartnerOrder {
+    private final Map<String, String> fields;
+    PartnerOrder(Map<String, String> fields) { this.fields = fields; }
+    String get(String key) { return fields == null ? null : fields.get(key); }
+}
+
+class PartnerAcl {
+    DomainOrder translate(PartnerOrder raw) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    interface Case { String run(); }
+    static void check(String name, Case c) {
+        total++;
+        try {
+            String err = c.run();
+            if (err == null) { passed++; System.out.println("PASS " + name); }
+            else System.out.println("FAIL " + name + ": " + err);
+        } catch (Throwable t) {
+            System.out.println("FAIL " + name + ": " + t);
+        }
+    }
+    static Map<String, String> payload(String... kv) {
+        Map<String, String> m = new HashMap<>();
+        for (int i = 0; i + 1 < kv.length; i += 2) m.put(kv[i], kv[i + 1]);
+        return m;
+    }
+    static boolean throwsIae(Case c) {
+        try { c.run(); return false; }
+        catch (IllegalArgumentException e) { return true; }
+        catch (Throwable t) { return false; }
+    }
+    static String expect(DomainOrder o, String id, long minor, String cur, OrderStatus st) {
+        if (o == null) return "ket qua null";
+        if (!id.equals(o.orderId)) return "orderId=" + o.orderId;
+        if (o.total == null) return "total null";
+        if (o.total.amountMinor != minor) return "amountMinor=" + o.total.amountMinor + " mong doi " + minor;
+        if (!cur.equals(o.total.currency)) return "currency=" + o.total.currency + " mong doi " + cur;
+        if (o.status != st) return "status=" + o.status + " mong doi " + st;
+        return null;
+    }
+    public static void main(String[] args) {
+        check("chuan hoa approved va bo field la", () -> {
+            Map<String, String> f = payload(
+                "order_id", " P-1001 ",
+                "state", " a ",
+                "amount", "1.234,50",
+                "currency", "840",
+                "campaign", "Tet2026",
+                "debug", "retry=2");
+            DomainOrder o = new PartnerAcl().translate(new PartnerOrder(f));
+            return expect(o, "P-1001", 123450L, "USD", OrderStatus.APPROVED);
+        });
+        check("VND scale 0 va ma so 704", () -> {
+            Map<String, String> f = payload(
+                "order_id", "P-2002",
+                "state", "pending",
+                "amount", "1.234.567",
+                "currency", " 704 ");
+            DomainOrder o = new PartnerAcl().translate(new PartnerOrder(f));
+            return expect(o, "P-2002", 1234567L, "VND", OrderStatus.NEW);
+        });
+        check("EUR mot chu so thap phan va DECLINED", () -> {
+            Map<String, String> f = payload(
+                "order_id", "P-3003",
+                "state", "DECLINED",
+                "amount", "10,5",
+                "currency", "eur");
+            DomainOrder o = new PartnerAcl().translate(new PartnerOrder(f));
+            return expect(o, "P-3003", 1050L, "EUR", OrderStatus.REJECTED);
+        });
+        check("ma trang thai la thanh UNKNOWN khong doan", () -> {
+            Map<String, String> f = payload(
+                "order_id", "P-4004",
+                "state", "X-HOLD",
+                "amount", "0",
+                "currency", "JPY");
+            DomainOrder o = new PartnerAcl().translate(new PartnerOrder(f));
+            return expect(o, "P-4004", 0L, "JPY", OrderStatus.UNKNOWN);
+        });
+        check("thieu field bat buoc hoac order_id rong", () -> {
+            boolean missing = throwsIae(() -> {
+                new PartnerAcl().translate(new PartnerOrder(payload("order_id", "P-5005", "state", "N", "amount", "100")));
+                return null;
+            });
+            boolean blank = throwsIae(() -> {
+                new PartnerAcl().translate(new PartnerOrder(payload("order_id", "   ", "state", "N", "amount", "100", "currency", "VND")));
+                return null;
+            });
+            if (!missing) return "thieu currency phai nem IllegalArgumentException";
+            if (!blank) return "order_id rong phai nem IllegalArgumentException";
+            return null;
+        });
+        check("tien te la hoac qua so thap phan", () -> {
+            boolean badCur = throwsIae(() -> {
+                new PartnerAcl().translate(new PartnerOrder(payload("order_id", "P-6006", "state", "N", "amount", "100", "currency", "999")));
+                return null;
+            });
+            boolean usd3 = throwsIae(() -> {
+                new PartnerAcl().translate(new PartnerOrder(payload("order_id", "P-6006", "state", "N", "amount", "10,999", "currency", "USD")));
+                return null;
+            });
+            boolean vndFrac = throwsIae(() -> {
+                new PartnerAcl().translate(new PartnerOrder(payload("order_id", "P-6006", "state", "N", "amount", "1.234,5", "currency", "VND")));
+                return null;
+            });
+            boolean malformed = throwsIae(() -> {
+                new PartnerAcl().translate(new PartnerOrder(payload("order_id", "P-6006", "state", "N", "amount", "12,3,4", "currency", "USD")));
+                return null;
+            });
+            if (!badCur) return "currency 999 phai nem IllegalArgumentException";
+            if (!usd3) return "USD 10,999 vuot 2 chu so phai nem IllegalArgumentException";
+            if (!vndFrac) return "VND co phan thap phan phai nem IllegalArgumentException";
+            if (!malformed) return "amount sai dinh dang phai nem IllegalArgumentException";
+            return null;
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+enum OrderStatus { NEW, APPROVED, REJECTED, UNKNOWN }
+
+final class Money {
+    final long amountMinor;
+    final String currency;
+    Money(long amountMinor, String currency) {
+        this.amountMinor = amountMinor;
+        this.currency = currency;
+    }
+}
+
+final class DomainOrder {
+    final String orderId;
+    final Money total;
+    final OrderStatus status;
+    DomainOrder(String orderId, Money total, OrderStatus status) {
+        this.orderId = orderId;
+        this.total = total;
+        this.status = status;
+    }
+}
+
+class PartnerOrder {
+    private final Map<String, String> fields;
+    PartnerOrder(Map<String, String> fields) { this.fields = fields; }
+    String get(String key) { return fields == null ? null : fields.get(key); }
+}
+
+class PartnerAcl {
+    DomainOrder translate(PartnerOrder raw) {
+        String orderId = required(raw, "order_id");
+        String state = required(raw, "state");
+        String amountText = required(raw, "amount");
+        String currencyRaw = required(raw, "currency").toUpperCase(Locale.ROOT);
+        String currency = normalizeCurrency(currencyRaw);
+        long amountMinor = parseAmountMinor(amountText, scaleOf(currency));
+        return new DomainOrder(orderId, new Money(amountMinor, currency), mapStatus(state));
+    }
+
+    private static String required(PartnerOrder raw, String key) {
+        String v = raw == null ? null : raw.get(key);
+        if (v == null || v.trim().isEmpty()) throw new IllegalArgumentException("missing " + key);
+        return v.trim();
+    }
+
+    private static String normalizeCurrency(String code) {
+        switch (code) {
+            case "704": case "VND": return "VND";
+            case "840": case "USD": return "USD";
+            case "978": case "EUR": return "EUR";
+            case "392": case "JPY": return "JPY";
+            default: throw new IllegalArgumentException("unknown currency " + code);
+        }
+    }
+
+    private static int scaleOf(String currency) {
+        if ("USD".equals(currency) || "EUR".equals(currency)) return 2;
+        return 0;
+    }
+
+    private static OrderStatus mapStatus(String rawState) {
+        String s = rawState.trim().toUpperCase(Locale.ROOT);
+        switch (s) {
+            case "N": case "NEW": case "PENDING": return OrderStatus.NEW;
+            case "A": case "APPROVED": case "CONFIRMED": return OrderStatus.APPROVED;
+            case "R": case "REJECTED": case "DECLINED": return OrderStatus.REJECTED;
+            default: return OrderStatus.UNKNOWN;
+        }
+    }
+
+    private static long parseAmountMinor(String text, int scale) {
+        String t = text.trim();
+        if (t.isEmpty()) throw new IllegalArgumentException("empty amount");
+        String intPart = t;
+        String fracPart = "";
+        int comma = t.indexOf(',');
+        if (comma >= 0) {
+            if (t.indexOf(',', comma + 1) >= 0) throw new IllegalArgumentException("bad amount");
+            intPart = t.substring(0, comma);
+            fracPart = t.substring(comma + 1);
+            if (fracPart.isEmpty() || !digitsOnly(fracPart)) throw new IllegalArgumentException("bad amount");
+            if (fracPart.length() > scale) throw new IllegalArgumentException("too many decimals");
+        }
+        if (intPart.isEmpty() || intPart.startsWith(".") || intPart.endsWith(".") || intPart.contains("..")) {
+            throw new IllegalArgumentException("bad amount");
+        }
+        String digits = intPart.replace(".", "");
+        if (digits.isEmpty() || !digitsOnly(digits)) throw new IllegalArgumentException("bad amount");
+        String normalized = fracPart.isEmpty() ? digits : digits + "." + fracPart;
+        try {
+            return new BigDecimal(normalized).movePointRight(scale).longValueExact();
+        } catch (ArithmeticException e) {
+            throw new IllegalArgumentException("amount out of range");
+        }
+    }
+
+    private static boolean digitsOnly(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+}`,
+      hints: [
+        'Trong {{translate}}: đọc từng field qua {{raw.get(key)}}, trim và kiểm tra null/rỗng; thiếu field bắt buộc thì ném {{IllegalArgumentException}}.',
+        'Tách hàm chuẩn hoá currency (switch trên mã số và chữ) và trạng thái (switch trên chuỗi viết hoa); trả {{OrderStatus.UNKNOWN}} cho mã lạ thay vì đoán.',
+        'Tiền: tách phần nguyên/phần lẻ theo dấu phẩy, bỏ dấu chấm ngăn nghìn, kiểm tra ký tự và số chữ số lẻ không vượt scale, rồi dùng {{new BigDecimal(...)}} với {{movePointRight(scale).longValueExact()}}; bắt {{ArithmeticException}} và ném lại {{IllegalArgumentException}}.',
+      ],
+      explain: `ACL là nơi **duy nhất** biết định dạng của đối tác. {{translate}} làm ba việc: đọc field bắt buộc (thiếu hoặc rỗng thì ném ngay), chuẩn hoá mã trạng thái và tiền tệ, đổi số tiền sang đơn vị nhỏ nhất ({{long}}) theo scale của từng tiền tệ. Mọi field lạ như campaign hay debug bị bỏ qua vì {{PartnerOrder.get}} chỉ được gọi với các key trong hợp đồng; {{DomainOrder}} chỉ chứa kiểu của domain.
+
+Lỗi hay gặp: trả thẳng Map/DTO của đối tác vào domain; map mã lạ im lặng thành một trạng thái hợp lệ (ví dụ mặc định APPROVED); quên trim hoặc phân biệt hoa thường; dùng {{Double}}/{{Float}} cho tiền gây sai số; bỏ dấu chấm ngăn nghìn mà quên dấu phẩy thập phân; không kiểm tra số chữ số lẻ nên VND bị chia lẻ hoặc USD bị mất phần xu; ném lỗi chung chung không có key bị thiếu.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao cần anti-corruption layer khi tích hợp đối tác hoặc hệ legacy?',
+      options: [
+        'Để gọi API đối tác nhanh hơn',
+        'Để model domain chỉ dùng ngôn ngữ của mình, đổi đối tác hoặc field lạ không lan vào nghiệp vụ',
+        'Để đối tác đọc trực tiếp database của mình',
+        'Để bỏ hẳn việc kiểm tra dữ liệu ở biên',
+      ],
+      answer: 1,
+      explain: 'ACL dịch model của đối tác sang model domain và dịch lỗi về enum của domain. Nhờ đó thay đổi schema hay mã lỗi của đối tác chỉ sửa ở adapter, domain không bị rò khái niệm lạ; ACL không làm API nhanh hơn và không thay thế validate biên.',
+    },
+    {
+      q: 'Loại subdomain nào nên ưu tiên mua hoặc dùng giải pháp chuẩn thay vì tự xây?',
+      options: ['Core', 'Supporting', 'Generic', 'Tất cả đều phải tự xây'],
+      answer: 2,
+      explain: 'Generic là bài toán phổ biến như đăng nhập, gửi mail, tìm kiếm cơ bản — không tạo khác biệt cạnh tranh nên mua hoặc dùng thư viện/dịch vụ. Core nên tự làm và đầu tư người giỏi; supporting làm vừa đủ, có thể thuê ngoài.',
+    },
+    {
+      q: 'Shared kernel giữa hai bounded context nên chứa gì?',
+      options: [
+        'Toàn bộ entity và repository dùng chung',
+        'Một phần model nhỏ, ổn định như Money hay OrderId, có thỏa thuận phối hợp khi đổi',
+        'DTO của mọi đối tác tích hợp',
+        'Cả database dùng chung',
+      ],
+      answer: 1,
+      explain: 'Shared kernel càng lớn chi phí phối hợp càng cao và dễ biến thành thư mục Common đầy entity. Chỉ chia sẻ một phần model nhỏ, thực sự ổn định và được cả hai team cùng bảo trì; dữ liệu dùng chung hay entity chung là ranh giới bị phá.',
+    },
+    {
+      q: 'Đối tác gửi mã trạng thái không có trong bảng mapping của ACL. Cách xử lý đúng là gì?',
+      options: [
+        'Gán mặc định APPROVED để không chặn đơn',
+        'Bỏ qua im lặng field đó',
+        'Trả UNKNOWN hoặc từ chối tùy luật nghiệp vụ, đồng thời log/alert để phát hiện đối tác đổi mã',
+        'Lưu nguyên Map thô của đối tác vào entity domain',
+      ],
+      answer: 2,
+      explain: 'Mã lạ là tín hiệu đối tác đã đổi hợp đồng; đoán bừa hoặc nuốt im lặng sẽ tạo trạng thái sai. Domain chỉ nhận mã đã biết hoặc UNKNOWN có đường xử lý rõ, còn adapter log/alert để điều tra và cập nhật mapping.',
+    },
+  ],
+  related: ['architecture-090', 'architecture-019', 'architecture-005'],
+  tags: ['DDD', 'bounded context', 'context map', 'anti-corruption layer', 'subdomain', 'modular monolith'],
+},
+{
+  id: 'lesson-architecture-024',
+  track: 'architecture',
+  order: 24,
+  title: 'CQRS thực tế: tách ghi/đọc, read model bất đồng bộ, versioning và khi nào không nên dùng',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Tách command và query, phân biệt 3 mức CQRS (cùng DB, read model riêng cập nhật bất đồng bộ, kèm event sourcing) và chi phí từng mức',
+    'Thiết kế luồng ghi outbox → relay → projector, xử lý event trùng/sai thứ tự, đo projection lag và xử lý read-your-writes khi read model còn trễ',
+    'Versioning event, projector và read model (shadow/rebuild), nhận diện các trường hợp KHÔNG nên dùng CQRS',
+  ],
+  body: `**Tóm tắt:** CQRS (Command Query Responsibility Segregation) tách mô hình ghi (command) khỏi mô hình đọc (query) để mỗi bên tối ưu cho mục đích riêng: ghi giữ luật nghiệp vụ và nhất quán, đọc phục vụ truy vấn nhanh trên read model đã làm phẳng. Ở dạng thực dụng, command ghi DB chuẩn hoá cùng một dòng outbox trong một transaction; relay đẩy event lên broker; projector cập nhật read model **bất đồng bộ**, nên hệ thống chỉ **nhất quán cuối cùng** (eventual consistency). Cái giá là lag, event trùng/sai thứ tự, versioning và rebuild — vì vậy CQRS không phải mặc định, và đa số hệ thống CRUD không nên dùng. Cơ chế projector idempotent cộng buffer đã học ở bài CQRS và read model (lesson-architecture-011); bài này tập trung vào quyết định, luồng outbox, xử lý nhất quán cuối và vận hành.
+
+### Vì sao một model không tối ưu cho cả ghi và đọc
+Một bảng Orders chuẩn hoá (3NF) ghi nhanh và đúng: mỗi sự thật nằm một nơi, transaction ngắn, khóa dòng nhỏ. Nhưng màn hình seller cần danh sách đơn kèm tên khách, tổng tiền sau giảm giá, số món, trạng thái giao mới nhất, đã hoàn tiền chưa: join 7 bảng, group by, sort, filter tổ hợp. Hai lối đi sai:
+- Thêm nhiều index và cột tổng hợp vào bảng ghi để phục vụ đọc: ghi chậm đi, khóa lâu hơn, mỗi index là một cấu trúc phải cập nhật; một câu UPDATE giờ chạm nhiều trang.
+- Denormalize thẳng vào model ghi: cùng một sự thật nằm ở 3 nơi, code phải cập nhật đồng bộ, lệch dữ liệu là chuyện sớm muộn.
+
+CQRS tách hai việc: command model chỉ lo ghi đúng và giữ invariant; query model chỉ lo trả lời nhanh, có thể là bảng phẳng, cache, search index hay báo cáo, được cập nhật từ thay đổi của command model.
+
+### CQRS là một phổ: chọn mức thấp nhất đủ dùng
+| Mức | Cách làm | Nhất quán | Chi phí | Phù hợp khi |
+|---|---|---|---|---|
+| 1. Tách trong cùng DB/module | Command service ghi bảng chuẩn hoá; query service đọc bằng SQL tối ưu, view hoặc materialized view | Mạnh (cùng transaction) | Thấp | Đa số hệ thống: tách trách nhiệm, query riêng, chưa cần broker |
+| 2. Read model riêng, cập nhật bất đồng bộ | Outbox, relay/broker và projector sang bảng đọc, cache hoặc search riêng | Nhất quán cuối (lag mili giây tới vài giây) | Trung bình: projector, lag, dedup, rebuild | Đọc nặng hơn ghi nhiều lần, nhiều màn hình/báo cáo, cần rebuild view |
+| 3. CQRS + Event Sourcing | Event store là nguồn sự thật, state dựng lại từ event, read model chiếu từ event | Nhất quán cuối | Cao | Cần audit, time-travel, replay làm nguồn sự thật (bài event sourcing) |
+
+Ở mức 1, bạn vẫn có CQRS theo nghĩa tách command và query nhưng không có eventual consistency. Đừng nhảy lên mức 2 khi chưa đo được nhu cầu thực: nếu chỉ một vài query chậm, index đúng, materialized view, read replica hoặc cache thường giải quyết được với chi phí nhỏ hơn nhiều.
+
+### Luồng thực tế mức 2: outbox, relay, projector
+~~~seq
+title: CQRS - command ghi outbox, projector cap nhat read model
+actors: Client | Command | WriteDB | Relay | Projector | ReadDB
+Client -> Command: PlaceOrder
+Command -> WriteDB: insert order + outbox (1 tx)
+WriteDB --> Command: committed, version=5
+Relay -> WriteDB: poll outbox chua gui
+WriteDB --> Relay: OrderPlaced v5
+Relay --> Projector: publish event (at-least-once)
+Projector -> ReadDB: upsert view neu version=5
+Client -> ReadDB: GET /orders
+ReadDB --> Client: view (lag vai tram ms)
+~~~
+Các bước và lý do:
+1. **Command handler** kiểm tra quyền, tải aggregate, chạy luật nghiệp vụ, ghi thay đổi **và** một dòng outbox (eventId, aggregateId, version, type, payload, schemaVersion) trong **cùng một transaction**. Vì sao phải outbox: DB và broker là hai hệ thống, không có transaction chung. Ghi DB xong rồi publish thì crash giữa chừng là mất event, read model không bao giờ biết; publish trước rồi commit thì transaction rollback nhưng consumer đã thấy event, read model có dữ liệu ma. Ghi outbox cùng transaction biến hai việc thành một commit atomic; event chỉ tồn tại nếu nghiệp vụ đã commit.
+2. **Relay** (polling bảng outbox hoặc CDC như Debezium đọc WAL) lấy các dòng chưa gửi, publish lên Kafka/RabbitMQ rồi đánh dấu đã gửi. Nếu crash sau publish trước khi đánh dấu, relay publish lại: broker vì vậy là **at-least-once**, không phải exactly-once. Đây là lý do projector bắt buộc idempotent.
+3. **Projector** nhận event, cập nhật read model và ghi nhận offset/version đã áp dụng. Nếu event và việc ghi version không cùng transaction ở read store, phải thiết kế upsert theo version (ví dụ chỉ update khi version mới hơn) để chạy lại vẫn đúng.
+4. **Read model trễ có chủ đích**: **projection lag** = vị trí mới nhất của luồng/aggregate trừ vị trí đã chiếu, đo p50/p99. SLO ví dụ p99 dưới 500 ms lúc thường, alert khi vượt 5 s; lag tăng liên tục là projector chậm, lỗi hoặc thiếu event.
+
+### Eventual consistency từ góc người dùng
+Người dùng vừa bấm Lưu, API trả về 201 kèm id và version; ngay sau đó màn hình danh sách đọc read model chưa thấy bản ghi. Đây là bài toán **read-your-writes**, không phải bug nếu đã thiết kế rõ. Các cách xử lý:
+
+| Cách | Cơ chế | Đánh đổi |
+|---|---|---|
+| Chờ theo version | Client nhận version/id, poll endpoint đọc đến khi thấy version ≥ vừa ghi | Đơn giản, đúng; thêm endpoint/trạng thái và chờ vài trăm ms |
+| Đọc write side cho bản ghi vừa sửa | Command trả id; màn hình chi tiết đọc write DB trong vài giây đầu | Đúng ngay; vẫn phải scale đọc write side một phần |
+| Cập nhật lạc quan | UI hiển thị ngay từ dữ liệu command trả về, rollback nếu lỗi | UX mượt; xử lý lỗi/conflict phức tạp hơn |
+| Chấp nhận trễ và hiển thị trạng thái | Ghi "đang đồng bộ", tự refresh | Dễ làm; người dùng thấy dữ liệu trễ |
+
+Quy tắc cứng: luật nghiệp vụ cần đúng ngay (số dư khả dụng trước khi rút, tồn kho trước khi xác nhận bán, kiểm tra trùng mã) phải đọc hoặc khóa trên **write side**, không đọc read model bất đồng bộ. Read model là bản chiếu phục vụ hiển thị/tìm kiếm, không phải nguồn quyết định nhất quán.
+
+### Versioning và projector idempotent
+Mỗi event mang: {{eventId}} (định danh duy nhất để dedup), {{aggregateId}}, {{version}} (1, 2, 3… tăng theo từng aggregate, không dùng timestamp vì đồng hồ các máy lệch nhau), {{type}}, payload và {{schemaVersion}} của payload.
+
+Projector giữ hai chốt:
+- **Idempotent:** bỏ qua nếu {{eventId}} đã xử lý; bỏ qua nếu {{version <= lastApplied(aggregateId)}}. Hai chốt bổ sung nhau: version bảo vệ khi event bị phát lại với id mới, eventId bảo vệ khi producer gửi trùng cùng một event.
+- **Đúng thứ tự:** chỉ áp dụng khi {{version == lastApplied + 1}}; nếu lớn hơn thì **đệm (buffer)** theo aggregate; khi lấp đủ khoảng trống thì apply tiếp chuỗi trong buffer. Event trùng hoặc cũ bị bỏ. Nếu một khoảng trống tồn tại quá lâu (mất event), phải alert và reconcile/rebuild từ event log, không tự nhảy cóc áp dụng.
+
+Lưu {{lastApplied}} và danh sách eventId đã xử lý **bền vững** (cùng transaction với read model nếu cùng DB). Nếu chỉ giữ trong bộ nhớ, restart sẽ áp dụng lại và cộng tiền hoặc tăng số lượng hai lần. Trong Kafka, dùng {{aggregateId}} làm partition key để cùng aggregate đi vào một partition (bảo đảm thứ tự trong partition), nhưng projector vẫn phòng thủ vì rebalance và retry vẫn có thể tạo trùng.
+
+### Versioning read model: shadow và rebuild
+Khi đổi công thức chiếu (ví dụ tổng tiền thêm phí giao, đổi cách gộp trạng thái, đổi kiểu dữ liệu cột), đừng sửa bảng read model đang chạy rồi hy vọng mọi thứ khớp. Làm projection phiên bản mới:
+1. Tạo bảng/view v2 (hoặc cột mới với tên khác) và một projector v2 đọc lại event log/outbox từ đầu (hoặc từ checkpoint cũ).
+2. Chạy song song với v1; theo dõi lag; chạy job so sánh/reconcile theo mẫu hoặc toàn bộ ban đêm.
+3. Khi lệch bằng 0 và ổn định qua một chu kỳ (ví dụ 2 ngày), chuyển đọc sang v2, giữ v1 để rollback nhanh.
+4. Sau khi v2 ổn định mới bỏ v1 và dọn projector cũ.
+
+Việc này chỉ khả thi nếu bạn giữ event log/outbox đủ dài và payload có {{schemaVersion}}. Không có event đủ, không thể rebuild chính xác — lúc đó chỉ còn cách chấp nhận dữ liệu cũ hoặc backfill từ write DB và phải chấp nhận trạng thái trung gian. Event schema tiến hoá theo hướng tương thích: thêm field có giá trị mặc định, không xoá hay đổi nghĩa field; thay đổi phá vỡ thì tạo event type mới (V2) hoặc upcaster khi đọc.
+
+### Khi nào KHÔNG nên dùng CQRS
+- **CRUD đơn giản, back-office, admin:** đọc và ghi cùng shape, cùng tần suất; thêm projector, lag, dedup, replay chỉ tăng mã nguồn và thời gian debug, không đổi lại lợi ích gì.
+- **Cần nhất quán mạnh ở hầu hết luồng:** nếu sau khi ghi người dùng phải thấy ngay trong nhiều màn hình/báo cáo và luật liên tục kiểm tra dữ liệu vừa ghi, bạn sẽ phải thêm lối đọc write side cho gần hết màn hình, mất lợi ích chính.
+- **Team chưa có nền tảng vận hành:** chưa có outbox, broker, monitor lag, dead-letter queue, quy trình replay/rebuild và người on-call hiểu projector. Chi phí vận hành lớn hơn lợi ích.
+- **Chưa đo được nhu cầu:** nếu chỉ vài query chậm, hãy thử index đúng, materialized view, read replica, cache, phân trang trước. Chỉ nâng lên read model bất đồng bộ khi có số liệu về p99, tỉ lệ đọc/ghi, số màn hình và nhu cầu rebuild.
+- **Dùng CQRS như cái cớ tách microservices:** hai module ghi/đọc trong cùng monolith là CQRS hợp lệ và thường là đích đúng; tách service là quyết định độc lập.
+
+Dấu hiệu nên dùng: một dữ liệu phục vụ nhiều màn hình/báo cáo với truy vấn khác nhau; đọc nhiều hơn ghi hàng chục lần; cần search/full-text hoặc tổng hợp phức tạp; cần rebuild view khi đổi công thức; read và write cần scale hoặc hạ tầng khác nhau; team đủ người sở hữu việc vận hành.
+
+### Ví dụ đời thực
+Một sàn thương mại điện tử vừa: 200.000 đơn/ngày, giờ cao điểm 600 đơn/phút (khoảng 10 đơn/s), seller xem danh sách đơn 5.000 request/s lúc peak. Ban đầu một PostgreSQL: màn hình seller p99 1.8 s vì join 7 bảng; thêm index cho báo cáo làm ghi chậm 35% và khóa dòng tăng.
+
+Nhóm chuyển sang CQRS mức 2: command ghi bảng chuẩn hoá và outbox trong cùng transaction; relay publish Kafka; projector 2 instance cập nhật bảng {{seller_order_view}} đã gộp sẵn tên khách, tổng tiền, số món, trạng thái mới nhất; lưu {{last_applied_version}} và dedup {{event_id}} cùng transaction với read model. Kết quả: p99 đọc 40 ms, lag p99 250 ms lúc thường và 1.2 s lúc sale; alert khi lag vượt 5 s hoặc có gap quá 60 s.
+
+Một đợt rebalance partition làm event version 5 đến trước version 4 và một event thanh toán bị gửi lại. Nhờ version cộng buffer và dedup, read model cuối cùng vẫn đúng; 12 đơn hiển thị chậm khoảng 800 ms, UI ghi "đang đồng bộ" nên chấp nhận được. Hai tháng sau phát hiện công thức tổng tiền thiếu phí giao: nhóm tạo view v2 shadow, chiếu lại 12 triệu event trên replica mất 15 phút, so sánh hai view trong 2 ngày lệch 0, chuyển đọc sang v2 và giữ v1 để rollback. Sau một quý: p99 đọc giảm từ 1.8 s xuống 40 ms, ghi không còn bị index báo cáo làm chậm, 0 sai lệch; đổi lại phải vận hành thêm relay, hai projector, bảng dedup, dashboard lag và runbook rebuild.
+
+### Lỗi hay gặp
+- Dùng CQRS cho CRUD nhỏ mà không có số liệu lợi ích.
+- Publish event trực tiếp trong transaction hoặc ghi DB rồi mới publish thiếu outbox dẫn tới mất event hoặc event ma khi rollback.
+- Projector không idempotent hoặc chỉ lưu {{lastApplied}} trong bộ nhớ: restart là cộng tiền/tăng số lượng lần nữa.
+- Sắp xếp event theo timestamp thay vì version; bỏ event đến sớm thay vì đệm; không có cảnh báo khi gap kéo dài.
+- Đọc read model cho luật cần nhất quán ngay (số dư, tồn kho) dẫn tới quyết định sai trên dữ liệu cũ.
+- Không giữ event log/outbox đủ lâu hoặc không có {{schemaVersion}} nên không thể rebuild hay nâng cấp projection.
+- Sửa trực tiếp read model đang chạy khi đổi công thức, không có shadow/so sánh/rollback.
+- Không đo projection lag, không có alert, không có reconcile định kỳ hay xử lý poison message/DLQ.
+
+### Liên hệ phỏng vấn
+Trả lời mẫu: "CQRS với tôi là quyết định tách model ghi khỏi model đọc, không phải lúc nào cũng kèm event sourcing. Tôi bắt đầu ở mức nhẹ: tách command service và query service trong cùng DB, query dùng SQL hoặc materialized view tối ưu; chỉ khi đọc nặng gấp hàng chục lần ghi, nhiều màn hình/báo cáo hoặc cần rebuild view thì mới tách read model cập nhật bất đồng bộ. Khi đó command ghi bảng chuẩn hoá và outbox trong cùng transaction để không mất event; relay publish at-least-once lên Kafka; projector idempotent theo eventId và version, đệm event đến sớm, lưu lastApplied cùng transaction với read model. Tôi chấp nhận eventual consistency nên có SLO cho projection lag và cách xử lý read-your-writes: trả version cho client chờ, hoặc đọc write side cho bản ghi vừa sửa; luật cần đúng ngay như số dư, tồn kho thì không đọc read model. Khi đổi công thức chiếu, tôi dựng read model v2 shadow, chiếu lại từ event log, so sánh rồi cutover, giữ v1 để rollback. Tôi không dùng CQRS cho CRUD nhỏ, back-office hoặc team chưa vận hành được lag, DLQ và replay."
+
+> Senior tip: Câu hỏi kiểm tra độ chín về CQRS không phải "projector xử lý trùng thế nào" mà là "read model trễ 2 giây thì màn hình nào của bạn sai và bạn đo lag bằng gì?". Nếu không trả lời được hai ý đó thì chưa nên bật CQRS mức 2; hãy tách command/query trong cùng DB trước, đo p99 và tỉ lệ đọc/ghi, rồi chỉ nâng mức khi số liệu chứng minh.`,
+  exercises: [
+    {
+      title: 'Projector read model tồn kho: idempotent theo eventId/version và đệm event đến sớm',
+      prompt: `Viết {{StockProjector}} dựng read model tồn kho từ chuỗi event. Mỗi {{Event}} có {{eventId}}, {{productId}}, {{version}} (bắt đầu từ 1, tăng dần trên từng sản phẩm), {{type}}, {{qty}}.
+- {{project(Event)}}: bỏ qua event có {{eventId}} đã thấy (kể cả nếu version khác); bỏ qua nếu {{version <= lastApplied}} của sản phẩm; nếu {{version == lastApplied + 1}} thì áp dụng rồi áp dụng tiếp các event đang đệm liên tiếp theo version; nếu lớn hơn {{lastApplied + 1}} thì đệm lại chờ.
+- Khi áp dụng event: StockAdded cộng onHand; StockReserved cộng reserved; StockShipped trừ cả onHand lẫn reserved; StockReleased trừ reserved; cập nhật {{appliedVersion}} của view.
+- {{view(productId)}} trả {{StockView}} hiện tại hoặc {{null}} nếu chưa áp dụng event nào cho sản phẩm đó. Sản phẩm mới chỉ có event version 2, 3 trong buffer thì view vẫn null cho tới khi version 1 tới.`,
+      starter: `import java.util.*;
+
+class Event {
+    final String eventId;
+    final String productId;
+    final int version;
+    final String type;
+    final int qty;
+    Event(String eventId, String productId, int version, String type, int qty) {
+        this.eventId = eventId;
+        this.productId = productId;
+        this.version = version;
+        this.type = type;
+        this.qty = qty;
+    }
+}
+
+class StockView {
+    String productId;
+    int onHand;
+    int reserved;
+    int appliedVersion;
+}
+
+class StockProjector {
+    void project(Event e) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    StockView view(String productId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    interface Case { String run(); }
+    static void check(String name, Case c) {
+        total++;
+        try {
+            String err = c.run();
+            if (err == null) { passed++; System.out.println("PASS " + name); }
+            else System.out.println("FAIL " + name + ": " + err);
+        } catch (Throwable t) {
+            System.out.println("FAIL " + name + ": " + t);
+        }
+    }
+    static String expect(StockView v, String id, int onHand, int reserved, int ver) {
+        if (v == null) return "view null";
+        if (!id.equals(v.productId)) return "productId=" + v.productId;
+        if (v.onHand != onHand) return "onHand=" + v.onHand + " mong doi " + onHand;
+        if (v.reserved != reserved) return "reserved=" + v.reserved + " mong doi " + reserved;
+        if (v.appliedVersion != ver) return "appliedVersion=" + v.appliedVersion + " mong doi " + ver;
+        return null;
+    }
+    public static void main(String[] args) {
+        check("chuoi dung thu tu", () -> {
+            StockProjector p = new StockProjector();
+            p.project(new Event("e1", "P1", 1, "StockAdded", 100));
+            p.project(new Event("e2", "P1", 2, "StockReserved", 30));
+            p.project(new Event("e3", "P1", 3, "StockShipped", 10));
+            p.project(new Event("e4", "P1", 4, "StockReleased", 5));
+            return expect(p.view("P1"), "P1", 90, 15, 4);
+        });
+        check("sai thu tu duoc dem cho toi khi du gap", () -> {
+            StockProjector p = new StockProjector();
+            Event e1 = new Event("e1", "P1", 1, "StockAdded", 100);
+            Event e2 = new Event("e2", "P1", 2, "StockReserved", 30);
+            Event e3 = new Event("e3", "P1", 3, "StockShipped", 10);
+            Event e4 = new Event("e4", "P1", 4, "StockReleased", 5);
+            p.project(e1);
+            p.project(e3);
+            p.project(e4);
+            String mid = expect(p.view("P1"), "P1", 100, 0, 1);
+            if (mid != null) return "sau e1,e3,e4: " + mid;
+            p.project(e2);
+            return expect(p.view("P1"), "P1", 90, 15, 4);
+        });
+        check("eventId trung bi bo qua ke ca version khac", () -> {
+            StockProjector p = new StockProjector();
+            p.project(new Event("e1", "P1", 1, "StockAdded", 100));
+            p.project(new Event("e1", "P1", 2, "StockAdded", 999));
+            p.project(new Event("e2", "P1", 2, "StockReserved", 30));
+            return expect(p.view("P1"), "P1", 100, 30, 2);
+        });
+        check("trung version voi eventId moi khong ap dung lai", () -> {
+            StockProjector p = new StockProjector();
+            p.project(new Event("a1", "P1", 1, "StockAdded", 100));
+            p.project(new Event("a2", "P1", 2, "StockReserved", 30));
+            p.project(new Event("x2", "P1", 2, "StockReserved", 1000));
+            return expect(p.view("P1"), "P1", 100, 30, 2);
+        });
+        check("nhieu san pham xen ke doc lap", () -> {
+            StockProjector p = new StockProjector();
+            p.project(new Event("e1", "P1", 1, "StockAdded", 100));
+            p.project(new Event("f2", "P2", 2, "StockReserved", 20));
+            p.project(new Event("e2", "P1", 2, "StockReserved", 30));
+            p.project(new Event("f1", "P2", 1, "StockAdded", 50));
+            p.project(new Event("e3", "P1", 3, "StockShipped", 10));
+            p.project(new Event("e4", "P1", 4, "StockReleased", 5));
+            String a = expect(p.view("P1"), "P1", 90, 15, 4);
+            if (a != null) return "P1: " + a;
+            return expect(p.view("P2"), "P2", 50, 20, 2);
+        });
+        check("san pham moi chi co event tuong lai thi view null", () -> {
+            StockProjector p = new StockProjector();
+            p.project(new Event("g3", "P3", 3, "StockShipped", 2));
+            if (p.view("P3") != null) return "P3 chua co v1 ma view khong null";
+            if (p.view("unknown") != null) return "san pham la phai tra null";
+            p.project(new Event("g1", "P3", 1, "StockAdded", 10));
+            String mid = expect(p.view("P3"), "P3", 10, 0, 1);
+            if (mid != null) return "sau g1: " + mid;
+            p.project(new Event("g2", "P3", 2, "StockReserved", 4));
+            return expect(p.view("P3"), "P3", 8, 2, 3);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class Event {
+    final String eventId;
+    final String productId;
+    final int version;
+    final String type;
+    final int qty;
+    Event(String eventId, String productId, int version, String type, int qty) {
+        this.eventId = eventId;
+        this.productId = productId;
+        this.version = version;
+        this.type = type;
+        this.qty = qty;
+    }
+}
+
+class StockView {
+    String productId;
+    int onHand;
+    int reserved;
+    int appliedVersion;
+}
+
+class StockProjector {
+    private final Map<String, StockView> views = new HashMap<>();
+    private final Map<String, Integer> lastApplied = new HashMap<>();
+    private final Map<String, Map<Integer, Event>> buffer = new HashMap<>();
+    private final Set<String> processedEventIds = new HashSet<>();
+
+    void project(Event e) {
+        if (e == null || e.eventId == null || e.productId == null) return;
+        if (processedEventIds.contains(e.eventId)) return;
+        int last = lastApplied.getOrDefault(e.productId, 0);
+        if (e.version <= last) {
+            processedEventIds.add(e.eventId);
+            return;
+        }
+        if (e.version == last + 1) {
+            apply(e);
+            processedEventIds.add(e.eventId);
+            Map<Integer, Event> buf = buffer.get(e.productId);
+            if (buf != null) {
+                int next = lastApplied.get(e.productId) + 1;
+                while (buf.containsKey(next)) {
+                    Event ne = buf.remove(next);
+                    apply(ne);
+                    processedEventIds.add(ne.eventId);
+                    next = lastApplied.get(e.productId) + 1;
+                }
+                if (buf.isEmpty()) buffer.remove(e.productId);
+            }
+        } else {
+            Map<Integer, Event> buf = buffer.computeIfAbsent(e.productId, k -> new HashMap<>());
+            buf.putIfAbsent(e.version, e);
+            processedEventIds.add(e.eventId);
+        }
+    }
+
+    private void apply(Event e) {
+        StockView v = views.get(e.productId);
+        if (v == null) {
+            v = new StockView();
+            v.productId = e.productId;
+            v.onHand = 0;
+            v.reserved = 0;
+            v.appliedVersion = 0;
+            views.put(e.productId, v);
+        }
+        if ("StockAdded".equals(e.type)) {
+            v.onHand += e.qty;
+        } else if ("StockReserved".equals(e.type)) {
+            v.reserved += e.qty;
+        } else if ("StockShipped".equals(e.type)) {
+            v.onHand -= e.qty;
+            v.reserved -= e.qty;
+        } else if ("StockReleased".equals(e.type)) {
+            v.reserved -= e.qty;
+        }
+        v.appliedVersion = e.version;
+        lastApplied.put(e.productId, e.version);
+    }
+
+    StockView view(String productId) {
+        return views.get(productId);
+    }
+}`,
+      hints: [
+        'Giữ {{Map<String, StockView> views}}, {{Map<String, Integer> lastApplied}}, {{Map<String, Map<Integer, Event>> buffer}} và {{Set<String> processedEventIds}}.',
+        'Trong {{project}}: kiểm tra eventId trùng trước; lấy last mặc định 0; nếu {{version <= last}} bỏ qua (nhớ đánh dấu eventId đã thấy); nếu {{version == last + 1}} thì apply rồi while buffer chứa {{lastApplied + 1}}; ngược lại đệm vào buffer theo version.',
+        'apply: StockAdded cộng onHand, StockReserved cộng reserved, StockShipped trừ cả onHand và reserved, StockReleased trừ reserved; đặt appliedVersion = version và cập nhật lastApplied.',
+      ],
+      explain: `Projector giữ read model ({{views}}), version cuối đã áp dụng theo từng sản phẩm ({{lastApplied}}), vùng đệm event đến sớm ({{buffer}} theo sản phẩm rồi theo version) và tập {{eventId}} đã thấy ({{processedEventIds}}). Hai chốt chống trùng bổ sung nhau: eventId chặn producer gửi lại cùng event kể cả với version khác; version chặn phát lại với eventId mới hoặc event cũ hơn. Với event đến sớm (version > lastApplied + 1), projector chỉ đệm, không áp dụng vội; khi gap được lấp, vòng while xả liên tiếp các version kế tiếp nên read model cuối cùng luôn đúng dù thứ tự đến lộn xộn.
+
+Lỗi hay gặp: chỉ kiểm tra version mà quên eventId (hoặc ngược lại); áp dụng ngay event version cao làm reserved/onHand sai rồi không sửa được; bỏ event đến sớm thay vì đệm nên mất cập nhật; tạo StockView ngay khi nhận event tương lai khiến {{view}} trả bản ghi rỗng; để buffer hoặc lastApplied trong bộ nhớ cục bộ rồi tưởng là đã bền vững (thực tế khi restart phải khôi phục từ DB/offset); quên xả buffer sau khi apply nên các event đã đủ điều kiện nằm chờ mãi. Trong hệ thống thật, nếu gap kéo dài (mất event) phải alert/reconcile chứ không tự bỏ qua version thiếu.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao command handler phải ghi outbox trong cùng transaction với thay đổi nghiệp vụ?',
+      options: [
+        'Để ghi nhanh hơn khi không có broker',
+        'Để DB commit và việc phát event không lệch nhau: không mất event khi crash, không phát event ma khi rollback',
+        'Để thay thế hoàn toàn broker',
+        'Để projector không cần idempotent',
+      ],
+      answer: 1,
+      explain: 'DB và broker không có transaction chung. Ghi DB rồi publish có thể mất event nếu crash giữa chừng; publish trước khi commit có thể phát event khi transaction rollback. Outbox cùng transaction biến hai việc thành một commit, relay publish lại từ outbox nên broker là at-least-once và projector vẫn phải idempotent.',
+    },
+    {
+      q: 'Event version 5 của một aggregate đến projector trước version 4. Cách xử lý đúng là gì?',
+      options: [
+        'Áp dụng version 5 ngay để read model sớm nhất có thể',
+        'Bỏ hẳn version 5 vì chưa đúng thứ tự',
+        'Đệm version 5, chờ version 4 rồi áp dụng liên tiếp theo thứ tự version',
+        'Sắp xếp lại theo timestamp của producer',
+      ],
+      answer: 2,
+      explain: 'Áp dụng ngay dễ tạo trạng thái sai, bỏ hẳn có thể mất cập nhật; timestamp không đáng tin vì đồng hồ máy lệch. Đệm theo version và áp dụng khi gap được lấp đảm bảo đúng thứ tự logic của aggregate.',
+    },
+    {
+      q: 'Trường hợp nào sau đây CQRS mức 2 (read model cập nhật bất đồng bộ) thường là KHÔNG nên dùng?',
+      options: [
+        'Ứng dụng CRUD back-office nhỏ, đọc và ghi cùng mẫu và team chưa có monitor lag, DLQ hay quy trình replay',
+        'Một dữ liệu phục vụ nhiều màn hình báo cáo có truy vấn phức tạp, đọc nhiều hơn ghi hàng chục lần',
+        'Cần rebuild read model khi đổi công thức chiếu',
+        'Read và write cần scale hoặc hạ tầng khác nhau',
+      ],
+      answer: 0,
+      explain: 'CRUD nhỏ không có khác biệt về profile đọc/ghi; thêm projector, lag, dedup, rebuild chỉ tăng chi phí và điểm hỏng. Ba phương án còn lại đúng là các dấu hiệu nên dùng read model riêng.',
+    },
+    {
+      q: 'Khi đổi công thức chiếu read model đang chạy, cách làm an toàn nhất là gì?',
+      options: [
+        'Sửa trực tiếp bảng read model cũ và chạy lại từ đầu nếu sai',
+        'Tạo projection v2 ghi vào bảng mới, chiếu lại từ event log, chạy song song/so sánh rồi cutover và giữ v1 để rollback',
+        'Xoá toàn bộ event cũ vì đã có read model mới',
+        'Tắt projector, sửa tay dữ liệu read model rồi bật lại',
+      ],
+      answer: 1,
+      explain: 'Shadow projection v2 cho phép chiếu lại từ event log, đối chiếu với v1, chuyển đọc khi không lệch và rollback nhanh. Sửa trực tiếp hoặc sửa tay không có cách so sánh/hoàn tác; xoá event cũ làm mất khả năng rebuild.',
+    },
+  ],
+  related: ['architecture-109', 'architecture-069', 'architecture-027'],
+  tags: ['CQRS', 'read model', 'eventual consistency', 'outbox', 'projection lag', 'idempotent', 'versioning'],
 }
 );
 
