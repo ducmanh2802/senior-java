@@ -4164,6 +4164,11 @@ window.DATA_INDEX = {
     ["scm-008","scm","senior"],
     ["scm-009","scm","senior"],
     ["scm-010","scm","lead"],
+    ["scm-011","scm","mid"],
+    ["scm-012","scm","senior"],
+    ["scm-013","scm","senior"],
+    ["scm-014","scm","senior"],
+    ["scm-015","scm","lead"],
   ],
   algos: [
     {"id":"algo-001","title":"Two Sum","difficulty":"easy","pattern":"Hash Map"},

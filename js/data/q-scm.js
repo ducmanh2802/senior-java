@@ -725,5 +725,434 @@ Công ty hư cấu **Việt Hưng Logistics** (40 kho, 2,5 tỷ movement) chuy�
       'Bạn thiết kế job đối chiếu Oracle với lake ra sao để không tốn quá nhiều tải trên Oracle?'
     ],
     tags: ['scm', 'data-modeling', 'star-schema', 'period-close', 'migration', 'polars']
+  },
+  {
+    id: 'scm-011',
+    topic: 'scm',
+    level: 'mid',
+    q: 'Phòng kế hoạch đang đặt hàng theo phản xạ "hết hàng mới mua". Bạn thuyết phục họ chuyển sang dự báo nhu cầu và S&OP hằng tháng thế nào: dữ liệu dự báo lưu theo phiên bản nào, safety stock tính theo chu kỳ đặt hàng lại (review period) ra sao, và luồng từ forecast đã duyệt tới đề nghị mua (PR) trong hệ thống hoạt động thế nào?',
+    a: `**Tóm tắt:** S&OP là nhịp hằng tháng để sales, marketing và supply chốt **một con số nhu cầu**, rồi supply biến nó thành kế hoạch cung ứng. Hệ thống không ghi đè forecast mà lưu **các forecast run bất biến** (cutoff_date, model, DRAFT/APPROVED); chỉ bản APPROVED được tính safety stock, mức đặt hàng và sinh đề nghị mua. Với chu kỳ review R, safety stock phủ cả R + lead time L: SS ≈ z × σ_ngày × căn(R + L).
+
+### Vì sao có phiên bản forecast và nhịp S&OP
+Sales dự báo theo khách, marketing theo khuyến mãi, kho chỉ thấy đơn đã về; thiếu nhịp S&OP thì phòng mua nhận ba con số. Chu kỳ chuẩn: demand review → supply review (tồn, lead time, năng lực) → reconciliation → executive chốt.
+
+~~~flow
+title: Chu kỳ S&OP hằng tháng
+dir: TB
+sales[Sales: dự báo nhu cầu] -> fc[Forecast run DRAFT]
+hist[(Bán thực tế 104 tuần)] -> fc
+fc -> dem[Demand + supply review]
+dem -> rec[Reconciliation cung cầu]
+rec -> exec[Executive S&OP duyệt]
+exec -> plan[Plan APPROVED bất biến]
+plan -> pr[Đề nghị mua PR]
+~~~
+
+### Dữ liệu cần lưu
+- {{demand_forecast_run}}(run_id, cutoff_date, model, status, approved_by): APPROVED rồi không sửa; đổi phải tạo run mới có lý do, người duyệt.
+- {{demand_forecast_line}}(run_id, sku_id, week_start, qty).
+- {{sku_policy}}(sku_id, warehouse_id, review_period_days, lead_time_days, safety_stock).
+- Vị trí tồn để đặt: position = on_hand + on_order - backorder, không chỉ on_hand.
+
+Giữ run lịch sử để 6 tháng sau giải trình "vì sao tháng 3 đặt 4.000 cái" và đo chất lượng dự báo; ghi đè là mất bằng chứng.
+
+### Safety stock theo chu kỳ review
+| Nhịp review | Khi nào đặt | Khoảng bảo vệ | Safety stock |
+|---|---|---|---|
+| Liên tục (s, Q) | chạm reorder point, xét mỗi giao dịch | L | z × σ_ngày × căn(L) |
+| Định kỳ (R, S) | mỗi R ngày, đặt bù lên mức S | R + L | z × σ_ngày × căn(R + L) |
+
+Với định kỳ: S = nhu cầu (R + L) + SS, cuối kỳ review lấy S trừ position. Ví dụ trung bình 120 cái/ngày, σ_ngày 35, L = 10, R = 7, phục vụ 95% (z = 1,65): SS ≈ 1,65 × 35 × căn 17 ≈ 238 (làm tròn 239); S = 120 × 17 + 239 = **2.279**. Nếu position = 1.350 thì đặt 929 cái. R dài làm SS tăng theo căn(R + L): tiết kiệm phí đặt nhưng tốn vốn tồn; rút R cho nhóm A, giữ dài cho nhóm C.
+
+### Luồng từ forecast duyệt tới PR
+~~~sql
+-- Đặt bù lên S = forecast chu kỳ + SS, chỉ dùng forecast APPROVED
+WITH need AS (
+  SELECT f.sku_id, SUM(f.qty) AS fcast_cycle
+  FROM demand_forecast_line f
+  JOIN demand_forecast_run r ON r.run_id = f.run_id
+  WHERE r.run_id = :run_id AND r.status = 'APPROVED'
+    AND f.week_start >= :cycle_start AND f.week_start < :cycle_end
+  GROUP BY f.sku_id
+)
+SELECT p.sku_id, p.warehouse_id, n.fcast_cycle + p.safety_stock AS order_up_to,
+       pos.position,
+       GREATEST(0, n.fcast_cycle + p.safety_stock - pos.position) AS order_qty
+FROM sku_policy p
+JOIN need n ON n.sku_id = p.sku_id
+JOIN inventory_position pos
+  ON pos.sku_id = p.sku_id AND pos.warehouse_id = p.warehouse_id
+WHERE p.warehouse_id = :wh
+  AND n.fcast_cycle + p.safety_stock > pos.position;
+~~~
+{{order_up_to}} = forecast (R + L) + SS, tính lại khi duyệt plan; lưu cả {{raw_order_qty}} và {{rounded_order_qty}} sau khi làm tròn thùng 24 hoặc MOQ để giải thích độ lệch.
+
+### Đo chất lượng dự báo
+- **Bias** = tổng(forecast − actual) / tổng actual; bias −10% là đặt thiếu kế hoạch cả năm.
+- **WAPE** = tổng|actual − forecast| / tổng actual; dùng thay MAPE vì MAPE nổ khi actual nhỏ hoặc bằng 0.
+- Đo theo tầm dự báo (1, 4, 12 tuần), theo nhóm hàng và so với baseline ngây thơ (tuần trước cùng kỳ hoặc trung bình 4 tuần); model thua baseline thì đừng dùng.
+
+### Bẫy production
+- Sửa bản APPROVED giữa kỳ làm plan/PO đã sinh không còn khớp; thay đổi phải là run mới kèm diff và lý do.
+- Quên on-order: tuần nào cũng đặt lại cùng nhu cầu, tạo đơn trùng.
+- Khuyến mãi, ngày lễ chưa đánh dấu trong lịch sử: model học cú tăng thành xu hướng, đặt dư cả năm.
+- Lead time tăng từ 10 lên 25 ngày mà không cập nhật SS: SS tăng theo căn 35 thay vì căn 17, gần gấp rưỡi.
+
+### Ví dụ đời thực
+Công ty hư cấu **Đại Phát Home** (1.200 SKU) ghi đè forecast mỗi tháng và phòng mua tự đặt theo cảm tính. WAPE tháng đầu đo được 34%, hết hàng nhóm A 7,5% số ngày. Đổi sang forecast run có phiên bản, review hằng tuần cho nhóm A (R = 7, L trung bình 10, σ 35), safety stock theo R + L và S tính lại từ forecast đã duyệt: WAPE giảm còn 24% sau 3 chu kỳ, ngày tồn bình quân từ 62 xuống 47 ngày, hết hàng nhóm A còn 2,8%, và phòng mua ngừng đặt trùng khoảng 18% số dòng PR.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi coi dự báo là dữ liệu có phiên bản, không phải ô số bị ghi đè. Mỗi chu kỳ S&OP tạo forecast run với cutoff_date, model và trạng thái; khi duyệt thì bản đó bất biến, plan và đề nghị mua trỏ tới run_id, nên sáu tháng sau vẫn giải trình được vì sao đặt ngần đó. Về tồn, rà soát mỗi R ngày thì hàng phải phủ tới lần đặt kế tiếp cộng lead time, nên safety stock dùng căn của R cộng L. Ví dụ mỗi ngày bán 120, sigma 35, lead time 10, review 7, mức 95%: safety stock khoảng 239, mức đặt 2.279; cuối kỳ lấy mức đó trừ vị trí tồn gồm hàng đang về. Tôi đo bằng WAPE và bias theo tầm dự báo, so với baseline ngây thơ, vì MAPE nổ trên mã bán ít, và luôn rà bẫy: sửa bản đã duyệt, quên on-order, lead time chưa cập nhật."
+
+> Senior tip: Hãy hỏi phòng mua xem ai thực sự bấm nút đặt hàng và dữ liệu nào họ nhìn. Nếu hệ thống đưa ra đề nghị mà họ vẫn sửa 40% số dòng, đừng vội tăng độ phức tạp của model; hãy ghi lại lý do sửa vài tuần, thường lỗi nằm ở lead time hoặc lịch khuyến mãi chưa có trong dữ liệu.`,
+    follow: [
+      'Vì sao safety stock đặt định kỳ dùng căn(R + L) còn đặt liên tục chỉ dùng căn(L)?',
+      'Bản forecast đã duyệt nhưng khách lớn báo tăng đột biến giữa kỳ: bạn xử lý trong hệ thống thế nào?',
+      'WAPE khác MAPE ở đâu và vì sao dùng WAPE cho hàng bán chậm?'
+    ],
+    tags: ['scm', 'sop', 'demand-forecast', 'safety-stock', 'reorder-cycle']
+  },
+  {
+    id: 'scm-012',
+    topic: 'scm',
+    level: 'senior',
+    q: 'Một SKU đang có hàng ở 3 kho, tồn mỗi kho không đủ cho một đơn lớn và cùng lúc nhiều đơn tranh nhau. Bạn thiết kế tầng phân bổ đa kho và ATP (available-to-promise) thế nào để vừa không bán vượt tồn, vừa chọn được kho hay tổ hợp kho hợp lý? Nêu cách xử lý khi hàng thiếu so với tổng nhu cầu.',
+    a: `**Tóm tắt:** ATP là lời hứa "giao được bao nhiêu, ngày nào"; với nhiều kho nó là **lưới** (kho × ngày), không phải một con số. Khi đơn tới, hệ thống xếp hạng phương án nguồn (một kho đủ hàng, hoặc tổ hợp kho theo chi phí và ngày giao) rồi **giữ hàng nguyên tử** trên từng kho trong một transaction; thiếu thì chia sẻ theo chính sách ưu tiên/thị phần. ATP chỉ để tư vấn, còn sự thật nằm ở bút toán giữ chỗ có điều kiện.
+
+### ATP theo kho và theo ngày
+Với cặp (kho, SKU), ATP ngày D = on_hand + hàng về dự kiến (PO/ASN, chuyển kho) có ETA ≤ D − reserved − safety floor − allocation CONFIRMED hứa tới D. Cộng dồn theo ngày: ngày 10/12 có 80, ngày 15/12 thêm 100 thì đơn hứa 15/12 được 180.
+
+Hai quy ước dễ sai: **reserved** đã nằm trong inventory nên không trừ lại; cam kết tương lai chưa xuất trừ riêng; **safety floor** không được hứa bán.
+
+### Chọn nguồn hàng: không chỉ "kho gần nhất còn hàng"
+Xếp hạng nguồn (sourcing) nên là điểm số, không phải một if duy nhất:
+
+| Tiêu chí | Ảnh hưởng | Vì sao |
+|---|---|---|
+| Giao đủ trong MỘT kho | rất cao | giảm phí đóng gói |
+| Ngày giao sớm nhất (gần khách, cut-off) | cao | SLA giao hàng |
+| Chi phí vận chuyển + phí xử lý | trung bình | split 3 kho có thể lỗ |
+| Ràng buộc khách (kho chỉ định, hàng đông lạnh) | cứng | loại phương án |
+
+Giới hạn số kho mỗi đơn (ví dụ 2) và phạt mỗi lần chia: tối ưu ngây thơ tạo 3 kiện cho đơn 20 cái, phí vận chuyển tăng hơn tiết kiệm. Một kho đủ cả đơn thì chọn kho điểm cao nhất; nếu không, chia theo tổ hợp kho trong giới hạn, rồi mới giữ chỗ.
+
+### Giữ chỗ khi nhiều đơn tranh nhau
+Đọc ATP rồi mới UPDATE là bẫy kinh điển: hai request cùng thấy còn 20, cùng giữ 20. Cách đúng là UPDATE có điều kiện từng kho, kiểm rowcount, cả đơn trong một transaction; thiếu một kho thì rollback hoặc lùi phương án.
+
+~~~sql
+-- Giữ hàng ở một kho, lần lượt các kho trong cùng transaction
+UPDATE inventory
+SET reserved = reserved + :take
+WHERE sku_id = :sku AND warehouse_id = :wh
+  AND on_hand - reserved - safety_floor >= :take;
+-- rowcount = 1: ghi stock_allocation; rowcount = 0: thiếu hàng -> đổi take hoặc rollback
+~~~
+
+~~~java
+@Transactional
+public List<Allocation> allocate(long lineId, long sku, int qty, List<WhPlan> plans) {
+    List<Allocation> out = new ArrayList<>();
+    int left = qty;
+    for (WhPlan p : plans) {                    // xếp theo điểm sourcing
+        if (left == 0) break;
+        int take = Math.min(left, p.atp());
+        if (inventoryRepo.reserve(sku, p.warehouseId(), take) == 0) continue;
+        out.add(allocationRepo.insert(lineId, sku, p.warehouseId(), take));
+        left -= take;
+    }
+    if (left > 0) throw new InsufficientStock(sku, left); // rollback toàn bộ
+    return out;
+}
+~~~
+Lưu ý: {{plans}} có thể lấy ATP hơi cũ; bước {{reserve}} mới quyết định. Sắp theo {{sku, warehouse_id}} trước khi khoá để tránh deadlock; thiếu kho thì rollback rồi thử phương án khác.
+
+### Khi tổng cung nhỏ hơn tổng cầu
+Phải chọn chính sách nghiệp vụ và ghi vào dữ liệu:
+- **Ưu tiên**: khách SLA vàng, đơn y tế, đã trả trước; dùng {{priority_tier}} và ngưỡng giữ chỗ mỗi khách.
+- **Fair-share** trong cùng hạng: đơn trong 24 giờ nhận cùng tỷ lệ (ví dụ 70%), phần còn lại vào backorder; tránh FCFS kẻo đơn nhỏ đến trước làm đói khách lớn.
+- **Backorder có ngày hứa** tính từ ATP tương lai, không hứa bừa.
+- **Hết hạn giữ chỗ**: đơn chưa thanh toán giữ tối đa 30 phút; job nhả reserved, xoá allocation.
+
+Bảng {{stock_allocation}} thay cột {{reserved}}: một dòng đơn có thể chia nhiều kho, cần biết phần nào hứa ngày nào để huỷ/hết hạn nhả đúng và báo cáo tỷ lệ chia.
+
+### Bẫy production
+- Cộng ATP 3 kho rồi giữ ở một kho: 12 + 8 + 20 = 40 nhưng không kho nào đủ 40 cho một kiện.
+- Giữ chỗ kho A xong mới phát hiện kho B hết, không rollback: đơn thất bại nhưng kho A vẫn bị khoá.
+- Dùng cache ATP để giữ hàng là oversell; cache chỉ được dùng để hiển thị.
+- Quên cut-off (đơn sau 16:00 đi chuyến hôm sau) làm ngày hứa lệch một ngày.
+
+### Ví dụ đời thực
+**VinaShop Retail** có 3 kho (HN, ĐN, HCM). Đợt sale còn 40 cái SKU 2001 (HN 12, ĐN 8, HCM 20), 90 đơn tranh nhau trong 2 phút. Code cũ cộng tồn 40 rồi trừ ở kho mặc định: nhận 40 đơn, oversell 19 cái, 63% đơn phải xin lỗi khách. Tầng mới xếp hạng nguồn, giữ chỗ bằng UPDATE có điều kiện trong một transaction, ưu tiên SLA vàng rồi fair-share: 22 đơn đầu được giao đủ/một phần có ngày hứa, 18 đơn vào backorder; oversell 0, p95 giữ chỗ 38 ms. Đơn chia 2 kho tăng lên 12%, phí vận chuyển tăng khoảng 4%, đổi lại không còn huỷ vì hết hàng.
+
+### Trả lời mẫu khi phỏng vấn
+"Với nhiều kho, tôi coi ATP là lưới kho nhân ngày: on-hand cộng hàng về dự kiến trừ reserved, safety floor và cam kết tương lai. Khi đơn tới, tôi xếp hạng phương án nguồn: ưu tiên một kho giao đủ, rồi ngày giao, chi phí, giới hạn số kho chia và ràng buộc khách. ATP chỉ để tư vấn; quyết định thật là UPDATE có điều kiện trên từng kho, kiểm rowcount, cả đơn trong một transaction, thiếu thì rollback rồi chọn phương án kế tiếp hoặc backorder, nhờ vậy hai đơn không cùng đọc thấy còn hàng rồi cùng giữ. Khi cung thiếu, tôi ưu tiên theo hạng khách, fair-share trong cùng hạng, phần thiếu có ngày hứa theo ATP tương lai. Tôi lưu allocation theo từng kho thay vì chỉ cộng reserved để huỷ hay hết hạn nhả đúng phần, và tránh cộng tồn nhiều kho, dùng cache ATP để giữ hàng."
+
+> Senior tip: Ở công ty bán lẻ đa kho, hãy đo tỷ lệ đơn phải chia kho và phí vận chuyển tăng thêm trước khi mở rộng "lấy từ mọi kho còn hàng". Một quy tắc đơn giản là chỉ cho chia kho khi đơn trên ngưỡng giá trị hoặc khách trả phí, phần còn lại đi từ một kho dù chậm hơn một ngày.`,
+    follow: [
+      'Vì sao không dùng cache ATP để quyết định giữ hàng? Cache được dùng ở đâu?',
+      'Fair-share trong 24 giờ tính thế nào cho đơn đến ở các thời điểm khác nhau?',
+      'Một đơn chia 2 kho: nếu một kho xuất lỗi, bạn xử lý allocation và ngày hứa ra sao?'
+    ],
+    tags: ['scm', 'atp', 'multi-warehouse', 'allocation', 'reservation']
+  },
+  {
+    id: 'scm-013',
+    topic: 'scm',
+    level: 'senior',
+    q: 'Khách trả hàng vì nhiều lý do (hư hỏng, không vừa ý, giao nhầm). Bạn thiết kế quy trình reverse logistics từ RMA tới nhập lại kho và hoàn tiền thế nào để tồn kho đúng, hoàn tiền không bị trùng, và hàng trả không bị bán nhầm là hàng mới?',
+    a: `**Tóm tắt:** Hàng trả đi ngược luồng: **RMA** duyệt theo chính sách → vận chuyển về trung tâm trả → **nhận và QC phân loại** (nguyên vẹn, refurbish, trả nhà cung cấp, huỷ) → chỉ phần đạt mới nhập lại AVAILABLE theo giá vốn gốc → **hoàn tiền** một lần theo trạng thái quyết định. Hai điểm sống còn: tồn không tăng trước khi QC xong, và hoàn tiền là máy trạng thái có idempotency key chống retry/gọi trùng.
+
+### Luồng và trạng thái
+~~~flow
+title: Vòng đời hàng trả
+dir: TB
+req[Yêu cầu trả RMA] -> appr[Duyệt theo chính sách]
+appr -> qc[Nhận tại trung tâm trả, QC]
+restock[Nhập lại AVAILABLE]
+refurb[Refurbish / grade B]
+rtv[Trả NCC RTV]
+scrap[Huỷ, ghi ADJ]
+refund[Hoàn tiền]
+qc --> restock: Nguyên vẹn
+qc --> refurb: Móp hộp
+qc --> rtv: Lỗi NSX
+qc --> scrap: Hỏng nặng
+qc --> refund: Hoàn theo chính sách
+~~~
+Trạng thái: REQUESTED → APPROVED → IN_TRANSIT → RECEIVED → INSPECTED → RESTOCKED/REFURB/RTV/SCRAPPED → CLOSED (hoặc REJECTED/CANCELLED); ghi người bấm và bằng chứng.
+
+### Dữ liệu
+- {{returns}}(return_id, order_id, customer_id, reason_code, status, requested_at, received_at, policy_code)
+- {{return_lines}}(return_id, order_line_id, sku_id, qty_requested, qty_received, disposition, lot_id)
+- {{refunds}}(refund_id, return_id, order_id, amount, status, idempotency_key, gateway_ref, done_at)
+- Movement: hàng vào RETURN_QC (chưa AVAILABLE); sau QC mới nhập AVAILABLE hoặc BLOCKED/SCRAP; dòng trỏ về dòng đơn gốc để giữ giá bán, giảm giá, thuế, lô.
+
+### Chính sách trả hàng mã hoá thành dữ liệu
+Lưu luật vào {{return_policy}}(policy_code, window_days, allowed_reasons, restocking_fee_pct, refund_mode, requires_qc): hàng thường 30 ngày hoàn 100% nếu nguyên vẹn, khuyến mãi 7 ngày hoàn 70%, đồ lót mở niêm phong không nhận trừ lỗi. Hệ thống tính {{refund_eligible_amount}} khi tạo RMA. Cửa sổ ngày tính từ **lúc khách nhận** (delivered_at): đặt 25/11 nhận 2/12 thì hạn 1/1; lấy giờ hệ thống.
+
+### Nhận hàng và phân loại
+Khi kiện về, quét RMA và mã vận đơn để ghi {{received_at}}, kiểm tra và ghi {{disposition}}:
+
+| Phân loại | Điều kiện ví dụ | Tác động tồn |
+|---|---|---|
+| Restock AVAILABLE | nguyên vẹn, còn hạn, đủ phụ kiện | tăng tồn bán được, giá vốn gốc |
+| Refurbish / Grade B | móp hộp, còn dùng được | tăng tồn nhưng khoá bán mới, mở bán clearance |
+| RTV (return to vendor) | lỗi nhà sản xuất, lỗi hàng loạt | không tăng tồn, chờ NCC claim |
+| Scrap / huỷ | hỏng nặng, hết hạn, mất vệ sinh | ADJ giảm/không nhập lại, ghi lỗ |
+
+Vì sao qua RETURN_QC: hàng khách trả có thể đã dùng thử, thiếu phụ kiện, móp hộp; nhập thẳng AVAILABLE biến hàng qua tay khách thành hàng mới, gây khiếu nại dây chuyền và phá dữ liệu hạn dùng. Hàng nhập lại theo giá vốn lần giao đầu, phí restocking ghi khoản riêng.
+
+### Hoàn tiền an toàn
+Rủi ro: retry tạo hai lệnh; hai yêu cầu cùng đơn hoàn vượt số đã thu; hoàn trước khi hàng về. Quy tắc:
+- Tổng hoàn một đơn ≤ số đã thanh toán sau giảm giá, phân bổ giảm giá theo tỷ lệ dòng; phí hoàn tuỳ chính sách.
+- Mỗi yêu cầu có idempotency key UNIQUE; UPDATE có điều kiện chuyển PENDING → PROCESSING, chỉ một request thắng.
+- Timeout cổng: để PROCESSING, job đối soát hỏi lại cổng bằng {{gateway_ref}}/idempotency key, không gọi lệnh mới; chỉ ghi DONE khi cổng xác nhận, cuối ngày đối chiếu tổng refund DONE với bảng refunds.
+
+~~~sql
+-- Một request thắng PENDING -> PROCESSING
+UPDATE refunds SET status = 'PROCESSING', gateway_req_at = SYSTIMESTAMP
+WHERE refund_id = :refund_id AND status = 'PENDING';
+-- rowcount = 0: request khác xử lý, đọc trạng thái; 1: gọi cổng với idempotency_key
+~~~
+Ví dụ đơn 1.000.000 đồng giảm 10% còn 900.000, trả dòng 1/3: hoàn 300.000 × 0,9 = 270.000 đồng. Lưu tiền theo đơn vị nhỏ nhất (VND, USD cent). Hai yêu cầu cùng đơn chạy đồng thời: khoá dòng đơn ({{SELECT ... FOR UPDATE}}) hoặc cập nhật điều kiện tổng hoàn còn lại. Instant refund khi carrier quét lấy hàng đổi lấy rủi ro hàng không về; giới hạn theo hạng khách và giá trị đơn.
+
+### Bẫy production
+- Nhập thẳng hàng trả vào AVAILABLE rồi bán như mới: tỷ lệ khiếu nại lần hai tăng.
+- Cộng tồn khi khách báo trả nhưng hàng chưa về: tồn "ảo" bán tiếp, hết hàng thật.
+- Nhập lại theo giá hiện hành hoặc retry hoàn tiền không idempotency: lệch giá vốn, double refund.
+- Hàng theo lô: nhập lại giữ đúng lô cũ, không sinh lô mới; chuỗi lạnh đứt thì không nhập AVAILABLE. Đếm tỷ lệ trả theo số kiện thay vì giá trị dễ đánh giá sai.
+
+### Ví dụ đời thực
+**Mộc Trà Beauty** bán online 35.000 đơn/tháng, tỷ lệ trả 9%. Trước đây hàng trả nhập thẳng và hoàn tiền ngay khi carrier quét lấy hàng; ba tháng phát hiện 1,8% hàng trả không bán lại được và 180 triệu đồng hoàn trùng do timeout rồi retry. Sau khi thêm RETURN_QC, mã hoá phân loại và hoàn tiền theo trạng thái có idempotency key: 71% nhập lại AVAILABLE, 17% refurbish bán clearance, 6% RTV, 6% huỷ; hoàn trùng về 0; hoàn tiền trung bình 2,1 ngày (trước 5,4); chi phí reverse logistics mỗi đơn trả giảm 14% nhờ gom kiện.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi tách hàng trả làm hai phần nối nhau bằng trạng thái: dòng hàng và dòng tiền. Hàng về vào khu RETURN_QC, chưa tăng tồn bán được; QC phân loại thành nhập lại AVAILABLE, refurbish, trả nhà cung cấp hay huỷ, chỉ phần đạt mới cộng tồn theo giá vốn gốc. Hoàn tiền theo chính sách mã hoá dữ liệu: cửa sổ ngày tính từ lúc khách nhận, lý do được nhận, phí restocking, giảm giá phân bổ theo tỷ lệ. Điểm tôi cẩn thận nhất là chống hoàn trùng: mỗi yêu cầu có idempotency key, chuyển trạng thái bằng UPDATE có điều kiện để chỉ một request thắng; timeout thì để PROCESSING chờ đối soát, không gọi lệnh mới; tổng hoàn không vượt số đã thanh toán. Tôi lưu link về dòng đơn gốc để giữ giá vốn, lô, hạn dùng, và theo dõi phân loại hàng trả theo giá trị chứ không chỉ số kiện."
+
+> Senior tip: Đừng để chính sách trả hàng nằm trong đầu nhân viên CS. Viết nó thành bảng return_policy có version và ngày hiệu lực; khi luật đổi, tạo bản mới chứ không sửa bản cũ, vì đơn trả của tháng trước phải áp dụng đúng chính sách tại thời điểm khách mua.`,
+    follow: [
+      'Khi khách trả một phần đơn đã dùng mã giảm giá, số tiền hoàn tính thế nào cho đúng?',
+      'Cổng thanh toán timeout sau khi gửi lệnh hoàn: bạn xử lý trạng thái refund và job đối soát ra sao?',
+      'Hàng trả là hàng theo lô và hạn dùng: nhập lại kho cần kiểm tra gì để không phá dữ liệu truy xuất?'
+    ],
+    tags: ['scm', 'reverse-logistics', 'returns', 'refund', 'idempotency']
+  },
+  {
+    id: 'scm-014',
+    topic: 'scm',
+    level: 'senior',
+    q: 'Nhà cung cấp thông báo thu hồi một lô sữa. Hệ thống của bạn lưu lô và hạn sử dụng thế nào, FEFO được thực thi ra sao, và làm sao truy xuất xuôi tới từng đơn khách cũng như ngược về PO gốc trong vài phút thay vì vài ngày?',
+    a: `**Tóm tắt:** Mỗi lần nhận theo lô tạo **lot master** bất biến (mã lô, NSX, hạn dùng, NCC, PO/GRN gốc); mọi tồn kho và dòng xuất phải mang {{lot_id}}. Trạng thái lô (QUARANTINE, AVAILABLE, BLOCKED, EXPIRED, RECALLED) tách khỏi số lượng; **FEFO** bắt buộc khi giữ chỗ và soạn (lấy lô hạn sớm nhất còn đủ hạn tối thiểu); **truy xuất** là hai truy vấn join ngược/xuôi theo chuỗi PO → GRN → lô → DO → khách. Thiếu {{lot_id}} trên dòng xuất, thu hồi phải đoán theo giấy tờ mất nhiều ngày.
+
+### Mô hình dữ liệu lô
+- {{lot_master}}(lot_id, sku_id, supplier_id, supplier_lot_no, mfg_date, expiry_date, shelf_life_days, source_grn_id, source_po_id, status): bất biến sau khi nhận; đính chính hạn dùng bằng phiếu riêng có người duyệt.
+- {{lot_inventory}}(lot_id, warehouse_id, bin_code, qty_on_hand, qty_reserved, status): tồn theo lô, vị trí; một lô có thể ở nhiều kho/kệ.
+- {{order_line_lots}}(order_line_id, movement_id, lot_id, qty): lô nào đã đi trên từng dòng xuất; bắt buộc ghi khi soạn hàng.
+- {{lot_relation}}(parent_lot_id, child_lot_id, qty, reason): khi tách lô/đóng gói lại/trộn mẻ; thiếu bảng này, thu hồi lô cha không tìm được lô con đã giao.
+
+Phân biệt: {{expiry_date}} là ngày dùng được cuối cùng hay ngày đầu tiên hết hạn — ghi rõ một quy ước. Ví dụ {{expiry_date}} là ngày đầu tiên hết hạn: lô ghi 2027-01-15 bán được tới hết 14/01/2027 theo giờ kho. Hàng tươi, sữa tiệt trùng có thể cần {{expiry_at}} timestamp; hàng khô dùng ngày là đủ. DD/MM/YYYY hay MM/DD/YYYY là nguồn lỗi kinh điển: lưu ISO và giữ giá trị gốc.
+
+### FEFO được thực thi ở ba chỗ
+1. **Nhận hàng**: kiểm tra hạn còn lại tối thiểu theo chính sách (bán lẻ ≥ 2/3 vòng đời, distributor ≥ 70%); không đạt thì BLOCKED chờ trả NCC.
+2. **Giữ hàng**: xác nhận đơn phải giữ lô cụ thể theo hạn tăng dần, không chỉ giữ số lượng; nếu không, hai đơn sẽ cùng "nghĩ" mình được lấy lô sắp hết hạn.
+3. **Soạn hàng**: pick list chỉ định lô và vị trí; quét mã lô để xác nhận, sai thì chặn. Job hằng ngày chuyển lô hết hạn sang EXPIRED và rời ATP trước nửa đêm.
+
+SQL chọn lô FEFO theo lũy kế đã có ở câu xuất kho; **hệ quả dữ liệu**: mọi lần lấy lô phải ghi {{order_line_lots}}, kể cả khi giao một phần hay đổi lô.
+
+### Truy xuất hai chiều
+~~~flow
+title: Truy xuất lô hai chiều
+dir: LR
+sup((NCC)) -> grn[GRN theo lô]
+grn -> lot[(lot_master)]
+lot -> ship[DO ghi lot_id từng dòng]
+ship -> cust((Khách))
+lot --> ship: xuôi tới đơn
+ship --> lot: ngược về PO, GRN
+~~~
+
+Truy xuất xuôi (forward): từ lô bị thu hồi, tìm mọi dòng đã giao cho khách.
+
+~~~sql
+-- Xuôi: lô thu hồi đã giao cho đơn nào
+SELECT o.order_id, o.customer_id, SUM(oll.qty) AS qty_shipped
+FROM order_line_lots oll
+JOIN order_lines ol ON ol.order_line_id = oll.order_line_id
+JOIN orders o ON o.order_id = ol.order_id
+WHERE oll.lot_id = :recall_lot_id AND o.status IN ('SHIPPED', 'DELIVERED')
+GROUP BY o.order_id, o.customer_id;
+~~~
+
+Truy xuất ngược (backward): từ đơn/khách tới lô và PO gốc.
+
+~~~sql
+-- Ngược: đơn 88123 nhận lô nào, từ PO nào
+SELECT DISTINCT oll.lot_id, lm.supplier_lot_no, lm.expiry_date,
+       lm.source_grn_id, lm.source_po_id
+FROM order_line_lots oll
+JOIN lot_master lm ON lm.lot_id = oll.lot_id
+JOIN order_lines ol ON ol.order_line_id = oll.order_line_id
+WHERE ol.order_id = 88123;
+~~~
+Lô đã tách/đóng gói lại: mở rộng truy vấn đệ quy theo {{lot_relation}} (CONNECT BY trên Oracle, WITH RECURSIVE trên PostgreSQL) để lấy cả lô con/lô cha.
+
+Quy trình thu hồi:
+1. Đánh dấu lô RECALLED trong một transaction, block {{lot_inventory}}, loại khỏi ATP; lan theo {{lot_relation}} nếu có lô con.
+2. Forward trace → danh sách đơn, khách, số lượng → CS gọi khách và thu hồi.
+3. Backward trace xác nhận PO, GRN, NCC; đối chiếu nhận/bán/tồn/đang chuyển để claim.
+4. Ghi hồ sơ: lý do, phạm vi, người duyệt, kết quả; hàng khách trả đi RMA nhưng **không** nhập lại kho vì lô RECALLED.
+5. Diễn tập mỗi quý, đo thời gian trace; mục tiêu xong 100% đơn trong 30 phút.
+
+### Bẫy production
+- Chỉ lưu lô ở GRN, không lưu ở dòng xuất: biết kho từng có lô nhưng không biết lô đi đơn nào.
+- Hạn dùng lưu chuỗi tuỳ định dạng hoặc so bằng giờ UTC: 03/04/2027 không rõ 3/4 hay 4/3; lệch nửa ngày làm lô "hết hạn sớm" hoặc bán quá hạn.
+- Lô BLOCKED/RECALLED vẫn trong ATP do trạng thái chỉ ghi ở lot_master, không đồng bộ lot_inventory.
+- Soạn nhầm lô cùng SKU: bắt buộc quét mã lô, lưu cả lô dự kiến và thực tế.
+- Hàng trả cùng lô nhập lại đúng lô cũ; chuỗi lạnh đứt thì không nhập AVAILABLE. Thu hồi phải lan qua lot_relation khi tách/đóng gói.
+
+### Ví dụ đời thực
+**Sữa Mộc Châu Xanh** có 2.400 SKU, khoảng 12.000 lô/năm. NCC thu hồi một lô sữa tiệt trùng 18.000 hộp. Lần đầu chỉ lưu lô ở phiếu nhập, phải lục chứng từ giấy và DO mất 3 ngày mới gom đủ đơn. Sau khi gắn {{lot_id}} vào mọi dòng xuất, thêm lot_relation và FEFO kèm kiểm tra hạn khi nhận: diễn tập thu hồi lô đó xong trong 11 phút, ra 92 đơn của 18 khách với 4.300 hộp đã giao và 13.700 hộp tồn/chờ giao được khoá ngay. Tỷ lệ huỷ do hết hạn giảm từ 1,2% xuống 0,48% giá trị tồn; kiện trả NCC vì hạn quá ngắn cũng giảm.
+
+### Trả lời mẫu khi phỏng vấn
+"Với hàng có lô và hạn dùng, tôi giữ lot master bất biến từ lúc nhận: mã lô, ngày sản xuất, hạn dùng, PO/GRN và NCC; trạng thái lô tách khỏi số lượng. Tồn theo lô và vị trí, mọi dòng xuất đều ghi lô đã giao; khi tách hay đóng gói lại có bảng quan hệ lô cha con. FEFO thực thi ở ba chỗ: kiểm tra hạn tối thiểu khi nhận, giữ lô theo hạn tăng dần khi xác nhận đơn, bắt quét mã lô khi soạn; lô hết hạn chuyển trạng thái trước nửa đêm. Khi thu hồi, tôi khoá lô và lô con trong một transaction, chạy truy vấn xuôi từ lô sang dòng xuất để ra đơn, khách, số lượng, và truy vấn ngược về PO, GRN để claim. Tôi chốt quy ước hạn dùng, múi giờ kho từ ngày đầu và diễn tập thu hồi định kỳ."
+
+> Senior tip: Hãy định nghĩa expiry_date là "ngày hết hạn" hay "ngày còn dùng được" ngay từ ngày đầu dự án và ghi vào từ điển dữ liệu. Hai quy ước lệch nhau đúng một ngày, nhưng với hàng sữa và dược phẩm, bán chậm một ngày là rủi ro pháp lý và phải thu hồi cả lô.`,
+    follow: [
+      'Vì sao phải giữ lô ngay lúc xác nhận đơn thay vì để lúc picking mới chọn lô?',
+      'Khi tách lô/đóng gói lại, lot_relation ghi thế nào để thu hồi lô cha vẫn tìm được lô con?',
+      'Hạn dùng lưu theo ngày hay timestamp? Xử lý thế nào cho kho có nhiều múi giờ?'
+    ],
+    tags: ['scm', 'lot', 'expiry', 'FEFO', 'traceability', 'recall']
+  },
+  {
+    id: 'scm-015',
+    topic: 'scm',
+    level: 'lead',
+    q: 'Bạn là tech lead tích hợp: 40 nhà cung cấp qua EDI/API, 2 kho 3PL, khoảng 8.000 đơn/ngày. Bạn thiết kế kiến trúc luồng chứng từ, cách chống trùng/lệch thứ tự và quy trình đối soát ASN–GRN, tồn 3PL, hoá đơn như thế nào để lệch được phát hiện trong ngày thay vì cuối tháng?',
+    a: `**Tóm tắt:** Dùng **integration hub** ở giữa: nhận EDI (X12/EDIFACT) qua SFTP hoặc API/webhook, lưu payload nguyên trạng, validate/map về mô hình chung rồi phát qua hàng đợi nội bộ tới service **idempotent**. Mọi chứng từ có khoá tự nhiên (đối tác + loại + số + phiên bản); trùng thì trả kết quả cũ. Đối soát chạy hằng ngày theo cặp (ASN–GRN, tồn 3PL–sổ nội bộ, hoá đơn–PO–GRN), tạo exception có owner.
+
+### Kiến trúc và trách nhiệm
+~~~flow
+title: Tích hợp nhà cung cấp và 3PL
+dir: LR
+erp[ERP / OMS] -> hub[EDI/API gateway]
+hub -> map[Validate + mapping]
+map -> bus[(Kafka edi.inbound)]
+bus -> app[SCM integration service]
+app -> wms[(3PL WMS API)]
+wms --> app: tồn, xuất nhập
+app -> erp: PO, GRN
+map --> err[Dead-letter, cảnh báo]
+group Cổng: hub, map, bus
+~~~
+
+Các mảnh chính:
+- **Gateway**: EDI X12 (850 PO, 855 Ack, 856 ASN, 810 Invoice, 997 ack) hoặc EDIFACT (ORDERS, DESADV, INVOIC); API REST xác thực, webhook có chữ ký/chống replay.
+- **Raw + audit**: lưu payload gốc, hash, correlation id, schema version (2–3 năm theo kiểm toán) — bằng chứng khi đối tác nói "đã gửi rồi".
+- **Mapping**: mã đối tác → mã nội bộ (SKU, UoM, kho, thuế), ngày ISO; lỗi trả ack lỗi/997 hoặc exception có mã, không im lặng bỏ.
+- **Hàng đợi**: Kafka 3.x hoặc SQS; partition theo (partner + doc number) giữ thứ tự; consumer idempotent; outbox phía gửi để không mất event khi DB commit xong nhưng gửi message lỗi.
+- **3PL & outbound**: WMS API (lệnh xuất, picking/shipped, tồn theo lô, hàng trả) hoặc file/SFTP; PO/lệnh xuất có idempotency key, retry backoff, theo dõi ack/ASN theo SLA, không gọi đồng bộ trong request khách.
+
+| Tiêu chí | EDI (X12/EDIFACT) | REST API / webhook |
+|---|---|---|
+| Phù hợp | NCC lớn, hệ thống cũ, volume cao | đối tác hiện đại, 3PL có API |
+| Chuẩn dữ liệu | tài liệu chuẩn, mapping theo đối tác | JSON schema riêng, cần versioning |
+| Vận hành | SFTP, PGP, hồ sơ file | OAuth2/mTLS, chữ ký webhook, rate limit |
+| Rủi ro | file trùng, thiếu 997 | retry trùng, đổi schema đột ngột |
+
+Chọn theo đối tác, không theo công nghệ; hub che khác biệt để nghiệp vụ chỉ thấy một mô hình chứng từ.
+
+### Chống trùng, lệch thứ tự, lỗi
+- **Idempotency**: UNIQUE (partner_id, doc_type, external_id, doc_version) trên {{integration_message}}; gửi lại 856 cùng ASN: trả ack cũ, không tạo GRN thứ hai.
+- **Lệch thứ tự**: 856 có thể tới trước 850, 810 trước GRN; không drop, lưu WAITING_FOR_REFERENCE/PENDING_MATCH và retry.
+- **At-least-once**: consumer khoá tự nhiên, kiểm tra trạng thái trước khi áp dụng; bảng nghiệp vụ + inbox/idempotency cùng transaction.
+- **Dead-letter**: message lỗi schema/mapping vào DLQ có mã lỗi; màn hình vận hành sửa mapping rồi replay payload gốc; cảnh báo DLQ tồn quá ngưỡng hoặc chờ quá SLA 15 phút.
+- **Bảo mật**: credential theo đối tác trong secret manager; SFTP khoá riêng + PGP; API dùng OAuth2/mTLS, IP allowlist; không log PII/giá vốn.
+
+### Đối soát: đưa lệch ra trong ngày
+Chạy hằng ngày/giờ, kết quả là **exception có owner**:
+
+1. **ASN vs GRN**: đối tác báo giao bao nhiêu theo PO/dòng, kho nhận bao nhiêu. Lệch trong ngưỡng (ví dụ 2% hàng pallet) tự chấp nhận; vượt ngưỡng tạo exception cho mua hàng làm việc với NCC/3PL:
+
+~~~sql
+-- ASN tới hạn tới hôm qua nhưng GRN chưa khớp số lượng
+SELECT a.partner_id, a.po_no, a.line_no, a.shipped_qty, NVL(SUM(g.qty), 0) AS received_qty
+FROM asn_lines a
+LEFT JOIN grn_lines g ON g.po_no = a.po_no AND g.line_no = a.line_no
+WHERE a.delivery_date <= DATE '2026-12-24' AND a.status NOT IN ('CANCELLED', 'CLOSED')
+GROUP BY a.partner_id, a.po_no, a.line_no, a.shipped_qty
+HAVING NVL(SUM(g.qty), 0) <> a.shipped_qty;
+~~~
+
+2. **Tồn 3PL vs sổ nội bộ**: snapshot tồn theo SKU/lô/vị trí của 3PL join nội bộ theo (sku, lot, bin). Lệch quá ngưỡng giá trị tạo phiếu điều tra, **không tự sửa** on_hand; người duyệt mới ghi movement điều chỉnh. Chạy sau cut-off, so hai ảnh liên tiếp để tránh nhiễu.
+3. **Hoá đơn (810) – PO – GRN**: three-way match; lệch giá, số lượng, trùng số hoá đơn cùng NCC chặn thanh toán; điều kiện thanh toán ghi trên {{invoice_match}}, exception có SLA.
+
+Báo cáo tuần: tuổi exception, tỷ lệ auto-match, lỗi theo đối tác/loại; dashboard on-call: tỷ lệ message thành công, p95 trễ ack, đơn thiếu ASN quá SLA.
+
+### Mở rộng và quản trị (phần lead)
+- **Onboarding**: hồ sơ đối tác (mã, GLN/GS1, chứng từ, bảng mã SKU/UoM/kho, kênh truyền, cut-off, escalation), test mapping trên UAT, chạy parallel 1–2 tuần, thử lỗi (file trùng, thiếu PO, sai SKU, mất kết nối).
+- **Thay đổi**: mapping có version; đổi schema phải review, backward-compatible trong một cửa sổ.
+- **Make vs buy**: EDI managed cho chuẩn phức tạp nếu team nhỏ; tự giữ hub cho logic và mapping; quyết theo chi phí vận hành và khả năng sở hữu lỗi.
+- **SLO & chi phí lỗi**: 99,5% chứng từ xử lý trong 15 phút; log/ack phân định lỗi bên nào; dữ liệu lỗi dùng đàm phán phạt/claim.
+
+### Bẫy production
+- Chỉ lưu bản đã map, không lưu payload gốc: không đối chất được khi lệch.
+- Khoá chỉ là số PO (thiếu partner) hoặc webhook retry không idempotent: ASN trùng tạo hai GRN, tồn nhân đôi.
+- Commit offset Kafka trước khi ghi DB hoặc side-effect đồng bộ: mất message/treo partition; dùng inbox/outbox.
+- Thiếu 997/ack lỗi không ai xem, hoặc đối soát 3PL giữa ngày: nhiễu tới mức bỏ qua cảnh báo.
+- Exception không owner/hạn: lệch nhỏ dồn thành lệch lớn cuối năm.
+
+### Ví dụ đời thực
+**An Nam Distribution** (8.000 đơn/ngày) nối 40 NCC (25 EDI X12, 15 API) và 2 kho 3PL. Trước đây chứng từ qua email PDF, đối soát hoá đơn cuối tháng mất 5–7 ngày, tỷ lệ lệch 3,2%, có tháng trả trùng 2 hoá đơn cùng số 190 triệu đồng. Sau khi dựng hub (raw, idempotent theo partner/loại/external_id, DLQ/replay; đối soát ASN–GRN mỗi 2 giờ, tồn 3PL lúc 00:30): 93% lệch ASN–GRN phát hiện trong ngày, auto-match hoá đơn 87%, chặn 1,4% message ASN trùng, chính xác tồn 3PL 99,2%, khoá sổ từ 7 còn 2 ngày; một đối tác gửi lại 1.200 ASN sau timeout không tạo GRN trùng.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi đặt integration hub ở giữa để nghiệp vụ phía sau chỉ thấy một mô hình chứng từ. Đầu vào là EDI X12/EDIFACT qua SFTP và API/webhook; tôi lưu payload nguyên trạng, hash và correlation id làm bằng chứng khi tranh luận với đối tác. Sau validate và map mã nội bộ, message qua Kafka, consumer idempotent theo đối tác, loại, số chứng từ, phiên bản; gửi lại thì trả kết quả cũ. ASN tới trước PO thì giữ trạng thái chờ, retry thay vì drop; phía gửi dùng outbox để không mất message. Đối soát chạy hằng ngày: ASN với GRN theo dòng PO, snapshot tồn 3PL với sổ nội bộ sau cut-off, three-way match hoá đơn–PO–GRN; vượt ngưỡng thì tạo exception có owner và tuổi, không tự sửa tồn theo 3PL. Phần lead gồm onboarding, UAT, chạy parallel, mapping có version, SLO và dashboard tỷ lệ tự khớp. Mục tiêu là lệch phát hiện trong ngày."
+
+> Senior tip: Khi đàm phán với 3PL hoặc nhà cung cấp lớn, hãy đưa điều khoản "ai gửi lệch phải chịu chi phí đối soát" và yêu cầu họ cung cấp ack theo chuẩn. Một hub không có ack và biên bản lỗi rõ ràng sẽ biến team kỹ thuật thành đội trực điện thoại mỗi lần cuối tháng.`,
+    follow: [
+      'ASN tới trước PO do file PO gửi lỗi: bạn giữ và xử lý ở đâu, có cần ack không?',
+      'Đối soát tồn 3PL lệch 3% giá trị ở một kho: quy trình điều tra và ghi điều chỉnh thế nào để không tự ý sửa sổ?',
+      'Onboarding một nhà cung cấp EDI mới: các bước kiểm thử tối thiểu trước khi bật production là gì?'
+    ],
+    tags: ['scm', 'integration', 'edi', '3pl', 'reconciliation', 'idempotency']
   }
 );
