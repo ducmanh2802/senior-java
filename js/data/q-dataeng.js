@@ -1892,6 +1892,255 @@ Công ty hư cấu **Tây Đô Logistics** có bảng {{stock_events}} từ 40 p
     'Expire snapshot hay VACUUM sớm gây lỗi gì cho reader và time travel?'
   ],
   tags: ['lakehouse', 'iceberg', 'delta-lake', 'compaction', 'snapshot-expiry', 'schema-evolution', 'maintenance']
-}
+},
+  {
+    id: 'dataeng-030',
+    topic: 'dataeng',
+    level: 'senior',
+    q: 'Nhiều team sản xuất dữ liệu và nhiều team tiêu dùng dữ liệu chia sẻ cùng kho dữ liệu. Khi team sản xuất thay đổi schema bảng nguồn (thêm, đổi tên, xoá cột), team tiêu dùng thường bị hỏng báo cáo. Bạn thiết kế data contract và quy trình kiểm soát schema evolution ra sao để cả hai bên hoạt động ổn định?',
+    a: `**Tóm tắt:** Data contract là thoả thuận kiểm được bằng máy giữa bên sản xuất dữ liệu (producer) và bên tiêu dùng dữ liệu (consumer), nêu rõ schema, kiểu dữ liệu, cột nào được để trống, khoá chính, phiên bản và quy trình đổi. Schema evolution là cách thay đổi schema theo thời gian; quy trình tốt quy định trước thay đổi nào an toàn (thêm cột cho phép để trống) và thay đổi nào gây vỡ (đổi tên, xoá, đổi kiểu), producer phải báo trước, consumer được thời gian chuyển đổi, và thay đổi gây vỡ thực hiện theo kiểu expand-contract: thêm mới, chạy song song schema cũ và mới, rồi mới bỏ schema cũ.
+
+### Data contract và schema evolution là gì
+- **Data contract**: file trong kho mã, review như mã nguồn, có version. Hai bên ký vào, nên khi contract hỏng người ta biết ngay ai thay đổi và khi nào.
+- **Schema evolution**: quy tắc thay đổi schema. Thêm cột nullable là an toàn đối với consumer cũ (cũ không đọc cột mới). Đổi tên cột, xoá cột, đổi kiểu dữ liệu, hoặc đổi cột để trống thành bắt buộc là gây vỡ: consumer cũ sẽ đọc sai hoặc pipeline lỗi.
+- **Compatibility**: BACKWARD (consumer cũ đọc được dữ liệu mới), FORWARD (consumer mới đọc được dữ liệu cũ), FULL (cả hai phía đều đọc được nhau).
+
+### Quy trình kiểm soát thay đổi schema
+1. Producer muốn đổi schema mở PR thay đổi file contract, công cụ kiểm tra compatibility.
+2. Nếu thay đổi gây vỡ, producer báo trước (ví dụ hai tuần), consumer có thời gian triển khai bản đọc mới.
+3. Thay đổi gây vỡ thực hiện expand-contract: thêm cột mới, backfill dữ liệu cũ sang cột mới, consumer chuyển qua đọc cột mới, sau đó xoá cột cũ.
+4. Consumer kiểm tra schema mỗi khi đọc: schema không khớp thì dừng pipeline, không chấp nhận dữ liệu lặng lẽ.
+
+~~~yaml
+dataset: curated.stock_daily
+version: 2
+owner: team-scm-data
+columns:
+  - {name: sku_id, type: string, nullable: false}
+  - {name: warehouse_id, type: string, nullable: false}
+  - {name: on_hand, type: int64, nullable: false, min: 0}
+breaking_change: "báo trước 14 ngày, tăng version, expand-contract"
+compatibility: BACKWARD
+~~~
+
+### Bảng trade-off chọn chế độ compatibility
+| Chế độ | Ý nghĩa | Dùng khi |
+|---|---|---|
+| BACKWARD | Consumer cũ đọc được dữ liệu mới | Producer muốn đổi thoải mái, consumer đã sẵn sàng đọc cột mới |
+| FORWARD | Consumer mới đọc được dữ liệu cũ | Consumer thay đổi nhanh, producer chưa kịp nâng cấp |
+| FULL | Cả hai phía đọc được nhau | Hệ thống khép kín, không chấp nhận bất kỳ gián đoạn nào |
+
+### Lỗi hay gặp trên production
+- Producer đổi tên cột không báo, dashboard dùng SELECT * bị hỏng lặng lẽ.
+- Thêm cột NOT NULL mà không có giá trị mặc định, câu INSERT của consumer thất bại.
+- Giá trị mặc định che đậy giá trị NULL thực sự, sai số doanh thu không bị phát hiện.
+- Consumer cứng nhắc hard-code tên cột, không đọc theo contract, upgrade contract thì hỏng.
+
+### Ví dụ đời thực
+Công ty hư cấu **Minh Chau Retail** có 6 team sản xuất và 4 team tiêu dùng. Một ngày, producer đổi tên cột {{unit_price}} thành {{selling_price}} không thông báo; dashboard giá bán sai trong 4 ngày trước khi nhận được phàn nàn. Sau khi áp data contract, 6 tháng trôi qua không còn sự cố schema; trung bình 3 đổi schema mỗi tháng, mỗi đổi báo trước 10 ngày và consumer kiểm duyệt PR trước khi áp dụng.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi bắt đầu bằng data contract lưu trong kho mã, review như code và có version, nêu rõ cột, kiểu, cột nào để trống, khoá và quy trình đổi schema. Schema evolution tôi chia thành hai loại: thay đổi an toàn như thêm cột cho phép để trống thì producer áp trực tiếp; thay đổi gây vỡ như đổi tên, xoá hoặc đổi kiểu cột thì báo trước, consumer có thời gian chuyển, và thực hiện theo kiểu expand-contract: thêm cột mới, backfill, consumer chuyển sang đọc cột mới, rồi xoá cột cũ. Mỗi chế độ compatibility có ý nghĩa khác: BACKWARD cho consumer cũ đọc dữ liệu mới, FORWARD cho consumer mới đọc dữ liệu cũ, FULL cho cả hai. Tại mỗi lần đọc, consumer kiểm tra schema, không khớp thì dừng pipeline thay vì chấp nhận dữ liệu sai lặng lẽ. Mục tiêu là khi contract hỏng, người ta biết ngay ai thay đổi và khi nào, thay vì để báo cáo sai trong nhiều ngày."
+
+> Senior tip: Đổi tên cột là thay đổi gây vỡ nhẹ nhất nhưng hay bị quên nhất. Luôn giữ cột cũ dưới dạng tên khác (alias) trong một khoảng thời gian để consumer cũ không hỏng, thay vì xoá ngay lập tức.`,
+
+    follow: [
+      'BACKWARD, FORWARD và FULL compatibility khác nhau thế nào, bạn chọn chế độ nào cho trường hợp nào?',
+      'Producer phải hotfix schema ngay lập tức, bạn xử lý quy trình báo trước ra sao?',
+      'Consumer hard-code tên cột trong mã nguồn, bạn dời họ sang đọc theo data contract ra sao?'
+    ],
+    tags: ['data-contract', 'schema-evolution', 'compatibility', 'producer-consumer', 'governance']
+  },
+  {
+    id: 'dataeng-031',
+    topic: 'dataeng',
+    level: 'senior',
+    q: 'Khách hàng yêu cầu xoá dữ liệu cá nhân theo quy định GDPR (quyền bị quên), nhưng dữ liệu nằm trên lakehouse dưới dạng file Parquet bất biến. Bạn xử lý xoá và ẩn danh dữ liệu cá nhân ra sao, partition rewrite và delete hoạt động thế nào, và chi phí của mỗi cách như thế nào?',
+    a: `**Tóm tắt:** Quyền bị quên (right to erasure) theo GDPR cho phép khách hàng yêu cầu xoá dữ liệu cá nhân về mình. Trên lakehouse, file Parquet là bất biến: không xoá được một dòng giữa file một cách hiệu quả. Cách làm chính là partition rewrite: đọc partition chứa dữ liệu khách hàng, lọc ra hoặc ẩn danh dòng liên quan, ghi partition mới vào thư mục tạm, kiểm tra rồi hoán đổi phân vùng cũ bằng mới. Anonymization là thay thế dữ liệu nhận dạng bằng giá trị không nhận dạng (mã hóa băm, che một phần, tổng quát hóa) để vẫn dùng được cho phân tích mà không xác định được người dùng.
+
+### Xoá và ẩn danh dữ liệu cá nhân là gì
+- **Xoá hoàn toàn**: dòng liên quan đến khách hàng bị xóa khỏi bảng đích. Dùng khi khách hàng yêu cầu quyền bị quên và không còn cơ sở pháp lý lưu trữ.
+- **Ẩn danh (anonymization)**: giữ hàng nhưng thay thế mã khách hàng, email, địa chỉ bằng giá trị không quay ngược (hash, che phần đầu, tổng quát địa chỉ thành thành phố). Dùng khi vẫn cần dữ liệu cho phân tích nhưng không cần biết ai là ai.
+- **Phân biệt**: xoá hoàn toàn mất dữ liệu vĩnh viễn; anonymization giữ cấu trúc dữ liệu nhưng mất khả năng nhận dạng.
+
+### Quy trình partition rewrite từng bước
+1. Nhận yêu cầu xoá từ khách hàng (mã khách hàng, email, số điện thoại), xác thực danh tính của người yêu cầu.
+2. Tìm mọi partition chứa dữ liệu khách hàng qua chỉ mục hoặc bảng ghi nhật ký (ngày, mã đơn hàng, mã khách hàng).
+3. Đọc từng partition bị ảnh hưởng, tạo bản mới: dòng thuộc khách hàng được xoá hoặc ẩn danh, dòng khác giữ nguyên.
+4. Ghi partition mới vào thư mục tạm kèm mã chạy và ngày, kiểm tra số dòng và giá trị băm.
+5. Hoán đổi phân vùng cũ bằng phân vùng mới theo cách nguyên tử (atomic swap trong catalog lakehouse như Iceberg/Delta, hoặc đổi tên thư mục trên object storage), rồi đánh dấu file cũ để xóa sau thời gian lưu trữ.
+6. Lưu yêu cầu vào bảng kiểm tra (ngày, mã khách hàng, hình thức xử lý, người duyệt) để kiểm tra sau này.
+
+~~~text
+import polars as pl
+
+def anonymize_partition(df: pl.DataFrame, customer_ids: set[str]) -> pl.DataFrame:
+    is_target = pl.col("customer_id").is_in(list(customer_ids))
+    return (
+        df.with_columns(
+            pl.when(is_target)
+              .then(pl.lit(None).cast(pl.Utf8))
+              .otherwise(pl.col("customer_name"))
+              .alias("customer_name"),
+            pl.when(is_target)
+              .then(pl.lit("***"))
+              .otherwise(pl.col("email"))
+              .alias("email"),
+        )
+        .filter(~is_target)   # đổi thành .filter(~is_target) nếu muốn xoá hoàn toàn thay vì ẩn danh
+    )
+~~~
+
+### Bảng trade-off chọn hình thức xử lý
+| Hình thức | Khi dùng | Chi phí |
+|---|---|---|
+| Xoá hoàn toàn + rewrite partition | Quyền bị quên GDPR, không còn cơ sở lưu trữ | Đọc ghi lại toàn bộ partition, cao với phân vùng lớn |
+| Ẩn danh + rewrite partition | Cần dữ liệu phân tích, không xác định người dùng | Tương tự rewrite, nhưng giữ số lượng hàng |
+| Xoá logic (soft delete / tombstone) | Cần khôi phục nhanh, không phải yêu cầu luật | Rẻ, nhưng dữ liệu vẫn chiếm dung lượng |
+| Không làm gì | Dữ liệu không phải cá nhân hoặc có cơ sở lưu trữ | Không tốn |
+
+### Lỗi hay gặp trên production
+- Bản sao lưu (backup) và chấm ảnh (snapshot) vẫn giữ dữ liệu đã xoá, kiểm tra viên có thể khôi phục lại.
+- File nhật ký, hàng đợi tin nhắn, bảng tạm chứa mã khách hàng và email, quên dọn thêm chỗ này.
+- Phân vùng quá nhỏ sinh ra hàng ngàn file nhỏ sau nhiều lần rewrite; phân vùng quá lớn làm rewrite tốn kém và lâu.
+- Không tìm được mọi bảng chứa dữ liệu khách hàng (mã khách hàng thể hiện ở đơn hàng, đánh giá, ticket hỗ trợ…).
+- GDPR yêu cầu xử lý yêu cầu trong 30 ngày, quy trình thủ công quá chậm sẽ vi phạm.
+
+### Ví dụ đời thực
+Công ty hư cấu **Viet E-com** nhận trung bình 120 yêu cầu xoá mỗi tháng, mỗi yêu cầu ảnh hưởng khoảng 3 phân vùng (đơn hàng, đánh giá, ticket hỗ trợ), mỗi phân vùng 4 gigabyte, rewrite mất khoảng 6 phút. Sau sáu tháng áp quy trình này, công ty không còn nhận khiếu nại GDPR liên quan. Đối với dữ liệu phân tích hai năm (200 terabyte), anonymization mã hóa băm mã khách hàng và chỉ giữ cột cần thiết, dung lượng còn 48 terabyte và không ai xác định được người dùng từ dữ liệu đó.
+
+### Trả lời mẫu khi phỏng vấn
+"Trên lakehouse, file Parquet không xoá được dòng hiệu quả, nên tôi dùng partition rewrite: đọc phân vùng chứa dữ liệu khách hàng, tạo phân vùng mới với dòng của khách hàng bị xoá hoặc bị ẩn danh (mã hóa băm họ tên, che email), ghi vào thư mục tạm, kiểm tra số dòng rồi hoán đổi phân vùng cũ bằng mới theo cách nguyên tử, đánh dấu file cũ để xóa sau khi đủ thời gian. Tôi phân biệt xoá hoàn toàn cho quyền bị quên theo GDPR và anonymization cho dữ liệu vẫn dùng được phân tích. Lỗ hổng hay gặp là bản sao lưu, nhật ký và hàng đợi vẫn chứa dữ liệu cá nhân, nên tôi dọn thêm các chỗ đó và lưu yêu cầu vào bảng kiểm tra để thể hiện với nhà quản lý. Mỗi yêu cầu tôi xử lý trong mười ngày để đủ thời hạn ba mươi ngày của GDPR."
+
+> Senior tip: Trước khi viết mã xoá, hãy làm bản đồ mọi nơi chứa dữ liệu cá nhân của một khách hàng (bảng chính, bảng tạm, nhật ký, hàng đợi, sao lưu). Việc bỏ sót một chỗ là vi phạm GDPR ngay cả khi bảng đích đã được xoá đúng.`,
+
+    follow: [
+      'Xoá hoàn toàn và anonymization khác nhau thế nào, bạn chọn hình thức nào cho trường hợp nào?',
+      'Sao lưu và chấm ảnh vẫn giữ dữ liệu đã xoá, bạn xử lý ra sao để không vi phạm GDPR?',
+      'Bạn tìm được mọi bảng chứa dữ liệu cá nhân của một khách hàng trên lake ra sao?'
+    ],
+    tags: ['gdpr', 'pii', 'anonymization', 'partition-rewrite', 'lakehouse', 'data-erasure']
+  },
+  {
+    id: 'dataeng-032',
+    topic: 'dataeng',
+    level: 'senior',
+    q: 'Pipeline dữ liệu của bạn có nhiều bước và nhiều team dùng chung kết quả. Bạn xây dựng lineage (sơ đồ dòng chảy dữ liệu), observability (khả năng quan sát sức khỏe pipeline), phát hiện lỗi pipeline và dữ liệu trễ, cùng quy trình xử lý sự cố ra sao?',
+    a: `**Tóm tắt:** Lineage là sơ đồ vẽ đường dữ liệu đi từ nguồn, qua các bước biến đổi, đến bảng đích và báo cáo, giúp biết khi bảng nguồn hỏng thì ảnh hưởng đến bao nhiêu dashboard (vùng ảnh hưởng). Observability là khả năng quan sát sức khỏe pipeline bằng các chỉ số: freshness (dữ liệu mới nhất đã đến chưa), volume (số dòng có đúng không), schema (cột có bị thay đổi không), quality (giá trị trống, trùng, ngoài ngưỡng). Phát hiện lỗi bằng cảnh báo tự động theo triệu chứng nghiệp vụ, và quy trình sự cố có mức độ khẩn, sổ xử lý, tổng kết sau sự cố.
+
+### Lineage và observability là gì
+- **Lineage**: đồ thị từ bảng nguồn → công việc biến đổi → bảng đích, cấp độ bảng và cấp độ cột (cột nào ở bảng đích sinh từ cột nào ở nguồn). Tự sinh từ nhật ký công việc (Spark, Polars) cộng với đăng ký thủ công cho công việc nằm ngoài hệ thống.
+- **Observability**: mỗi bước pipeline ghi chỉ số mỗi lần chạy: số dòng vào và ra, thời gian chạy, freshness = thời điểm hiện tại trừ thời điểm của phân vùng mới nhất, tỉ lệ dòng bị từ chối, giá trị trống ở khoá.
+- Khi bảng nguồn bị lỗi, đi ngược lineage để biết dashboard và báo cáo nào cần khắc phục trước; đi theo lineage để biết công việc nào tạo ra bảng nguồn hỏng.
+
+### Phát hiện lỗi và dữ liệu trễ
+1. Cảnh báo theo ngưỡng cố định: dữ liệu mới nhất chưa đến sau hai giờ, số dòng một ngày ít hơn 70% so với bình thường.
+2. Cảnh báo theo độ lệch lịch sử: số dòng ngày hôm nay lệch quá ba mươi phần trăm so với trung bình bảy ngày qua, bắt được lỗi mất dòng mà schema không đổi.
+3. Mỗi cảnh báo có sổ xử lý và người nhận rõ ràng, tránh hiện tượng mệt mỏi vì quá nhiều cảnh báo.
+4. Phân biệt dữ liệu trễ (dữ liệu đến muộn so với kỳ hạn) và xử lý trễ (pipeline chạy muộn sau khi dữ liệu đã đến), xử lý khác nhau.
+
+~~~flow
+title: Luồng xử lý sự cố dữ liệu
+detect[Cảnh báo tự động] -> triage[Xác định mức khẩn]
+triage -> find[Tìm nguồn qua lineage]
+find -> fix[Khắc phục và chạy lại phân vùng]
+fix -> publish[Công bố và thông báo]
+publish -> review[Tổng kết sau sự cố]
+review -> detect
+~~~
+
+### Bảng trade-off
+| Lựa chọn | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Lineage cấp độ bảng | Nhanh xây dựng, ít chi phí | Không biết cột nào bị ảnh hưởng |
+| Lineage cấp độ cột | Rành ràng biết blast radius | Chi phí xây dựng và duy trì cao |
+| Cảnh báo ngưỡng cố định | Đơn giản, dễ hiểu | Báo giả khi khối lượng dữ liệu thay đổi theo mùa |
+| Cảnh báo độ lệch lịch sử | Bắt được sự cố nhẹ, mất dòng | Cần dữ liệu lịch sử đủ dài |
+
+### Lỗi hay gặp trên production
+- Quá nhiều cảnh báo kỹ thuật, team bỏ qua cảnh báo thực sự quan trọng (alert fatigue).
+- Lineage cũ không khớp thực tế vì công việc mới không được đăng ký.
+- Lẫn dữ liệu trễ với xử lý trễ, điều tra sai hướng.
+- Chỉ cảnh báo về vấn đề kỹ thuật, không báo triệu chứng nghiệp vụ (ví dụ báo cáo doanh số sáng không có dữ liệu).
+
+### Ví dụ đời thực
+Công ty hư cấu **Thanh Cong Logistics** pipeline tồn kho bị trễ ba giờ vì công việc trích xuất Oracle bị treo; observability phát hiện freshness quá hai giờ lúc 4 giờ 30 sáng, gửi cảnh báo trực, điều tra thấy thiếu một phân vùng, chạy lại phân vùng đó, báo cáo sáng sáu giờ vẫn kịp. Trung bình tám cảnh báo mỗi tháng, sau khi điều chỉnh ngưỡng còn hai cảnh báo; thời gian phát hiện sự cố giảm từ sáu giờ xuống hai mươi phút.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi xây lineage như sơ đồ đường dữ liệu từ nguồn qua các bước biến đổi đến bảng đích và báo cáo, cấp độ bảng và cấp độ cột, tự sinh từ nhật ký công việc Spark hay Polars cộng với đăng ký thủ công. Observability tôi đo ở mỗi bước: số dòng vào ra, thời gian chạy, freshness là thời điểm hiện tại trừ thời điểm phân vùng mới nhất, tỉ lệ dòng bị từ chối, giá trị trống ở khoá. Cảnh báo theo ngưỡng cố định như dữ liệu chưa đến sau hai giờ, và theo độ lệch lịch sử như số dòng hôm nay lệch ba mươi phần trăm so với trung bình bảy ngày. Mỗi cảnh báo có sổ xử lý và người nhận. Khi sự cố xảy ra, tôi đi ngược lineage để biết dashboard nào bị ảnh hưởng, đi theo lineage để tìm công việc gây hỏng, sửa rồi chạy lại phân vùng. Tôi cũng phân biệt dữ liệu trễ và xử lý trễ để không điều tra sai hướng."
+
+> Senior tip: Cảnh báo nên nhắm vào triệu chứng nghiệp vụ nhìn thấy (báo cáo sáng không có dữ liệu) chứ không chỉ cảnh báo về lỗi kỹ thuật lẻ. Báo cáo kỹ thuật quá nhiều làm team nhiếc và bỏ qua cảnh báo thực sự quan trọng.`,
+
+    follow: [
+      'Lineage cấp độ bảng và cấp độ cột khác nhau thế nào, khi nào cần cấp độ cột?',
+      'Cảnh báo theo ngưỡng cố định và theo độ lệch lịch sử khác nhau thế nào, chọn cái nào khi nào?',
+      'Làm sao phân biệt dữ liệu trễ (dữ liệu đến muộn) và xử lý trễ (pipeline chạy muộn)?'
+    ],
+    tags: ['lineage', 'observability', 'freshness', 'data-quality', 'incident', 'monitoring']
+  },
+  {
+    id: 'dataeng-033',
+    topic: 'dataeng',
+    level: 'lead',
+    q: 'Nhiều team chia sẻ cùng một cluster dữ liệu (Spark, Hive hoặc kho dữ liệu), chi phí mọc lên không kiểm soát và công việc của một team làm chậm team khác. Bạn thiết lập FinOps (phân bổ chi phí, quota, cách ly công việc) và quy trình backfill, cut-over không đếm trùng dữ liệu ra sao?',
+    a: `**Tóm tắt:** FinOps là quản lý tài chính đối với dữ liệu: gán chi phí cloud và phần cứng cho từng team thông qua thẻ nhãn (tag), báo cáo và chi trả lại ngân sách (showback rồi chargeback). Cách ly công việc (workload isolation) cho mỗi team một hàng đợi hoặc nhóm tài nguyên riêng, giới hạn số công việc cùng lúc và ưu tiên, ngăn team này làm chậm team khác. Backfill và cut-over không đếm trùng: mỗi lần ghi có mã chạy (run_id), ghi đè theo phân vùng, kiểm tra bảng kiểm tra trước khi chạy lô tiếp, cut-over bằng cách chuyển lớp trung gian mà người dùng đọc.
+
+### FinOps và cách ly công việc là gì
+- **FinOps**: gán thẻ nhãn cho mọi tài nguyên (team, công việc, môi trường), báo cáo chi phí theo team mỗi tháng. Showback là thông báo chi phí để team biết, chargeback là thực sự trừ ngân sách của team đó.
+- **Cách ly công việc**: mỗi team có hàng đợi (queue) hoặc nhóm tài nguyên (pool) riêng trong YARN hoặc Fair Scheduler, giới hạn số công việc cùng lúc (maxRunningApp) và quyền ưu tiên (preemption). Công việc nội bộ ưu tiên cao hơn công việc hỏi đáp ad-hoc.
+- **Ngân sách (quota)**: CPU, RAM, số slot chạy cùng lúc theo team; cảnh báo khi dùng hết 80%, ngăn một team chiếm hết cluster.
+
+### Quy trình backfill và cut-over không đếm trùng
+1. Backfill chạy cùng DAG theo ngày logic nhưng dùng hàng đợi riêng, chia thành lô ngày (ví dụ ba mươi ngày một lô), chạy lô sau khi lô trước hoàn tất. Mỗi công việc idempotent: ghi đè phân vùng theo ngày, không ghi thêm (append).
+2. Trước khi chạy lô tiếp, kiểm tra bảng kiểm tra (ngày logic, mã chạy, số dòng trích xuất, số dòng nạp) để đảm bảo lô trước đã đủ và đúng.
+3. Cut-over: người dùng đọc qua lớp trung gian (bản xem, bảng xuất bản hoặc cấu hình nguồn). Cut-over và rollback chỉ là thay đổi lớp này. Mỗi lần ghi có run_id, trước khi công bố dữ liệu mới phải loại bỏ trùng theo (ngày nghiệp vụ, run_id).
+4. Không cut-over trong ngày đóng sổ tháng hoặc kỳ kiểm kê cuối năm; chạy diễn tập rollback trước mỗi lần cut-over.
+
+~~~sql
+-- Bảng kiểm tra chấn định cho backfill và cut-over
+CREATE TABLE audit.run_control (
+    run_date DATE NOT NULL,
+    run_id VARCHAR(64) NOT NULL,
+    job_name VARCHAR(128) NOT NULL,
+    rows_extracted BIGINT,
+    rows_loaded BIGINT,
+    status VARCHAR(16),
+    finished_at TIMESTAMP,
+    PRIMARY KEY (run_date, run_id)
+);
+-- Trước khi nạp ngày mới: loại bỏ bản ghi cũ cùng run_date và run_id (idempotent)
+DELETE FROM audit.run_control WHERE run_date = DATE '2026-12-01' AND run_id = 'backfill-20261201-01';
+~~~
+
+### Bảng trade-off
+| Lựa chọn | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Cách ly chặt (hang đợi riêng, quota cứng) | Mỗi team không làm chậm team khác | Dung lượng cluster bị nhàn ở một team trong khi team khác cần |
+| Cách ly linh hoạt (chia sẻ dư dung lượng) | Tận dụng phần cứng tốt hơn | Team có nhu cầu lớn có thể làm chậm team khác |
+| Showback | Dễ triển khai, không gây cảm giác bị kiểm soát | Không bắt buộc team giảm chi phí |
+| Chargeback | Team chủ động giảm chi phí khi phải tự trả | Phức tạp thiết lập và đính giá |
+
+### Lỗi hay gặp trên production
+- Tài nguyên không gán thẻ nhãn, cuối tháng không biết ai tiêu tốn bao nhiêu.
+- Backfill chạy cùng lúc với công việc hằng ngày, báo cáo sáng bị trễ.
+- Cut-over trong ngày đóng sổ tháng, lỗi ảnh hưởng trực tiếp báo cáo cho ban giám đốc.
+- Quên mã chạy run_id khi loại bỏ trùng, dữ liệu được nạp thêm nhiều lần (append trùng).
+- Không chạy diễn tập rollback, khi sự cố xảy ra rollback mất lâu hơn nhiều so với kế hoạch.
+
+### Ví dụ đời thực
+Công ty hư cấu **Pham Huy Supply** có sáu team dùng chung cluster hai mươi nút, hóa đơn cloud bốn trăm năm trăm đô la mỗi tháng. Áp thẻ nhãn và báo cáo chi phí theo team, bốn team giảm ba mươi phần trăm công việc không cần thiết. Tạo hang đợi riêng cho backfill (bốn slot) và công việc hằng ngày (tám slot). Backfill một trăm tám mươi ngày chạy sáu giờ hai mươi phút mà không làm trễ báo cáo hằng ngày. Cut-over bốn mươi báo cáo trong mười bốn tuần, rollback dưới mười lăm phút nhờ chuyển lớp trung gian, không đếm trùng nhờ run_id.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi bắt đầu bằng FinOps: gán thẻ nhãn cho mọi tài nguyên (team, công việc, môi trường), báo cáo chi phí theo team mỗi tháng. Showback thông báo chi phí trước, chargeback thực sự trừ ngân sách sau khi team quen. Cách ly công việc cho mỗi team một hang đợi riêng trong YARN, giới hạn số công việc cùng nhau và quyền ưu tiên, ngăn một team chiếm hết cluster. Backfill tôi chạy cùng DAG theo ngày logic nhưng dùng hang đợi riêng, chia lô ba mươi ngày, mỗi công việc idempotent ghi đè phân vùng theo ngày, không append. Trước khi chạy lô tiếp tôi kiểm tra bảng kiểm tra có mã chạy, số dòng trích xuất và nạp. Cut-over tôi thiết kế để người dùng đọc qua lớp trung gian, cut-over và rollback chỉ là thay đổi lớp đó; mỗi lần ghi có mã chạy, loại bỏ trùng theo ngày nghiệp vụ và mã chạy trước khi công bố. Không cut-over trong ngày đóng sổ tháng, và chạy diễn tập rollback trước mỗi lần."
+
+> Senior tip: Chi phí dữ liệu không giảm nếu chỉ báo cáo; hãy làm cho mỗi team thấy số tiền của chính họ trong bảng điều khiển hàng tuần. Khi một team phải tự trả chi phí, họ tự chủ động tối ưu công việc của mình, hiệu quả hơn mọi lệnh từ trên cao.`,
+
+    follow: [
+      'Showback và chargeback khác nhau thế nào, bạn áp dụng cái nào khi nào?',
+      'Hai team chạy cùng một công việc Spark, bạn phân bổ chi phí cho từng team ra sao?',
+      'Backfill và công việc hằng ngày dùng chung Oracle, bạn ngăn backfill làm trễ báo cáo hằng ngày ra sao?'
+    ],
+    tags: ['finops', 'cost-allocation', 'workload-isolation', 'quota', 'backfill', 'cut-over', 'idempotent']
+  },
 );
 
