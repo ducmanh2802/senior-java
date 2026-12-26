@@ -21763,12 +21763,12 @@ Trong một buổi phỏng vấn Lead tại ngân hàng, câu hỏi: "Concurrent
   topic: 'collections',
   level: 'mid',
   q: 'Sử dụng {{LinkedHashMap}} với {{accessOrder = true}} làm LRU cache trong bộ nhớ: tại sao phương thức {{removeEldestEntry}} chỉ được gọi sau khi {{put}} xảy ra, và những giới hạn gì khi nhiều thread cùng truy cập?',
-  a: `**Tóm tắt:** {{LinkedHashMap}} với {{accessOrder = true}} giữ mỗi entry trong một danh sách liên kết đôi; mỗi {{get}}/{{put}} đưa node đó về cuối, đầu danh sách là phần tử LRU (ít dùng gần đây nhất) và sẽ bị xoá. {{removeEldestEntry}} được ghi đè để xoá entry cũ nhất khi cache vượt giới hạn. Phương thức này chỉ chạy SAU khi {{put}}/{{putAll}}, nên cache có thể vượt giới hạn trong vài giây, và không thread-safe: đồng bộ toàn bộ thì mọi {{get}} lại xếp hàng trên một monitor, giảm throughput đọc.
+  a: `**Tóm tắt:** {{LinkedHashMap}} với {{accessOrder = true}} giữ mỗi entry trong một danh sách liên kết đôi; mỗi {{get}}/{{put}} đưa node đó về cuối, đầu danh sách là phần tử LRU (ít dùng gần đây nhất) và sẽ bị xoá. {{removeEldestEntry}} được ghi đè để xoá entry cũ nhất khi cache vượt giới hạn. Phương thức này chỉ chạy SAU khi {{put}}/{{putAll}} chèn một entry mới (cập nhật key đã có thì không gọi), nên lúc hook chạy {{size()}} đã là max + 1 và mỗi lần chỉ xoá tối đa một entry. {{LinkedHashMap}} cũng không thread-safe: đồng bộ toàn bộ thì mọi {{get}} lại xếp hàng trên một monitor, giảm throughput đọc.
 
 ### Cơ chế bên trong từng bước và VÌ SAO
 - {{LinkedHashMap}} kế thừa {{HashMap}} và bổ sung cho mỗi entry một node trong danh sách liên kết đôi (con trỏ trước/sau). Mặc định theo thứ tự chèn; constructor {{LinkedHashMap(int, float, boolean)}} với tham số cuối là true chuyển sang access-order.
 - Trong access-order, {{get}}, {{put}}, {{getOrDefault}}, {{compute}} đều được coi là "truy cập", gọi {{afterNodeAccess}} để di chuyển node về cuối danh sách. Đầu danh sách luôn là entry lâu dùng nhất (ứng viên evict).
-- {{removeEldestEntry(Map.Entry eldest)}} được gọi **sau** khi entry mới đã được chèn xong. Lúc gọi, {{size()}} đã chứa entry mới. Viết {{return size() > max}} → cache ổn định đúng là {{max}} phần tử. Viết nhầm {{return size() >= max}} → cache chỉ được tối đa {{max - 1}} phần tử (lỗi off-by-one).
+- {{removeEldestEntry(Map.Entry eldest)}} được gọi **sau** khi entry mới đã được chèn xong. Vì sao: {{HashMap.putVal}} chỉ gọi hook nội bộ {{afterNodeInsertion}} ở cuối nhánh chèn node mới (sau {{++size}} và resize nếu cần); {{LinkedHashMap}} override hook này để hỏi {{removeEldestEntry(head)}} và xoá head nếu nhận true. Nhánh cập nhật key đã có chỉ gọi {{afterNodeAccess}} rồi return sớm nên không qua hook; {{putIfAbsent}}, {{computeIfAbsent}}, {{compute}}, {{merge}} khi chèn key mới thì cũng qua hook. Chỉ thao tác chèn mới làm size tăng, nên đó là lúc duy nhất cần cân nhắc evict. Lúc gọi, {{size()}} đã chứa entry mới. Viết {{return size() > max}} → cache ổn định đúng là {{max}} phần tử. Viết nhầm {{return size() >= max}} → cache chỉ được tối đa {{max - 1}} phần tử (lỗi off-by-one).
 - Hook **không** chạy trên {{get}}: workload chỉ đọc sau khi cache đã nóng không bao giờ trigger evict thêm; entry "chết" vẫn chiếm chỗ cho đến khi có {{put}} mới.
 - {{LinkedHashMap}} không thread-safe: không có khóa tự động xung quanh các thao tác.
 
@@ -21792,19 +21792,19 @@ class LruCache<K, V> extends LinkedHashMap<K, V> {
 ### Trade-off khi lựa chọn
 - {{LinkedHashMap}} access-order + {{removeEldestEntry}}: đơn giản, không phụ thuộc thư viện, phù hợp đơn luồng hoặc tải thấp; nhưng không thread-safe, {{get}} là thao tác ghi (di chuyển node), evict chỉ sau {{put}}.
 - {{Collections.synchronizedMap}} bọc {{LinkedHashMap}}: đơn giản, đúng từng method; nhưng mọi {{get}} serialize trên một monitor, throughput đọc tụt.
-- Caffeine ({{maximumSize}}, {{expireAfterWrite}}, {{recordStats}}): dùng trong production, lock-striped, ghi lại truy cập bất đồng bộ, có thống kê và TTL, nhưng có dependency.
+- Caffeine ({{maximumSize}}, {{expireAfterWrite}}, {{recordStats}}): dùng trong production, dựa trên {{ConcurrentHashMap}}, ghi lượt đọc vào ring buffer phân mảnh (striped) rồi áp chính sách eviction theo lô dưới một khóa, có thống kê và TTL, nhưng có dependency.
 
 ### Pitfall production
 - {{removeEldestEntry}} chạy trong luồng gọi {{put}}: nếu callback làm I/O (ghi log, gọi API) sẽ block request đó.
-- Cache vượt max tạm thời khi burst nhiều thread cùng {{put}} chưa đồng bộ → kích thước vượt max vài ms, vi phạm SLA nếu bạn đo cache size cứng.
+- Nhiều thread cùng {{put}} không đồng bộ: hai thread có thể cùng xoá một eldest nên một lần evict bị mất; vì mỗi {{put}} chỉ xoá tối đa một entry, phần dư không bao giờ được thu hồi và cache vượt max vĩnh viễn, tệ hơn là danh sách liên kết hỏng (mất entry, {{size()}} sai).
 - Không có TTL: entry chưa đọc mãi vẫn chiếm chỗ cho đến khi có {{put}} mới kích hoạt evict.
 - Duyệt {{entrySet}} khi có thread {{put}} khác → {{ConcurrentModificationException}} (fail-fast).
 
 ### Ví dụ đời thực
-Service tra cứu giá kho hàng 50.000 SKU, capacity 10.000, dùng {{LinkedHashMap}} access-order không đồng bộ vì "chỉ đọc cấu hình". Ban đầu ổn định. Lúc flash sale, 3.000 request/giây cùng cập nhật và đọc, nhiều thread cùng {{put}} thấy size 9.9xx < 10.000 → mọi thread đều insert, cache vượt lên 11.200 trước khi {{removeEldestEntry}} kịp xoá (vì hook chạy sau {{put}}). Đồng thời heap tăng đều 80 MB/phút do con trỏ bị ghi đè làm mất entry khỏi danh sách liên kết → GC overhead 35%, sau 45 phút OOM. Chuyển sang Caffeine {{maximumSize(10_000)}} + {{expireAfterWrite(Duration.ofMinutes(10))}} + {{recordStats()}}: không còn vượt capacity, p99 từ 220ms xuống 3ms, hit rate 96%, và thống kê cho thấy eviction count ổn định.
+Service tra cứu giá kho hàng 50.000 SKU, capacity 10.000, dùng {{LinkedHashMap}} access-order không đồng bộ vì "chỉ đọc cấu hình". Ban đầu ổn định. Lúc flash sale, 3.000 request/giây cùng cập nhật và đọc, nhiều thread cùng {{put}} rồi cùng chạy {{removeEldestEntry}} trên cùng một eldest: hai thread xoá cùng một node nên một lần evict bị mất, mà mỗi {{put}} chỉ evict tối đa một entry nên phần dư cộng dồn, cache lên 11.200 entry. Đồng thời con trỏ before/after bị ghi đè làm một số entry rơi khỏi danh sách liên kết nhưng vẫn nằm trong bảng băm: chúng không bao giờ thành eldest nên không bao giờ bị evict, map phình dần về phía toàn bộ 50.000 SKU → GC overhead 35%, sau 45 phút OOM. Chuyển sang Caffeine {{maximumSize(10_000)}} + {{expireAfterWrite(Duration.ofMinutes(10))}} + {{recordStats()}}: không còn vượt capacity, p99 từ 220ms xuống 3ms, hit rate 96%, và thống kê cho thấy eviction count ổn định.
 
-### Trả lời mẫu khi phỏng vấn (~180 từ)
-"Thưa thầy, em dùng {{LinkedHashMap}} với {{accessOrder = true}} làm LRU cache: mỗi {{get}}/{{put}} đưa entry ra cuối danh sách liên kết đôi, đầu danh sách là phần tử LRU. Ghi đè {{removeEldestEntry}} trả {{size() > max}} để xoá entry cũ nhất sau mỗi {{put}}. Lưu ý hook chỉ chạy sau {{put}} nên cache ngắn hạn vượt giới hạn, và không evict theo thời gian. Đa luồng: {{get}} cũng sửa danh sách nên không thread-safe; nếu không đồng bộ, nhiều thread cùng {{put}} thấy size nhỏ hơn max → cache vượt max tạm thời; nếu bọc bằng {{Collections.synchronizedMap}}, mọi {{get}} xếp hàng chung một monitor → throughput đọc không scale. Production em chọn Caffeine với {{maximumSize}} + {{expireAfterWrite}} + {{recordStats}}, lock-striped và ghi lại truy cập bất đồng bộ, đồng thời theo dõi hit rate và eviction count qua Micrometer."
+### Trả lời mẫu khi phỏng vấn
+"Dạ, em dùng {{LinkedHashMap}} với {{accessOrder = true}} làm LRU cache: mỗi {{get}}/{{put}} đưa entry ra cuối danh sách liên kết đôi, đầu danh sách là phần tử LRU. Ghi đè {{removeEldestEntry}} trả {{size() > max}} để xoá entry cũ nhất. Hook này là callback chạy sau khi chèn một entry mới, nên lúc đó size đã là max + 1 và mỗi lần chỉ xoá tối đa một entry; {{get}} không gọi hook, và cũng không có evict theo thời gian vì không có TTL. Đa luồng: {{get}} cũng sửa danh sách nên không thread-safe; nếu không đồng bộ, hai thread có thể cùng xoá một eldest khiến cache vượt max vĩnh viễn, thậm chí hỏng danh sách liên kết; nếu bọc bằng {{Collections.synchronizedMap}}, mọi {{get}} xếp hàng chung một monitor → throughput đọc không scale. Production em chọn Caffeine với {{maximumSize}} + {{expireAfterWrite}} + {{recordStats}}: nó dựa trên {{ConcurrentHashMap}}, ghi lại truy cập vào buffer rồi xử lý theo lô nên đường đọc không phải tranh một khóa chung, đồng thời em theo dõi hit rate và eviction count qua Micrometer."
 
 > Senior tip: Không tự viết LRU cache production đa luồng trừ khi thật cần; ưu tiên Caffeine/Guava đã xử lý eviction, TTL và concurrency, rồi gắn metric hit-rate/eviction để tune size.
 `,
@@ -21816,12 +21816,12 @@ Service tra cứu giá kho hàng 50.000 SKU, capacity 10.000, dùng {{LinkedHash
   topic: 'collections',
   level: 'senior',
   q: 'Đếm top-K sản phẩm bán chạy từ luồng sự kiện bằng {{HashMap}} và {{PriorityQueue}}: tại sao heap không thể "cập nhật" số đếm của sản phẩm đã trong heap, và khi nào nên tính lại khi truy vấn thay vì duy trì heap mỗi sự kiện?',
-  a: `**Tóm tắt:** {{HashMap}} đếm tần suất từng sản phẩm, {{PriorityQueue}} min-heap kích thước K giữ top-K hiện tại. Nhưng heap không có thao tác "cập nhật giá trị" (không có decrease-key): khi số đếm của một sản phẩm đã trong heap tăng thêm, bạn chỉ có thể xóa entry cũ rồi chèn lại (quét O(K)) hoặc chèn trùng và bỏ các entry cũ khi lấy ra (lazy stale-skip). Nếu top-K hiếm khi truy vấn so với tốc độ sự kiện, duy trì heap mỗi sự kiện là thừa — nên đếm trong map và sắp xếp lại khi truy vấn, hoặc dùng quickselect.
+  a: `**Tóm tắt:** {{HashMap}} đếm tần suất từng sản phẩm, {{PriorityQueue}} min-heap kích thước K giữ top-K hiện tại. Nhưng heap không có thao tác "cập nhật giá trị" (không có decrease-key/increase-key): khi số đếm của một sản phẩm đã trong heap tăng thêm, bạn chỉ có thể xóa entry cũ rồi chèn lại (quét O(K)) hoặc chèn trùng và bỏ các entry cũ khi lấy ra (lazy stale-skip). Nếu top-K hiếm khi truy vấn so với tốc độ sự kiện, duy trì heap mỗi sự kiện là thừa — nên đếm trong map và sắp xếp lại khi truy vấn, hoặc dùng quickselect.
 
 ### Cơ chế từng bước
 1. {{HashMap<String, Long> counts}}: mỗi sự kiện dùng {{merge(productId, 1L, Long::sum)}} O(1).
 2. {{PriorityQueue<ProductCount> heap}} min-heap kích thước K, comparator theo số đếm tăng dần (root = ít nhất trong top-K).
-3. Nếu heap chưa đầy K: push entry. Nếu số đếm mới lớn hơn heap.peek().count: poll rồi push.
+3. Nếu sản phẩm đã có trong heap thì phải cập nhật entry của nó (xem mục dưới): poll rồi push thẳng sẽ tạo entry trùng và đẩy nhầm một sản phẩm khác ra khỏi top-K. Nếu chưa có: heap chưa đầy K thì push; số đếm mới lớn hơn heap.peek().count thì poll rồi push.
 4. Lấy kết quả: drain heap, kiểm tra số đếm hiện tại trong map, bỏ entry "stale" (số đếm trong heap khác map), sắp xếp giảm dần.
 
 ### Vấn đề "cập nhật sản phẩm đã trong heap"
@@ -21836,15 +21836,15 @@ PriorityQueue không hỗ trợ update-key hiệu quả. Hai cách:
 
 ### Pitfall production
 - {{HashMap}} + {{PriorityQueue}} không thread-safe: nhiều consumer cùng cập nhật → heap hỏng, số đếm sai. Cách dùng: mỗi partition đơn luồng, hoặc {{ConcurrentHashMap}} và khóa riêng cho heap.
-- Stale entry không bỏ khi drain → top-K chứa sản phẩm đã bị giảm số (hủy đơn/refund).
+- Số đếm giảm (hủy đơn/refund, cửa sổ trượt hết hạn) phá vỡ bất biến của heap: bỏ entry stale khi drain chỉ loại được sản phẩm đã tụt, không kéo được sản phẩm nằm ngoài heap vừa vượt lên → khi số đếm có thể giảm, hãy tính lại top-K từ map lúc truy vấn.
 - Tie-breaking không xác định: hai sản phẩm cùng số đếm → thứ tự tuỳ heap, đổi mỗi lần chạy. Thêm productId vào comparator để deterministic.
 - Map giữ mọi productId từng xuất hiện (cardinality lớn) → OOM. Cần cửa sổ thời gian (sliding window) hoặc Count-Min Sketch nếu chấp nhận xấp xỉ.
 
 ### Ví dụ đời thực
-Sàn giao dịch 5 triệu đơn/ngày, 200.000 SKU khác biệt, K = 10 top sản phẩm mỗi giờ. Ban đầu mỗi sự kiện: tăng số đếm trong HashMap rồi cập nhật PriorityQueue kích thước 10. Giai đoạn cao điểm 800 sự kiện/giây, mỗi sự kiện O(log 10) nhỏ nên ổn. Nhưng team cũng chèn trùng entry khi số đếm tăng (không xóa cũ) để đơn giản → heap sau một ngày có hàng triệu entry (mỗi sự kiện một entry), drain heap tốn 2-3 giây và GC phình. Sửa: chỉ chèn mới khi số đếm thực sự tăng vượt root, và xóa entry cũ của cùng productId trước khi chèn (quét heap kích thước 10, quá trivial). Heap giữ đúng 10 entry, drain dưới 5 ms. Đồng thời dùng mỗi Kafka partition đơn luồng để không cần đồng bộ heap. Top-K dashboard chạy mỗi phút, dưới 100 ms.
+Sàn giao dịch 5 triệu đơn/ngày, 200.000 SKU khác biệt, K = 10 top sản phẩm mỗi giờ. Ban đầu mỗi sự kiện: tăng số đếm trong HashMap rồi cập nhật PriorityQueue kích thước 10. Giai đoạn cao điểm 800 sự kiện/giây, mỗi sự kiện O(log 10) nhỏ nên ổn. Nhưng team cũng chèn trùng entry khi số đếm tăng (không xóa cũ) để đơn giản → heap sau một ngày có hàng triệu entry (mỗi sự kiện một entry), drain heap tốn 2-3 giây và GC phình. Sửa: chỉ chèn mới khi số đếm thực sự tăng vượt root, và xóa entry cũ của cùng productId trước khi chèn (quét heap kích thước 10, chi phí không đáng kể). Heap giữ đúng 10 entry, drain dưới 5 ms. Đồng thời dùng mỗi Kafka partition đơn luồng để không cần đồng bộ heap. Top-K dashboard chạy mỗi phút, dưới 100 ms.
 
-### Trả lời mẫu khi phỏng vấn (~190 từ)
-"Thưa thầy, em dùng {{HashMap}} đếm tần suất từng sản phẩm và {{PriorityQueue}} min-heap kích thước K để giữ top-K. Mỗi sự kiện tăng số đếm trong map, rồi cập nhật heap: nếu heap chưa đầy thì push, nếu số đếm mới lớn hơn root thì poll và push. Lấy kết quả drain heap, kiểm tra số đếm hiện tại trong map để bỏ entry stale. Lưu ý PriorityQueue không có update-key: khi sản phẩm đã trong heap tăng số đếm, phải xóa rồi chèn lại (quét O(K)) hoặc chèn trùng và bỏ cũ khi drain (lazy stale-skip). Nếu top-K hiếm khi truy vấn, duy trì heap mỗi sự kiện là thừa — nên đếm trong map và sắp xếp lại khi truy vấn. Thread-safety: HashMap+PriorityQueue không an toàn, nên mỗi partition đơn luồng hoặc đồng bộ heap riêng. Heap nên gán trần để không bị OOM khi số sản phẩm khác biệt lớn."
+### Trả lời mẫu khi phỏng vấn
+"Dạ, em dùng {{HashMap}} đếm tần suất từng sản phẩm và {{PriorityQueue}} min-heap kích thước K để giữ top-K. Mỗi sự kiện tăng số đếm trong map, rồi cập nhật heap: nếu heap chưa đầy thì push, nếu số đếm mới lớn hơn root thì poll và push. Lấy kết quả drain heap, kiểm tra số đếm hiện tại trong map để bỏ entry stale. Lưu ý PriorityQueue không có update-key: khi sản phẩm đã trong heap tăng số đếm, phải xóa rồi chèn lại (quét O(K)) hoặc chèn trùng và bỏ cũ khi drain (lazy stale-skip). Nếu top-K hiếm khi truy vấn, duy trì heap mỗi sự kiện là thừa — nên đếm trong map và sắp xếp lại khi truy vấn. Thread-safety: HashMap+PriorityQueue không an toàn, nên mỗi partition đơn luồng hoặc đồng bộ heap riêng. Chèn trùng thì heap phình theo số sự kiện nên phải dọn định kỳ, còn map đếm phình theo số sản phẩm khác biệt nên cần cửa sổ thời gian để không OOM."
 
 > Senior tip: Top-K heap chỉ đáng duy trì khi truy vấn thường và K nhiều nhỏ hơn số sản phẩm khác biệt; nếu truy vấn hiếm, hãy đếm trong map và sắp xếp lại lúc cần, kèm cửa sổ thời gian để tránh map số đếm phình không kiểm soát. Luôn phân vùng sự kiện theo key để xử lý đơn luồng, tránh khóa chung heap.
 `,
@@ -21875,23 +21875,23 @@ original.add("d"); // snap vẫn là ["a","b","c"]
 ~~~
 
 ### Trade-off khi trả từ API
-- {{List.of()}}: bản sao, không chấp nhận null, phù hợp hằng số static final; không nên dùng làm giá trị trả về API vì ném NullPointerException khi có phần tử null.
+- {{List.of()}}: tạo list mới từ các phần tử liệt kê sẵn (hằng số static final, vài giá trị tính tại chỗ); trả về từ API vẫn ổn, nhưng giống {{List.copyOf()}}: không chấp nhận phần tử null, và caller gọi {{contains(null)}}/{{indexOf(null)}} cũng bị NullPointerException.
 - {{List.copyOf()}}: bản sao, không chấp nhận null, short-circuit nếu nguồn đã là immutable; O(n) nhưng safe cho public API.
-- {{Collections.unmodifiableList()}}: view, O(1), chấp nhận null; chỉ an toàn nếu backing list không bị mut lại sau khi trả.
+- {{Collections.unmodifiableList()}}: view, O(1), chấp nhận null; chỉ an toàn nếu backing list không bị sửa sau khi trả.
 
 ### Pitfall production
-- View sống bị serialize Jackson: API trả {{unmodifiableList(internalOrders)}}; thread nền thêm đơn vào {{internalOrders}} trong khi Jackson đang duyệt view để ghi JSON → {{ConcurrentModificationException}} tại nhà máy, khó tái hiện vì ngẫu nhiên. Sửa: {{List.copyOf(internalOrders)}} chụp snapshot trước khi trả.
-- Ngầm cho caller sửa list gốc: caller giữ reference view, tưởng là "readonly" nhưng backing list thay đổi → dữ liệu caller đọc sau không khớp với lúc nhận.
+- View sống bị serialize Jackson: API trả {{unmodifiableList(internalOrders)}}; thread nền thêm đơn vào {{internalOrders}} trong khi Jackson đang duyệt view để ghi JSON → {{ConcurrentModificationException}} trên production, khó tái hiện vì ngẫu nhiên. Sửa: {{List.copyOf(internalOrders)}} chụp snapshot trước khi trả, và phép copy phải nằm dưới cùng lock với luồng ghi (copy một {{ArrayList}} đang bị thread khác add vẫn là data race, chỉ thu hẹp cửa sổ lỗi), hoặc luồng ghi tạo list mới rồi publish qua biến volatile.
+- Caller thấy thay đổi ngầm của list gốc: caller giữ reference view, tưởng là "readonly" nhưng backing list thay đổi → dữ liệu caller đọc sau không khớp với lúc nhận.
 - {{List.of}} với phần tử null: NPE ngay khi tạo — tốt để phát hiện sớm, nhưng nếu dữ liệu truyền vào có thể null (ví dụ danh sách tag có thể null), cần lọc trước.
 - {{List.copyOf}} trên danh sách khổng lồ mỗi request: O(n) allocation, áp lực GC ở QPS cao; nếu list đã immutable, short-circuit giúp.
 
 ### Ví dụ đời thực
-REST endpoint GET /api/orders/{customerId} trả danh sách đơn hàng (khoảng 200 entry). Ban đầu dev trả {{Collections.unmodifiableList(orders)}} vì "không copy, nhanh". Trong 1 tháng production có hai sự cố: Jackson serialization lỗi {{ConcurrentModificationException}} ngẫu nhiên, mỗi lần vài request/giây, chỉ xảy ra khi job đồng bộ đơn hàng chạy song song. Thread dump chỉ ra backing {{ArrayList orders}} đang bị job thêm đơn trong khi controller trả response. Sửa thành {{List.copyOf(orders)}} chụp snapshot ở ranh giới: serialization luôn nhất quán, không còn CME. Chi phí: copy 200 entry khoảng 3-5 KB/request, ở QPS 800 tạo khoảng 2.4-4 MB/s allocation — đo lường GC, chấp nhận được. Nếu list thường hơn 5.000 entry và QPS rất cao, xem xét unmodifiableList nhưng phải đảm bảo backing list không được mut lại sau khi trả (hoặc freeze ngay khi tạo).
+REST endpoint GET /api/orders/{customerId} trả danh sách đơn hàng (khoảng 200 entry). Ban đầu dev trả {{Collections.unmodifiableList(orders)}} vì "không copy, nhanh". Trong 1 tháng production có hai sự cố: Jackson serialization lỗi {{ConcurrentModificationException}} ngẫu nhiên, mỗi lần vài request/giây, chỉ xảy ra khi job đồng bộ đơn hàng chạy song song. Thread dump chỉ ra backing {{ArrayList orders}} đang bị job thêm đơn trong khi controller trả response. Sửa: job thêm đơn và controller cùng đồng bộ trên một lock, controller gọi {{List.copyOf(orders)}} bên trong lock rồi serialize bản snapshot bên ngoài lock: serialization luôn nhất quán, không còn CME. Chi phí: {{List.copyOf}} chỉ copy tham chiếu (shallow), đo trên JDK 17 khoảng 1,6 KB cấp phát cho 200 phần tử, ở QPS 800 khoảng 1,3 MB/s — rất nhỏ so với chính phần serialize JSON. Nếu list thường hơn 5.000 entry và QPS rất cao, xem xét unmodifiableList nhưng phải đảm bảo backing list không bị sửa sau khi trả (hoặc freeze ngay khi tạo).
 
-### Trả lời mẫu khi phỏng vấn (~195 từ)
-"Thưa thầy, ba cách tạo list "readonly" khác nhau rõ rệt: {{List.of()}} và {{List.copyOf()}} tạo bản sao độc lập, ném {{NullPointerException}} nếu có phần tử null (fail-fast, phát hiện sớm), kích thước cố định. {{Collections.unmodifiableList()}} chỉ tạo view: list gốc sửa thì view thay đổi theo — đây là bẫy lớn khi trả về API, vì backing list có thể bị thread nền mut trong khi caller đang serialize JSON, gây {{ConcurrentModificationException}} ngẫu nhiên. Vì vậy em chọn {{List.copyOf()}} cho API public để chụp snapshot không biến đổi sau này. {{List.copyOf()}} O(n) nhưng short-circuit nếu nguồn đã immutable; {{Collections.unmodifiableList()}} O(1) nhưng chỉ an toàn nếu backing list không mut lại. {{List.of()}} không chấp nhận null, nên dùng cho hằng số static final chứ không phải return giá trị API. Trường hợp production: endpoint trả 200 đơn hàng, đổi từ unmodifiableList sang List.copyOf() triệt tiêu CME serialization, chi phí vài KB/request chấp nhận được."
+### Trả lời mẫu khi phỏng vấn
+"Dạ, ba cách tạo list "readonly" khác nhau rõ rệt: {{List.of()}} và {{List.copyOf()}} tạo bản sao độc lập, ném {{NullPointerException}} nếu có phần tử null (fail-fast, phát hiện sớm), kích thước cố định. {{Collections.unmodifiableList()}} chỉ tạo view: list gốc sửa thì view thay đổi theo — đây là bẫy lớn khi trả về API, vì backing list có thể bị thread nền sửa trong khi caller đang serialize JSON, gây {{ConcurrentModificationException}} ngẫu nhiên. Vì vậy em chọn {{List.copyOf()}} cho API public để chụp snapshot, và phép copy phải nằm dưới cùng lock với luồng ghi. {{List.copyOf()}} O(n) nhưng short-circuit nếu nguồn đã immutable; {{Collections.unmodifiableList()}} O(1) nhưng chỉ an toàn nếu backing list không bị sửa nữa. {{List.of()}} hợp cho hằng số hoặc vài phần tử biết trước; lưu ý cả of lẫn copyOf đều từ chối null, kể cả caller gọi {{contains(null)}} cũng bị NullPointerException. Trường hợp production: endpoint trả 200 đơn hàng, chuyển sang copy dưới lock bằng List.copyOf() triệt tiêu CME serialization, chi phí khoảng 1,6 KB cấp phát mỗi request, không đáng kể."
 
-> Senior tip: Trả API public hãy dùng {{List.copyOf()}} để chụp snapshot (độc lập, không sau này biến đổi). Chỉ dùng {{Collections.unmodifiableList()}} khi backing list thực sự không mut lại và bạn đã chấp nhận rủi ro view sống. {{List.of()}} dành cho hằng số, không dùng cho return giá trị API vì ném {{NullPointerException}} khi có phần tử null.
+> Senior tip: Trả API public hãy dùng {{List.copyOf()}} để chụp snapshot (độc lập, không bị thay đổi về sau). Chỉ dùng {{Collections.unmodifiableList()}} khi backing list thực sự không bị sửa nữa và bạn đã chấp nhận rủi ro view sống. {{List.of()}} và {{List.copyOf()}} đều từ chối null (cả lúc tạo lẫn {{contains(null)}}); dữ liệu có thể chứa null thì lọc trước hoặc trả {{Collections.unmodifiableList(new ArrayList<>(src))}} làm snapshot chấp nhận null.
 `,
   follow: ['List.copyOf vs Collections.unmodifiableList: bản sao hay view, hệ quả khi list gốc sửa?', 'Vì sao List.of ném NullPointerException nếu có phần tử null?', 'Performance List.copyOf trên high-QPS endpoint và khi nào chấp nhận unmodifiableList?'],
   tags: ['List', 'copyOf', 'unmodifiableList', 'List.of', 'API', 'immutable', 'lead']
@@ -21904,10 +21904,10 @@ REST endpoint GET /api/orders/{customerId} trả danh sách đơn hàng (khoản
   a: `**Tóm tắt:** {{ArrayDeque}} là deque (hàng đợi hai đầu) dùng mảng tròn, thay thế tốt cho {{Stack}} (LIFO) và {{LinkedList}} dùng làm hàng đợi (FIFO). Làm stack: {{push}}/{{pop}} O(1) amortized; làm hàng đợi: {{offer}}/{{poll}} O(1). Không cho phần tử null, không thread-safe, và không có truy cập theo chỉ số O(1) như {{ArrayList}}. Tốt hơn {{Stack}} vì {{Stack}} kế thừa {{Vector}} (đồng bộ hóa từng method → chậm, dư method legacy), tốt hơn {{LinkedList}} làm queue vì không tạo node mỗi phần tử → ít rác, locality bộ nhớ tốt hơn.
 
 ### Cơ chế từng bước
-- {{ArrayDeque}} giữ mảng tròn (circular array) hai con trỏ head/tail. Thêm/xóa ở cả hai đầu chỉ di chuyển con trỏ, không dịch chuyển phần tử (trừ khi wrap vòng mảng).
+- {{ArrayDeque}} giữ mảng tròn (circular array) hai con trỏ head/tail. Thêm/xóa ở cả hai đầu chỉ di chuyển con trỏ (chỉ số quay vòng về đầu mảng), không dịch chuyển phần tử; chỉ khi grow mảng hoặc xoá phần tử ở giữa bằng {{remove(Object)}}/{{iterator.remove()}} mới phải dịch chuyển.
 - Làm stack: {{push(x)}} chèn đầu, {{pop()}} lấy đầu và xoá; {{peek()}} xem đầu không xoá.
 - Làm hàng đợi: {{offer(x)}} chèn đuôi, {{poll()}} lấy đầu và xoá; FIFO nếu luôn chèn đuôi lấy đầu.
-- Khi mảng đầy, tạo mảng gấp đôi và copy phần tử → O(n) amortized, nhưng hiếm xảy ra nếu khai báo capacity gần đúng.
+- Khi mảng đầy, ArrayDeque grow (JDK 17: capacity dưới 64 thì gấp đôi cộng 2, lớn hơn thì tăng 50%; constructor mặc định bắt đầu với 17 ô) và copy phần tử: lần grow đó tốn O(n) nhưng chia đều thì mỗi thao tác vẫn O(1) amortized; khai báo capacity gần đúng để tránh grow.
 
 ### Mã mẫu (dưới 30 dòng)
 ~~~java
@@ -21931,15 +21931,15 @@ String t = queue.poll();                     // "task 1"
 | FIFO queue | không phù hợp | offer/poll | offer/poll |
 | Đồng bộ hóa | mỗi method (Vector) | không | không |
 | Cho null | có | không | có |
-| Chi phí mỗi phần tử | object node (Vector) | mảng tròn, ít rác | object node mỗi phần tử |
+| Chi phí mỗi phần tử | mảng Object[] của Vector, không tạo node | mảng tròn, ít rác | object node 24 byte mỗi phần tử |
 
 ### Ví dụ đời thực
-Trình duyệt web lưu lịch sử truy cập: mỗi trang mới {{push}} vào stack; nút "quay lại" {{pop}} trang hiện tại để quay trang trước. Nếu dùng {{Stack}}, mỗi lần push/pop đồng bộ toàn bộ Vector → chậm khi người dùng mở nhiều tab cùng lúc. Dùng {{ArrayDeque}} thì push/pop O(1) amortized, không đồng bộ, và iterator fail-fast báo lỗi nếu modify trong khi duyệt. Giới hạn: nếu cần thread-safe (ví dụ nhiều tab cùng ghi lịch sử), dùng {{Collections.synchronizedDeque(new ArrayDeque<>())}} hoặc cấu trúc chuyên biệt; nếu cần truy cập phần tử theo chỉ số, dùng {{ArrayList}}.
+Service phân quyền duyệt cây phòng ban và nhóm quyền khoảng 40.000 node bằng BFS cho mỗi request kiểm tra quyền, hàng đợi là {{LinkedList}}. Ở 400 request/giây, JFR allocation profiling cho thấy {{LinkedList$Node}} (24 byte/node với compressed oops) chiếm khoảng 380 MB/s cấp phát, young GC 5–6 lần/giây. Đổi sang {{ArrayDeque}} khởi tạo capacity bằng độ rộng lớn nhất của cây (khoảng 4.000): mỗi request chỉ cấp phát một mảng tham chiếu khoảng 16 KB, cấp phát từ hàng đợi giảm còn khoảng 6 MB/s, young GC dưới 1 lần/giây, p99 từ 38 ms xuống 21 ms. Giới hạn: {{ArrayDeque}} không thread-safe; khi cần chia sẻ giữa nhiều thread thì dùng {{ConcurrentLinkedDeque}} (lock-free) hoặc {{LinkedBlockingDeque}} (có thể giới hạn sức chứa, hỗ trợ chặn chờ); nếu cần truy cập phần tử theo chỉ số thì dùng {{ArrayList}}.
 
-### Trả lời mẫu khi phỏng vấn (~170 từ)
-"Em dùng {{ArrayDeque}} khi cần stack LIFO hoặc hàng đợi FIFO. Nó thay thế tốt cho {{Stack}} vì {{Stack}} kế thừa {{Vector}}, mỗi method đều đồng bộ hóa → chậm và dư method legacy; thay thế tốt cho {{LinkedList}} làm hàng đợi vì không tạo node mỗi phần tử → ít rác, locality tốt hơn. Làm stack dùng {{push}}/{{pop}}, làm hàng đợi dùng {{offer}}/{{poll}}, mọi thao tác O(1) amortized. Giới hạn: không cho null, không thread-safe, không có get(index), và iterator fail-fast. Nếu cần thread-safe thì bọc bằng {{Collections.synchronizedDeque}}. Nếu cần truy cập theo chỉ số thì dùng {{ArrayList}}. Ví dụ thực: lịch sử undo/redo dùng stack, hàng đợi tác vụ BFS dùng hàng đợi FIFO."
+### Trả lời mẫu khi phỏng vấn
+"Em dùng {{ArrayDeque}} khi cần stack LIFO hoặc hàng đợi FIFO trong phạm vi một thread. Nó thay thế tốt cho {{Stack}} vì {{Stack}} kế thừa {{Vector}}: method nào cũng synchronized, lại lộ cả API theo chỉ số như {{get(i)}}, {{insertElementAt}} nên dễ phá vỡ ngữ nghĩa stack. Nó cũng thay thế tốt cho {{LinkedList}} làm hàng đợi vì không tạo node 24 byte cho mỗi phần tử, ít rác hơn và duyệt mảng liền mạch thân thiện với cache CPU hơn. Làm stack em dùng {{push}}/{{pop}}/{{peek}}, làm hàng đợi dùng {{offer}}/{{poll}}, đều O(1) amortized; mảng chỉ grow khi đầy nên biết trước kích thước thì em khai báo capacity. Giới hạn: không cho null vì {{poll}} trả null để báo rỗng, không thread-safe, không có {{get(index)}}, và iterator fail-fast. Cần chia sẻ giữa nhiều thread thì em chọn {{ConcurrentLinkedDeque}}, hoặc {{LinkedBlockingDeque}} nếu cần chặn chờ và giới hạn sức chứa; cần truy cập theo chỉ số thì dùng {{ArrayList}}. Ví dụ thực: lịch sử undo/redo dùng stack, BFS trên cây phân quyền dùng hàng đợi FIFO."
 
-> Senior tip: {{ArrayDeque}} không thread-safe và không cho null. Khi dùng làm stack trong ứng dụng đa luồng, hãy bọc bằng {{Collections.synchronizedDeque}} hoặc dùng cấu trúc chuyên biệt; đừng lồng {{push}}/{{pop}} trong khối synchronized dài vì sẽ serialize toàn bộ deque.
+> Senior tip: {{ArrayDeque}} không thread-safe và không cho null. JDK (kể cả Java 21) không có {{Collections.synchronizedDeque}}; khi cần stack/queue dùng chung giữa nhiều thread, hãy dùng {{ConcurrentLinkedDeque}} (lock-free) hoặc {{LinkedBlockingDeque}}/{{ArrayBlockingQueue}} (blocking, có giới hạn); nếu buộc phải tự khoá thì đừng lồng {{push}}/{{pop}} trong khối synchronized dài vì sẽ serialize toàn bộ deque.
 `,
   follow: ['ArrayDeque vs Stack: tại sao Stack bị coi là legacy?', 'ArrayDeque làm hàng đợi FIFO dùng method nào, O(1) không?', 'ArrayDeque cho phần tử null không, và thread-safe ra sao?'],
   tags: ['ArrayDeque', 'Stack', 'Queue', 'Deque', 'LIFO', 'FIFO']
@@ -21949,13 +21949,13 @@ Trình duyệt web lưu lịch sử truy cập: mỗi trang mới {{push}} vào 
   topic: 'collections',
   level: 'senior',
   q: 'HashMap bên trong làm thế nào: load factor, resize gấp đôi, bucket chuyển thành cây đỏ-đen khi ≥8 phần tử, và khi nào pre-size capacity để tránh resize lặp lại?',
-  a: `**Tóm tắt:** {{HashMap}} dùng mảng bucket, mỗi bucket là danh sách liên kết; từ Java 8, bucket có ≥8 phần tử chuyển thành cây đỏ-đen (treeification) để tìm kiếm O(log n) thay vì O(n), và về lại danh sách liên kết khi dưới 6 phần tử (untreeify). Load factor mặc định là 0.75: khi size vượt capacity × 0.75, HashMap resize gấp đôi capacity và rehash mọi entry (O(n), tốn CPU). Key/value được phép null (một null key duy nhất). Pre-size capacity bằng số lượng dự kiến chia 0.75 để tránh resize lặp lại khi chèn loạt entry.
+  a: `**Tóm tắt:** {{HashMap}} dùng mảng bucket, mỗi bucket là danh sách liên kết; từ Java 8, khi chèn vào bucket đã có ≥8 phần tử và table đã có ≥64 bucket (nhỏ hơn thì HashMap resize thay vì treeify), bucket chuyển thành cây đỏ-đen (treeification) để tìm kiếm O(log n) thay vì O(n), và về lại danh sách liên kết khi còn ≤6 phần tử lúc resize tách bucket (untreeify). Load factor mặc định là 0.75: khi size vượt capacity × 0.75, HashMap resize gấp đôi capacity và rehash mọi entry (O(n), tốn CPU). Key/value được phép null (một null key duy nhất). Pre-size capacity bằng số lượng dự kiến chia 0.75 để tránh resize lặp lại khi chèn loạt entry.
 
 ### Cơ chế từng bước
 - **Hash và bucket:** {{hashCode()}} của key được trộn (spread) rồi lấy index theo capacity (mũ của 2). Mỗi bucket là một danh sách entry.
 - **Put:** tìm bucket, nếu key đã có thì cập nhật value, không thì thêm entry mới, size++.
 - **Resize:** khi size > threshold (capacity × load factor), tạo mảng gấp đôi, rehash mọi entry vào bucket mới. Entry cũ bị chia thành hai bucket (bit mới của hash), tốn O(n).
-- **Treeification (Java 8+):** bucket đạt 8 phần tử → chuyển thành cây đỏ-đen (tìm O(log n)); giảm xuống 6 → về lại danh sách liên kết (untreeify) để tiết kiệm bộ nhớ của node cây.
+- **Treeification (Java 8+):** chèn vào bucket đã có 8 phần tử ({{TREEIFY_THRESHOLD}}) thì HashMap gọi treeifyBin: nếu table còn dưới 64 bucket ({{MIN_TREEIFY_CAPACITY}}) thì chỉ resize, vì va chạm nhiều thường do table quá nhỏ; từ 64 trở lên mới chuyển bucket thành cây đỏ-đen (tìm O(log n)). Khi resize tách bucket mà còn ≤6 phần tử ({{UNTREEIFY_THRESHOLD}}) thì về lại danh sách liên kết (untreeify), vì TreeNode tốn bộ nhớ khoảng gấp đôi node thường.
 - **Null key:** được phép, nằm bucket 0, chỉ có một null key; null value cũng được phép (không phân biệt giá trị null vs key không có).
 
 ### Mã mẫu (dưới 30 dòng)
@@ -21963,20 +21963,20 @@ Trình duyệt web lưu lịch sử truy cập: mỗi trang mới {{push}} vào 
 import java.util.*;
 
 Map<String, Long> counts = new HashMap<>(2000, 0.75f); // pre-size cho ~1500 entry
-counts.merge("product-A", 1L, Long::sum);               // nguyên tử: tạo hoặc cộng
+counts.merge("product-A", 1L, Long::sum);               // một lần tra bảng: tạo hoặc cộng (KHÔNG thread-safe)
 // counts.put(null, 1L);                                 // OK, một null key duy nhất
 ~~~
 
 ### Tinh chỉnh capacity
-Nếu biết trước sẽ lưu khoảng N entry, khai báo {{new HashMap<>((int) Math.ceil(N / 0.75f), 0.75f)}} để HashMap không resize trong lúc chèn N entry. Ví dụ 10.000 entry → capacity 13.333 → dùng 16 (mũ của 2) hoặc 15625 (lấy số nguyên lớn nhất). Sai lầm phổ biến: {{new HashMap<>()}} capacity 16, khi chèn 12 entry đã resize (16 × 0.75 = 12), rồi 24, 48... mỗi lần copy toàn bộ map.
+Nếu biết trước sẽ lưu khoảng N entry, khai báo {{new HashMap<>((int) Math.ceil(N / 0.75f), 0.75f)}} để HashMap không resize trong lúc chèn N entry. Ví dụ 10.000 entry → 10.000 / 0.75 ≈ 13.334 → HashMap tự làm tròn lên mũ của 2 là 16.384 bucket (threshold 12.288 ≥ 10.000) nên không resize lần nào; Java 19+ có sẵn {{HashMap.newHashMap(10_000)}} làm đúng phép tính này. Sai lầm phổ biến: {{new HashMap<>()}} capacity 16, chèn entry thứ 13 là resize (vượt threshold 16 × 0.75 = 12), rồi vượt 24, 48... tổng cộng 10 lần resize mới tới 16.384 bucket, mỗi lần chuyển toàn bộ node sang mảng mới.
 
 ### Ví dụ đời thực
-Service flash sale chèn 1 triệu entry vào {{HashMap}} mà không pre-size: resize xảy ra ở 12, 24, 48, ... đến 2^21, mỗi lần copy hàng trăm nghìn entry → Young GC nhảy từ 50ms lên 800ms, p99 từ 2 giây về 15ms sau khi pre-size capacity 2^21. Cạnh khác: tấn công hash collision (nhiều key cùng hash) khiến bucket dài thành danh sách liên kết O(n); Java 8 treeification chuyển sang O(log n) giảm thiểu, nhưng attacker vẫn có thể gây CPU cao bằng cách tạo nhiều bucket khác nhau mỗi bucket 7 phần tử (gần ngưỡng treeification 8) → tránh cây mà vẫn dài. Phòng thủ: dùng key có hash tốt, hoặc {{ConcurrentHashMap}} với hàm hash riêng, hoặc giới hạn kích thước map.
+Service flash sale mỗi lần nạp lại bảng giá dựng một {{HashMap}} 1 triệu entry mà không pre-size: 17 lần resize (16 → 2^21 bucket), các lần cuối phải chuyển hàng trăm nghìn node và cấp phát mảng bucket 4–8 MB. Đo bằng benchmark trên JDK 17: bước dựng map mất khoảng 150 ms và tạo thêm khoảng 8 MB mảng tạm; pre-size đúng 2^21 bucket ({{new HashMap<>(1_400_000)}}, hoặc {{HashMap.newHashMap(1_000_000)}} trên Java 19+) đưa bước này xuống khoảng 80 ms. Cạnh khác: tấn công hash collision (nhiều key cùng hash) khiến bucket dài thành danh sách liên kết O(n); Java 8 treeification chuyển sang O(log n), nhưng chỉ khi các key trùng hash so sánh được (implement {{Comparable}}, ví dụ {{String}}): key không Comparable mà trùng hash thì {{TreeNode.find}} phải dò cả hai nhánh, tìm kiếm vẫn suy biến gần O(n). Phòng thủ: key có {{hashCode}} tốt và implement {{Comparable}}, giới hạn số tham số/field nhận từ input (ví dụ {{maxParameterCount}} của Tomcat connector), giới hạn kích thước map.
 
-### Trả lời mẫu khi phỏng vấn (~190 từ)
-"HashMap dùng mảng bucket, mỗi bucket là danh sách liên kết của entry. Khi thêm phần tử, HashMap tính hash của key, trộn bit rồi lấy index theo capacity (mũ của 2). Load factor mặc định 0.75 nghĩa là khi size vượt capacity × 0.75, HashMap resize gấp đôi và rehash mọi entry — quá trình O(n) tốn CPU. Từ Java 8, bucket đạt 8 phần tử chuyển thành cây đỏ-đen để tìm kiếm O(log n), giảm xuống 6 thì về lại danh sách liên kết. Key và value đều được phép null (một null key duy nhất). Nếu biết trước số lượng entry, tôi pre-size capacity bằng số lượng dự kiến chia 0.75 để tránh resize lặp lại. Ví dụ chèn 10.000 entry mà không pre-size sẽ resize nhiều lần, mỗi lần copy toàn bộ map, làm GC và p99 tăng rõ. Bên cạnh đó, hash collision có thể khiến bucket dài và tìm kiếm chậm; treeification giúp giảm từ O(n) xuống O(log n)."
+### Trả lời mẫu khi phỏng vấn
+"HashMap dùng mảng bucket, mỗi bucket là danh sách liên kết của entry. Khi thêm phần tử, HashMap tính hash của key, trộn bit rồi lấy index theo capacity (mũ của 2). Load factor mặc định 0.75 nghĩa là khi size vượt capacity × 0.75, HashMap resize gấp đôi và rehash mọi entry — quá trình O(n) tốn CPU. Từ Java 8, bucket đã có 8 phần tử mà chèn thêm thì chuyển thành cây đỏ-đen để tìm kiếm O(log n), nhưng chỉ khi table đã có ít nhất 64 bucket, nhỏ hơn thì HashMap resize; khi resize tách bucket mà còn ≤6 phần tử thì về lại danh sách liên kết. Key và value đều được phép null (một null key duy nhất). Nếu biết trước số lượng entry, tôi pre-size capacity bằng số lượng dự kiến chia 0.75 để tránh resize lặp lại. Ví dụ chèn 10.000 entry vào {{new HashMap<>()}} sẽ resize 10 lần, mỗi lần chuyển toàn bộ node sang mảng mới; với map cỡ triệu entry, pre-size giúp bước dựng map nhanh gần gấp đôi. Bên cạnh đó, hash collision có thể khiến bucket dài và tìm kiếm chậm; treeification giúp giảm từ O(n) xuống O(log n) nếu các key trùng hash implement Comparable."
 
-> Senior tip: Pre-size HashMap khi biết trước số lượng entry (capacity ≈ dự kiến / 0.75, làm tròn lên mũ của 2) để tránh resize lặp lại. Treeification giúp chống hash collision nhưng không phải panacea: attacker vẫn có thể tạo nhiều bucket mỗi bucket dưới 8 phần tử để tránh cây. Với cache production, ưu tiên Caffeine đã xử lý resize, eviction và concurrency.
+> Senior tip: Pre-size HashMap khi biết trước số lượng entry (capacity ≈ dự kiến / 0.75, làm tròn lên mũ của 2) để tránh resize lặp lại. Treeification giúp chống hash collision nhưng không phải panacea: key không implement Comparable mà trùng hash thì bucket cây vẫn tìm gần O(n), nên vẫn phải giới hạn kích thước input. Với cache production, ưu tiên Caffeine đã xử lý resize, eviction và concurrency.
 `,
   follow: ['Load factor 0.75 là gì và tại sao không để 1.0?', 'Bucket chuyển thành cây đỏ-đen khi nào, và về lại danh sách liên kết khi nào?', 'HashMap cho null key/value không, và có bao nhiêu null key?'],
   tags: ['HashMap', 'load factor', 'resize', 'treeification', 'Java 8', 'capacity']
@@ -21986,14 +21986,14 @@ Service flash sale chèn 1 triệu entry vào {{HashMap}} mà không pre-size: r
   topic: 'collections',
   level: 'lead',
   q: 'ConcurrentHashMap compute/merge/computeIfAbsent nguyên tử như thế nào, race condition check-then-act còn tồn tại không, và khi nào dùng merge thay vì compute?',
-  a: `**Tóm tắt:** {{ConcurrentHashMap}} dùng lock stripping (mỗi bucket một khóa nhỏ) và CAS để các thao tác {{compute}}, {{computeIfAbsent}}, {{computeIfPresent}}, {{merge}} nguyên tử trên một key: đọc, tính, ghi diễn ra trong một khóa bucket, không cần khóa toàn bộ map. Nhưng "check-then-act" vẫn có race: kiểm tra {{containsKey}} rồi {{put}} không phải nguyên tử, hai thread có thể cùng thấy key thiếu và cùng ghi. {{computeIfAbsent}} gọi hàm mappingFunction mỗi lần key thiếu (không cache kết quả), nên hàm phải rẻ và không có side-effect nặng. {{merge}} dùng để kết hợp giá trị mới với cũ (ví dụ cộng số đếm). {{reduce}} và {{forEach}} có thể chạy song song trên nhiều bucket.
+  a: `**Tóm tắt:** {{ConcurrentHashMap}} (Java 8+) khóa theo từng bucket (CAS khi bucket rỗng, synchronized trên node đầu khi bucket đã có node) để các thao tác {{compute}}, {{computeIfAbsent}}, {{computeIfPresent}}, {{merge}} nguyên tử trên một key: đọc, tính, ghi diễn ra trong một khóa bucket, không cần khóa toàn bộ map. Nhưng "check-then-act" vẫn có race: kiểm tra {{containsKey}} rồi {{put}} không phải nguyên tử, hai thread có thể cùng thấy key thiếu và cùng ghi. {{computeIfAbsent}} chạy mappingFunction tối đa một lần cho key đang thiếu: thread khác gọi cùng key bị chặn chờ rồi nhận luôn giá trị vừa chèn; nhưng hàm chạy trong lúc giữ khóa bucket nên phải ngắn, không I/O nặng, không sửa chính map đó. {{merge}} dùng để kết hợp giá trị mới với cũ (ví dụ cộng số đếm). {{reduce}} và {{forEach}} có thể chạy song song trên nhiều bucket.
 
 ### Cơ chế từng bước
-- **Lock stripping:** map chia thành nhiều bucket, mỗi bucket có khóa riêng; hai thread tác vụ vào bucket khác nhau không chặn nhau.
+- **Khóa theo bucket (Java 8+):** bucket rỗng được chèn bằng CAS, bucket đã có node thì synchronized trên node đầu; {{get}} không khóa (đọc volatile); hai thread ghi vào bucket khác nhau không chặn nhau. Riêng {{compute}}/{{computeIfAbsent}} trên bucket rỗng: CHM tạo một {{ReservationNode}}, synchronized trên nó rồi CAS nó vào bucket, sau đó mới gọi hàm; nhờ vậy hàm vẫn chạy trong khóa bucket và thread khác ghi vào bucket đó phải chờ. Java 7 mới dùng lock striping theo Segment (mặc định 16 segment).
 - **{{compute(key, remappingFunction)}}:** khóa bucket, đọc giá trị cũ, gọi remappingFunction để tính giá trị mới (hoặc null để xoá), ghi lại, mở khóa — toàn bộ nguyên tử trên key đó.
-- **{{computeIfAbsent(key, mappingFunction)}}:** nếu key thiếu, gọi mappingFunction tính giá trị, chèn, trả về; nếu key có sẵn, trả về giá trị cũ, không gọi hàm. **Hàm được gọi mỗi lần key thiếu**, không lưu cache kết quả giữa các lần gọi.
+- **{{computeIfAbsent(key, mappingFunction)}}:** nếu key thiếu, gọi mappingFunction tính giá trị, chèn, trả về; nếu key có sẵn, trả về giá trị cũ, không gọi hàm. **Hàm chỉ chạy khi key thiếu, tối đa một lần mỗi lời gọi**; thread khác gọi cùng key lúc đó bị chặn ở khóa bucket rồi nhận giá trị vừa chèn. Nếu hàm trả null thì không chèn gì, lần gọi sau lại tính lại.
 - **{{merge(key, value, remappingFunction)}}:** nếu key thiếu hoặc giá trị cũ null, chèn value; nếu không, gọi remappingFunction(oldValue, value) để kết hợp (ví dụ {{(old, add) -> old + add}}).
-- **Race condition check-then-act:** {{if (!map.containsKey(k)) map.put(k, v)}} không nguyên tử: hai thread cùng thấy thiếu, cùng put, giá trị thứ hai ghi đè (hoặc cả hai put nhưng chỉ một thành công tuỳ ngữ cảnh). Dùng {{computeIfAbsent}} hoặc {{putIfAbsent}} để tránh.
+- **Race condition check-then-act:** {{if (!map.containsKey(k)) map.put(k, v)}} không nguyên tử: hai thread cùng thấy thiếu, cùng put, giá trị thứ hai ghi đè giá trị thứ nhất, và cả hai thread đều tưởng mình là người tạo. Dùng {{computeIfAbsent}} hoặc {{putIfAbsent}} để tránh.
 
 ### Mã mẫu (dưới 30 dòng)
 ~~~java
@@ -22002,8 +22002,8 @@ import java.util.concurrent.*;
 ConcurrentHashMap<String, Long> counts = new ConcurrentHashMap<>();
 // Sai: check-then-act có race
 if (!counts.containsKey("product")) counts.put("product", 1L);  // hai thread cùng tạo
-// Đúng: computeIfAbsent nguyên tử, nhưng hàm gọi mỗi lần thiếu
-counts.computeIfAbsent("product", k -> 0L);                      // trả 0, không tăng
+// Đúng: computeIfAbsent nguyên tử, hàm chỉ chạy khi key thiếu
+counts.computeIfAbsent("product", k -> 0L);                      // chèn 0L nếu thiếu, không tăng
 // Đúng: merge cộng số đếm, nguyên tử
 counts.merge("product", 1L, Long::sum);                          // +1 an toàn đa luồng
 ~~~
@@ -22015,22 +22015,22 @@ counts.merge("product", 1L, Long::sum);                          // +1 an toàn 
 - {{putIfAbsent}}: chỉ chèn nếu key thiếu, không tính toán.
 
 ### Ví dụ đời thực
-Service đếm lượt xem sản phẩm: mỗi lượt xem gọi {{counts.merge(productId, 1L, Long::sum)}} — nguyên tử, không cần khóa toàn bộ map, hiệu quả ở QPS cao. Ban đầu team viết {{if (!map.containsKey(id)) map.put(id, 1L); else map.put(id, map.get(id)+1)}} → race condition: dưới tải cao, hai request cùng sản phẩm cùng lúc, cả hai đọc giá trị cũ, cùng ghi giá trị mới bằng nhau, bỏ sót một lượt xem. Sửa sang {{merge}} thì đếm chính xác. Cạnh khác: cache miss storm — nhiều thread cùng gọi {{computeIfAbsent}} cho key thiếu, mỗi thread đều tính toán giá trị đắt (truy vấn DB) → DB bị công kích. Sửa: dùng {{compute}} với giá trị placeholder "đang tính", hoặc khóa riêng cho mỗi key để chỉ một thread tính toán, các thread khác đợi.
+Service đếm lượt xem sản phẩm: mỗi lượt xem gọi {{counts.merge(productId, 1L, Long::sum)}} — nguyên tử, không cần khóa toàn bộ map, hiệu quả ở QPS cao. Ban đầu team viết {{if (!map.containsKey(id)) map.put(id, 1L); else map.put(id, map.get(id)+1)}} → race condition: dưới tải cao, hai request cùng sản phẩm cùng lúc, cả hai đọc giá trị cũ, cùng ghi giá trị mới bằng nhau, bỏ sót một lượt xem; ở 3.000 lượt xem/giây, số đếm hụt khoảng 2% so với access log. Sửa sang {{merge}} thì đếm khớp log. Cạnh khác: team nạp cache bằng {{computeIfAbsent(id, k -> repo.load(k))}} với truy vấn DB khoảng 200 ms bên trong. Việc chỉ một thread truy vấn DB cho mỗi key là đúng, nhưng khóa bucket bị giữ suốt 200 ms nên mọi thao tác ghi vào cùng bucket (kể cả key khác) phải chờ, p99 tăng vọt; còn id không tồn tại trả null nên không được cache, request nào cũng xuống DB. Sửa: lưu {{CompletableFuture}} làm value để khóa chỉ giữ trong lúc tạo future (nhớ xoá future lỗi), cache cả kết quả rỗng bằng {{Optional.empty()}}, hoặc dùng Caffeine {{AsyncLoadingCache}}.
 
-### Trả lời mẫu khi phỏng vấn (~190 từ)
-"ConcurrentHashMap dùng lock stripping: mỗi bucket một khóa nhỏ, hai thread tác vụ vào bucket khác nhau không chặn nhau. Các thao tác {{compute}}, {{computeIfAbsent}}, {{computeIfPresent}}, {{merge}} nguyên tử trên một key: đọc, tính, ghi diễn ra trong một khóa bucket, không cần khóa toàn bộ map. Nhưng check-then-act (kiểm tra containsKey rồi put) vẫn có race: hai thread cùng thấy key thiếu, cùng put, giá trị bị ghi đè. Tôi dùng {{computeIfAbsent}} để tính giá trị mặc định khi key thiếu, nhưng lưu ý hàm mappingFunction được gọi mỗi lần key thiếu, không cache giữa các lần gọi, nên hàm phải rẻ. {{merge}} dùng để kết hợp giá trị mới vào cũ, ví dụ {{merge(id, 1L, Long::sum)}} đếm lượt xem an toàn đa luồng. {{reduce}} và {{forEach}} có thể chạy song song trên nhiều bucket. Nếu nhiều thread cùng tính toán giá trị đắt cho cùng một key thiếu, tôi dùng khóa riêng cho mỗi key hoặc giá trị placeholder để tránh cache miss storm."
+### Trả lời mẫu khi phỏng vấn
+"ConcurrentHashMap từ Java 8 khóa theo từng bucket: bucket rỗng thì chèn bằng CAS, bucket có node thì synchronized trên node đầu, còn {{get}} không khóa. Các thao tác {{compute}}, {{computeIfAbsent}}, {{computeIfPresent}}, {{merge}} nguyên tử trên một key: đọc, tính, ghi diễn ra trong một khóa bucket, không cần khóa toàn bộ map. Nhưng check-then-act (kiểm tra containsKey rồi put) vẫn có race: hai thread cùng thấy key thiếu, cùng put, giá trị bị ghi đè. Tôi dùng {{computeIfAbsent}} để tính giá trị mặc định khi key thiếu; nó bảo đảm hàm chạy tối đa một lần, thread khác gọi cùng key phải chờ rồi nhận luôn kết quả, nhưng vì hàm chạy trong lúc giữ khóa bucket nên phải ngắn, không gọi DB và không sửa chính map. {{merge}} dùng để kết hợp giá trị mới vào cũ, ví dụ {{merge(id, 1L, Long::sum)}} đếm lượt xem an toàn đa luồng. {{reduce}} và {{forEach}} có thể chạy song song trên nhiều bucket. Nếu giá trị cần nạp đắt, tôi lưu {{CompletableFuture}} làm value hoặc dùng Caffeine AsyncLoadingCache để I/O nằm ngoài khóa."
 
-> Senior tip: {{computeIfAbsent}} nguyên tử nhưng hàm mappingFunction chạy mỗi lần key thiếu; nếu hàm đắt (truy vấn DB), nhiều thread cùng key thiếu sẽ cùng gọi DB → cache miss storm. Dùng {{compute}} với giá trị "đang tính" hoặc khóa riêng cho mỗi key để chỉ một thread tính toán, các thread khác đợi kết quả.
+> Senior tip: {{computeIfAbsent}} của {{ConcurrentHashMap}} đã bảo đảm chỉ một thread tính cho mỗi key đang thiếu, nhưng khóa bucket bị giữ suốt lúc hàm chạy: đừng gọi DB/HTTP bên trong và đừng sửa chính map (Java 9+ có thể ném {{IllegalStateException}} "Recursive update"). Nạp đắt thì lưu {{CompletableFuture}} làm value hoặc dùng Caffeine {{AsyncLoadingCache}}; và nhớ kết quả null không được cache, key không tồn tại sẽ bị tính lại mỗi lần.
 `,
   follow: ['computeIfAbsent có cache kết quả giữa các lần gọi không?', 'Race condition check-then-act là gì và tránh thế nào?', 'merge vs compute: dùng case nào?'],
-  tags: ['ConcurrentHashMap', 'compute', 'merge', 'computeIfAbsent', 'race condition', 'lock stripping']
+  tags: ['ConcurrentHashMap', 'compute', 'merge', 'computeIfAbsent', 'race condition', 'lock striping']
 },
 {
   id: 'modern-107',
   topic: 'modern',
   level: 'senior',
   q: 'Record làm {{DTO}} và {{projection}} {{JPA}} trong Spring Boot 3: tại sao dùng record cho DTO/projection, tại sao KHÔNG dùng record làm {{JPA entity}}, và xử lý JSON từ đối tác như thế nào khi trường bắt buộc bị thiếu?',
-  a: `**Tóm tắt:** Record rất hợp làm DTO và projection chỉ đọc (bất biến, ít boilerplate, equals/hashCode/toString tự sinh), nhưng KHÔNG dùng làm JPA entity: Hibernate cần class non-final, constructor không tham số, setter/mutable state để dirty checking, proxy lazy-loading và gán id sau khi persist — record là final, component final, không có constructor không tham số và không có setter, nên dữ liệu thay đổi sẽ bị bỏ qua im lặng.
+  a: `**Tóm tắt:** Record rất hợp làm DTO và projection chỉ đọc (bất biến, ít boilerplate, equals/hashCode/toString tự sinh), nhưng KHÔNG dùng làm JPA entity: Hibernate cần class non-final, constructor không tham số, setter/mutable state để dirty checking, proxy lazy-loading và gán id sau khi persist — record là final, component final, không có constructor không tham số và không có setter, nên Hibernate không tạo được instance rỗng rồi nạp dữ liệu vào như với entity thường (JVM còn chặn gán field final của record qua reflection).
 
 ### Record là gì (Java 16+)
 - Record là class **final**, component thành field {{private final}}, accessor có tên giống component (ví dụ {{amount()}} không phải {{getAmount()}}).
@@ -22039,7 +22039,7 @@ Service đếm lượt xem sản phẩm: mỗi lượt xem gọi {{counts.merge(
 
 ### Record làm DTO nhận JSON từ API đối tác
 Jackson (từ 2.12, Spring Boot 3.x dùng mặc định) deserialize JSON thành record qua constructor canonical; tên component làm khóa JSON. Nếu hợp đồng cũ dùng snake_case thì đặt {{@JsonProperty("total_amount")}} trên component.
-Một trường thiếu trong JSON **không gây lỗi** mặc định: giá trị thành {{null}} (hoặc 0 với primitive). Chỉ bật {{FAIL_ON_MISSING_CREATOR_PROPERTIES}} thì Jackson mới ném lỗi. Do đó hãy dùng {{@NotNull}}, {{@Positive}} (Spring Boot 3.1+, Spring Framework 6.1+) trên component để bắt dữ liệu sai ngay khi binding.
+Một trường thiếu trong JSON **không gây lỗi** mặc định: giá trị thành {{null}} (hoặc 0 với primitive). Muốn Jackson ném lỗi khi thiếu trường thì bật {{FAIL_ON_MISSING_CREATOR_PROPERTIES}} (áp cho mọi creator) hoặc đánh dấu {{@JsonProperty(required = true)}} trên từng component. Ngoài ra hãy dùng {{@NotNull}}, {{@Positive}} trên component, kèm {{@Valid}} ở tham số {{@RequestBody}} (cần spring-boot-starter-validation), để bắt dữ liệu sai ngay khi binding.
 ~~~java
 public record PaymentCallback(
     String txnId,
@@ -22048,12 +22048,12 @@ public record PaymentCallback(
     List<String> items
 ) {
     public PaymentCallback {
-        amount = amount == null ? BigDecimal.ZERO : amount;
+        // KHÔNG gán mặc định cho amount: để null cho @NotNull bắt, gán ZERO sẽ che mất lỗi thiếu trường
         items = items == null ? List.of() : List.copyOf(items); // defensive copy: snapshot bất biến
     }
 }
 ~~~
-{{List.copyOf}} ném {{NullPointerException}} nếu list là {{null}} hoặc chứa phần tử {{null}}; hãy kiểm tra null trước như ví dụ trên.
+{{List.copyOf}} ném {{NullPointerException}} nếu list là {{null}} hoặc chứa phần tử {{null}}; ví dụ trên đã xử lý list null, còn phần tử null vẫn ném NPE ngay trong constructor (Jackson báo lỗi deserialize, Spring trả 400).
 
 ### Record làm JPA projection (chỉ đọc)
 Spring Data JPA hỗ trợ projection record qua constructor expression: chỉ fetch cột cần thiết, không load toàn bộ entity vào persistence context, không dirty checking, thích hợp báo cáo.
@@ -22061,19 +22061,19 @@ Spring Data JPA hỗ trợ projection record qua constructor expression: chỉ f
 @Query("select new com.app.DailyReport(o.id, o.totalAmount, o.createdAt) from Payment o where o.createdAt >= :from")
 List<DailyReport> revenueByDay(@Param("from") LocalDate from);
 ~~~
-Lưu ý alias trong native query phải khớp tên accessor của record; component từ cột nullable có thể {{null}} → validate trước khi dùng downstream. Projection record **không gọi {{save()}} được** (không được Hibernate theo dõi) → cần load entity rồi sửa.
+Lưu ý với native query: record DTO được ánh xạ theo thứ tự và kiểu cột khớp tham số constructor (theo tài liệu Spring Data JPA 3.5/4.x), lệch thì dùng {{@SqlResultSetMapping}}; quy tắc alias khớp tên getter là của interface projection. Component từ cột nullable có thể {{null}} → validate trước khi dùng downstream. Projection record **không gọi {{save()}} được** (không được Hibernate theo dõi) → cần load entity rồi sửa.
 
 ### Vì sao KHÔNG dùng record làm JPA entity
-1. Record là {{final}}: Hibernate tạo proxy subclass cho lazy-loading ({{@OneToMany}}, {{@ManyToOne}} fetch LAZY) → class final không subclass được.
+1. Record là {{final}}: Hibernate tạo proxy subclass cho entity được tham chiếu lazy ({{@ManyToOne}}/{{@OneToOne}} fetch LAZY, {{getReference()}}) → class final không subclass được.
 2. Không có constructor không tham số: Hibernate instantiate entity qua reflection rồi gán field; record chỉ có constructor canonical (bắt buộc tất cả component).
-3. Component {{final}} không có setter: Hibernate không thể gán lại state khi load/merge/refresh, dirty checking không theo dõi thay đổi → update bị bỏ qua.
+3. Component {{final}} không có setter: Hibernate không thể gán state khi load/merge/refresh ({{Field.set}} lên field của record luôn ném {{IllegalAccessException}}, kể cả sau {{setAccessible(true)}}), còn bản thân record bất biến nên không có thay đổi nào để dirty checking phát hiện.
 4. {{@GeneratedValue}} gán id sau khi persist, nhưng field {{final}} không thể gán lại.
-5. {{equals}}/{{hashCode}} theo toàn bộ component: hai entity cùng {{@Id}} nhưng field khác sẽ {{equals = false}}, phá hoại hành vi Set/Map trong persistence context.
+5. {{equals}}/{{hashCode}} theo toàn bộ component: hai entity cùng {{@Id}} nhưng field khác sẽ {{equals = false}}, phá hoại các Set/Map chứa entity (ví dụ collection {{@OneToMany}} kiểu {{Set}}).
 
 ### Bảng trade-off
 | Cách dùng | Record? | Lý do |
 |---|---|---|
-| Entity gốc (@Entity) | Không | Thiếu constructor không tham số, setter, proxy; ghi dữ liệu bị bỏ qua im lặng |
+| Entity gốc (@Entity) | Không | Thiếu constructor không tham số, setter, proxy; Hibernate không nạp được dữ liệu vào record |
 | DTO nhận/trả JSON | Có | Bất biến, ít boilerplate, Jackson ánh xạ qua component |
 | Projection báo cáo (SELECT new) | Có | Chỉ fetch cột cần, ít bộ nhớ, không dirty checking |
 | @Embeddable (tiền, địa chỉ) | Có (Hibernate 6.2+) | Bất biến, equals theo giá trị, ngăn nhầm đơn vị |
@@ -22082,7 +22082,7 @@ Lưu ý alias trong native query phải khớp tên accessor của record; compo
 Hệ thống nhận callback JSON từ cổng thanh toán đối tác, khoảng 80.000 giao dịch/ngày. Ban đầu record {{PaymentCallback}} không có validation và không bật {{FAIL_ON_MISSING_CREATOR_PROPERTIES}}: một Callback từ đối tác thiếu trường {{amount}} → Jackson gán {{amount = null}} im lặng → service ghi giao dịch số tiền 0 vào báo cáo đối soát → lệch khoảng 200 triệu VND trong một tuần trước khi đối soát phát hiện. Sửa: thêm {{@NotNull @Positive}} trên {{amount}}, bật {{FAIL_ON_MISSING_CREATOR_PROPERTIES}}, và {{List.copyOf(items)}} trong compact constructor để danh sách mục không bị chia sẻ tham chiếu. Kết quả: sai số về 0, p99 xử lý callback dưới 5ms, heap không tăng bất thường.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em dùng record cho DTO và projection chỉ đọc vì bất biến, equals/hashCode/toString tự sinh, và Jackson ánh xạ JSON qua constructor component của record; tên component làm khóa JSON, có thể đổi tên bằng @JsonProperty. Nhưng record KHÔNG dùng làm JPA entity: Hibernate cần class non-final để tạo proxy lazy-loading, constructor không tham số để instantiate qua reflection, setter/mutable state để dirty checking theo dõi thay đổi, và gán id sau khi persist — record là final, component final, không có constructor không tham số và không có setter, nên dữ liệu thay đổi sẽ bị bỏ qua im lặng. Với JSON từ đối tác, trường thiếu mặc định thành null không gây lỗi, nên em thêm validation @NotNull/@Positive (Spring Boot 3.1+) và bật FAIL_ON_MISSING_CREATOR_PROPERTIES; component List thì defensive copy bằng List.copyOf trong compact constructor. Projection record dùng constructor expression SELECT new chỉ fetch cột cần, chỉ đọc, không save được. Ranh giới rõ ràng: entity dùng class thường cho persistence, record dùng cho DTO/projection boundary."
+"Em dùng record cho DTO và projection chỉ đọc vì bất biến, equals/hashCode/toString tự sinh, và Jackson ánh xạ JSON qua constructor component của record; tên component làm khóa JSON, có thể đổi tên bằng @JsonProperty. Nhưng record KHÔNG dùng làm JPA entity: Hibernate cần class non-final để tạo proxy lazy-loading, constructor không tham số để instantiate qua reflection, setter/mutable state để dirty checking theo dõi thay đổi, và gán id sau khi persist — record là final, component final, không có constructor không tham số và không có setter, nên Hibernate không tạo được instance rỗng rồi nạp dữ liệu vào như entity thường. Với JSON từ đối tác, trường thiếu mặc định thành null không gây lỗi, nên em thêm validation @NotNull/@Positive kèm @Valid trên @RequestBody và bật FAIL_ON_MISSING_CREATOR_PROPERTIES; component List thì defensive copy bằng List.copyOf trong compact constructor. Projection record dùng constructor expression SELECT new chỉ fetch cột cần, chỉ đọc, không save được. Ranh giới rõ ràng: entity dùng class thường cho persistence, record dùng cho DTO/projection boundary."
 
 > Senior tip: record là "data carrier", không phải "domain entity". Ranh giới rõ ràng: persistence layer dùng class entity (mutable, được Hibernate theo dõi), application/API layer dùng record (immutable snapshot). Với Hibernate 6.2, record dùng tốt cho @Embeddable giá trị nhúng (tiền, địa chỉ), không dùng cho root entity.`,
   follow: [
@@ -22606,7 +22606,7 @@ SequencedMap chuẩn hoá first/last/reversed cho map có thứ tự; LinkedHash
   topic: 'core',
   level: 'senior',
   q: 'Live-coding: viết LRU cache có TTL và eviction theo byte-weight, thread-safe. Giải thích cách kết hợp LinkedHashMap accessOrder với TTL và weigher, và test case biên.',
-  a: `**Tóm tắt:** LRU cache cơ bản chỉ bound theo số entry. Production cần bound theo byte và TTL. Kết hợp LinkedHashMap accessOrder=true, mỗi entry lưu expireAt và weight; get kiểm tra TTL; put tính weight và evict theo tổng weight. Thread-safe bằng synchronized. Code demo ~40 dòng có main test.
+  a: `**Tóm tắt:** LRU cache cơ bản chỉ bound theo số entry. Production cần bound theo byte và TTL. Kết hợp LinkedHashMap accessOrder=true, mỗi entry lưu expireAt và weight; get kiểm tra TTL; put tính weight và evict theo tổng weight. Thread-safe bằng synchronized. Code demo ~30 dòng có main test.
 
 ### Code minh hoạ
 ~~~java
@@ -22624,6 +22624,7 @@ public class TtlLruCache<K,V> {
     return e.v;
   }
   public synchronized void put(K k,V v,int w){
+    if(w<0||w>maxW) throw new IllegalArgumentException("weight "+w); // nặng hơn cả cache: từ chối thay vì evict sạch
     E<V> old=m.remove(k); if(old!=null) curW-=old.w;
     while(curW+w>maxW && !m.isEmpty()){
       var el=m.entrySet().iterator().next();
@@ -22644,9 +22645,21 @@ public class TtlLruCache<K,V> {
 - synchronized toàn bộ map -> bottleneck; production dùng Caffeine.
 - TTL lazy giữ memory; cần cleanup thread.
 - Weight phải ước lượng byte thật.
+- {{System.currentTimeMillis()}} là đồng hồ wall-clock: NTP chỉnh lùi/tiến làm entry sống quá lâu hoặc hết hạn hàng loạt; đo TTL nên dùng {{System.nanoTime()}} hoặc inject clock (Caffeine dùng {{Ticker}}), nhờ đó test TTL không cần {{Thread.sleep}}.
+
+### Test case biên
+- Entry có weight lớn hơn {{maxW}}: phải bị từ chối; thiếu dòng kiểm tra đầu {{put}} thì vòng while evict sạch cache rồi vẫn chèn, {{curW}} vượt {{maxW}}.
+- Thứ tự LRU: với {{maxW = 10}}, put a(4), b(4), gọi {{get("a")}}, rồi put c(4) → phải evict b chứ không phải a (get đã đưa a về cuối danh sách).
+- Put lại key đã có với weight khác: {{curW}} phải trừ weight cũ trước khi cộng weight mới.
+- Ranh giới TTL: code dùng {{>}} nên đúng thời điểm {{exp}} entry vẫn còn sống; chốt một quy ước và test bằng clock giả.
+- Entry hết hạn chưa bị đụng tới vẫn chiếm weight: put mới có thể evict entry còn sống trong khi entry hết hạn vẫn nằm đó, nên dọn entry hết hạn trước khi evict theo LRU.
+- Đa luồng: nhiều thread put/get song song, cuối cùng bất biến {{curW}} = tổng weight các entry còn trong map phải đúng.
+
+### Ví dụ đời thực
+Service thumbnail cache ảnh theo số entry ({{maximumSize(10_000)}}), nhưng kích thước ảnh lệch từ 5 KB đến 2 MB. Một chiến dịch dồn traffic vào ảnh lớn, heap 4 GB bị OOM; heap dump cho thấy cache giữ khoảng 3,1 GB {{byte[]}}. Team chuyển sang bound theo byte: {{maximumWeight(512L * 1024 * 1024)}} với {{weigher((String k, byte[] v) -> v.length)}}, cộng {{expireAfterWrite(Duration.ofMinutes(10))}}. Kết quả: heap ổn định quanh 1,8 GB, hit rate giảm nhẹ từ 94% xuống 91% nhưng hết OOM và GC pause trở lại mức bình thường.
 
 ### Trả lời mẫu khi phỏng vấn
-Em thiết kế LRU bound theo weight và TTL: LinkedHashMap accessOrder, entry lưu expireAt và weight, get check TTL và move-to-tail, put evict từ head theo weight. Thread-safe bằng synchronized; production nên Caffeine với weigher và expireAfterWrite. Pitfall: bottleneck, TTL lazy, weight sai. Senior tip: đo eviction rate và hit rate.
+Em sẽ dựng trên {{LinkedHashMap}} với {{accessOrder = true}}: mỗi {{get}} hay {{put}} đưa entry về cuối danh sách, nên đầu danh sách luôn là entry ít dùng nhất. Mỗi entry lưu thêm {{expireAt}} và weight. Khi get, em kiểm tra hết hạn trước; hết hạn thì xoá, trừ weight và trả null. Khi put, em từ chối entry nặng hơn cả cache, trừ weight của bản cũ nếu key đã có, rồi evict từ đầu danh sách cho tới khi tổng weight cộng entry mới không vượt giới hạn. Bản demo em khoá bằng {{synchronized}} cho đơn giản; vì get trong access-order cũng sửa danh sách liên kết nên không thể cho đọc song song bằng read lock. Test biên em luôn viết: entry quá nặng, put đè key với weight khác, thứ tự LRU sau một lần get, ranh giới đúng thời điểm hết hạn bằng clock giả thay vì sleep, và bất biến tổng weight sau khi chạy nhiều thread. Trên production em không tự viết mà dùng Caffeine với {{maximumWeight}}, {{weigher}} và {{expireAfterWrite}}: nó dùng W-TinyLFU, tự dọn entry hết hạn trong các chu kỳ bảo trì và không khoá toàn bộ map. Em theo dõi hit rate, eviction count và tổng weight để chỉnh giới hạn.
 
 > Senior tip: LRU tự viết chỉ để học; production dùng Caffeine.
 `,
@@ -22664,6 +22677,17 @@ Em thiết kế LRU bound theo weight và TTL: LinkedHashMap accessOrder, entry 
   q: 'Live-coding: viết expression parser có AST, biến, và báo lỗi vị trí. Giải thích grammar, left-recursion, unary minus, và mở rộng evaluate nhiều lần với biến khác nhau.',
   a: `**Tóm tắt:** Parser recursive descent với grammar phân cấp expr->term->factor, xây AST sealed interface+record để parse một lần evaluate nhiều lần. Left-recursion xử lý bằng vòng lặp while(match). Unary minus ở factor level. Báo lỗi kèm index.
 
+### Grammar và vì sao
+~~~text
+expr   := term (('+' | '-') term)*
+term   := factor (('*' | '/') factor)*
+factor := '-' factor | NUMBER | IDENT | '(' expr ')'
+~~~
+- Mỗi tầng là một mức ưu tiên, tầng càng sâu ưu tiên càng cao, nên 2+3*4 = 2+(3*4) = 14.
+- Grammar tự nhiên expr := expr '+' term bị left-recursion: expr() gọi lại chính nó khi chưa đọc token nào. Viết lại thành vòng lặp (term)* và gom node về bên trái để giữ kết hợp trái: 8-3-2 = (8-3)-2 = 3; nếu đổi sang đệ quy phải expr := term '-' expr sẽ ra 8-(3-2) = 7, sai.
+- Unary minus nằm ở factor nên --3 = 3, -(2+3) = -5 và 2*-3 = -6 đều parse đúng.
+- AST bất biến (sealed interface + record) tách parse khỏi eval: parse công thức một lần, cache AST, rồi eval nhiều lần với Map biến khác nhau. Java 21 có thể thay chuỗi instanceof bằng switch pattern trên sealed interface, compiler báo lỗi nếu thiếu case.
+
 ### Code minh hoạ
 ~~~java
 import java.util.*;
@@ -22679,13 +22703,13 @@ class Parser{
   private Expr expr(){ Expr e=term(); while(true){ if(match('+')) e=new Bin(e,'+',term()); else if(match('-')) e=new Bin(e,'-',term()); else break;} return e;}
   private Expr term(){ Expr e=factor(); while(true){ if(match('*')) e=new Bin(e,'*',factor()); else if(match('/')) e=new Bin(e,'/',factor()); else break;} return e;}
   private Expr factor(){ if(match('(')){ Expr e=expr(); if(!match(')')) throw new RuntimeException("missing ) at "+i); return e;} if(match('-')) return new Unary('-',factor()); if(Character.isDigit(peek())||peek()=='.') return new Num(number()); if(Character.isLetter(peek())) return new Var(ident()); throw new RuntimeException("bad token at "+i);}
-  private char peek(){ return i<s.length()?s.charAt(i):'\\0';}
+  private char peek(){ while(i<s.length()&&Character.isWhitespace(s.charAt(i))) i++; return i<s.length()?s.charAt(i):'\\0';} // bỏ qua khoảng trắng
   private boolean match(char c){ if(peek()==c){i++;return true;} return false;}
   private double number(){ int st=i; while(i<s.length()&&(Character.isDigit(s.charAt(i))||s.charAt(i)=='.')) i++; return Double.parseDouble(s.substring(st,i));}
   private String ident(){ int st=i; while(i<s.length()&&Character.isLetterOrDigit(s.charAt(i))) i++; return s.substring(st,i);}
   static double eval(Expr e,Map<String,Double> vars){
     if(e instanceof Num n) return n.v();
-    if(e instanceof Var v) return vars.getOrDefault(v.name(),0.0);
+    if(e instanceof Var v){ Double x=vars.get(v.name()); if(x==null) throw new IllegalArgumentException("unknown variable "+v.name()); return x; }
     if(e instanceof Bin b){
       return switch(b.op()){
         case '+' -> eval(b.l(),vars)+eval(b.r(),vars);
@@ -22699,18 +22723,26 @@ class Parser{
     throw new RuntimeException("unknown expr");
   }
   public static void main(String[] a){
-    for(String t:new String[]{"2+3*4","(2+3)*4","-3*4+10"}) System.out.println(t+" = "+eval(new Parser(t).parse(),Map.of()));
+    for(String t:new String[]{"2+3*4","(2+3)*4","-3*4+10","8-3-2"}) System.out.println(t+" = "+eval(new Parser(t).parse(),Map.of()));
+    Expr ast=new Parser("x*x + 2*y").parse();               // parse một lần
+    System.out.println(eval(ast,Map.of("x",3.0,"y",1.0)));  // 11.0
+    System.out.println(eval(ast,Map.of("x",-2.0,"y",0.5))); // 5.0
+    try{ new Parser("2 + * 3").parse(); }catch(RuntimeException ex){ System.out.println(ex.getMessage()); } // bad token at 4
   }
 }
 ~~~
 
 ### Pitfall
-- Left-recursion neu viet expr() goi expr() truc tiep -> StackOverflow.
-- Unary minus priority: -3*4 = -12.
-- Floating point: dung BigDecimal cho tien.
+- Left-recursion: nếu viết expr() gọi lại expr() trước khi đọc token nào (expr := expr '+' term) thì đệ quy vô hạn → StackOverflowError.
+- Unary minus đặt ở factor nên ưu tiên cao hơn * và /: -3*4 = (-3)*4 = -12.
+- Floating point: dùng BigDecimal cho tiền.
+- Biến chưa có trong Map phải báo lỗi; trả mặc định 0 sẽ cho kết quả sai mà không ai biết.
+
+### Ví dụ đời thực
+Hệ thống tính phí giao dịch có khoảng 300 công thức phí theo đối tác, trước đây chạy qua {{ScriptEngine}} Nashorn. Khi nâng Java 11 lên 17, Nashorn đã bị gỡ khỏi JDK từ bản 15 (JEP 372) nên {{getEngineByName("nashorn")}} trả về null và job tính phí lỗi ngay ở staging. Team viết parser recursive descent như trên: công thức được parse và validate lúc đối tác lưu cấu hình (lỗi báo kèm vị trí, ví dụ "bad token at 14"), AST cache theo mã đối tác, mỗi giao dịch chỉ eval. Kết quả: khoảng 2 triệu lượt tính phí mỗi ngày, mỗi lượt eval dưới 5 µs thay vì khoảng 1 ms khi eval chuỗi script mỗi lần, và không còn công thức sai lọt lên production.
 
 ### Trả lời mẫu khi phỏng vấn
-Em viết recursive descent với grammar phân cấp, xây AST sealed interface+record để parse một lần evaluate nhiều lần. Left-recursion xử lý bằng vòng lặp. Unary minus ở factor level. Báo lỗi kèm index; production cần line/column và BigDecimal. Senior tip: cache AST, validate biến, fuzzing.
+Em chia grammar làm ba tầng: expr cho cộng trừ, term cho nhân chia, factor cho số, biến, ngoặc và dấu trừ một ngôi; tầng càng sâu thì ưu tiên càng cao. Grammar viết tự nhiên expr := expr '+' term bị left-recursion, recursive descent sẽ gọi lại chính nó vô hạn, nên em đổi thành vòng lặp while: đọc một term, gặp dấu cộng hoặc trừ thì đọc term tiếp và gom node về bên trái, nhờ vậy 8-3-2 ra 3 chứ không phải 7. Unary minus em đặt ở factor, nên -3*4 là (-3)*4 và 2*-3 vẫn hợp lệ. Parser không tính ngay mà dựng AST bằng sealed interface và record, nên công thức được parse một lần, cache lại, rồi eval nhiều lần với Map biến khác nhau. Lỗi cú pháp em báo kèm vị trí ký tự, biến chưa khai báo thì ném lỗi chứ không ngầm gán 0. Nếu đưa lên production, em thêm line/column, giới hạn độ sâu lồng ngoặc để input độc hại không gây StackOverflowError, dùng BigDecimal cho tiền và fuzz test parser với input ngẫu nhiên.
 
 > Senior tip: AST + sealed interface là nền tảng cho DSL/rule engine.
 `,
@@ -22751,8 +22783,23 @@ public class ConsistentHashDemo{
 }
 ~~~
 
+### So sánh ba cách
+| Tiêu chí | Ring + vnode (TreeMap) | Jump consistent hash | Rendezvous (HRW) |
+|---|---|---|---|
+| Lookup | O(log(N·V)) với ceilingEntry | O(ln N), không cần cấu trúc dữ liệu | O(N): tính hash(key, node) cho mọi node |
+| Bộ nhớ | N·V entry trên ring | O(1) | Danh sách N node |
+| Thêm node | ~1/(N+1) key dời, lệch nhiều nếu ít vnode | ~1/(N+1), nhưng chỉ thêm bucket mới ở cuối dãy | ~1/(N+1) |
+| Bỏ node bất kỳ | Được, chỉ key của node đó dời | Chỉ bỏ được bucket cuối; node chết giữa dãy cần thêm lớp ánh xạ bucket → node | Được, chỉ key của node đó dời |
+| Trọng số | Số vnode tỉ lệ trọng số | Không hỗ trợ trực tiếp | Weighted HRW: score = -w / ln(h), h trong (0, 1) |
+| Replication | R node khác nhau kế tiếp theo chiều kim đồng hồ | Không tự nhiên | R node có điểm cao nhất |
+
+Chạy demo với 100.000 key, 3 → 4 node: 150 vnode dời 26,9% key, 500 vnode dời 25,4%, còn 10 vnode dời 34,8% (node mới gánh gần 35% tải thay vì 25%). Cài thêm jump hash và rendezvous trên cùng bộ key đều dời khoảng 25%, đúng lý thuyết 1/4. Để so sánh: {{hash % N}} khi đổi 8 → 10 node dời khoảng 80% key.
+
+### Ví dụ đời thực
+Cụm Redis cache 8 node cho catalog sản phẩm, client tự chia key bằng {{hash % N}} (không dùng Redis Cluster). Trước đợt sale, team thêm 2 node: khoảng 80% key đổi node, hit rate rơi từ 95% xuống khoảng 20%, lượng query xuống PostgreSQL tăng khoảng 15 lần, p99 API từ 40 ms lên 2 giây trong 15 phút đầu. Sau sự cố, client chuyển sang ring 160 vnode mỗi node (kiểu ketama). Lần scale 10 → 12 node sau đó chỉ khoảng 1/6 key đổi chỗ, hit rate thấp nhất khoảng 80% rồi hồi về 95% sau vài phút, DB tăng tải ngắn hạn nhưng không quá tải.
+
 ### Trả lời mẫu khi phỏng vấn
-Em chọn consistent hashing ring+vnodes khi cần dynamic membership và replication; jump consistent hash khi chỉ scale append-only và stateless; rendezvous khi cần đơn giản và weight. Demo đo redistribution ratio ~1/(N+1). Pitfall: hash yếu, vnodes không đều. Senior tip: luôn benchmark trước production.
+Em so sánh ba cách theo ba câu hỏi: tra cứu tốn bao nhiêu, thêm hoặc bớt node thì bao nhiêu key phải dời, và có hỗ trợ trọng số, replication không. Ring với TreeMap và virtual node là lựa chọn mặc định khi membership thay đổi tùy ý: tra cứu O(log) bằng ceilingEntry, thêm node chỉ dời khoảng 1/(N+1) key, bỏ node nào thì chỉ key của node đó dời, replication thì đi tiếp theo chiều kim đồng hồ. Cái giá là bộ nhớ N nhân V entry, và ít vnode thì tải lệch: demo của em với 10 vnode làm node mới gánh gần 35% thay vì 25%. Jump consistent hash không tốn bộ nhớ, O(ln N), chia rất đều, nhưng bucket phải đánh số liên tục nên chỉ thêm hoặc bớt ở cuối, hợp với storage shard tăng dần. Rendezvous tính điểm hash(key, node) cho mọi node rồi chọn điểm cao nhất, code rất ngắn, hỗ trợ trọng số và top-R replica, đổi lại tra cứu O(N), ổn khi vài chục node. Trước khi chốt, em đo redistribution ratio và độ lệch tải bằng bộ key thật, như demo đã làm.
 
 > Senior tip: đo trước khi tin lý thuyết.
 `,
