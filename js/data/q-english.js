@@ -20984,5 +20984,188 @@ Our order history API had a p99 latency of 2.8 seconds and timed out for heavy u
   ],
   tags: ['english', 'performance', 'optimization', 'profiling'],
   lang: 'en'
-}
+},
+{
+  id: 'english-363',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'Walk me through a production incident you led where a single slow downstream dependency saturated your thread pool. What was the timeline, root cause, and fix?',
+  a: `**Tóm tắt:** Một dependency chậm làm thread pool đầy, request xếp hàng, timeout lan truyền. Khắc phục ngay bằng circuit breaker + timeout ngắn; sau đó bulkhead và retry có backoff, rồi postmortem blameless.
+
+### Bối cảnh và triệu chứng
+Dịch vụ order gọi payment-service qua REST. Một ngày payment-service chậm (p99 từ 80ms lên 4s) do GC pause. Thread pool của order (Tomcat max 200 threads) bị chiếm hết vì mỗi request chờ payment. Request mới xếp hàng, timeout, client retry → amplification. Kết quả: order API p99 12s, error rate 35%, 8 phút downtime.
+
+### Timeline
+- 10:02 alert error rate > 5%.
+- 10:05 xác định downstream payment chậm qua dashboard.
+- 10:08 bật circuit breaker (Resilience4j) đã cấu hình sẵn → fail fast, trả 503 có ý nghĩa.
+- 10:12 scale payment-service + restart để clear GC.
+- 10:20 traffic phục hồi; circuit half-open → closed.
+- 10:45 postmortem.
+
+### Cơ chế lan truyền
+Không có timeout → thread bị giữ. Thread pool đầy → queue đầy → reject. Retry của client không backoff → tải tăng gấp bội. Đây là "cascading failure".
+
+### Cách sửa lâu dài
+- Timeout tổng (connect 1s, read 2s) + circuit breaker (failure rate 50% trong 10s).
+- Bulkhead: thread pool riêng cho payment call (max 30).
+- Retry với exponential backoff + jitter, chỉ retry idempotent.
+- Fallback: trả "pending" và xử lý async.
+- Cache kết quả payment status ngắn.
+
+### Ví dụ đời thực
+Sau fix, payment-service GC pause 6s không còn làm order sập: circuit mở sau 5s, order trả pending, worker xử lý lại. Error rate < 0.1%.
+
+### Trả lời mẫu khi phỏng vấn
+Our order service depended on a payment API. One morning payment's p99 jumped from 80 milliseconds to 4 seconds due to a long GC pause. Our Tomcat thread pool of 200 threads filled up waiting, requests queued, timeouts spread, and clients retried without backoff, amplifying load. Error rate hit 35 percent and checkout was down for 8 minutes. I led the incident: we confirmed the downstream via dashboards, enabled an already-configured Resilience4j circuit breaker to fail fast with a meaningful 503, scaled and restarted payment, and traffic recovered by 10:20. The root cause was missing timeouts and no isolation. We added strict connect and read timeouts, a bulkhead of 30 threads for payment calls, retry with exponential backoff and jitter, and a fallback that marks orders pending for async processing. We also added a cache for payment status. After that, a 6-second GC pause in payment no longer took order down; the circuit opened in 5 seconds and error rate stayed under 0.1 percent. The lesson: every outbound call needs a timeout and isolation, and retries must be bounded and backoff-based.
+
+> Senior tip: Câu "every outbound call needs a timeout" là câu vàng; interviewer Senior muốn nghe bulkhead + circuit breaker + backoff cùng nhau.
+`,
+  follow: [
+    'How did you tune the circuit breaker thresholds?',
+    'How would you prevent retry storms across many clients?',
+    'What metrics would you add to detect this earlier?',
+  ],
+  tags: ['english', 'incident', 'circuit-breaker', 'bulkhead', 'timeout'],
+},
+{
+  id: 'english-364',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'Explain eventual consistency to a product manager using the example of a shopping cart that must stay usable across app and web.',
+  a: `**Tóm tắt:** Dữ liệu không đồng bộ ngay giữa các bản sao, nhưng sẽ hội tụ sau một khoảng thời gian ngắn; đổi lại hệ thống vẫn phản hồi nhanh và chịu lỗi tốt. Ví dụ giỏ hàng: thêm trên app, web thấy sau vài giây.
+
+### Khái niệm
+Eventual consistency (nhất quán cuối cùng): sau khi ghi, các bản sao có thể khác nhau tạm thời, nhưng nếu không có ghi mới, tất cả sẽ hội tụ về cùng một giá trị. Trái với strong consistency (mọi đọc đều thấy ghi mới nhất ngay).
+
+### Tại sao cần
+Muốn phản hồi nhanh (latency thấp) và chịu được lỗi vùng (region down) thì không thể khóa toàn cục mỗi lần đọc/ghi. Trade-off: chấp nhận stale trong vài giây.
+
+### Ví dụ giỏ hàng
+- User thêm sản phẩm trên app (region Singapore).
+- Web (region Frankfurt) đọc giỏ: có thể chưa thấy ngay, thấy sau 1–3 giây.
+- Nếu cùng lúc thêm trên cả hai: dùng "last-write-wins" theo timestamp hoặc merge (CRDT) để không mất item.
+- Khi thanh toán: chuyển sang strong consistency (lock + transaction) để tránh over-sell.
+
+### Bảng trade-off
+| Yếu tố | Strong | Eventual |
+|---|---|---|
+| Latency đọc/ghi | cao (đồng bộ) | thấp |
+| Availability khi partition | giảm | cao |
+| Độ phức tạp client | thấp | cao (xử lý conflict) |
+| Phù hợp | thanh toán, số dư | giỏ hàng, like, view count |
+
+### Pitfall
+- User thấy giỏ "biến mất" tạm thời → hoang mang.
+- Conflict resolution sai → mất item hoặc duplicate.
+- Không phân biệt "read your own writes": sau khi user thêm, chính họ phải thấy ngay (session consistency).
+
+### Ví dụ đời thực
+E-commerce lớn: giỏ hàng eventual (Redis + replication), checkout strong (DB transaction + lock). SLA: giỏ đồng bộ < 2s trong 99.9% trường hợp; nếu quá thì hiển thị "đang đồng bộ".
+
+### Trả lời mẫu khi phỏng vấn
+Eventual consistency means that after a write, different copies of the data may disagree for a short time, but if no new writes arrive, all copies converge to the same value. I would explain it to a product manager with a shopping cart: when a customer adds an item in the mobile app, the web version may not show it for one to three seconds, because the update travels between regions. The benefit is that adding to the cart stays fast and works even if one region is down, and we avoid locking a global database on every tap. The risk is that the customer might see a slightly stale cart, or, if they add the same item on two devices at once, we must merge without losing data. So we use eventual consistency for the cart, with session consistency so the user always sees their own latest change, and we switch to strong consistency at checkout, where we lock inventory and money to prevent overselling. The trade-off is a small delay and some client-side complexity in exchange for speed and availability.
+
+> Senior tip: Luôn nói "switch to strong consistency at the money step" — đó là điều PM quan tâm nhất.
+`,
+  follow: [
+    'How would you handle a conflict when the same item is added on two devices?',
+    'What is "read your own writes" and how do you guarantee it?',
+    'When would you NOT accept eventual consistency?',
+  ],
+  tags: ['english', 'eventual-consistency', 'shopping-cart', 'trade-off'],
+},
+{
+  id: 'english-365',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'Describe a time you had to estimate a feature with unclear requirements. How did you structure the estimate and communicate uncertainty?',
+  a: `**Tóm tắt:** Khi yêu cầu chưa rõ, không đưa một con số duy nhất; chia thành spike, phân tích phạm vi, ước lượng theo phân vị (P50/P90), và trình bày range kèm rủi ro + kế hoạch giảm thiểu.
+
+### Vấn đề
+Ước lượng một tính năng mới khi chưa rõ data, integration, edge case → sai số lớn. Đưa "2 tuần" rồi trễ gây mất niềm tin.
+
+### Quy trình
+1. **Spike (1–3 ngày):** prototype nhỏ để làm rõ rủi ro kỹ thuật (API của bên thứ ba, schema dữ liệu).
+2. **Phân rã:** chia thành các phần độc lập (backend, integration, UI, test, deploy).
+3. **Ước lượng phân vị:** cho mỗi phần P50 (lạc quan) và P90 (bi quan, gồm rủi ro).
+4. **Tổng hợp:** tổng P50 và P90; khoảng giữa là "likely range".
+5. **Trình bày:** "5–9 ngày, điều kiện X; nếu Y xảy ra thì +3 ngày".
+6. **Giảm thiểu rủi ro:** feature flag, phased rollout, scope tối thiểu đầu tiên.
+
+### Ví dụ đời thực
+Tính năng "export báo cáo tài chính": spike 2 ngày phát hiện dữ liệu legacy có 3 format khác nhau và thiếu index. Ước lượng: P50 6 ngày, P90 12 ngày (do data cleaning). Trình bày: "6–12 ngày; nếu data clean hơn dự kiến thì 6, nếu cần ETL thêm thì 12". Kết quả thực: 9 ngày.
+
+### Bảng trade-off
+| Cách ước lượng | Ưu | Nhược |
+|---|---|---|
+| Một số duy nhất | đơn giản | sai số lớn, mất niềm tin |
+| Range P50/P90 | trung thực | cần giải thích |
+| Story points | so sánh tương đối | không quy đổi thời gian |
+
+### Pitfall
+- Ước lượng trước khi spike → sai.
+- Không ghi giả định → tranh cãi sau.
+- Không cập nhật khi scope thay đổi.
+
+### Trả lời mẫu khi phỏng vấn
+When requirements are unclear, I avoid giving a single number. First I run a short spike, one to three days, to reduce the biggest technical unknowns, such as a third-party API or legacy data. Then I break the feature into independent parts and estimate each with a P50 and a P90, where P90 includes the risks I found. I present a range, for example five to nine days, together with the assumptions and the conditions that would push it to the high end. I also propose a minimum viable scope that can ship first behind a feature flag, with the rest following in phases. On one project, exporting financial reports looked like three days, but a two-day spike revealed three different legacy data formats and missing indexes; my estimate became six to twelve days, and we shipped in nine. The key is to make uncertainty visible instead of hiding it in a single number, and to revisit the estimate when scope changes.
+
+> Senior tip: Câu "make uncertainty visible" là framing Senior; interviewer muốn thấy bạn không giấu rủi ro.
+`,
+  follow: [
+    'How do you handle a stakeholder who demands a fixed date?',
+    'What is a spike and how long should it be?',
+    'How do you update estimates when scope changes mid-sprint?',
+  ],
+  tags: ['english', 'estimation', 'uncertainty', 'spike', 'communication'],
+},
+{
+  id: 'english-366',
+  topic: 'english',
+  level: 'lead',
+  lang: 'en',
+  q: 'Describe a time you pushed back on a deadline because meeting it would compromise security or compliance. How did you make your case?',
+  a: `**Tóm tắt:** Khi deadline ép bỏ qua security review, tôi từ chối bằng cách trình bày rủi ro cụ thể (dữ liệu khách hàng, quy định), đề xuất phạm vi tối thiểu an toàn + lộ trình, và escalate đúng cấp.
+
+### Bối cảnh
+Release tính năng mới bị ép trước kỳ nghỉ; security review (SAST, DAST, dependency scan) và pen-test chưa xong. Deadline từ business.
+
+### Cách làm
+1. **Thu thập bằng chứng:** liệt kê lỗ hổng đã biết (CVE dependency, thiếu authz check), dữ liệu nhạy cảm (PII, thẻ).
+2. **Đánh giá rủi ro:** khả năng khai thác, tác động (fine, reputation, data breach).
+3. **Đề xuất thay thế:** ship MVP an toàn (không có feature X rủi ro), feature flag, rollout 5% người dùng nội bộ, hoãn phần rủi ro sang sprint sau.
+4. **Trình bày với business:** dùng ngôn ngữ rủi ro/chi phí, không dùng jargon; đưa lựa chọn rõ ràng (A: trễ 1 tuần an toàn; B: đúng hạn nhưng rủi ro breach).
+5. **Escalate:** nếu business vẫn ép, escalate lên CISO/CTO, ghi nhận quyết định bằng văn bản.
+
+### Bảng trade-off
+| Lựa chọn | Lợi | Rủi ro |
+|---|---|---|
+| Ship đúng hạn, bỏ review | nhanh | breach, fine, mất niềm tin |
+| Trễ 1 tuần, review đầy đủ | an toàn | mất cơ hội thời điểm |
+| MVP an toàn + rollout dần | cân bằng | phức tạp hơn |
+
+### Pitfall
+- Nói "không" mà không đưa lựa chọn → bị coi là blocker.
+- Không ghi văn bản → chịu trách nhiệm nếu breach.
+- Quá cứng nhắc → mất quan hệ.
+
+### Ví dụ đời thực
+Một lần dependency có CVE critical (CVSS 9.8) trong auth library. Tôi đề xuất hoãn 5 ngày, patch dependency, chạy lại test. Business đồng ý sau khi thấy risk memo. Kết quả: không breach, feature ship muộn 5 ngày nhưng an toàn.
+
+### Trả lời mẫu khi phỏng vấn
+I once faced a deadline that required skipping security review for a feature handling customer payment data. I did not simply say no. I collected evidence: a critical CVE in an auth dependency, a missing authorization check, and PII in logs. I quantified the risk in business terms: a breach could mean regulatory fines and loss of customer trust, while a one-week delay only meant missing a marketing window. I proposed a safer alternative: ship a minimal version without the risky part, behind a feature flag, to internal users first, and complete the review in the next sprint. I presented two clear options with their costs and escalated the decision to the CISO and CTO in writing. The business chose the delay. We patched the dependency, fixed the authorization check, and shipped five days later with a clean scan. The lesson I learned is to frame pushback as risk management with options, not as obstruction, and to always document who decided what.
+
+> Senior tip: Phrase "frame pushback as risk management with options" là câu interviewer Lead/Senior muốn nghe; kèm "document who decided what" cho thấy maturity.
+`,
+  follow: [
+    'How do you quantify security risk for non-technical stakeholders?',
+    'What is a feature flag and how does it help here?',
+    'When should you escalate versus negotiate directly?',
+  ],
+  tags: ['english', 'deadline', 'security', 'compliance', 'leadership'],
+},
 );
