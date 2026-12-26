@@ -7273,4 +7273,745 @@ Chú ý {{total: "25"}}: nó là **chuỗi**, không phải số, nên chỉ có
   related: ['autotest-008', 'autotest-021', 'autotest-023'],
   tags: ['JSON Schema', 'type', 'required', 'enum', 'minimum', 'items', 'contract drift', 'REST Assured', 'API test', 'Pact'],
 },
+{
+  id: 'lesson-autotest-016',
+  track: 'autotest',
+  order: 16,
+  title: 'Playwright trace và debug test fail trên CI: Trace Viewer, --trace on-first-retry và chiến lược artifact',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Mô tả được trace.zip ghi những gì (action, DOM snapshot, screenshot, network, console, source) và mở bằng CLI hay trace.playwright.dev',
+    'Đọc trace theo trình tự Actions, Snapshot/Log, Network, Console, Source để tìm bước nghi ngờ khi test chỉ fail trên CI',
+    'Cấu hình trace đúng chỗ: --trace on-first-retry với Playwright Test và BrowserContext.tracing() với Java',
+    'Phân biệt --debug/PWDEBUG (headed, dừng tương tác) với trace (ghi lại để xem sau); vì sao --debug không dùng trên CI',
+    'Chọn mức ghi trace và lưu artifact CI hợp lý, biết khi nào trace quá nặng và cách giảm chi phí',
+  ],
+  body: `**Tóm tắt:** Trace của Playwright là một gói .zip ghi lại **toàn bộ diễn biến** của một test: từng action kèm thời lượng, DOM snapshot trước/trong/sau action, dải ảnh chụp từng bước, request/response mạng, console log và dòng source. Khi test đỏ trên CI mà chạy lại ở máy cá nhân lại xanh, trace là bằng chứng tái hiện được đúng bối cảnh CI. Cách làm chuẩn: bật {{--trace on-first-retry}} (hoặc {{retain-on-failure}}), upload artifact với {{if: always()}}, rồi đọc lần lượt Actions → Snapshot/Log → Network → Console/Source để chỉ ra bước nghi ngờ.
+
+### Vì sao pass local nhưng fail trên CI
+Test chạy ở hai môi trường khác nhau nên mọi khác biệt đều có thể thành lỗi: CI chạy **headless** trong container Linux không có màn hình, font và GPU khác máy bạn; CPU chậm hơn nên timeout 5 giây có thể hết; mạng staging chậm hoặc service bên thứ ba trả 503; nhiều test chạy song song nên dữ liệu dùng chung bị đổi; múi giờ, locale, animation, kích thước viewport cũng khác. Vì vậy câu "ở máy tôi chạy 10 lần đều xanh" không phải bằng chứng — nó chỉ nói rằng biến số gây lỗi đang **không xuất hiện** ở máy bạn.
+
+| Yếu tố | Máy local | CI |
+|---|---|---|
+| Trình duyệt | headed, có màn hình | headless, không display |
+| Tốc độ / mạng | nhanh, ổn định | chậm, nhiều request đồng thời |
+| Dữ liệu | thường sạch, một mình | dùng chung giữa nhiều test/shard |
+| Quan sát | nhìn được màn hình, dừng được debugger | không có ai ngồi xem |
+
+Trên CI, thứ duy nhất bạn có là **artifact**: ảnh chụp, video, trace, log, JUnit XML. Muốn sửa lỗi trước tiên phải **tái hiện được** bối cảnh đã gây lỗi; trace làm đúng việc đó.
+
+### Trace là gì và ghi bằng cách nào
+Một file trace.zip thực chất là tập hợp các sự kiện có **thứ tự thời gian**. Với mỗi action (click, fill, expect…), Playwright ghi: locator đã dùng, thời lượng, **DOM snapshot** ở ba thời điểm Before / Action / After, **screenshot** (film strip), **actionability log** (đã chờ element hiển thị, được bật, ổn định ra sao), request/response mạng, console log, lỗi nếu có, và vị trí dòng code nếu bật source. Trace khác video ở chỗ: video chỉ cho thấy màn hình trông thế nào, còn trace cho phép **soi DOM thật** tại từng bước, lọc network theo đúng khoảng thời gian của một action và đọc log vì sao Playwright phải chờ.
+
+~~~seq
+title: Trace ghi lại gì và đọc thế nào
+actors: Test | Browser | Trace | CI
+Test -> Browser: click / fill / expect
+Browser --> Trace: action, DOM snapshot, network, console
+Test -> Trace: stop() ghi trace.zip
+Trace --> CI: upload artifact (if always)
+CI -> Trace: mo zip khi test fail
+note Browser..Trace: nguon source + log actionability
+~~~
+
+**Theo Playwright Test (Node.js)** (cấu hình trong playwright.config.ts):
+
+~~~js
+export default defineConfig({
+  retries: process.env.CI ? 2 : 0,   // CI thử lại tối đa 2 lần
+  use: { trace: 'on-first-retry' },   // chỉ ghi trace ở lần retry đầu tiên
+});
+~~~
+
+Các chế độ ghi trace cần nhớ:
+
+| Giá trị | Khi nào ghi | Dùng khi nào |
+|---|---|---|
+| off | không ghi | chạy nhanh trên máy dev |
+| on | mọi test | chỉ dùng tạm khi debug một test, rất nặng |
+| retain-on-failure | ghi mọi test rồi xóa bản của test pass | không bật retry, vẫn muốn có trace khi fail |
+| on-first-retry | chỉ lần retry đầu của test fail | mặc định cho CI có retry |
+
+Lưu ý: {{on-first-retry}} chỉ có tác dụng khi {{retries}} lớn hơn 0; nếu để retries mặc định 0 thì test fail sẽ **không có trace nào**. Khi chạy tay có thể ép ghi bằng cờ {{--trace on}} hoặc {{--trace on-first-retry}} trên dòng lệnh {{npx playwright test}}.
+
+**Với Playwright for Java** (thư viện, không có config kiểu Playwright Test): bạn tự bật tracing trên BrowserContext. Phải start **trước khi tạo page/navigate**, và stop trong finally để test fail vẫn có file:
+
+~~~java
+BrowserContext context = browser.newContext();
+context.tracing().start(new Tracing.StartOptions()
+        .setScreenshots(true)
+        .setSnapshots(true)
+        .setSources(true));            // ghi nguồn để Trace Viewer chỉ đúng dòng code
+Page page = context.newPage();
+try {
+    page.navigate("https://shop.test/checkout");
+    // ... cac buoc test ...
+} finally {
+    // duong dan phai duy nhat: ten test + shard + so lan thu; chay song song ma ghi trung la mat trace
+    context.tracing().stop(new Tracing.StopOptions()
+            .setPath(Paths.get("target", "playwright-traces", "checkout-2-attempt1.zip")));
+}
+~~~
+
+Mở trace bằng một trong ba cách:
+- CLI Node: {{npx playwright show-trace path/to/trace.zip}}.
+- Java: {{mvn exec:java -e -D exec.mainClass=com.microsoft.playwright.CLI -D exec.args="show-trace trace.zip"}}.
+- Kéo file vào {{trace.playwright.dev}}: công cụ chạy hoàn toàn trong trình duyệt của bạn, không gửi dữ liệu ra ngoài; còn có thể mở URL từ xa nhưng có thể vướng CORS. Nếu dùng HTML report của Playwright Test, bấm biểu tượng trace cạnh test là mở được ngay.
+
+### Đọc trace theo thứ tự: Actions → Snapshot/Log → Network → Console → Source
+Đừng mở trace rồi cuộn ngẫu nhiên. Một quy trình 6 bước giúp bạn đi từ triệu chứng tới nguyên nhân:
+
+1. **Errors**: xem thông báo lỗi và vạch đỏ trên timeline — biết test chết ở action nào.
+2. **Actions**: danh sách action kèm locator và thời lượng. Tìm action ngay trước khi lỗi; click vào nó để xem chi tiết. Hai tab **Before** và **After** cho bạn thấy DOM trước và sau action; tab **Action** chụp đúng thời điểm click (có highlight vị trí click). Tab **Call** hiện locator, thời lượng, kết quả trả về; tab **Log** hiện actionability log: element có visible, enabled, stable không, Playwright đã scroll vào view hay chờ bao lâu.
+3. **Snapshot**: DOM snapshot cho phép bạn inspect HTML, nên có thể trả lời "nút bị disable vì validation form nào?" hoặc "locator khớp mấy element?". Đây là điểm mạnh nhất so với screenshot; ảnh chỉ thấy bề mặt.
+4. **Network**: lọc/sắp xếp theo status, method, thời lượng; click request để xem header, body, response. Double-click một action sẽ **lọc network về đúng khoảng thời gian của action đó** — cách nhanh nhất tìm request chậm hay trả lỗi mà bước UI phải chờ.
+5. **Console**: log của trang và log của test; lọc theo action/timeline. Uncaught exception hay lỗi JS thường lộ ở đây.
+6. **Source**: dòng code test được highlight; nếu không có source, kiểm tra lại tùy chọn sources khi bắt đầu ghi (Java dùng {{setSources(true)}}).
+
+**Ví dụ đọc trace có số liệu:** test đỏ trên CI với lỗi "Timeout 5000ms waiting for #confirm-order" sau khi click "Đặt hàng". Trace cho thấy: step click "Đặt hàng" mất 180 ms, status ok; ngay sau đó request {{POST /api/orders}} trả {{503}} sau 220 ms; step expect #confirm-order chờ đủ 5000 ms rồi fail. Kết luận: locator không sai, backend trả lỗi 503 nên nút xác nhận không bao giờ hiện. Việc cần làm là kiểm tra service đặt hàng (hoặc dữ liệu seed làm lỗi), không phải tăng timeout lên 30 giây — tăng timeout chỉ làm test đỏ chậm hơn 25 giây nữa và che mất độ trễ thật.
+
+### Đọc network waterfall và actionability log cho đúng
+Trong Network, thanh thời gian của request thường đi qua các chặng: xếp hàng (queueing), gửi request, **chờ phản hồi (waiting / TTFB)**, tải nội dung (content download). Trong trace Playwright bạn còn thấy thời gian action tương ứng tổng cộng. Cách đọc:
+
+- **TTFB lớn, download nhỏ**: server chậm hoặc downstream chậm; xem log service.
+- **TTFB nhỏ, download lớn**: body/asset nặng; với JSON có thể trang đang nhận danh sách quá lớn.
+- **Status 401/403**: token/cookie hết hạn hoặc storageState sai — kiểm tra request header Authorization.
+- **Status 409**: thường là xung đột dữ liệu (trùng unique key) khi chạy song song, không phải bug UI.
+- **Status 500/502/503/504**: lỗi backend/hạ tầng; trace là bằng chứng để mở ticket kèm response body.
+- **Request bị cancel hoặc không có phản hồi**: trang điều hướng sang nơi khác, route bị mock trả lỗi, hoặc request bị chặn bởi page.route.
+- **Request xuất hiện sau action**: có thể do animation/redirect; đối chiếu bằng double-click action để lọc đúng khung thời gian.
+
+Actionability log trong tab Log trả lời câu hỏi khác hẳn: "Vì sao 5 giây trôi qua?". Nếu log ghi element không visible hoặc bị che bởi overlay, sửa locator/UI hoặc chờ đúng điều kiện; nếu log ghi đã visible nhưng request chưa trả về, nguyên nhân nằm ở network; nếu log kẹt ở "waiting for element to be stable" thì animation hoặc layout shift là thủ phạm. Phân biệt được ba nhóm này là ranh giới giữa một SDET và người chỉ đọc thông báo timeout.
+
+### Debug local: --debug, PWDEBUG, page.pause và headed/headless
+Các công cụ debug tương tác rất mạnh nhưng **chỉ dùng trên máy có màn hình**, không dùng thay được trace trên CI:
+
+- **Playwright Test**: {{npx playwright test --debug}} mở Playwright Inspector, trình duyệt chạy **headed** và timeout mặc định bị đặt về 0 (không hết hạn). Có thể chạy một test cụ thể bằng {{npx playwright test checkout.spec.ts:42 --debug}}. Đặt {{page.pause()}} để dừng đúng chỗ cần soi, rồi bấm Resume trong Inspector.
+- **PWDEBUG=1**: biến môi trường tương đương cho Java (và các ngôn ngữ khác): mở Inspector, chạy headed, timeout 0. Với Java, khai báo thêm {{PLAYWRIGHT_JAVA_SRC}} trỏ tới thư mục source (phân cách bằng dấu ";" trên Windows, ":" trên Linux/macOS) để Inspector chỉ đúng dòng code.
+- **PWDEBUG=console**: mở DevTools của trình duyệt và tạo object {{playwright}} trong console để truy vấn thử locator (ví dụ {{playwright.$(selector)}}, {{playwright.locator(selector)}}), hữu ích khi cần thử selector trực tiếp.
+- **DEBUG=pw:api**: in log chi tiết mọi lời gọi API của Playwright ra stdout; dùng khi cần biết thư viện đang làm gì mà không muốn mở Inspector.
+- **Headed thủ công**: trong Java dùng {{new BrowserType.LaunchOptions().setHeadless(false).setSlowMo(100)}}; slowMo chỉ để bạn kịp nhìn, không phải để sửa race — đừng đưa slowMo vào CI.
+
+**Headless vs headed**: cùng động cơ trình duyệt nhưng môi trường vẽ và tài nguyên khác nhau. Hành vi chỉ tái hiện ở một chế độ thường nằm ở font, GPU, animation, kích thước cửa sổ, hoặc timing. Khi điều tra, hãy cố chạy lại đúng **headless + cùng version image + cùng biến môi trường** như CI; nếu lỗi chỉ xảy ra khi headed thì ghi trace/video ở chế độ headed để giữ lại khoảnh khắc. Quan trọng: {{--debug}} làm timeout thành vô hạn và chạy headed, nên nếu bạn debug bằng --debug rồi nói "không tái hiện được", rất có thể bạn vừa thay đổi chính biến số gây lỗi.
+
+### Lưu artifact trên CI sao cho không mất bằng chứng
+Hai lỗi kinh điển khi cấu hình CI:
+
+- **Upload bị bỏ qua sau khi test fail**: mặc định các bước sau trong job bị skip nếu bước trước fail, nên bước upload không chạy. Dùng {{if: always()}} (hoặc {{if: failure()}}) cho bước upload artifact và đặt {{retention-days}} hợp lý.
+- **Ghi đè file do chạy song song**: nhiều test/retry cùng ghi một đường dẫn trace.zip thì file cuối cùng thắng, mất trace của test khác. Đặt tên file theo test + shard + số lần thử; mỗi shard upload artifact riêng hoặc gom vào thư mục riêng.
+
+~~~yaml
+# Vi du GitHub Actions (rut gon)
+- run: mvn -B verify
+- uses: actions/upload-artifact@v4
+  if: always()
+  with:
+    name: playwright-traces-shard
+    path: |
+      target/playwright-traces/
+      target/surefire-reports/
+      target/allure-results/
+    retention-days: 7
+~~~
+
+Jenkins dùng {{archiveArtifacts}} với {{allowEmptyArchive: true}} (vì lần chạy pass có thể không có trace nào) và bước JUnit XML để CI hiển thị đúng số test fail. Với Playwright Test + HTML report, upload cả thư mục {{playwright-report}} và {{test-results}}. Video chỉ nên bật khi fail để tiết kiệm dung lượng; trace thường đủ cho debug logic, video hữu ích khi cần thấy animation hoặc trạng thái màn hình.
+
+### Khi nào trace quá nặng
+Trace có giá: với mỗi action, Playwright lưu DOM snapshot (Before/Action/After) và ảnh chụp; test dài hàng trăm action, DOM lớn, response JSON nhiều MB thì một file trace có thể nặng hàng chục đến hàng trăm MB. Hệ quả: test chậm hơn (chính tài liệu Playwright khuyến cáo không nên bật {{trace: 'on'}} cho mọi test vì performance heavy), upload lâu, hết quota artifact, đầy disk runner, và đôi khi làm job timeout vì chính bước upload.
+
+Chiến lược giảm chi phí:
+
+| Cách làm | Hiệu quả |
+|---|---|
+| on-first-retry hoặc retain-on-failure | chỉ giữ trace của test retry/fail, thường giảm 95% số file |
+| không bật trace on cho suite lớn | tránh chi phí trên mọi test pass |
+| tắt screenshots hoặc snapshots nếu chỉ cần network/console | giảm kích thước mạnh; đổi lại mất một số góc nhìn |
+| rút ngắn test, tránh thao tác lặp trong một test | ít action và ít snapshot hơn |
+| retention 3–7 ngày | không tích lũy artifact vô hạn |
+| chỉ upload shard fail nếu CI hỗ trợ điều kiện | tiết kiệm băng thông |
+
+**Ví dụ có số liệu:** một team có 600 UI test chạy nightly với {{trace: 'on'}}; trung bình mỗi trace 12 MB nên mỗi đêm sinh khoảng 7,2 GB; upload mất 14 phút và giữ 30 ngày làm kho artifact đầy (216 GB). Họ chuyển sang {{retain-on-failure}} kết hợp retry 1 lần, trung bình mỗi đêm khoảng 9 test fail nên chỉ còn khoảng 108 MB trace; thời gian upload dưới 1 phút, giữ 7 ngày. Thời gian điều tra trung bình một lỗi CI giảm từ 25 phút xuống 8 phút vì không còn phải chạy lại local nhiều lần để đoán.
+
+Một điểm bảo mật hay bị bỏ qua: trace chứa DOM snapshot (có thể gồm giá trị input, email, địa chỉ, token trong request/response), nên đừng upload artifact lên nơi công khai hoặc repo lâu dài; nên che dữ liệu nhạy cảm và đặt retention ngắn. Trace Viewer chạy cục bộ trong trình duyệt, nhưng file trace vẫn là dữ liệu thật cần bảo vệ như log application.
+
+### Liên hệ phỏng vấn
+- "Test pass local nhưng fail CI, bạn làm gì?" → khoan sửa test: lấy trace artifact của lần fail trên CI, xác định bước nghi ngờ, đọc network/console, rồi tái hiện đúng môi trường (headless, cùng image/version, dữ liệu). Trả lời có trình tự: Errors → Actions → Snapshot/Log → Network → Console/Source.
+- "Vì sao không bật trace cho mọi test?" → nói chi phí snapshot/screenshot theo từng action và chọn on-first-retry hoặc retain-on-failure; nêu cách lưu artifact {{if: always()}} và đặt retention.
+- "Khác nhau giữa --debug và trace?" → {{--debug}}/{{PWDEBUG}} là debug tương tác, headed, timeout 0, cần màn hình; trace là bằng chứng post-mortem dùng được trên CI không có display.
+- "Bạn cấu hình trace trong Playwright for Java thế nào?" → {{context.tracing().start(...)}} trước khi tạo page, stop trong finally, setScreenshots/setSnapshots/setSources, đường dẫn duy nhất; mở bằng CLI show-trace.
+
+> Senior tip: hãy coi trace như **hộp đen** của test: không phải lúc nào cũng bật, nhưng lúc fail thì bắt buộc phải có và phải đặt đúng chỗ. Một quy ước hiệu quả là đặt tên artifact theo run id + shard + test + attempt, retention 7 ngày, và khi triage luôn ghi lại "bước nghi ngờ + bằng chứng trong trace" vào ticket; làm vậy mọi người trong team đọc trace nhanh hơn và tranh luận dựa trên số liệu thay vì cảm giác.`,
+  exercises: [
+    {
+      title: 'TraceAnalyzer: lọc bước chậm, request lỗi và chỉ ra bước nghi ngờ',
+      prompt: `Trong trace Playwright, sự kiện được ghi thành các dòng văn bản có thứ tự thời gian. Hãy viết {{TraceAnalyzer.analyze(List<String> events)}} để đọc danh sách sự kiện và trả về {{TraceReport}} (đã khai báo sẵn) gồm ba phần:
+
+- Mỗi dòng {{step|ten buoc|durationMs|status}} là một step; status là {{ok}} hoặc {{fail}}. Step mới nhất trở thành **bước hiện tại**.
+- Mỗi dòng {{net|METHOD URL|statusCode|durationMs}} là một request; status {{0}} là lỗi kết nối, status {{>= 400}} là lỗi HTTP. Các dòng loại khác (ví dụ {{console|...}}) bỏ qua.
+- {{slowSteps}}: các step có durationMs **lớn hơn hẳn** ngưỡng {{slowStepMs}} (strict >), đúng thứ tự xuất hiện, mỗi phần tử dạng {{ten buoc (durationMs)}}, ví dụ {{click pay (2500ms)}}.
+- {{failedRequests}}: các request lỗi, đúng thứ tự xuất hiện, dạng {{METHOD URL -> statusCode}} (status 0 giữ nguyên số 0).
+- {{suspectStep}}: áp dụng đúng thứ tự ưu tiên sau:
+  1. Step đầu tiên có status {{fail}};
+  2. Nếu không có, là bước hiện tại tại thời điểm **request lỗi đầu tiên**; nếu request lỗi xảy ra trước mọi step thì trả về {{none}};
+  3. Nếu không có lỗi nào, là step có durationMs lớn nhất (hoà thời lượng thì chọn step xuất hiện trước);
+  4. Không có gì đáng chú ý thì trả về {{none}}.
+
+Dữ liệu đầu vào được giả định đúng định dạng. Không cần thay đổi khai báo {{TraceReport}}.`,
+      starter: `record TraceReport(List<String> slowSteps, List<String> failedRequests, String suspectStep) {}
+
+class TraceAnalyzer {
+    private final long slowStepMs;
+
+    TraceAnalyzer(long slowStepMs) {
+        this.slowStepMs = slowStepMs;
+    }
+
+    TraceReport analyze(List<String> events) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t.getMessage()); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + ", got " + actual);
+    }
+    public static void main(String[] args) {
+        check("slow steps and failed requests keep event order", () -> {
+            TraceAnalyzer a = new TraceAnalyzer(2000);
+            TraceReport r = a.analyze(List.of(
+                "step|open cart|800|ok",
+                "net|GET /api/cart|200|120",
+                "step|click pay|2500|ok",
+                "net|POST /api/payment|500|600",
+                "step|wait receipt|600|ok",
+                "net|GET /api/receipt|0|3000",
+                "step|fill note|3200|ok",
+                "net|GET /api/note|204|50"
+            ));
+            eq(List.of("click pay (2500ms)", "fill note (3200ms)"), r.slowSteps());
+            eq(List.of("POST /api/payment -> 500", "GET /api/receipt -> 0"), r.failedRequests());
+            eq("click pay", r.suspectStep());
+        });
+        check("failed step wins over failed request", () -> {
+            TraceAnalyzer a = new TraceAnalyzer(2000);
+            TraceReport r = a.analyze(List.of(
+                "step|click pay|900|ok",
+                "net|POST /api/pay|503|200",
+                "step|expect confirmation|150|fail"
+            ));
+            eq(List.of(), r.slowSteps());
+            eq(List.of("POST /api/pay -> 503"), r.failedRequests());
+            eq("expect confirmation", r.suspectStep());
+        });
+        check("slowest step is suspect when nothing failed", () -> {
+            TraceAnalyzer a = new TraceAnalyzer(2000);
+            TraceReport r = a.analyze(List.of(
+                "step|fill form|3000|ok",
+                "step|click next|4000|ok",
+                "step|wait banner|4000|ok",
+                "step|logout|2000|ok"
+            ));
+            eq(List.of("fill form (3000ms)", "click next (4000ms)", "wait banner (4000ms)"), r.slowSteps());
+            eq(List.of(), r.failedRequests());
+            eq("click next", r.suspectStep());
+        });
+        check("threshold, unknown lines and early failed request", () -> {
+            TraceAnalyzer a = new TraceAnalyzer(2000);
+            TraceReport r = a.analyze(List.of(
+                "net|GET /health|0|100",
+                "console|error|boom",
+                "step|login|2000|ok",
+                "step|open dashboard|2001|ok",
+                "net|GET /api/me|304|40"
+            ));
+            eq(List.of("open dashboard (2001ms)"), r.slowSteps());
+            eq(List.of("GET /health -> 0"), r.failedRequests());
+            eq("none", r.suspectStep());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `record TraceReport(List<String> slowSteps, List<String> failedRequests, String suspectStep) {}
+
+class TraceAnalyzer {
+    private final long slowStepMs;
+
+    TraceAnalyzer(long slowStepMs) {
+        this.slowStepMs = slowStepMs;
+    }
+
+    TraceReport analyze(List<String> events) {
+        List<String> slow = new ArrayList<>();
+        List<String> failed = new ArrayList<>();
+        String firstFailedStep = null;
+        String requestSuspect = null;
+        boolean failedRequestSeen = false;
+        String currentStep = null;
+        String slowestStep = null;
+        long slowestMs = Long.MIN_VALUE;
+
+        for (String line : events) {
+            if (line == null) continue;
+            String[] p = line.split("[|]", -1);
+            if (p.length < 4) continue;
+            if ("step".equals(p[0])) {
+                String name = p[1];
+                long ms = Long.parseLong(p[2]);
+                String status = p[3];
+                currentStep = name;
+                if (ms > slowStepMs) slow.add(name + " (" + ms + "ms)");
+                if (firstFailedStep == null && "fail".equals(status)) firstFailedStep = name;
+                if (ms > slowestMs) {
+                    slowestMs = ms;
+                    slowestStep = name;
+                }
+            } else if ("net".equals(p[0])) {
+                int status = Integer.parseInt(p[2]);
+                if (status == 0 || status >= 400) {
+                    failed.add(p[1] + " -> " + status);
+                    if (!failedRequestSeen) {
+                        failedRequestSeen = true;
+                        requestSuspect = currentStep == null ? "none" : currentStep;
+                    }
+                }
+            }
+        }
+
+        String suspect;
+        if (firstFailedStep != null) suspect = firstFailedStep;
+        else if (failedRequestSeen) suspect = requestSuspect;
+        else if (slowestStep != null) suspect = slowestStep;
+        else suspect = "none";
+        return new TraceReport(slow, failed, suspect);
+    }
+}`,
+      hints: [
+        'Tách dòng bằng {{line.split("[|]", -1)}}: dấu | là alternation của regex, nên đặt nó trong ngoặc vuông [|] để nó thành literal; {{-1}} giữ lại phần tử rỗng ở cuối.',
+        'Duyệt một lượt qua events, cập nhật currentStep mỗi khi gặp step; khi gặp request lỗi lần đầu thì ghi lại suspect theo currentStep (hoặc none nếu chưa có step nào).',
+        'Ba ưu tiên tách biệt: lưu firstFailedStep, requestSuspect + cờ failedRequestSeen, và slowestStep với slowestMs; cuối vòng lặp mới chọn theo thứ tự ưu tiên.',
+      ],
+      explain: `**Tại sao phải duyệt một lượt và giữ trạng thái?** Mỗi step xuất hiện sau khi nó kết thúc, còn request nằm giữa các step. Bạn cần nhớ **bước hiện tại** (step gần nhất đã thấy) để quy request lỗi cho đúng bước. Nếu quên cập nhật currentStep, mọi request lỗi sẽ bị gắn nhầm cho step đầu tiên hoặc trả none.
+
+**Ba quy tắc ưu tiên độc lập nhau:** step fail là tín hiệu trực tiếp nên thắng; nếu không có step fail thì request lỗi mới là manh mối, và suspect là bước đã kích hoạt request đó; nếu mọi thứ xanh thì bước chậm nhất đáng xem nhất (ví dụ để tối ưu timeout). Chú ý dùng {{>}} chứ không phải {{>=}} cho ngưỡng slow, và khi hoà thời lượng thì giữ step xuất hiện trước (chỉ cập nhật slowest khi {{ms > slowestMs}}, không dùng {{>=}}).
+
+**Lỗi hay gặp:** dùng {{split("|")}} không escape sẽ ném PatternSyntaxException; quên {{-1}} có thể mất trường rỗng; trả suspect ngay khi gặp request lỗi đầu tiên sẽ bỏ sót một step fail xuất hiện sau đó; cộng cả dòng {{console}} hoặc net 3xx vào lỗi. Trong trace thật, step fail thường là expect timeout, còn network lỗi giúp bạn phân biệt lỗi do locator hay do backend — đúng tinh thần đọc trace ở phần lý thuyết.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Test đỏ trên CI nhưng chạy lại ở máy local luôn xanh. Bước đầu tiên hợp lý nhất là gì?',
+      options: [
+        'Thêm Thread.sleep(5000) rồi chạy lại CI',
+        'Tải trace artifact của lần fail trên CI, mở Trace Viewer và xem snapshot, network, console tại bước lỗi',
+        'Chạy --debug ngay trong pipeline CI để dừng từng bước',
+        'Tắt retry và bỏ qua test đó cho xanh pipeline',
+      ],
+      answer: 1,
+      explain: 'Trace ghi lại đúng bối cảnh CI (headless, dữ liệu, network, thời lượng từng bước) nên là bằng chứng để tái hiện và chẩn đoán. --debug cần màn hình và làm timeout vô hạn, không phù hợp CI; sleep chỉ che lỗi và làm chậm suite; bỏ qua test là xóa tín hiệu chất lượng.',
+    },
+    {
+      q: 'Suite 600 test chạy CI với retries = 2. Muốn chỉ ghi trace cho lần retry đầu tiên của test fail để tiết kiệm chi phí, chọn cấu hình nào?',
+      options: [
+        "trace: 'on'",
+        "trace: 'off'",
+        "trace: 'on-first-retry'",
+        "trace: 'retain-on-failure'",
+      ],
+      answer: 2,
+      explain: "on-first-retry chỉ ghi ở lần retry đầu của test fail — đúng nhu cầu. 'on' ghi mọi test (performance heavy theo tài liệu Playwright); 'off' không có bằng chứng; 'retain-on-failure' vẫn ghi cho mọi test rồi xóa bản của test pass nên tốn chi phí hơn. Lưu ý on-first-retry cần retries > 0.",
+    },
+    {
+      q: 'Trong Trace Viewer, muốn biết vì sao cú click nút Đặt hàng chờ 5 giây rồi timeout, bạn nên xem gì?',
+      options: [
+        'Tab Source và tăng timeout lên 30 giây để test khỏi đỏ',
+        'Chọn step click trong Actions: xem Before/Action/After snapshot, tab Log (actionability) và Network lọc theo khoảng thời gian của step',
+        'Chỉ xem Metadata để biết kích thước viewport',
+        'Chỉ xem video vì video ghi được mọi thứ chi tiết hơn snapshot',
+      ],
+      answer: 1,
+      explain: 'Snapshot cho biết DOM lúc click, tab Log cho biết Playwright đã chờ element visible/enabled/stable ra sao, còn Network (lọc theo action) cho biết request nào chậm hoặc lỗi. Tăng timeout chỉ kéo dài thời gian đỏ; Metadata và video không đủ để soi DOM, request/response hay actionability log.',
+    },
+    {
+      q: 'Khi nào trace trở nên quá nặng, gây chậm CI và đầy kho artifact?',
+      options: [
+        'Bật trace cho mọi test với screenshot và DOM snapshot, test dài nhiều action, lại giữ artifact vô thời hạn',
+        'Chỉ bật on-first-retry và giữ artifact 7 ngày',
+        'Mở trace bằng trace.playwright.dev thay vì CLI',
+        'Chỉ ghi metadata và source location',
+      ],
+      answer: 0,
+      explain: 'Mỗi action kèm ảnh và DOM snapshot nên chi phí tăng theo số action và kích thước DOM; bật cho mọi test cộng thêm upload/retention dài sẽ đầy kho và làm chậm job. on-first-retry/retain-on-failure, retention ngắn và tắt bớt screenshot/snapshot là các cách giảm chi phí; nơi mở trace (web hay CLI) không làm file nhẹ đi.',
+    },
+  ],
+  related: ['autotest-035', 'autotest-013', 'autotest-014'],
+  tags: ['trace', 'Trace Viewer', 'Playwright', 'debug', 'CI', 'artifact', 'on-first-retry', 'PWDEBUG', 'headless'],
+},
+{
+  id: 'lesson-autotest-017',
+  track: 'autotest',
+  order: 17,
+  title: 'Quản lý dữ liệu test và cô lập khi chạy song song: seed API hay DB, run id, cleanup idempotent và tài khoản dùng chung',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Giải thích vì sao test phải sở hữu dữ liệu riêng khi chạy song song và sharding, kể được các xung đột điển hình',
+    'So sánh seed qua API, qua DB và cách lai ghép; chọn đúng cho dữ liệu giao dịch và dữ liệu tham chiếu',
+    'Sinh dữ liệu unique theo run id, shard, tên test và viết assertion chỉ trên dữ liệu của mình',
+    'Thiết kế cleanup LIFO, idempotent, không che lỗi test và có job dọn dữ liệu mồ côi',
+    'Xử lý tài khoản test dùng chung khi sharding: tài khoản riêng, pool có lease, tài khoản chỉ đọc',
+  ],
+  body: `**Tóm tắt:** Test chạy song song hoặc chia shard vẫn dùng chung một database, một API staging và đôi khi chung tài khoản. Chỉ cần hai test cùng đọc/ghi một bản ghi là suite bắt đầu đỏ lúc xanh lúc đỏ, mà nguyên nhân lại phụ thuộc thứ tự chạy. Cách chữa gốc là **mỗi test sở hữu dữ liệu của mình**: seed bằng API hay DB có chủ đích, sinh khóa unique theo **run id + shard + tên test**, dọn dẹp theo thứ tự ngược (LIFO), idempotent và không nuốt lỗi cleanup; với tài khoản dùng chung thì cấp tài khoản riêng hoặc thuê từ pool có lease thay vì dùng chung một user ghi dữ liệu.
+
+### Vì sao dữ liệu test là nguồn flaky số 1 khi chạy song song
+Hãy tưởng tượng hai worker cùng chạy test trên một DB staging. Worker 1 dùng mã giảm giá {{SAVE10}} chỉ dùng được một lần; worker 2 cũng dùng đúng mã đó. Một request trả 200, request kia nhận 409 hoặc báo "voucher không hợp lệ" — test sai một cách ngẫu nhiên, không liên quan gì đến code đang được kiểm. Tương tự: test B đọc đơn hàng do test A tạo (phụ thuộc thứ tự), hai test cùng đổi mật khẩu của một tài khoản, hoặc test "danh sách phải có đúng 10 bản ghi" trong khi shard khác vừa thêm bản ghi thứ 11.
+
+| Triệu chứng khi bật parallel/sharding | Nguyên nhân thường gặp |
+|---|---|
+| Login chập chờn, 401/403 ngẫu nhiên | dùng chung tài khoản, một test đổi mật khẩu/đăng xuất/xóa session |
+| Lỗi trùng unique key (email, số điện thoại, mã đơn) | dữ liệu cố định hoặc thiếu run id/shard/attempt trong khóa |
+| Test pass khi chạy cả suite, fail khi chạy một mình | test B phụ thuộc dữ liệu test A để lại |
+| Assert số lượng/tổng tiền sai lệch | assert trên toàn bộ bảng thay vì lọc theo dữ liệu của test |
+| 409/400 ở voucher, tồn kho | dùng chung tài nguyên chỉ dùng một lần |
+| DB phình, chậm dần qua từng ngày | cleanup lỗi âm thầm hoặc không có cleanup |
+
+### Nguyên tắc: mỗi test sở hữu dữ liệu của mình
+Một test tốt phải cho **cùng kết quả** khi chạy một mình, khi chạy đảo thứ tự, khi chạy 8 luồng song song và khi chạy trên một shard bất kỳ. Điều đó đòi hỏi test tự tạo đủ tiền điều kiện, đặt cho dữ liệu của mình một **không gian tên (namespace) riêng**, và chỉ assert trên dữ liệu thuộc namespace đó. Ba câu hỏi kiểm tra nhanh trước khi commit một test:
+
+1. Chạy riêng test này có pass không? Nếu không, nó đang mượn dữ liệu của test khác.
+2. Xóa/chạy ngược thứ tự có pass không? Nếu không, nó phụ thuộc thứ tự.
+3. Chạy hai bản song song có pass không? Nếu không, nó dùng khóa cố định hoặc tài nguyên dùng chung.
+
+### Seed qua API hay qua DB
+**Seed qua API** là gọi chính các endpoint nghiệp vụ (thường qua REST Assured hoặc Playwright APIRequestContext) để tạo dữ liệu, ví dụ {{POST /users}}, {{POST /orders}}. Vì đi qua controller, validation, phân quyền, domain rule nên dữ liệu tạo ra **giống production**: có đủ event miền, bản ghi liên quan, trạng thái đúng, audit log. Nhược điểm: chậm hơn (mỗi request có overhead mạng, có thể kèm xử lý bất đồng bộ), phụ thuộc service đang sống và có thể cần quyền/số điện thoại/OTP đặc biệt.
+
+**Seed qua DB** là chèn thẳng bằng SQL hoặc repository vào database test. Nó nhanh, tạo được số lượng lớn, đặt được trạng thái mà API không cho phép (đơn đã hoàn tất, tài khoản bị khóa, số dư âm). Nhưng nó **bỏ qua toàn bộ tầng ứng dụng**: validation, trigger, event/outbox, cache, search index; dữ liệu có thể trông đúng trong bảng nhưng hệ thống thật không bao giờ sinh ra như vậy. Nó cũng ghép test vào schema (đổi tên cột/migration là test vỡ) và dễ vi phạm khóa ngoại nếu chèn không đúng thứ tự.
+
+| Tiêu chí | Seed qua API | Seed qua DB |
+|---|---|---|
+| Tốc độ | chậm hơn, mỗi bản ghi một request | nhanh, chèn hàng loạt |
+| Độ giống production | cao, qua validation và event | thấp, có thể tạo trạng thái "phi tự nhiên" |
+| Phụ thuộc | service, auth, rate limit | schema DB, migration, ràng buộc |
+| Kiểm tra gián tiếp | có (API test luôn chạy cùng) | không |
+| Dữ liệu API không mở | khó hoặc không làm được | làm được |
+| Dọn dẹp | xóa qua API hoặc DB theo id | xóa qua SQL theo khóa/namespace |
+
+Quy tắc thực dụng:
+- **Dữ liệu giao dịch mà test sẽ thao tác hoặc cần tính đúng nghiệp vụ** (đơn hàng, người dùng, giỏ hàng): tạo qua API. Đừng tạo qua UI vì UI chậm, dễ vỡ và làm lẫn mục tiêu test.
+- **Dữ liệu tham chiếu ít đổi** (tỉnh/thành, loại tiền, quyền, gói sản phẩm): seed một lần cho cả suite bằng script **idempotent** (upsert hoặc {{ON CONFLICT DO NOTHING}}), không tạo lại mỗi test.
+- **Bulk hoặc trạng thái đặc biệt**: chấp nhận seed DB, nhưng ưu tiên môi trường ephemeral (Testcontainers hoặc DB tạo riêng cho run) nơi bạn kiểm soát schema; trên staging dùng chung thì phải có chủ sở hữu dữ liệu và cleanup rõ ràng.
+- **Lai ghép thường là câu trả lời tốt nhất**: seed tham chiếu một lần, tạo dữ liệu giao dịch theo từng test qua API.
+
+~~~sql
+-- Seed du lieu tham chieu mot lan cho ca suite (PostgreSQL 15+), idempotent
+INSERT INTO currencies (code, name)
+VALUES ('VND', 'Viet Nam Dong')
+ON CONFLICT (code) DO NOTHING;
+~~~
+
+~~~java
+// Ma gia: tao du lieu giao dich qua API va dang ky dong thoi
+String email = ctx.unique("buyer") + "@shop.test";
+User user = api.createUser(new CreateUserRequest(email, "Secret#123"));
+ctx.register("user:" + user.id(), () -> api.deleteUser(user.id()));
+~~~
+
+### Run id và khóa unique theo run
+Khóa cố định như {{qa@shop.test}}, {{ORD-123}} hay {{SAVE10}} là nguồn xung đột khi có nhiều lần chạy, nhiều shard, nhiều lần retry và nhiều người cùng dùng staging. Hãy sinh khóa theo công thức:
+
+{{prefix = qa-<runId>-s<shard>-<testSlug>-<seq/attempt>}}
+
+Trong đó **runId** được tạo một lần cho cả pipeline (ví dụ lấy từ biến {{GITHUB_RUN_ID}} hoặc sinh {{local-}} + UUID) và truyền xuống mọi job/test; **shard** là chỉ số shard (0, 1, 2…); **testSlug** là tên test đã chuẩn hóa thành chữ thường, chữ số và dấu gạch; **seq/attempt** phân biệt nhiều bản ghi trong cùng test và các lần retry. Ví dụ: {{qa-r-20261226-7f3a-s2-checkout-17@shop.test}} hoặc mã đơn {{QA-R-20261226-7F3A-S2-CHECKOUT-17}}.
+
+Vì sao không chỉ dùng UUID ngẫu nhiên? UUID đảm bảo unique nhưng không cho bạn biết dữ liệu thuộc run nào, không lọc được để cleanup hàng loạt và không tìm được trong log. Run id + prefix cho phép dọn sạch cả run bằng một câu lệnh theo prefix (hoặc theo cột run_id), và khi thấy bản ghi rác trong DB bạn biết ngay nó từ job nào. Vì sao phải có shard? Vì các shard chạy song song trên cùng một DB staging: hai job đều có cùng runId nếu chỉ dùng runId, nên phải có shard hoặc một id riêng cho từng job/worker. Vì sao phải chuẩn hóa? Cột email thường giới hạn 254 ký tự (một số hệ thống còn ngắn hơn), cột username có thể 50 ký tự; chữ hoa/thường có thể bị collation case-insensitive coi là trùng; ký tự lạ có thể vi phạm định dạng. Hãy kiểm tra giới hạn thật của schema và cắt bớt label nếu cần.
+
+~~~java
+// Sinh run id mot lan o dau run; test nhan shard + slug
+String runId = System.getenv().getOrDefault("RUN_ID", "local-" + UUID.randomUUID());
+String slug = testName.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
+String email = "qa-" + runId + "-s" + shard + "-" + slug + "-" + seq.incrementAndGet() + "@shop.test";
+~~~
+
+Hai điều dễ quên: (1) **retry** dùng lại đúng run id nên nếu lần đầu đã tạo email rồi fail giữa chừng, lần retry sẽ đụng unique key — hoặc cleanup lần đầu trong finally, hoặc thêm attempt/UUID vào khóa; (2) **đừng assert tổng số bản ghi toàn cục** trên DB dùng chung — hãy lọc theo prefix/run id của mình và assert trên danh sách đó, vì shard khác có thể thêm dữ liệu xen vào bất cứ lúc nào.
+
+### Cleanup: LIFO, idempotent, không che lỗi test
+Cleanup đúng cách có bốn tính chất:
+
+1. **Đăng ký ngay sau khi tạo**: tạo xong resource nào thì đăng ký hàm dọn resource đó vào một registry gắn với test. Nếu tạo ở giữa test rồi mới nhớ dọn ở cuối, một exception giữa chừng sẽ bỏ sót.
+2. **Chạy theo thứ tự ngược (LIFO)**: resource cha tạo trước, resource con tạo sau và thường tham chiếu cha. Ví dụ: tạo user, tạo order cho user, tạo shipment cho order; khi dọn phải xóa shipment, rồi order, rồi user (nếu không, khóa ngoại chặn xóa cha). Registry kiểu stack là cách tự nhiên nhất.
+3. **Idempotent**: gọi dọn hai lần không gây lỗi. Với HTTP DELETE, coi 404/410 là thành công (đã xóa rồi); với SQL {{DELETE}}, số dòng bằng 0 cũng là thành công. Không nên dùng "xóa cả bảng" hay "reset schema" trong test thường vì sẽ giết dữ liệu của shard khác. Chỉ retry lỗi tạm thời (5xx, timeout mạng) với số lần có giới hạn; đừng retry 400/403 vì đó là lỗi logic.
+4. **Không che lỗi test và không dừng giữa chừng**: nếu cleanup thứ nhất ném lỗi, vẫn phải chạy tiếp các cleanup còn lại để không bỏ rơi resource khác; đồng thời phải **báo** lỗi cleanup (ghi tên resource/id vào log hoặc gom vào báo cáo) thay vì nuốt im lặng. Trong JUnit 5, lỗi ở {{@AfterEach}} và lỗi ở test báo kèm nhau (lỗi cleanup thường bị đẩy thành suppressed trên lỗi test) — đừng tự try/catch rồi bỏ qua, cũng đừng ném lỗi cleanup làm mất thông báo lỗi test ban đầu.
+
+~~~seq
+title: Cleanup LIFO khi test tao nhieu tai nguyen
+actors: Test | Registry | API | DB
+Test -> API: POST /orders (prefix runId)
+API --> Test: orderId
+Test -> Registry: register(order, delete order)
+Test -> API: POST /orders/orderId/items
+API --> Test: itemId
+Test -> Registry: register(item, delete item)
+Test -> Registry: cleanupAll() sau test
+Registry -> API: DELETE item truoc (LIFO)
+Registry -> API: DELETE order (idempotent)
+API -> DB: xoa theo id, 0 dong = thanh cong
+note Registry..API: mot cleanup loi van chay tiep
+~~~
+
+Ngoài cleanup từng test, nên có **lớp dọn thứ hai**: job định kỳ quét bản ghi tạo quá 24 giờ và có prefix của môi trường test (hoặc cột {{run_id}}) để xóa; đây là lưới an toàn cho trường hợp runner bị kill giữa test, process chết trước finally, cleanup lỗi liên tục. Với những bản ghi không nên xóa ngay (bằng chứng lỗi, đối soát), dùng soft delete hoặc TTL ngắn thay vì để vô hạn. Khi chạy {{@AfterAll}} cho cả class, dùng cleanup theo run prefix của riêng class/shard, đừng xóa theo run id chung nếu các shard khác còn chạy.
+
+### Test không phụ thuộc thứ tự
+Test phụ thuộc thứ tự là test chỉ đúng khi được chạy sau một test khác. Dấu hiệu: test B đọc đơn do test A tạo, test B giả định user "qa01" đã tồn tại, hoặc test B kiểm tra bộ đếm đã được test A tăng lên. Cách sửa:
+
+- Mỗi test tự tạo dữ liệu của mình trong setup (API/DB) và dọn trong teardown; không dùng biến static mutable hay field dùng chung giữa các test.
+- Không đặt {{@TestMethodOrder(OrderAnnotation.class)}} để "chữa" sự phụ thuộc; nếu một luồng cần nhiều bước liên tiếp (tạo đơn → thanh toán → giao hàng) thì gộp thành một test hoặc gọi helper trong cùng một test, đừng chia thành nhiều test nối đuôi.
+- Đặt assertion trên dữ liệu mình vừa tạo, ví dụ tìm đơn theo mã mình vừa sinh thay vì kiểm tra phần tử đầu tiên của danh sách.
+- Bật thứ tự ngẫu nhiên trên CI (đặc biệt giai đoạn chuyển giao) để lộ sớm các phụ thuộc ẩn; JUnit 5 có property {{junit.jupiter.testmethod.order.default = org.junit.jupiter.api.MethodOrderer$Random}} và in seed ra log để tái hiện.
+
+### Tài khoản test dùng chung và xung đột khi sharding
+Tài khoản là dữ liệu dùng chung nguy hiểm nhất vì nhiều trạng thái đi kèm: session/token, mật khẩu, giỏ hàng, hồ sơ, số dư ví, danh sách thông báo, email/OTP inbox, lịch sử đăng nhập. Khi 4 shard cùng dùng {{qa@shop.test}}: một test đổi mật khẩu làm các test khác đăng nhập 401; một test xóa giỏ hàng làm test thanh toán thấy giỏ rỗng; nhiều lần đăng nhập sai có thể kích hoạt khóa tài khoản; giới hạn tần suất gửi OTP bị chạm; email inbox dùng chung thì test nào cũng đọc đúng mã OTP mới nhất và race nhau.
+
+Chiến lược theo thứ tự ưu tiên:
+
+| Cách làm | Khi nào dùng | Lưu ý |
+|---|---|---|
+| Tạo tài khoản mới mỗi test qua API | test ghi dữ liệu (đổi mật khẩu, giỏ hàng, hồ sơ, giao dịch) | cách cô lập nhất; tốn request tạo/xóa, cần email/OTP test hook |
+| Pool tài khoản + lease cho từng worker/shard | nhiều test cần tài khoản có vai trò/trạng thái đặc biệt (KYC xong, ví có số dư) | pool phải đủ lớn cho số luồng; lease hết hạn; reset trạng thái trước khi trả pool |
+| Tài khoản chỉ đọc dùng chung | test chỉ xem danh sách, báo cáo, tìm kiếm | tuyệt đối không gọi API ghi/đổi mật khẩu/đăng xuất lên tài khoản này |
+| Khóa tài nguyên khi không thể tách | tài nguyên duy nhất như phòng thi, thiết bị thật | dùng @ResourceLock của JUnit 5 hoặc khóa DB; chỉ là phương án cuối, giảm song song |
+
+Với pool tài khoản trên PostgreSQL, có thể thuê tài khoản bằng một câu lệnh nguyên tử với {{FOR UPDATE SKIP LOCKED}} (PostgreSQL 9.5+): worker lấy được ngay một dòng chưa bị thuê, không chặn nhau, không hai worker nhận cùng một tài khoản.
+
+~~~sql
+-- Thuê một tài khoản test đang rảnh (PostgreSQL 15+), nguyên tử, worker khác bỏ qua dòng đang bị khóa
+UPDATE test_accounts
+SET leased_by = :worker, leased_until = now() + interval '10 minutes'
+WHERE id = (
+  SELECT id FROM test_accounts
+  WHERE status = 'ACTIVE' AND (leased_until IS NULL OR leased_until < now())
+  ORDER BY id
+  FOR UPDATE SKIP LOCKED
+  LIMIT 1
+)
+RETURNING email, password;
+~~~
+
+Sau khi thuê, test nên **reset trạng thái** (giỏ hàng rỗng, hồ sơ mặc định, số dư như ban đầu) hoặc chấp nhận rằng test phải idempotent với trạng thái hiện có; và phải trả pool trong finally + có job thu hồi lease hết hạn. Với sharding, hãy tạo pool theo shard (mỗi shard một dải tài khoản, ví dụ dải 1 cho shard 1, dải 2 cho shard 2) để tránh hai shard cùng nhặt một tài khoản; hoặc thêm cột {{shard}} vào điều kiện thuê. Tài khoản sandbox của đối tác/email inbox cũng cần namespace riêng theo run/shard như dữ liệu thường.
+
+### Ví dụ đời thực có số liệu
+Một team có 320 test UI + API, chạy nightly trên 4 shard dùng chung DB staging. Ban đầu mọi test dùng tài khoản {{qa@shop.test}} và một vài mã voucher cố định; suite đỏ khoảng 18% mỗi đêm, trong đó khoảng 340/410 lỗi tuần (khoảng 49 lỗi/đêm) là do dữ liệu: 210 lỗi 401/khóa tài khoản, 130 lỗi trùng unique hoặc dữ liệu cũ còn sót. Mỗi đêm test tạo khoảng 3.200 bản ghi nhưng cleanup thất bại âm thầm khoảng 1,5%, sau hai tuần DB có thêm gần 700 bản ghi rác và bắt đầu chậm.
+
+Họ áp dụng ba thay đổi: (1) run id + shard + tên test + số thứ tự cho mọi khóa, ví dụ {{qa-r-20261226-7f3a-s2-checkout-17@shop.test}}; (2) test nào ghi dữ liệu thì tạo user riêng qua API (khoảng 120 test, mỗi lần tạo và mỗi lần xóa tốn khoảng 90 ms, tổng thêm khoảng 22 giây trải đều trên 4 shard, tức khoảng 5–6 giây mỗi shard), số còn lại dùng pool tài khoản chỉ đọc; (3) cleanup đăng ký ngay sau create, chạy LIFO, lỗi cleanup được gom và báo, kèm job quét bản ghi quá 24 giờ. Sau 4 tuần, tỉ lệ fail đêm giảm từ 18% xuống khoảng 1%, số bản ghi còn sót sau mỗi đêm dưới 20 và bị job quét dọn; thời gian suite tăng không đáng kể nhờ chạy song song. Phần fail còn lại là bug thật của ứng dụng và một test chờ animation — đúng loại tín hiệu mà team muốn thấy.
+
+### Liên hệ phỏng vấn
+- "Bạn quản lý test data thế nào để chạy song song không đụng nhau?" → nói nguyên tắc mỗi test sở hữu dữ liệu, khóa unique theo run id + shard + test, không assert toàn cục, cleanup LIFO idempotent.
+- "Seed qua API hay DB?" → so sánh như bảng: API cho giao dịch cần nghiệp vụ/event, DB cho reference data/bulk/trạng thái đặc biệt trong môi trường kiểm soát; lai ghép là đáp án thực tế nhất.
+- "Cleanup lỗi giữa chừng bạn làm gì?" → vẫn chạy tiếp các cleanup còn lại, ghi nhận tên/id lỗi, báo cả hai lỗi (không nuốt), có job quét rác theo prefix/TTL.
+- "Sharding 4 job dùng chung tài khoản test thì sao?" → tách tài khoản theo test/pool có lease, tài khoản riêng cho test ghi, read-only cho test đọc; không dựa vào thứ tự chạy để né xung đột.
+
+> Senior tip: đừng biến "dọn dữ liệu" thành việc của người cẩn thận — hãy làm cho việc đăng ký cleanup diễn ra tự động ngay khi tạo resource, giống cách bạn cấp phát trong {{try-with-resources}}. Một mẹo kiểm chứng rẻ: định kỳ chạy suite với thứ tự ngẫu nhiên và tăng số luồng gấp đôi bình thường trong một ngày; nếu vẫn xanh thì dữ liệu đã thực sự độc lập, còn nếu đỏ thì bạn đã tìm ra lỗi trước khi khách hàng tìm ra.`,
+  exercises: [
+    {
+      title: 'TestDataContext: sinh dữ liệu unique, đăng ký cleanup và xử lý cleanup lỗi',
+      prompt: `Hãy hoàn thiện {{TestDataContext}} mô phỏng cách một test quản lý dữ liệu và cleanup của riêng nó:
+
+- Constructor nhận {{runId}} (không null); đây là phần đầu của mọi khóa do context sinh ra.
+- {{unique(String label)}} trả về khóa mới **khác nhau sau mỗi lần gọi** trong cùng context, dạng {{qa-<runId>-<slug>-<soThuTu>}}. {{slug}} lấy từ label: chuyển chữ thường, thay mọi dãy ký tự không phải chữ a-z hoặc số 0-9 bằng một dấu gạch {{-}}, bỏ dấu gạch ở đầu/cuối; nếu label null hoặc sau khi chuẩn hóa rỗng thì dùng {{x}}. {{soThuTu}} bắt đầu từ 1 và tăng dần mỗi lần gọi {{unique}}. Ví dụ: context có runId {{r-42}}, gọi {{unique("Checkout Flow")}} lần đầu trả về {{qa-r-42-checkout-flow-1}}.
+- {{register(String name, Runnable cleanup)}} đăng ký một cleanup kèm tên resource.
+- {{remaining()}} trả về số cleanup đang chờ chạy.
+- {{cleanupAll()}} chạy **tất cả** cleanup theo thứ tự ngược lúc đăng ký (LIFO), rồi làm rỗng danh sách. Nếu một cleanup ném {{RuntimeException}}, vẫn phải chạy tiếp các cleanup còn lại; trả về danh sách **tên** các cleanup thất bại theo đúng thứ tự đã chạy. Gọi {{cleanupAll()}} lần hai không chạy lại gì và trả về danh sách rỗng. Sau khi cleanup xong, context vẫn dùng tiếp được cho resource mới.
+
+Không đổi chữ ký các phương thức.`,
+      starter: `class TestDataContext {
+    private final String runId;
+
+    TestDataContext(String runId) {
+        this.runId = runId;
+    }
+
+    String unique(String label) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void register(String name, Runnable cleanup) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<String> cleanupAll() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int remaining() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t.getMessage()); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + ", got " + actual);
+    }
+    public static void main(String[] args) {
+        check("unique values use run id and sanitized label", () -> {
+            TestDataContext ctx = new TestDataContext("r-42");
+            String a = ctx.unique("Checkout Flow");
+            String b = ctx.unique("Checkout Flow");
+            String c = ctx.unique("Email OTP 2");
+            eq("qa-r-42-checkout-flow-1", a);
+            eq("qa-r-42-checkout-flow-2", b);
+            if (!c.contains("-email-otp-2-")) throw new AssertionError("label not sanitized: " + c);
+            if (!a.matches("[a-z0-9-]+")) throw new AssertionError("bad chars: " + a);
+            TestDataContext empty = new TestDataContext("r-99");
+            eq("qa-r-99-x-1", empty.unique("  ***  "));
+            TestDataContext other = new TestDataContext("r-77");
+            if (other.unique("Checkout Flow").equals(a)) throw new AssertionError("run id not used");
+        });
+        check("cleanup runs in reverse order (LIFO)", () -> {
+            TestDataContext ctx = new TestDataContext("r-1");
+            List<String> order = new ArrayList<>();
+            ctx.register("order", () -> order.add("order"));
+            ctx.register("item", () -> order.add("item"));
+            ctx.register("payment", () -> order.add("payment"));
+            eq(3, ctx.remaining());
+            eq(List.of(), ctx.cleanupAll());
+            eq(List.of("payment", "item", "order"), order);
+            eq(0, ctx.remaining());
+            eq(List.of(), ctx.cleanupAll());
+            eq(List.of("payment", "item", "order"), order);
+        });
+        check("cleanup failure does not stop remaining cleanups", () -> {
+            TestDataContext ctx = new TestDataContext("r-2");
+            List<String> ran = new ArrayList<>();
+            ctx.register("a", () -> ran.add("a"));
+            ctx.register("b", () -> { ran.add("b"); throw new IllegalStateException("db down"); });
+            ctx.register("c", () -> ran.add("c"));
+            ctx.register("d", () -> { ran.add("d"); throw new IllegalStateException("timeout"); });
+            eq(List.of("d", "b"), ctx.cleanupAll());
+            eq(List.of("d", "c", "b", "a"), ran);
+            eq(0, ctx.remaining());
+            eq(List.of(), ctx.cleanupAll());
+            eq(List.of("d", "c", "b", "a"), ran);
+        });
+        check("context can be reused after cleanup", () -> {
+            TestDataContext ctx = new TestDataContext("r-3");
+            List<String> ran = new ArrayList<>();
+            ctx.register("old", () -> { ran.add("old"); throw new RuntimeException("timeout"); });
+            eq(List.of("old"), ctx.cleanupAll());
+            ctx.register("new", () -> ran.add("new"));
+            eq(1, ctx.remaining());
+            eq(List.of(), ctx.cleanupAll());
+            eq(List.of("old", "new"), ran);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class TestDataContext {
+    private final String runId;
+    private final Deque<Cleanup> cleanups = new ArrayDeque<>();
+    private int seq;
+
+    private record Cleanup(String name, Runnable action) {}
+
+    TestDataContext(String runId) {
+        this.runId = Objects.requireNonNull(runId, "runId");
+    }
+
+    String unique(String label) {
+        String slug = label == null ? "" : label.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-");
+        slug = slug.replaceAll("^-+|-+$", "");
+        if (slug.isEmpty()) slug = "x";
+        return "qa-" + runId + "-" + slug + "-" + (++seq);
+    }
+
+    void register(String name, Runnable cleanup) {
+        cleanups.addLast(new Cleanup(name, Objects.requireNonNull(cleanup, "cleanup")));
+    }
+
+    List<String> cleanupAll() {
+        List<String> failures = new ArrayList<>();
+        while (!cleanups.isEmpty()) {
+            Cleanup c = cleanups.pollLast();
+            try {
+                c.action().run();
+            } catch (RuntimeException e) {
+                failures.add(c.name());
+            }
+        }
+        return failures;
+    }
+
+    int remaining() {
+        return cleanups.size();
+    }
+}`,
+      hints: [
+        'Dùng {{ArrayDeque}} làm stack: {{addLast}} khi đăng ký, {{pollLast}} khi cleanup để chạy đúng LIFO. Trong vòng {{while (!cleanups.isEmpty())}} bọc từng lời gọi cleanup trong {{try/catch (RuntimeException)}} và cộng tên vào danh sách lỗi.',
+        'Chuẩn hóa slug: {{label.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-")}} rồi bỏ dấu gạch đầu/cuối; nếu rỗng thì dùng {{x}}. Bộ đếm {{seq}} của riêng context tăng trước khi ghép vào kết quả.',
+        'Mỗi cleanup đã bị lấy khỏi stack trước khi chạy nên dù nó ném lỗi, danh sách vẫn rỗng sau {{cleanupAll()}} — đó là điều làm lần gọi thứ hai trả về danh sách rỗng.',
+      ],
+      explain: `**Vì sao dùng Deque thay vì List rồi xóa từ đầu?** Với danh sách, nếu xóa phần tử đầu sau mỗi lần chạy thì chi phí dịch phần còn lại là O(n²). {{ArrayDeque}} vừa là stack vừa là queue, {{addLast}}/{{pollLast}} đều O(1), và quan trọng hơn: lấy phần tử ra khỏi stack **trước khi** chạy cleanup giúp trạng thái luôn nhất quán — cleanup ném lỗi thì nó cũng không nằm lại để chạy lại, nên gọi {{cleanupAll()}} lần hai là vô hại (idempotent ở cấp registry).
+
+**Vì sao không để một lỗi dừng vòng lặp?** Vòng lặp dừng ở cleanup lỗi sẽ bỏ rơi các resource được tạo trước đó — đúng lỗi sản xuất hay gặp: xóa shipment lỗi nên order và user cũng không bao giờ được xóa. Vì vậy catch từng cleanup, ghi tên vào {{failures}} để báo cáo, rồi tiếp tục. Tên lỗi trả về theo thứ tự đã chạy (LIFO), nên danh sách b, d đăng ký theo thứ tự a, b, c, d sẽ cho {{d}} rồi {{b}}.
+
+**Lỗi hay gặp:** cập nhật {{seq}} sau khi ghép chuỗi khiến lần đầu ra số 0; dùng {{label.toLowerCase()}} không có {{Locale.ROOT}} có thể sai với vài locale; quên bỏ dấu gạch đầu/cuối cho label toàn ký tự đặc biệt; dùng {{cleanups.forEach}} rồi ném lỗi ra ngoài làm các cleanup sau không chạy; hoặc lưu cleanup vào {{Deque}} nhưng dùng {{pollFirst}} khiến thứ tự thành FIFO — xóa order trước shipment sẽ vi phạm khóa ngoại trong hệ thống thật.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao seed dữ liệu giao dịch qua API thường được ưu tiên hơn chèn thẳng vào DB?',
+      options: [
+        'Vì API luôn nhanh hơn DB trong mọi trường hợp',
+        'Vì DB không đảm bảo được khóa ngoại khi chèn dữ liệu',
+        'Vì seed qua API không bao giờ cần cleanup',
+        'Vì seed qua API đi qua validation, nghiệp vụ, phân quyền và phát event nên tạo trạng thái giống production; DB nhanh nhưng bỏ qua các lớp đó',
+      ],
+      answer: 3,
+      explain: 'API cho dữ liệu đúng ngữ nghĩa nghiệp vụ, đủ bản ghi liên quan và event; nhược điểm là chậm hơn. DB nhanh hơn và vẫn đảm bảo khóa ngoại nếu ràng buộc đúng, nhưng bỏ qua validation, event, cache nên dữ liệu có thể "phi tự nhiên". Cả hai cách đều cần cleanup.',
+    },
+    {
+      q: '4 shard chạy song song dùng chung một DB staging. Cách đặt khóa dữ liệu nào an toàn nhất?',
+      options: [
+        'Dùng chung qa-test-user@shop.test cho mọi test',
+        'Đặt tên theo số thứ tự test 1..N vì mỗi shard chạy các test khác nhau',
+        'Tiền tố gồm run id + shard + tên test + số thứ tự/attempt, ví dụ qa-r-20261226-7f3a-s2-checkout-17@shop.test',
+        'Dùng UUID ngẫu nhiên thuần và không cần run id hay shard',
+      ],
+      answer: 2,
+      explain: 'Tiền tố run id + shard + test + số thứ tự bảo đảm unique khi chạy song song, retry, nhiều shard, đồng thời cho phép lọc/tìm và cleanup hàng loạt theo prefix. Tài khoản cố định dùng chung gây xung đột trạng thái; số thứ tự trùng giữa các shard/retry; UUID thuần unique nhưng không truy vết được nguồn và không dọn theo run được.',
+    },
+    {
+      q: 'Cleanup của resource B ném RuntimeException trong @AfterEach. Cách xử lý đúng nhất?',
+      options: [
+        'Dừng ngay, không chạy các cleanup còn lại',
+        'Nuốt lỗi cleanup để không che lỗi test',
+        'Vẫn chạy tiếp các cleanup còn lại theo thứ tự ngược, ghi nhận tên lỗi và báo cả lỗi test lẫn lỗi cleanup (lỗi cleanup thường bị đẩy thành suppressed trên lỗi test)',
+        'Xóa toàn bộ bảng liên quan để chắc chắn dữ liệu sạch',
+      ],
+      answer: 2,
+      explain: 'Một cleanup lỗi không được làm bỏ rơi các resource khác, nên vẫn chạy tiếp LIFO và gom lỗi lại. Nuốt lỗi làm rác tích tụ âm thầm; ném lỗi cleanup thay cho lỗi test gốc làm mất nguyên nhân ban đầu; xóa cả bảng sẽ phá dữ liệu của shard khác.',
+    },
+    {
+      q: 'Hai worker song song dùng chung tài khoản shop@test, một test đổi mật khẩu làm test kia nhận 401. Cách sửa phù hợp nhất?',
+      options: [
+        'Tăng timeout cho test bị 401',
+        'Cho mỗi worker/test tài khoản riêng hoặc thuê từ pool có lease; test chỉ đọc có thể dùng chung tài khoản read-only',
+        'Đảo thứ tự để test đổi mật khẩu chạy cuối cùng',
+        'Bỏ assertion kiểm tra 401',
+      ],
+      answer: 1,
+      explain: 'Trạng thái tài khoản (mật khẩu, session, giỏ hàng, số dư) là dữ liệu dùng chung; tách tài khoản hoặc pool có lease mới loại bỏ xung đột. Đảo thứ tự chỉ tạm tránh khi chạy tuần tự, sẽ vỡ lại khi chạy song song/random/sharding; timeout và bỏ assertion chỉ che triệu chứng.',
+    },
+  ],
+  related: ['autotest-009', 'autotest-017', 'autotest-010'],
+  tags: ['test data', 'isolation', 'parallel', 'sharding', 'cleanup', 'idempotent', 'run id', 'seed', 'test account'],
+},
 );
