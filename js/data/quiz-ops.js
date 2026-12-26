@@ -12154,4 +12154,262 @@ Với phân loại/trích xuất JSON, T thấp + schema/constraint/validator t�
 
 > Senior tip: đừng dùng "temperature=0" như bằng chứng tái lập tuyệt đối. Hãy ghi rõ tham số, model/version, và nếu cần so sánh, chạy nhiều seed/lần với cùng prompt; với production, chọn T theo task và đặt validator cho output cấu trúc.`
 },
+{
+  id: 'qz-aws-194', topic: 'aws', level: 'senior',
+  q: 'Hệ thống ghi sự kiện clickstream của người dùng, cần xử lý real-time, nhiều consumer group cùng đọc dữ liệu, và cho phép replay dữ liệu của 7 ngày qua khi cần phát lại reconcile. Dịch vụ AWS phù hợp nhất là gì?',
+  options: [
+    'SQS Standard: mỗi message được một consumer xử lý, và không hỗ trợ replay dữ liệu cũ',
+    'SNS: pub/sub broadcast, nhưng không lưu trữ message lâu dài và không cho replay lại',
+    'EventBridge: định tuyến sự kiện theo rule, không thiết kế cho stream lớn với nhiều consumer group cùng theo tiến độ',
+    'Kinesis Data Streams: lưu trữ stream dữ liệu theo thời gian, nhiều consumer group có checkpoint riêng và có thể replay trong vòng thời gian giữ dữ liệu'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** Clickstream là stream dữ liệu lớn, liên tục, cần nhiều người đọc cùng lúc và có khả năng quay lại xử lý lại dữ liệu cũ. Đó là Kinesis Data Streams, không phải hàng đợi hay pub/sub thuần.
+
+### Cách chọn dịch vụ
+| Dịch vụ | Mô hình | Clickstream phù hợp? |
+|---|---|---|
+| SQS Standard | Competing consumers: mỗi message chỉ một consumer, at-least-once, thứ tự best-effort | Không: không có replay, không nhiều consumer group cùng theo tiến độ |
+| SNS | Pub/sub: mỗi subscriber nhận bản sao, không lưu trữ dài hạn | Không: không cho replay lại dữ liệu đã publish |
+| EventBridge | Event bus định tuyến theo rule đến target | Không: không thiết kế cho stream lớn với nhiều consumer group cùng checkpoint |
+| Kinesis Data Streams | Stream dữ liệu có thời gian lưu giữ (retention), mỗi consumer group có checkpoint riêng | Có: xử lý real-time, nhiều group, replay trong khoảng retention |
+
+### Kinesis hoạt động thế nào
+Producer ghi record vào shard. Mỗi shard có trật tự riêng. Consumer group dùng checkpoint (sequence số) để biết đã xử lý đến đâu; nếu muốn reconcile lại, nhóm đó lùi checkpoint về sequence cũ và xử lý lại. Mặc định giữ dữ liệu 24 giờ, có thể tăng lên 365 ngày.
+
+### Vì sao các phương án còn lại sai
+- **SQS Standard**: mỗi message chỉ giao cho một consumer, nên không thể có 3 nhóm cùng xử lý toàn bộ stream; không có khả năng replay dữ liệu cũ.
+- **SNS**: mỗi subscriber nhận bản sao, nhưng message không được lưu lại để đọc lại sau; không phù hợp stream lớn cần reconcile.
+- **EventBridge**: rất tốt cho định tuyến sự kiện AWS/SaaS đến target, nhưng không phải là lưu trữ stream với nhiều consumer group cùng theo tiến độ.
+
+> Senior tip: Kinesis giới hạn số record/shard và shard quyết định throughput. Nếu chỉ cần pub/sub đơn giản đến vài hàm Lambda, SNS hoặc EventBridge rẻ và đơn giản hơn; hãy chọn Kinesis khi cần replay dữ liệu lịch sử hoặc nhiều consumer đọc cùng một stream.`
+},
+{
+  id: 'qz-aws-195', topic: 'aws', level: 'mid', multi: true,
+  q: 'Lambda Java dùng Spring Boot có cold start cao. Bạn bật Lambda SnapStart. Hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'SnapStart hoạt động trên cả $LATEST và published version, không cần publish version riêng',
+    'Snapshot được chụp sau khi khởi tạo xong (init), nên cold start sau đó chỉ cần restore microVM, thường dưới 1 giây',
+    'Kết nối DB và số ngẫu nhiên được lưu trong snapshot, nên các môi trường restore có thể dùng chung kết nối đó một cách an toàn',
+    'Sau restore, code phải tạo lại trạng thái duy nhất mỗi lần (ví dụ connection, seed ngẫu nhiên), thường dùng runtime hook afterRestore của CRaC'
+  ],
+  answer: [1, 3],
+  explain: `**Tóm tắt:** SnapStart chụp trạng thái môi trường Lambda sau khi init xong, và cold start tiếp theo chỉ cần restore snapshot thay vì chạy lại init. Nó áp dụng cho published version/alias, không phải $LATEST, và trạng thái đóng băng (kết nối, seed ngẫu nhiên) không an toàn khi chia sẻ giữa các môi trường restore.
+
+### Cơ chế
+1. Bạn publish một version của hàm. Lambda chạy init (tải class, khởi tạo Spring context), rồi chụp snapshot Firecracker microVM.
+2. Khi cold start, Lambda restore microVM từ snapshot, bỏ qua phần lớn init → latency thường giảm xuống dưới 1 giây.
+3. Trạng thái trong snapshot (socket kết nối DB, số ngẫu nhiên đã sinh, tmp file) bị đóng băng. Nhiều môi trường restore từ cùng snapshot sẽ dùng cùng giá trị này, gây đối xứng không mong muốn hoặc kết nối stale.
+
+### Xử lý trạng thái duy nhất
+Dùng runtime hook afterRestore của CRaC API để tạo lại kết nối DB, sinh seed ngẫu nhiên mới, làm mới token… Sau khi restore xong, hàm mới an toàn để phục vụ traffic.
+
+### Vì sao các phương án còn lại sai
+- **Hoạt động trên cả $LATEST và published version**: sai, SnapStart chỉ bật cho published version (hoặc alias trỏ đến version), không phải $LATEST.
+- **Kết nối DB và seed dùng chung an toàn**: sai, socket kết nối trong snapshot thường bị đóng/stale sau restore, và hai môi trường cùng seed ngẫu nhiên gây đối xứng không mong muốn. Phải tạo lại sau restore.
+
+> Senior tip: đo bằng metric Init Duration trong log REPORT trước khi bật SnapStart. Nếu init chiếm phần lớn cold start thì SnapStart có giá trị; nếu hàm invocation lâu do logic nghiệp vụ, SnapStart không giúp nhiều. Java 21 với Spring Boot 3 init nặng nên là ứng viên tốt cho SnapStart.`
+},
+{
+  id: 'qz-aws-196', topic: 'aws', level: 'senior',
+  q: 'Spring Boot ghi đơn hàng vào RDS primary, rồi lập tức đọc lại đơn đó từ read replica để hiển thị trạng thái. Khách hàng đôi khi thấy đơn chưa có. Nguyên nhân và cách xử lý đúng là gì?',
+  options: [
+    'Read replica replicate bất đồng bộ nên có replica lag; đọc ngay sau ghi có thể thấy dữ liệu cũ. Đọc-your-writes (ghi xong đọc lại ngay) phải đi về primary, hoặc khắc chấp nhận đọc dữ liệu cũ',
+    'Read replica replicate đồng bộ nên luôn có dữ liệu mới nhất; lỗi do primary đang quá tải',
+    'Multi-AZ failover tự động sẽ chuyển replica thành primary, nên vấn đề tự mất sau vài giây',
+    'Cần đặt read replica ở region khác để đồng bộ nhanh hơn'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** RDS read replica replicate bất đồng bộ từ primary, nên có độ trễ sao chép (replica lag). Đọc ngay sau khi ghi có thể thấy dữ liệu cũ. Nhiều hệ thống quay sau khi thấy đơn chưa có là do đọc nhầm replica thay vì primary.
+
+### Cơ chế
+Primary ghi commit → redo log gửi sang replica → replica áp dụng. Khoảng thời gian này là replica lag, thường từ vài giây đến hàng chục giây khi primary ghi nặng. Nhiều client cùng đọc replica càng dễ thấy lag.
+
+### Cách xử lý đúng
+- Trường hợp đọc-your-writes (sau khi đặt hàng, khách hàng xem lại trạng thái đơn): luôn đọc từ primary.
+- Trường hợp có thể chấp nhận dữ liệu hơi cũ (dashboard báo cáo): đọc replica, và theo dõi metric Amazon CloudWatch ReplicaLag; nếu lag vượt ngưỡng, chuyển đọc về primary hoặc cảnh báo.
+- Không nên kết hợp ghi và đọc-your-writes trên replica vì dữ liệu sẽ không nhất quán.
+
+### Vì sao các phương án còn lại sai
+- **Read replica replicate đồng bộ**: sai, read replica là bất đồng bộ. Chỉ standby của Multi-AZ DB instance là đồng bộ (nhưng không đọc được).
+- **Multi-AZ failover chuyển replica thành primary**: failover của Multi-AZ DB instance là chuyển sang standby đồng bộ, không liên quan read replica, và không xử lý vấn đề replica lag.
+- **Đặt replica ở region khác đồng bộ nhanh hơn**: cross-region replication thường chậm hơn (lại là bất đồng bộ), không giúp đọc-your-writes ngay.
+
+> Senior tip: khi thiết kế API đặt hàng xem ngay, hãy trả về orderId sau khi ghi, rồi client poll trạng thái từ primary trong vài giây đầu, sau đó mới đọc replica. Đây là mô hình đọc-your-writes thực tế trên hệ thống scale đọc.`
+},
+{
+  id: 'qz-aws-197', topic: 'aws', level: 'mid',
+  q: 'Ứng dụng PUT một ảnh đại diện lên S3 với key cố định (avatar/123.jpg) rồi ngay GET lại ảnh. Lần đầu PUT object mới thì strong consistency, nhưng nếu overwrite lại object cùng key hoặc xóa object, tính nhất quán ra sao?',
+  options: [
+    'Overwrite và xóa cũng strong consistency ngay lập tức, giống PUT object mới',
+    'Chỉ strong consistency nếu bật versioning trên bucket',
+    'Overwrite object đã có và xóa object là eventual consistency: trong vài giây có thể GET lại bản cũ hoặc vẫn thấy object vừa xóa',
+    'Cần dùng S3 Batch Operations để đảm bảo overwrite thấy ngay'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Từ tháng 12/2020, S3 cung cấp strong read-after-write consistency cho mọi thao tác (PUT object mới, overwrite, DELETE). GET ngay sau khi ghi luôn thấy trạng thái mới nhất, không còn eventual consistency cho overwrite hay xóa.
+
+### Cơ chế
+S3 lưu dữ liệu trên nhiều hệ thống phân tán, nhưng đã nâng cấp để mọi thao tác ghi (PUT mới, PUT đè, DELETE) đều được áp dụng nhất quán trước khi trả về thành công. GET sau đó luôn thấy trạng thái mới nhất, không còn replica lag như trước.
+
+### Vì sao các phương án còn lại sai
+- **Overwrite và xóa strong consistency ngay lập tức**: đúng, S3 strong consistency cho mọi thao tác từ 12/2020.
+- **Chỉ strong consistency nếu bật versioning**: sai, versioning dùng để truy cập bản cũ qua versionId, không ảnh hưởng consistency của GET latest.
+- **Overwrite object đã có và xóa object là eventual consistency**: sai, đây là mô hình cũ trước 12/2020; hiện tại không còn.
+- **S3 Batch Operations**: dùng để xử lý hàng loạt object, không liên quan consistency của một lần overwrite.
+
+> Senior tip: dù S3 đã strong consistency, hãy vẫn thiết kế key rõ ràng (version/timestamp) khi cần truy vết lịch sử; versioning giúp rollback và audit, không phải để xử lý consistency.`
+},
+{
+  id: 'qz-aws-198', topic: 'aws', level: 'mid', multi: true,
+  q: 'Bạn có bucket chứa dữ liệu không rõ mô hình truy cập (đôi khi truy cập nhiều, đôi khi ngắt quãng trong nhiều tháng). Hai phát biểu nào về lớp lưu trữ S3 đúng? (Chọn 2)',
+  options: [
+    'S3 Intelligent-Tiering tự động di chuyển object giữa lớp truy cập thường xuyên và ít truy cập dựa trên lịch sử truy cập, phù hợp khi không biết mô hình trước',
+    'S3 Standard-IA là lựa chọn rẻ nhất cho dữ liệu archive truy xuất hiếm, không có phí lấy lại dữ liệu',
+    'S3 One Zone-IA lưu object trong một AZ duy nhất, nên rẻ hơn Standard-IA nhưng mất AZ có thể mất dữ liệu',
+    'S3 Glacier Deep Archive là lớp đắt nhất, phục hồi dữ liệu ngay lập tức trong milliseconds'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Khi không biết mô hình truy cập, S3 Intelligent-Tiering tự động di chuyển object giữa lớp truy cập thường xuyên và ít truy cập; One Zone-IA rẻ hơn Standard-IA nhưng bỏ qua sự khôi phục khi mất một AZ.
+
+### Các lớp lưu trữ S3 phổ biến
+| Lớp | Dùng khi | Lưu ý |
+|---|---|---|
+| S3 Standard | Truy cập thường xuyên | Đắt nhất, không có phí lấy lại |
+| S3 Intelligent-Tiering | Không biết mô hình truy cập | Tự động di chuyển object, có phí theo object mỗi tháng |
+| S3 Standard-IA / One Zone-IA | Truy cập ít, cần lưu lâu | Phí lưu rẻ hơn, nhưng có phí lấy lại dữ liệu |
+| S3 Glacier Flexible Retrieval | Archive, truy xuất trong vài phút đến vài giờ | Cần restore trước khi đọc |
+| S3 Glacier Deep Archive | Archive dài hạn, truy xuất hiếm | Rẻ nhất, restore 12–48 giờ |
+
+### Vì sao các phương án còn lại sai
+- **Standard-IA là rẻ nhất cho archive, không phí lấy lại**: sai, Standard-IA có phí lấy lại dữ liệu; Glacier Deep Archive mới rẻ nhất cho archive.
+- **Glacier Deep Archive là đắt nhất và phục hồi ngay**: sai ngược lại, nó là rẻ nhất nhưng restore lâu (12–48 giờ), không phải milliseconds.
+
+> Senior tip: bật S3 Intelligent-Tiering cho bucket có mô hình truy cập không rõ để tiết phí tự động. Nhưng chú ý: Intelligent-Tiering có phí hàng tháng theo số object, nên chỉ bật khi bucket đủ lớn hoặc mô hình truy cập thực sự không xác định.`
+},
+{
+  id: 'qz-aws-199', topic: 'aws', level: 'senior',
+  q: 'Pod trên EKS cần đọc object từ S3, nhưng bạn không muốn gán IAM role rộng cho toàn bộ node group (tất cả Pod trên node cùng quyền). Cách cấp quyền granular nhất và an toàn là gì?',
+  options: [
+    'Lưu access key của IAM user trong Secret Kubernetes, Pod đọc Secret rồi dùng AWS SDK',
+    'IRSA (IAM Roles for Service Accounts): tạo OIDC provider cho cluster, IAM role tin tưởng OIDC provider với điều kiện service account, gán role qua annotation eks.amazonaws.com/role-arn trên service account; Pod nhận credential tạm thời qua projected token của service account',
+    'Gán IAM role cho EC2 instance profile của node group, mọi Pod đều dùng được',
+    'Đặt bucket S3 ở chế độ public-read để mọi Pod đọc được'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** IRSA cho phép mỗi service account (và Pod dùng nó) nhận một IAM role riêng, credential tạm thời tự xoay vòng, thay vì cho tất cả Pod trên node group dùng chung quyền của instance profile.
+
+### Cơ chế IRSA
+1. Tạo OIDC identity provider cho cluster EKS (kết nối với URL OIDC của cluster).
+2. Tạo IAM role với trust policy cho phép OIDC provider assume role, và gắn điều kiện chứa namespace + tên service account.
+3. Gán annotation eks.amazonaws.com/role-arn cho service account; Kubernetes inject thông tin OIDC vào Pod qua projected token.
+4. AWS SDK for Java v2 trong Pod dùng token đã gắn vào Pod (biến môi trường AWS_WEB_IDENTITY_TOKEN_FILE) gọi STS AssumeRoleWithWebIdentity để lấy credential tạm thời, không cần lưu access key.
+
+### Vì sao các phương án còn lại sai
+- **Access key trong Secret Kubernetes**: access key dài hạn, dễ lộ, và Secret mặc định chỉ base64 encode, không tự xoay vòng.
+- **Gán role cho instance profile của node group**: mọi Pod trên node cùng quyền, không granular; Pod A có thể đọc bucket của Pod B.
+- **S3 public-read**: bucket công khai, ai biết URL cũng đọc được; vi phạm bảo mật.
+
+> Senior tip: EKS pod identity (phiên bản mới hơn) cũng cung cấp cách tương tự mà không cần quản lý OIDC provider tay, nhưng IRSA vẫn là cách phổ biến và được hỗ trợ rộng rãi. Hãy gán role theo từng service account, không theo từng node group.`
+},
+{
+  id: 'qz-aws-200', topic: 'aws', level: 'senior',
+  q: 'Service trong private subnet cần gọi SQS và S3, nhưng không muốn traffic đi qua NAT Gateway (tránh phí xử lý dữ liệu NAT) và không muốn đi qua internet công cộng. Thiết kế VPC endpoint nào đúng?',
+  options: [
+    'Tạo một VPC endpoint Gateway, dùng chung cho cả SQS và S3',
+    'Chỉ cần Internet Gateway, vì SQS và S3 đều là dịch vụ public của AWS',
+    'VPC endpoint chỉ mã hóa traffic, không giúp tránh NAT Gateway',
+    'Tạo VPC endpoint Gateway cho S3 (miễn phí, thêm route vào route table), và VPC endpoint Interface (PrivateLink) cho SQS (có ENI mỗi AZ, security group, tính phí theo giờ và GB)'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** VPC endpoint Gateway chỉ hỗ trợ S3 và DynamoDB, và miễn phí. SQS cần VPC endpoint Interface (PrivateLink), có ENI mỗi Availability Zone, security group riêng, tính phí theo giờ và theo GB, nhưng giữ traffic trong mạng AWS, không qua NAT Gateway hay internet công cộng.
+
+### Cách hoạt động
+- S3: thêm route prefix-list của S3 vào route table của private subnet, trỏ đến VPC endpoint Gateway. Traffic S3 không qua NAT và không tính phí NAT data processing.
+- SQS: tạo endpoint Interface cho SQS, mỗi AZ có một ENI. Security group của endpoint kiểm soát traffic vào endpoint; các service trong subnet gọi SQS qua private IP của endpoint.
+
+### Vì sao các phương án còn lại sai
+- **Một Gateway endpoint dùng chung cho SQS và S3**: sai, Gateway endpoint chỉ hỗ trợ S3 và DynamoDB; SQS không hỗ trợ Gateway endpoint.
+- **Chỉ cần Internet Gateway**: traffic đi ra internet công cộng, tăng bề mặt tấn công, và không tránh được NAT nếu subnet là private.
+- **VPC endpoint chỉ mã hóa traffic**: sai, mục đích chính là giữ traffic trong mạng AWS, không qua internet/NAT.
+
+> Senior tip: CloudWatch Logs, Secrets Manager, ECR, SQS, SNS đều dùng Interface endpoint (tính phí). S3 và DynamoDB dùng Gateway endpoint (miễn phí). Nếu lưu lượng lớn, interface endpoint thường vẫn rẻ hơn NAT Gateway; hãy kéo Flow Logs để xác nhận traffic thật sự đi qua endpoint nào.`
+},
+{
+  id: 'qz-aws-201', topic: 'aws', level: 'mid',
+  q: 'CloudWatch alarm báo cảnh báo khi CPU > 80% trong 5 phút liên tục. Instance bị dừng hoặc agent metrics ngừng gửi, alarm chuyển sang trạng thái gì và ý nghĩa là gì?',
+  options: [
+    'ALARM ngay lập tức vì thiếu dữ liệu coi như vi phạm ngưỡng',
+    'OK: khi thiếu dữ liệu alarm coi như bình thường',
+    'INSUFFICIENT_DATA: alarm không đủ dữ liệu để đánh giá, không kích hoạt hành động cảnh báo (actions) mặc định',
+    'Không thể biết, CloudWatch không có trạng thái riêng cho thiếu dữ liệu'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** Khi metric không được gửi trong thời gian được đánh giá, CloudWatch alarm vào trạng thái INSUFFICIENT_DATA (không đủ dữ liệu), không phải ALARM và không phải OK. Mặc định, hành động cảnh báo (SNS action) chỉ kích hoạt khi alarm ở trạng thái ALARM.
+
+### Các trạng thái alarm
+- OK: metric trong ngưỡng cho phép.
+- ALARM: metric vi phạm ngưỡng trong số lần đánh giá được cấu hình.
+- INSUFFICIENT_DATA: vừa khởi động alarm, hoặc metric thiếu dữ liệu; chưa đủ thông tin để đánh giá.
+
+### Tùy chọn xử lý thiếu dữ liệu (treatMissingData)
+Mặc định là missing: giữ trạng thái hiện tại, không thay đổi. Bạn có thể đổi thành breach (vi phạm), notBreaching (không vi phạm), hoặc ignore (giữ nguyên). Chọn breach nếu việc không có metric cũng là dấu hiệu sự cố (ví dụ agent bị chết).
+
+### Vì sao các phương án còn lại sai
+- **ALARM ngay lập tức vì thiếu dữ liệu**: sai, thiếu dữ liệu không coi là vi phạm ngưỡng mặc định.
+- **OK khi thiếu dữ liệu**: sai, CloudWatch không tự coi thiếu dữ liệu là bình thường.
+- **Không thể biết**: sai, INSUFFICIENT_DATA là trạng thái rõ ràng của CloudWatch.
+
+> Senior tip: cho alarm quan trọng (ví dụ instance tự động scaling), hãy đặt treatMissingData = breach nếu không có metric cũng nghĩa là sự cố, và kết hợp với alarm sự kiện EC2 state change để biết instance đã dừng.`
+},
+{
+  id: 'qz-aws-202', topic: 'aws', level: 'senior', multi: true,
+  q: 'Bạn muốn giảm alert ồn ào: chỉ page khi CPU cao và đồng thời tỷ lệ lỗi 5xx cao (cả hai cùng thỏa mãn). Hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Composite alarm kết hợp nhiều alarm cấp dưới bằng logic AND/OR/NOT, chỉ vào trạng thái ALARM khi tất cả điều kiện của composite thỏa mãn',
+    'Anomaly detection dùng máy học để tạo đường cơ sở (baseline) từ lịch sử metric, không cần đặt ngưỡng cứng',
+    'Composite alarm có thể thực hiện action trực tiếp (gửi SNS) mà không cần alarm cấp dưới',
+    'Khi metric thiếu dữ liệu, composite alarm tự động vào ALARM để đảm bảo không bỏ lỡ sự cố'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** Composite alarm tổng hợp nhiều alarm cấp dưới bằng logic AND/OR/NOT, chỉ báo khi toàn bộ điều kiện thỏa mãn; anomaly detection tự học baseline từ lịch sử, giúp không phải đặt ngưỡng cứng cho mọi metric.
+
+### Composite alarm
+Composite alarm không xem metric trực tiếp, mà xem trạng thái của các alarm cấp dưới. Ví dụ: CPU cao AND 5xx cao mới vào ALARM, từ đó gửi SNS. Giảm được alert ồn ào: chỉ có cảnh báo khi cả CPU và 5xx cùng xấu, thay vì mỗi chỉ số xấu riêng lẻ đều bật cảnh báo.
+
+### Anomaly detection
+CloudWatch anomaly detection dùng mô hình máy học trên dữ liệu lịch sử để vẽ đường cơ sở (bình thường, cao, thấp). Bạn cấu hình alarm dựa trên độ lệch so với baseline thay vì ngưỡng cố định, phù hợp metric có mức bình thường thay đổi theo thời gian (ví dụ theo ca làm việc).
+
+### Vì sao các phương án còn lại sai
+- **Composite alarm thực hiện action trực tiếp mà không cần alarm cấp dưới**: sai, composite alarm cần có alarm cấp dưới để đánh giá trạng thái; nó không đọc metric thô.
+- **Thiếu dữ liệu thì composite alarm tự động ALARM**: sai, thiếu dữ liệu thường làm alarm cấp dưới vào INSUFFICIENT_DATA, composite suy ra trạng thái tương ứng, không tự động ALARM.
+
+> Senior tip: composite alarm giúp giảm ồn ào, nhưng hãy giữ alarm cấp dưới đơn giản và dễ hiểu, nếu không đội ngũ sẽ khó phân tích tại sao composite bật hoặc tắt. Luôn test composite alarm trên môi trường staging trước khi áp production.`
+},
+{
+  id: 'qz-aws-203', topic: 'aws', level: 'mid',
+  q: 'Hệ thống thanh toán gửi sự kiện vào SQS. Consumer xử lý xong sẽ xoá message, nhưng nếu consumer chết trước khi xoá, message sẽ được giao lại và có thể được xử lý trùng. Bạn cần đảm bảo mỗi sự kiện thanh toán chỉ xử lý đúng một lần và giữ thứ tự theo đơn hàng. Thiết kế nào đúng?',
+  options: [
+    'SQS FIFO với MessageGroupId = orderId (thứ tự trong nhóm) và MessageDeduplicationId = id sự kiện thanh toán (chặn trùng trong cửa sổ 5 phút)',
+    'SQS Standard: at-least-once, có thể xử lý trùng, thứ tự best-effort',
+    'SQS FIFO chỉ cần đặt MessageGroupId, deduplication tự động theo nội dung message',
+    'Dùng Standard và đặt DelaySeconds lớn để tránh trùng'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** SQS FIFO giữ thứ tự trong mỗi message group và hỗ trợ deduplication theo MessageDeduplicationId trong cửa sổ 5 phút. Đặt group theo orderId để giữ thứ tự từng đơn hàng, đồng thời các đơn khác nhau vẫn xử lý song song.
+
+### Cơ chế FIFO
+- MessageGroupId: các message cùng group được xử lý theo thứ tự gửi; khi một message của group đang in-flight, SQS không giao message mới của cùng group cho consumer khác.
+- MessageDeduplicationId: nếu hai message cùng group có cùng id deduplication trong cửa sổ 5 phút, SQS chỉ nhận message đầu tiên, loại bỏ trùng (ví dụ consumer gửi lại sau khi timeout).
+
+### Ví dụ
+Một đơn hàng có sự kiện thanh toán được gửi lại do mạng giật; cùng MessageDeduplicationId nên SQS chỉ xử lý một lần. Hai đơn hàng khác nhau có group khác nhau, SQS giao song song cho hai consumer.
+
+### Vì sao các phương án còn lại sai
+- **SQS Standard**: at-least-once (có thể giao lại và xử lý trùng), thứ tự best-effort (không đảm bảo).
+- **FIFO chỉ cần MessageGroupId, deduplication tự động**: sai, deduplication cần bạn tự cung cấp MessageDeduplicationId; SQS không tự tính id theo nội dung.
+- **Standard + DelaySeconds lớn**: chỉ trễ thời gian giao message, không ngăn xử lý trùng và không đảm bảo thứ tự.
+
+> Senior tip: FIFO throughput thấp hơn Standard. Nếu throughput lớn, hãy thiết kế consumer idempotent (kiểm tra sự kiện đã xử lý trong DB) và dùng Standard, hoặc dùng FIFO high-throughput mode. Với thanh toán, idempotent là bắt buộc dù đã dùng FIFO.`
+},
 );
