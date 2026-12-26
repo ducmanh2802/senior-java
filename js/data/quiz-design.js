@@ -6720,6 +6720,272 @@ Thuật ngữ:
 - Không phải security/cache/scale.
 
 > Senior tip: ACL quan trọng khi integrate legacy.`
+  },
+
+  {
+    id: 'qz-architecture-071',
+    topic: 'architecture', level: 'senior', multi: true,
+    q: 'Team Checkout tích hợp với ba upstream: Catalog nội bộ (cùng công ty, sẵn sàng thương lượng API), hãng vận chuyển bên ngoài (API cố định, không đổi theo yêu cầu của bạn) và team Fraud (model đổi vài lần mỗi quý). Theo DDD, những cách ánh xạ quan hệ (context map) nào hợp lý? (Chọn 2)',
+    options: [
+      'Với Catalog: thỏa thuận quan hệ Customer-Supplier, có version API và test hợp đồng trước khi upstream thay đổi phá vỡ downstream',
+      'Với cả ba upstream: chép nguyên entity của họ vào package domain của Checkout để tránh phụ thuộc mạng',
+      'Với Fraud: đọc thẳng database của team Fraud để luôn có dữ liệu mới nhất, không cần thỏa thuận API',
+      'Với hãng vận chuyển: dựng Anti-Corruption Layer dịch mã trạng thái và model của họ sang model Shipping của mình, không để model ngoài lan vào domain',
+      'Đổi tên class của Checkout giống hệt class của upstream là đủ để có chung ngôn ngữ (Ubiquitous Language)'
+    ],
+    answer: [0, 3],
+    explain: `**Đáp án đúng: 0 và 3.**
+
+### Vì sao đúng
+- **0 — Catalog là Customer-Supplier**: Catalog là upstream (supplier), Checkout là downstream (customer). Hai bên cùng công ty nên thỏa thuận được API, version và test hợp đồng; khi Catalog định đổi phá vỡ thì có kênh báo trước và hai bên cùng chốt. Đây là quan hệ có quản trị, không phải phụ thuộc ngầm vào schema.
+- **3 — Hãng vận chuyển cần ACL**: API vendor cố định và model của họ (mã trạng thái, field nội bộ) không khớp ngôn ngữ Shipping của mình. Anti-Corruption Layer đặt ở biên, dịch vendor DTO sang model domain; vendor đổi định dạng thì chỉ sửa ACL, domain và các module khác không nhiễm model ngoài.
+
+### Vì sao các phương án khác sai
+- **1 — Chép entity upstream vào domain Checkout**: model ngoài lan vào domain, mỗi lần upstream đổi phải sửa nhiều nơi; copy không tạo ra ranh giới hay hợp đồng, còn làm logic bị phân mảnh.
+- **2 — Đọc thẳng database của Fraud**: dùng chung schema là coupling mạnh nhất; Checkout phụ thuộc cột/bảng nội bộ, bỏ qua invariant của Fraud, Fraud đổi schema thì Checkout vỡ lúc chạy và hai bên không thể deploy độc lập. Đúng ra phải qua API hoặc event.
+- **4 — Đổi tên class cho giống upstream**: Ubiquitous Language cần cùng ý nghĩa trong cùng bounded context và có chủ sở hữu; hai class trùng tên nhưng khác ngữ nghĩa sẽ trôi khác nhau, tên không phải hợp đồng tích hợp.
+
+> Senior tip: context map là tài liệu sống, nên ghi rõ quan hệ cho từng cặp context. Với vendor đơn giản và ổn định, Conformist (dùng luôn model upstream) có thể chấp nhận được; nhưng khi model vendor khác ngôn ngữ domain thì ACL rẻ hơn về lâu dài.`
+  },
+
+  {
+    id: 'qz-architecture-072',
+    topic: 'architecture', level: 'senior',
+    q: 'Modular monolith 4 module dùng chung một schema PostgreSQL. Module Billing query thẳng bảng orders của module Order, còn join thêm bảng order_items để tính hóa đơn; hôm Order đổi tên cột và thêm invariant mới, Billing vỡ lúc chạy mà build vẫn xanh. Vấn đề gốc và cách xử lý đúng nhất là gì?',
+    options: [
+      'Chấp nhận vì modular monolith khuyến khích dùng chung database; chỉ cần đặt prefix tên bảng theo module là đủ ranh giới',
+      'Tách ngay 4 module thành 4 microservice với 4 database riêng để có ranh giới',
+      'Tạo một view SQL tổng hợp từ các bảng để Billing đọc, vẫn join trực tiếp được và không cần đổi quyền sở hữu dữ liệu',
+      'Mỗi module sở hữu schema/bảng riêng; Billing chỉ lấy dữ liệu qua public API hoặc projection từ domain event của Order; ràng buộc bằng ArchUnit/Spring Modulith và DB role/migration riêng, chuyển dần bằng expand-contract'
+    ],
+    answer: 3,
+    explain: `**Đáp án đúng: 3.**
+
+### Vì sao đúng
+Modular monolith vẫn là một deployment nhưng ranh giới module phải thể hiện ở cả **dữ liệu**: mỗi module sở hữu schema/bảng và migration riêng, module khác không query bảng nội bộ hay join chéo. Build xanh không phát hiện được vì Billing nhúng SQL dạng chuỗi vào bảng orders, nên lỗi chỉ nổ lúc chạy khi Order đổi cột.
+- Cách đúng: Billing lấy dữ liệu cần qua **public API** trong package API của Order, hoặc nhận **domain event** và tự dựng projection/read model của mình cho phép join.
+- Ràng buộc ranh giới bằng ArchUnit/Spring Modulith cho code, và bằng DB role/quyền trên schema cho dữ liệu; migration tách schema làm dần theo expand-contract để không vỡ trong lúc chuyển.
+
+### Vì sao các phương án khác sai
+- **0 — Prefix tên bảng là đủ**: prefix chỉ là quy ước đặt tên, không ngăn được tham chiếu bảng và cột của module khác; coupling schema vẫn còn nguyên.
+- **1 — Tách ngay 4 microservice**: nhảy sang bài toán phân tán (network, saga, observability) khi chưa cần; vấn đề gốc là quyền sở hữu dữ liệu, tách process mà vẫn join DB thì không giải quyết mà còn thêm chi phí.
+- **2 — Tạo view SQL dùng chung**: view vẫn gắn với cột và schema của Order; đổi cột vẫn làm vỡ query hoặc view, chỉ che coupling tạm thời, không trao quyền sở hữu dữ liệu cho Billing.
+
+> Senior tip: modular monolith nên có quy tắc "mỗi module một schema, không join xuyên module". Khi cần báo cáo/join, dựng read model/projection từ event; đó cũng là bước chuẩn bị tự nhiên nếu sau này tách service.`
+  },
+
+  {
+    id: 'qz-architecture-073',
+    topic: 'architecture', level: 'senior', multi: true,
+    q: 'Hệ thống CQRS: sau khi POST /orders trả 201, command phát event và projection cập nhật read model "don-cua-toi" chậm 1–3 giây. Khách vừa đặt đơn mở danh sách thấy trống, tưởng lỗi nên bấm đặt lại. Những biện pháp nào phù hợp để xử lý trải nghiệm này mà vẫn giữ lợi ích CQRS? (Chọn 2)',
+    options: [
+      'Gộp read model vào cùng transaction với write model ở mọi màn hình để luôn nhất quán ngay',
+      'Hiển thị trạng thái đang xử lý (optimistic UI) cho đơn vừa gửi, hoặc đọc từ write model cho riêng màn hình ngay sau khi ghi trong lúc chờ projection',
+      'Tăng TTL cache của read model lên 1 giờ để giảm tải đọc',
+      'Trả version hoặc sequence từ command; màn hình vừa ghi chờ projection đạt version đó qua poll/SSE rồi mới hiển thị, các màn hình khác vẫn đọc read model bất đồng bộ',
+      'Ẩn mục lịch sử đơn 1 giờ sau khi đặt để chờ read model cập nhật xong'
+    ],
+    answer: [1, 3],
+    explain: `**Đáp án đúng: 1 và 3.**
+
+### Vì sao đúng
+Projection cập nhật bất đồng bộ là trade-off có chủ ý của CQRS; không nên bỏ nó đi để chữa UX. Người gặp vấn đề là **người vừa ghi**, nên chỉ cần bảo đảm read-your-writes cho riêng phiên đó.
+- **1 — Optimistic UI/trạng thái đang xử lý hoặc đọc write model cho màn hình vừa ghi**: client biết đơn vừa tạo (id, version) nên hiển thị ngay trạng thái "đang tạo/đang xử lý", giảm bấm lặp; khi projection bắt kịp thì hiển thị dữ liệu đầy đủ.
+- **3 — Version/sequence + poll/SSE**: command trả về version (hoặc sequence) của thay đổi; query chờ projection đạt tối thiểu version đó rồi mới trả kết quả. Các màn hình khác vẫn đọc read model bất đồng bộ, giữ nguyên lợi ích scale đọc.
+
+### Vì sao các phương án khác sai
+- **0 — Gộp read model vào cùng transaction ở mọi màn hình**: kéo read model về đồng bộ làm mất lợi ích tách model đọc/ghi, khó tối ưu hình dạng dữ liệu và scale đọc độc lập; chỉ hợp lý cho ứng dụng rất nhỏ.
+- **2 — Tăng TTL cache read model lên 1 giờ**: cache cũ làm dữ liệu stale lâu hơn, càng tệ hơn với người vừa ghi.
+- **4 — Ẩn lịch sử đơn 1 giờ**: giấu lỗi bằng cách bỏ tính năng, vẫn rỗng nếu projection lag hoặc rebuild lâu hơn; UX kém.
+
+> Senior tip: trả về id và version của resource sau khi ghi, đặt idempotency key ở command để tránh tạo đơn trùng, và theo dõi projection lag. Với màn hình ngay sau khi ghi, route bypass sang write model vài giây là cách rẻ và trong suốt nhất.`
+  },
+
+  {
+    id: 'qz-architecture-074',
+    topic: 'architecture', level: 'lead',
+    q: 'Read model {{order_summary}} của CQRS có 30 triệu dòng đang phục vụ query. Phát hiện công thức tính tổng tiền sai từ 6 tháng trước; cần tính lại toàn bộ dữ liệu cũ lẫn mới mà không downtime và vẫn đối soát được. Cách làm đúng nhất?',
+    options: [
+      'Sửa công thức trong code projection, deploy; các đơn cũ sẽ tự đúng dần khi có event mới chạm tới',
+      'DROP bảng read model cũ và cho consumer rebuild lại từ đầu trong lúc query vẫn đọc bảng đó',
+      'Dựng read model v2 song song; backfill từ event log/CDC (hoặc snapshot nguồn + CDC) rồi catch-up tới hiện tại; đối soát số liệu, chuyển đường đọc sang v2 bằng feature flag và giữ v1 để quay lui',
+      'Chạy một câu UPDATE toàn bảng 30 triệu dòng để tính lại cột tổng tiền trực tiếp trên read model cũ'
+    ],
+    answer: 2,
+    explain: `**Đáp án đúng: 2.**
+
+### Vì sao đúng
+Read model là dữ liệu dẫn xuất nên có thể rebuild, nhưng vì đang phục vụ production nên phải thay bằng quy trình không downtime:
+- Dựng bảng **v2** song song, backfill từ event log/CDC; nếu hệ chỉ lưu state thì chụp snapshot nguồn rồi dùng CDC để bắt thay đổi sau snapshot.
+- Bắt đầu đọc luồng thay đổi từ đúng offset của vùng đã backfill để **catch-up** liên tục, không để khoảng mất sự kiện hay ghi đè sai thứ tự.
+- Đối soát số dòng, tổng tiền, checksum và mẫu ngẫu nhiên giữa v1, v2 và nguồn; chuyển đường đọc sang v2 bằng feature flag hoặc alias; giữ v1 để quay lui ngay nếu sai, xoá v1 sau khi ổn định.
+
+### Vì sao các phương án khác sai
+- **0 — Chỉ sửa code projection**: chỉ event mới được tính đúng; 30 triệu dòng cũ đã sai vẫn giữ nguyên, có thể sai mãi mãi với đơn không bao giờ bị chạm tới.
+- **1 — DROP bảng rồi rebuild**: query lỗi hoặc trả rỗng trong suốt thời gian rebuild, replay toàn bộ dữ liệu lớn tạo tải lớn lên cả nguồn/broker, không có đường rollback.
+- **3 — Một câu UPDATE toàn bảng 30 triệu dòng**: transaction khổng lồ khóa bảng, sinh WAL/bloat lớn, chậm và ảnh hưởng replication; viết lại công thức bằng SQL còn dễ lệch với logic event gốc và khó đối soát/rollback.
+
+> Senior tip: read model nên đánh số version của projection và lưu offset đã xử lý. Khi đổi logic, coi việc build lại là một deployment blue-green: dựng mới, verify, chuyển dần, giữ bản cũ để quay lui.`
+  },
+
+  {
+    id: 'qz-architecture-075',
+    topic: 'architecture', level: 'lead',
+    q: 'Saga đặt tour gồm bước giữ chỗ (Inventory) và trừ hạn mức ví (Wallet); mỗi bước là local transaction nên saga không có isolation ACID. Hai saga của cùng một khách chạy song song: cả hai đều đọc thấy còn 1 chỗ và hạn mức còn 10 triệu, rồi cùng giữ chỗ và cùng trừ tiền. Cách phòng ngừa đúng nhất là gì?',
+    options: [
+      'Dùng semantic lock: giữ chỗ ở trạng thái PENDING có TTL và optimistic concurrency (version) trên aggregate; phía Wallet giữ credit hold trong một aggregate, kiểm tra và trừ nguyên tử theo điều kiện còn đủ hạn mức',
+      'Bật isolation SERIALIZABLE trên cả hai database là đủ vì hai local transaction sẽ tự khóa chéo nhau qua service',
+      'Thêm idempotency key cho từng bước là đủ để hai saga độc lập không cùng giữ chỗ hay cùng trừ tiền',
+      'Dùng XA/2PC giữa Inventory và Wallet để giữ khóa suốt thời gian saga'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng: 0.**
+
+### Vì sao đúng
+Saga chỉ có **ACID cục bộ** ở từng bước, không có isolation toàn cục, nên hai saga chạy xen kẽ có thể cùng đọc "còn 1 chỗ" và "còn 10 triệu" rồi cùng thực hiện: overbooking và chi vượt hạn mức.
+- **Semantic lock**: bước giữ chỗ ghi trạng thái PENDING/reservation có TTL, mọi bước sau thấy chỗ đã bị giữ nên phải chờ hoặc từ chối; hết hạn thì nhả.
+- **Optimistic concurrency (version)** trên aggregate: hai giao dịch cùng đọc version cũ thì một giao dịch commit trước, giao dịch sau xung đột và phải retry/trả lỗi nghiệp vụ.
+- Phía Wallet giữ **credit hold** trong một aggregate và kiểm tra/trừ theo điều kiện nguyên tử (ví dụ chỉ trừ khi số khả dụng còn đủ), sau đó confirm hoặc release khi saga kết thúc.
+
+### Vì sao các phương án khác sai
+- **1 — SERIALIZABLE trên hai database**: isolation chỉ có hiệu lực trong từng database; hai local transaction không tự khóa chéo qua mạng giữa Inventory và Wallet, nên vẫn đọc thấy dữ liệu cũ của nhau.
+- **2 — Idempotency key là đủ**: khóa idempotency chống xử lý trùng cho **cùng một request** khi retry; hai saga khác request có hai key khác nhau nên vẫn cùng lọt qua và cùng giữ chỗ.
+- **3 — XA/2PC giữa hai service**: khóa tài nguyên xuyên service giữ qua network, coordinator chết là treo, latency và tỷ lệ khóa tăng; đây chính là thứ saga cố tránh.
+
+> Senior tip: luôn định nghĩa hạn giữ chỗ (TTL), cách nhả chỗ khi khách bỏ ngang, và trả lỗi xung đột (ví dụ HTTP 409) cho client thử lại. Có thể bổ sung ràng buộc DB (CHECK, unique reservation đang active) làm chốt cuối cho aggregate cục bộ.`
+  },
+
+  {
+    id: 'qz-architecture-076',
+    topic: 'architecture', level: 'mid',
+    q: 'Service Order chỉ cần bảo đảm: khi đơn đã commit thì OrderPlaced chắc chắn được gửi lên Kafka, không mất và không gửi khi transaction rollback. Nghiệp vụ chỉ dùng trạng thái đơn hiện tại, không cần audit từng thay đổi hay dựng lại quá khứ. Team đề xuất chuyển sang Event Sourcing vì "chỉ Event Sourcing mới có event". Lựa chọn nào đúng nhất?',
+    options: [
+      'Chuyển sang Event Sourcing vì chỉ khi event là nguồn sự thật thì database và Kafka mới nhất quán',
+      'Gửi OrderPlaced lên Kafka trước rồi ghi database; nếu ghi lỗi thì gửi OrderCancelled bù để huỷ đơn',
+      'Dùng XA/2PC giữa PostgreSQL và Kafka để ghi đơn và publish trong cùng một transaction',
+      'Dùng transactional outbox: ghi trạng thái đơn và dòng outbox trong cùng local transaction; publisher/CDC phát at-least-once, consumer idempotent. Chỉ nâng lên Event Sourcing nếu thực sự cần event làm nguồn sự thật, audit hay replay quá khứ'
+    ],
+    answer: 3,
+    explain: `**Đáp án đúng: 3.**
+
+### Vì sao đúng
+Outbox giải quyết đúng yêu cầu với chi phí nhỏ nhất: trong **cùng local transaction** với việc lưu đơn, ghi một dòng sự kiện vào bảng outbox. Nếu transaction rollback, dòng outbox cũng rollback; nếu commit, event chắc chắn có trong DB để publisher hoặc CDC phát lên Kafka theo cơ chế at-least-once. Consumer phải idempotent (bảng processed_events hoặc UPSERT theo event id) vì có thể nhận trùng khi publisher retry/crash.
+
+Event Sourcing là kiến trúc khác hẳn: event trở thành **nguồn sự thật** lâu dài, trạng thái hiện tại được dựng lại bằng replay/projection, kéo theo versioning event, upcaster, snapshot, rebuild read model, eventual consistency và vận hành phức tạp hơn. Nó đáng dùng khi audit/truy vết, time-travel hoặc temporal query là yêu cầu cốt lõi, không phải chỉ để "có event gửi Kafka".
+
+### Vì sao các phương án khác sai
+- **0 — Bắt buộc Event Sourcing**: sai, outbox đã bảo đảm nguyên tử giữa DB và việc ghi nhận event; ES không phải điều kiện để publish nhất quán và còn làm tăng đáng kể chi phí thiết kế.
+- **1 — Gửi Kafka trước rồi bù bằng OrderCancelled**: tạo event ma khi DB rollback; consumer có thể đã gửi email/trừ kho trước khi event huỷ tới, và chính hành động bù cũng có thể thất bại.
+- **2 — XA/2PC giữa PostgreSQL và Kafka**: Kafka transaction chỉ nguyên tử trong nội bộ Kafka, không phải XA phối hợp với PostgreSQL trong luồng thông thường; 2PC còn khóa lâu, blocking và coordinator là điểm chết.
+
+> Senior tip: bắt đầu bằng state + transactional outbox, đặt partition key theo orderId để giữ thứ tự event của cùng một đơn. Chỉ chuyển sang Event Sourcing khi đã xác định rõ yêu cầu lịch sử sự kiện và chuẩn bị được năng lực vận hành cho versioning/replay/projection.`
+  },
+
+  {
+    id: 'qz-architecture-077',
+    topic: 'architecture', level: 'senior',
+    q: 'Bạn viết lại endpoint {{GET /pricing}} từ monolith sang service mới, traffic 2 triệu request/ngày, logic giá có nhiều ngoại lệ theo hợp đồng khách hàng. Trước khi chuyển 100% traffic, cách giảm rủi ro cutover đúng tinh thần strangler fig là gì?',
+    options: [
+      'Chạy đủ unit test cho service mới rồi chuyển 100% traffic và xoá code cũ ngay trong cùng một release để không phải chạy song song',
+      'Shadow (mirror) request sang service mới để so sánh kết quả với hệ cũ theo ngưỡng chấp nhận; sau đó canary 1% → 5% → 25% → 100% bằng feature flag, theo dõi lỗi/độ trễ và luôn giữ đường route quay lại hệ cũ',
+      'Cho monolith và service mới cùng ghi vào một bảng duy nhất không thời hạn để hai bên luôn thấy dữ liệu giống nhau',
+      'Chuyển 100% vào giờ thấp điểm; nếu lỗi thì restore database từ backup trước cutover để quay lui'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: 1.**
+
+### Vì sao đúng
+Strangler fig khuyến khích thay từng phần và **đo trước khi chuyển toàn bộ**:
+- **Shadow/mirror**: nhân bản request đọc sang service mới, so sánh response với hệ cũ theo ngưỡng chấp nhận (bỏ qua field biến động, sai số làm tròn) để phát hiện ngoại lệ hợp đồng giá trước khi người dùng bị ảnh hưởng. Chỉ mirror với endpoint đọc hoặc gửi vào môi trường cô lập để tránh nhân đôi tác dụng phụ.
+- **Canary theo tỷ lệ**: route 1% rồi 5%, 25%, 100% bằng feature flag; theo dõi tỷ lệ lỗi, độ trễ, đối soát nghiệp vụ; nếu vượt ngưỡng thì đảo route về monolith ngay, giữ code cũ trong thời gian quan sát rồi mới xoá.
+
+### Vì sao các phương án khác sai
+- **0 — Unit test rồi cutover 100% và xoá code cũ**: test không phủ hết dữ liệu và ngoại lệ hợp đồng thật; big-bang không có đường lùi, xoá code cũ cùng release khiến sự cố thành sự cố kéo dài.
+- **2 — Hai hệ thống cùng ghi một bảng vô thời hạn**: tái tạo coupling dữ liệu và tranh chấp ghi; không giải quyết việc chuyển đổi an toàn và khiến việc dọn monolith về sau khó hơn.
+- **3 — Cutover giờ thấp điểm rồi restore DB nếu lỗi**: giờ thấp điểm vẫn có traffic và lỗi logic; restore backup làm mất dữ liệu phát sinh sau backup, không phải rollback theo request. Rollback đúng là đảo routing/feature flag, không phải khôi phục DB.
+
+> Senior tip: viết trước tiêu chí thoát (sai lệch tối đa, thời gian quan sát), kịch bản rollback và tên flag; shadow cần loại field thời gian/sequence để so sánh không bị nhiễu. Khi canary 100% ổn định vài tuần, mới xoá code cũ và dữ liệu chuyển đổi.`
+  },
+
+  {
+    id: 'qz-architecture-078',
+    topic: 'architecture', level: 'senior',
+    q: 'API gateway xác thực JWT rồi chèn header {{X-User-Id}} và {{X-Role}} khi chuyển request vào service nội bộ; các service tin tuyệt đối hai header này và không kiểm tra lại. Một team khác trong cùng VPC gọi thẳng service qua internal load balancer và tự đặt hai header đó để test. Rủi ro chính và cách thiết kế đúng là gì?',
+    options: [
+      'An toàn vì gateway đã kiểm tra JWT; chỉ cần để service trong private subnet là header luôn đáng tin, không cần làm gì thêm',
+      'Yêu cầu client gửi kèm {{X-User-Id}} và {{X-Role}} đã mã hoá base64 để gateway chuyển tiếp cho service',
+      'Gateway phải xoá mọi header danh tính do client hoặc caller gửi vào trước khi chèn thông tin đã xác thực; service chỉ tin danh tính qua kênh được bảo vệ (mTLS hoặc header ký HMAC với secret xoay vòng), vẫn phân quyền và giới hạn mạng để không nhận gọi trực tiếp tùy ý',
+      'Đổi tên header nội bộ thành một tên lạ chỉ gateway biết là đủ chống giả mạo vì client không đoán được tên header'
+    ],
+    answer: 2,
+    explain: `**Đáp án đúng: 2.**
+
+### Vì sao đúng
+Gateway xác thực JWT chỉ bảo vệ **luồng đi qua gateway**. Khi service tin tuyệt đối header {{X-User-Id}}/{{X-Role}} và vẫn nhận gọi trực tiếp trong VPC, bất kỳ caller nội bộ nào (team khác, pod bị chiếm, công cụ test) cũng đặt được header và mạo danh người dùng quyền cao. Đây là lỗi tin header danh tính không được bảo vệ.
+- Gateway phải **xoá** mọi header danh tính do client/caller gửi vào trước khi chèn claims đã xác thực (không nối thêm hay giữ bản cũ).
+- Kênh gateway đến service cần được bảo vệ: mTLS giữa hai phía hoặc header danh tính được ký HMAC bằng secret xoay vòng; service kiểm tra chữ ký, hạn, audience rồi phân quyền theo role/scope.
+- Không expose service trực tiếp; dùng network policy/security group chỉ cho gateway gọi, và vẫn giữ defense in depth (service kiểm tra thêm khi cần).
+
+### Vì sao các phương án khác sai
+- **0 — Private subnet là đủ**: private subnet giảm rủi ro từ internet chứ không xác thực caller nội bộ; team khác hoặc pod bị lộ vẫn gọi được và header vẫn giả mạo được.
+- **1 — Client gửi header base64**: base64 chỉ là cách mã hoá biểu diễn, ai cũng giải mã/đổi được; để client tự khai danh tính là mời giả mạo.
+- **3 — Đổi tên header lạ**: bảo mật bằng che giấu tên gọi không bền; header xuất hiện trong log, tài liệu, code, service mesh và có thể bị dò ra. Tên header không phải cơ chế xác thực.
+
+> Senior tip: chuẩn hoá quy tắc "không service nào tin header danh tính chưa ký/mTLS". Ở gateway lo bằng kiểm tra chữ ký JWT, rate limit; ở service lo authorization theo resource (tránh IDOR) và audit log danh tính đã xác thực.`
+  },
+
+  {
+    id: 'qz-architecture-079',
+    topic: 'architecture', level: 'mid',
+    q: 'Team viết ADR dài 25 trang gồm class diagram, sequence diagram, DDL và schema API; review kéo dài nhiều tuần, khi code đổi thì ADR cũng bị sửa theo. Cách tách phạm vi tài liệu nào đúng nhất?',
+    options: [
+      'ADR ngắn, mỗi ADR một quyết định: context, các phương án cân nhắc, decision, consequences, status; giữ bất biến, đổi thì viết ADR mới đánh dấu superseded. Chi tiết class/sequence/API đặt ở design doc/RFC cập nhật theo code và link tới ADR',
+      'ADR phải chứa toàn bộ class diagram, sequence và DDL chi tiết để mọi người không cần đọc tài liệu khác',
+      'Design doc chi tiết thay thế được ADR, không cần ghi phương án bị loại hay consequences vì tài liệu thiết kế luôn mới hơn',
+      'ADR nên sửa liên tục cho khớp code hiện tại để luôn là nguồn sự thật duy nhất về thiết kế'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng: 0.**
+
+### Vì sao đúng
+ADR (Architecture Decision Record) là **nhật ký quyết định**, không phải tài liệu thiết kế đầy đủ:
+- Mỗi ADR ngắn, một quyết định: Context, Options considered, Decision, Consequences (cả tốt lẫn xấu), Status.
+- ADR **bất biến**: khi quyết định thay đổi, viết ADR mới tham chiếu ADR cũ và đánh dấu cũ là Superseded; nhờ vậy giữ được lý do tại thời điểm quyết định.
+- Class diagram, sequence, DDL, schema API là chi tiết thiết kế nằm ở **design doc/RFC** (cập nhật theo code) hoặc ngay trong code/tests; ADR link tới các tài liệu đó thay vì chép vào.
+
+### Vì sao các phương án khác sai
+- **1 — Nhồi toàn bộ chi tiết vào ADR**: tạo tài liệu 25 trang vừa chậm review vừa trùng lặp, chóng lỗi thời; mỗi thay đổi code lại phải sửa ADR, phá tính bất biến và mục đích ghi lý do.
+- **2 — Design doc thay ADR**: design doc mô tả giải pháp cuối và tiến hoá theo code, thường không ghi đầy đủ phương án bị loại và consequences; mất phần "vì sao" thì người sau dễ tranh luận lại hoặc lặp lại sai lầm.
+- **3 — Sửa ADR liên tục theo code**: viết lại lịch sử làm mất bối cảnh quyết định ban đầu; khi hướng đi đổi phải tạo ADR mới (supersedes) và cập nhật design doc, không sửa ADR cũ.
+
+> Senior tip: để ADR trong repo (ví dụ docs/adr) review qua PR như code; đặt tiêu đề theo quyết định và đánh số tăng dần. Một ADR tốt trả lời được "vì sao chọn cái này thay vì cái kia" trong 2 phút đọc.`
+  },
+
+  {
+    id: 'qz-architecture-080',
+    topic: 'architecture', level: 'senior', multi: true,
+    q: 'Modular monolith có 4 module, một deployment. Module Billing có job tính hóa đơn cuối tháng chiếm 100% CPU làm API online chậm hẳn; team Billing muốn release hằng ngày trong khi 3 module kia release mỗi tuần; public API và event của Billing đã ổn định hai quý. Những lý do nào biện minh hợp lý cho việc tách Billing thành service riêng? (Chọn 2)',
+    options: [
+      'Profile tải khác biệt rõ: job batch CPU-bound cần scale và cô lập tài nguyên riêng, không được làm chậm API online của các module khác',
+      'Ranh giới module đã ổn định (public API/event rõ ràng), team sở hữu rõ ràng và thực sự cần nhịp deploy độc lập; chi phí vận hành phân tán (network, observability, deploy) đã được đội ngũ chấp nhận và có kế hoạch',
+      'Tách Billing khỏi Order để tránh distributed transaction, giữ mọi giao dịch luôn là local transaction',
+      'Mỗi khi Billing cần thêm một bảng mới thì tách thêm một service riêng để quản lý schema dễ hơn',
+      'Vì microservices là chuẩn ngành nên tách cả bốn module cùng lúc, không cần đo lường hay chuẩn bị vận hành'
+    ],
+    answer: [0, 1],
+    explain: `**Đáp án đúng: 0 và 1.**
+
+### Vì sao đúng
+Modular monolith là mặc định hợp lý; chỉ tách service khi có **lực đẩy đo được** lớn hơn chi phí phân tán:
+- **0 — Profile tải khác biệt**: job batch CPU-bound chạy cuối tháng làm bão hòa CPU, ảnh hưởng API online; tách Billing cho phép scale tài nguyên tính hóa đơn độc lập, cô lập lỗi/CPU với các module khác. Trước khi tách vẫn nên thử tách worker/deployment, nhưng nếu vẫn cần deploy và scale riêng thì tách là hợp lý.
+- **1 — Ranh giới đã ổn định và cần deploy độc lập**: public API/event đã ổn định hai quý, team sở hữu rõ ràng, nhịp release thực sự khác biệt, và đội ngũ đã chấp nhận chi phí vận hành phân tán (network, observability, on-call, deploy pipeline). Đây là các điều kiện tổ chức và kỹ thuật đủ chín để tách.
+
+### Vì sao các phương án khác sai
+- **2 — Tách để tránh distributed transaction**: ngược lại, tách service làm mất local transaction giữa Billing và Order, buộc phải dùng saga/outbox và eventual consistency. Nếu hai bên cần nguyên tử thì đó là lý do để **giữ** chung module.
+- **3 — Mỗi bảng một service**: tách theo bảng tạo ra hàng loạt service dữ liệu-coupled, phải join phân tán và chatty call; schema nên thuộc về một module/service, không phải từng bảng.
+- **4 — Tách cả bốn module theo trend**: quyết định theo phong trào, không có số liệu pain, big-bang tăng rủi ro vận hành và chi phí đồng thời; nên tách từng module có lực đẩy rõ ràng.
+
+> Senior tip: ghi quyết định tách service vào ADR kèm số liệu profile, tần suất deploy và chi phí vận hành dự kiến; dùng strangler để chuyển dần từng capability, contract test cho API/event, và giữ đường lùi trước khi bỏ code trong monolith.`
   }
 
 );
