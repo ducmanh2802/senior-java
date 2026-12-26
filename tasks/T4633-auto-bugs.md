@@ -28,5 +28,8 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Bugs 075 (múi giờ/hạn chót, mid/P1, related core-013) và 076 (DCL thiếu volatile → holder idiom, senior/P2, related concurrency-010) đã tồn tại trong file trước phiên này. Phiên này đã: (1) xoá bản trùng bug-075/bug-076 bị chèn trùng ở cuối file (dùng cú pháp JS single-quote, trùng với bản JSON-like double-quote đã có), (2) chạy `node scripts/build-light-index.js` để sinh lại index-light.js, (3) `node scripts/validate.js bugs.js` → OK, (4) `node scripts/test-bugs.js bug-075` (ref 3/3, starter 2/3) và `bug-076` (ref 4/4, starter 3/4) → OK. Lỗi path.js (lesson-design-002..024 không tồn tại) là lỗi cũ do lessons-design.js bị xóa bởi agent khác, không liên quan đến task này.
-Reviewed-by: verify-only (code/UI task)
+Cả 2 bài T4633 đã tồn tại trong `js/data/bugs.js` trước phiên này:
+- bug-067 "Sai múi giờ khi tính hạn chót cuối ngày" (senior/P1, related core-013, modern-020)
+- bug-068 "Double-checked locking thiếu volatile" (senior/P1, related concurrency-010, modern-068)
+
+Phiên này đã xác minh: `node --check js/data/bugs.js` OK; `node scripts/test-bugs.js bug-067` (ref 7/7, starter 3/7); `node scripts/test-bugs.js bug-068` (ref 3/3, starter 2/3); `node scripts/validate.js` không báo lỗi bugs.js (cảnh báo path.js/assess/related-index là lỗi cũ không liên quan). Không thêm gì vào bugs.js vì cả 2 bài đã có sẵn.
