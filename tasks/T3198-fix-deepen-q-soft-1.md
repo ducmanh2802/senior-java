@@ -43,13 +43,6 @@ Chuẩn đáp án (AGENTS.md mục 6): `**Tóm tắt:**` (1–2 câu) → các m
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
-Đã xử lý đủ 14 id, chỉ sửa field `a`, không đổi id, không xoá/sửa mục khác (so với HEAD chỉ có addition, 0 dòng bị xoá; 251 câu giữ nguyên thứ tự).
-
-- Thiếu `Trả lời mẫu`: behavioral-007, 008, 009, 010, 011, 012, 019, 020, 025 — thêm `### Trả lời mẫu khi phỏng vấn` 194–220 từ ngay trước `> Senior tip:` (007: 204, 008: 211, 009: 209, 010: 214, 011: 215, 012: 205, 019: 212, 020: 194, 025: 220).
-- Ngắn < 1500 ký tự: behavioral-070, 071, 072, 073, 074 — mở rộng thêm cơ chế từng bước/VÌ SAO, `### Ví dụ đời thực` có số liệu, `### Cạm bẫy thường gặp`; độ dài sau khi sửa 5096 / 4119 / 3612 / 3887 / 3422 ký tự (đều ≥ 3000).
-
-Kiểm tra: `node --check js/data/q-soft.js` OK; `node scripts/qtool.js check js/data/q-soft.js` → OK (76 lỗi ở file khác, không phải của tôi); `node scripts/check-owned.js tasks/T3198-fix-deepen-q-soft-1.md` → OK; `node scripts/build-light-index.js` đã chạy.
-
-`node scripts/validate.js` hiện exit 1 do lỗi ở file ngoài quyền sở hữu, **không có lỗi nào ở q-soft.js**: (1) `js/data/q-sql.js` lỗi cú pháp đang thay đổi giữa các lần chạy ('STATISTICS_LEVEL' → 'tắt' → 'follow'), đang được agent khác sửa; (2) `js/data/lessons-spring.js` lesson-spring-043 (flow label 41 ký tự) và 044 (thiếu explain, ký tự "배경"). Lỗi cascade ở lessons-sql/path.js/projects/index-light là do q-sql.js không nạp được. `bash scripts/verify-staged.sh HEAD` → OK. Chưa sửa vì luật 3 (chỉ file mình sở hữu); cần owner q-sql.js/lessons-spring.js sửa rồi rerun validate. Không commit/branch, không kill process, không mở browser.
-Reviewed-by: kilo (T3198R)
+- Đã đạt chuẩn từ trước (verify trên nội dung HEAD/working tree, giữ nguyên, không sửa): behavioral-007, 008, 009, 010, 011, 012, 019, 020, 025 — đều có **Tóm tắt:** mở đầu, `### Trả lời mẫu khi phỏng vấn` 194–220 từ ngay trước `> Senior tip:`, `### Ví dụ đời thực`, độ dài 5113–8957 ký tự.
+- Đã bổ sung (chỉ mở rộng mục `### Trả lời mẫu khi phỏng vấn`, giữ nguyên toàn bộ văn bản cũ): behavioral-070 (84→179 từ), 071 (95→201), 072 (84→194), 073 (62→192), 074 (79→191). Các id này vốn đã có Tóm tắt/Ví dụ đời thực/Senior tip và độ dài 3422–5096 ký tự nhưng Trả lời mẫu ngắn dưới chuẩn 150–220 từ.
+- Kiểm chứng: `node --check js/data/q-soft.js` OK; `node scripts/qtool.js check js/data/q-soft.js <14 id>` OK; `node scripts/check-owned.js tasks/T3198-fix-deepen-q-soft-1.md` OK. `node scripts/validate.js` còn lỗi ở `sdlc.js` (sdlc-014, file khác, không thuộc task này) — không có lỗi nào của q-soft.js.
