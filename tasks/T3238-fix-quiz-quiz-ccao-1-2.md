@@ -55,4 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Reviewed-by: kilo (T3238R)
+Đã sửa độ dài phương án sai (giữ nguyên `answer`/nghĩa phương án đúng, không đổi field khác) cho: qz-ccao-055, 057, 058, 064, 065, 066, 068, 070, 072, 074, 075, 076, 077, 078, 080, 081, 082, 083, 084, 086, 089. Đã đạt chuẩn sẵn trong working tree khi kiểm tra đầu phiên (giữ nguyên, không sửa thêm): qz-ccao-051, 054, 059, 087. Cả 25 id: tỉ lệ độ dài đúng/TB sai ≤ 1,11, không trùng options, `explain` vẫn khớp nội dung. Kiểm chứng: `node --check` OK; `node scripts/check-owned.js` OK; `validate.js` không có lỗi thuộc `quiz-ccao-1.js` (chỉ còn lỗi `sdlc.js` của file khác).

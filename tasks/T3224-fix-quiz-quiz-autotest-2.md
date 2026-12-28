@@ -56,19 +56,7 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã sửa đủ 25 id trong danh sách (chỉ `options`/`explain`, không đổi id/answer/level/multi, không thêm field):
-- Độ dài options: 036, 038, 040, 041, 044, 046, 048, 049, 050, 051, 052, 053, 057, 058, 059, 063, 064, 069, 070, 071.
-- Explain ngắn (viết lại ≥300 ký tự, nêu đúng + từng phương án sai bằng nội dung): 042, 043, 044, 045, 046, 047, 048, 049, 050.
-- Explain nhắc chữ cái: 067 — viết lại dùng "test 1/test 2", bỏ A/B trong explain.
-- 043/045/047: task chỉ nêu explain ngắn nên options giữ nguyên (đúng [0,1], vẫn "(Chọn 2)"). 067: task chỉ nêu explain chữ cái nên options giữ nguyên.
-
-Kiểm tra:
-- `node --check js/data/quiz-autotest.js` → OK.
-- `node scripts/qtool.js check js/data/quiz-autotest.js` → OK (3 lỗi ở file khác, không phải của tôi).
-- `node scripts/check-owned.js tasks/T3224-fix-quiz-quiz-autotest-2.md` → `check-owned: OK`.
-- So HEAD vs working tree: 100 id, đúng 25 id thay đổi, chỉ `options`/`explain`, không id/field khác, không backtick/`${`.
-- `node scripts/build-light-index.js` → đã ghi `js/data/index-light.js`.
-- `node scripts/validate.js`: file của tôi không lỗi; validate toàn repo còn 3 lỗi trong `js/data/lessons-spring.js` (không thuộc sở hữu, có thay đổi uncommitted của agent khác): flow label 41 ký tự ở lesson-spring-043, thiếu explain ở lesson-spring-044, ký tự "배경" ở lesson-spring-044. `bash scripts/verify-staged.sh HEAD` → OK (content-only). Không commit.
-
-Đề xuất cho owner `js/data/lessons-spring.js` (để validate toàn repo thành OK): rút nhãn flow dòng 9 của lesson-spring-043 từ 41 xuống ≤40 ký tự (ví dụ "BPP sau: postProcessAfter"); bổ sung `explain` cho `exercises[0]` của lesson-spring-044; thay "배경" bằng tiếng Việt (ví dụ "phần nền").
-Reviewed-by: kilo (T3224R)
+- Đã `git diff HEAD -- js/data/quiz-autotest.js` trước khi sửa và bảo toàn toàn bộ diff có sẵn trong working tree (sửa qz-autotest-001 và các `level` do task khác) — không đụng vào. Ở HEAD các id này phần lớn đã đạt chuẩn từ đợt DONE trước (explain đều ≥300 ký tự, 067 đã bỏ nhắc chữ cái), nên chỉ sửa phần còn lỗi.
+- Phần còn lỗi (đáp án đúng dài hơn TB phương án sai >~20%): qz-autotest-036 (1.220), 046 (1.221), 050 (1.235), 057 (1.219) — đã nới phương án sai `options[0]` của từng câu cho dài tương đương, giữ nguyên nghĩa, `answer`/`multi`/`level`/id và không thêm field. Ratio sau sửa: 036 = 1.101, 046 = 1.151, 050 = 1.167, 057 = 1.138; explain hiện có vẫn khớp nội dung phương án mới.
+- Các id còn lại trong danh sách đã đạt chuẩn khi kiểm tra lại từng id (ratio câu đơn ≤1.20, explain ≥300 ký tự nêu đúng + từng phương án sai bằng nội dung, 067 không còn nhắc chữ cái trong explain) nên không sửa thêm. Riêng 043/045/047/067 là câu `multi`, task chỉ nêu lỗi explain/chữ cái cho các id này nên giữ nguyên options.
+- Kiểm tra: `node --check js/data/quiz-autotest.js` OK; `node scripts/qtool.js check js/data/quiz-autotest.js` → OK (lỗi ở file khác, không phải file này); `node scripts/check-owned.js tasks/T3224-fix-quiz-quiz-autotest-2.md` → `check-owned: OK`. `node scripts/validate.js`: không có lỗi thuộc `quiz-autotest.js`; toàn repo còn lỗi ở `sdlc.js` (sdlc-014 thiếu answer/task, ký tự lạ) của agent khác, không thuộc sở hữu của task này. Không chạy `build-light-index.js` vì phạm vi được giao chỉ gồm `quiz-autotest.js` + file task này; integrator rebuild index khi tích hợp. Không commit.
