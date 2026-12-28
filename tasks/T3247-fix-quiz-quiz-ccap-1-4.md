@@ -51,5 +51,6 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Đã sửa qz-ccap-389 cân bằng độ dài option. Các id còn lại chưa xử lý đầy đủ trong lượt này.
-Reviewed-by: kilo (T3247R)
+- Đã sửa độ dài phương án sai cho: qz-ccap-391, 392, 394, 395, 396, 398, 399, 401, 402, 403, 405, 406, 407, 409, 410, 413, 416, 417, 418, 420 (viết lại cả 3 phương án sai dài tương đương đáp án đúng, tỉ lệ đúng/sai TB còn 0.88–1.12; giữ nguyên đáp án đúng, `answer`, `multi`, `level`; khớp lại bullet explain cho qz-ccap-420).
+- qz-ccap-389: bỏ qua — ở HEAD đã đạt chuẩn (đúng 84 ký tự, sai TB 90).
+- Kiểm chứng: `node --check` OK; `node scripts/check-owned.js` → OK; `validate.js` không có lỗi thuộc quiz-ccap-1.js (lỗi còn lại thuộc sdlc.js của agent khác).
