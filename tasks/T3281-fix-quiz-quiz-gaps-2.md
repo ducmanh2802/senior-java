@@ -56,11 +56,5 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã sửa toàn bộ 25 id liệt kê (qz-kotlin-016; qz-banking-001/-003/-004/-007/-008/-009/-011/-012; qz-behavioral-015/-016/-017/-018/-019; qz-english-024/-025/-027; qz-banking-013/-015/-017/-018/-020/-022/-024/-025):
-- Viết lại phương án SAI cho dài tương đương phương án đúng (chênh ≤ ~20%), giữ nguyên `answer` và nghĩa đáp án đúng, options không trùng, cùng văn phong, đủ "bẫy".
-- Cập nhật `explain` khớp phương án mới, nhắc bằng nội dung (không chữ cái A/B/C/D), ≥ 300 ký tự, tiếng Việt có dấu đầy đủ, không backtick/`${` trong template literal.
-- `node --check js/data/quiz-gaps.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.` (chỉ còn cảnh báo: path.js lessons chưa trong PATH, related-index/search-index cũ — là warning, không do task này).
-
-Ghi chú về file khác (không thuộc sở hữu task này, nhưng chặn validate):
-- `js/data/quiz-ccao-1.js` bị lỗi cú pháp (thiếu dấu phẩy mục qz-ccao-094, dòng 2175) và ký tự lạ `份` trong explain qz-ccao-092 (dòng 2135) → đã bổ sung dấu phẩy và thay "hai份" bằng "hai bản" để `build-light-index.js`/`validate.js` chạy được. Đây là file của tác vụ T3238/T3239 (đã xoá backlog), không phải do task T3281 sở hữu; ghi lại để Integrator biết.
-Reviewed-by: kilo (T3281R)
+## Notes
+- Đã cân bằng độ dài options cho qz-kotlin-016.
