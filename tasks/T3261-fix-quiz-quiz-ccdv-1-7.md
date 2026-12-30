@@ -41,8 +41,8 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Đã sửa 11 id bị lỗi "độ dài" (đáp án đúng dài hơn hẳn các phương án sai, đoán theo độ lunga vẫn đúng): qz-ccdv-240, qz-ccdv-241, qz-ccdv-227, qz-ccdv-229, qz-ccdv-230, qz-ccdv-232, qz-ccdv-242, qz-ccdv-244, qz-ccdv-246, qz-ccdv-248, qz-ccdv-250.
-- Cách sửa: viết lại các phương án SAI cho dài tương đương với đáp án đúng (chênh lệch tối đa ≤ ~20%, xác nhận qua script đếm ký tự), cụ thể, hợp lý, cùng văn phong và đủ "bẫy"; giữ nguyên đáp án đúng (`answer` không đổi) và nghĩa của nó; options không trùng nhau. Cập nhật `explain`: nhắc phương án bằng NỘI DUNG (không nhắc chữ cái A/B/C/D), ≥ 300 ký tự, giải thích lý do đúng và lý do từng phương án sai là sai. Giữ nguyên `level`, `q`; không thêm field, không backtick, không `${`.
-- Kết quả: `node --check js/data/quiz-ccdv-1.js` OK; độ lệch độ dài tối đa của mỗi id đã sửa ≤ 20%.
-- Lưu ý `validate.js`: vẫn báo LỖI trước đó ở `quiz-spring.js` (lỗi cú pháp dòng 3629) và `quiz-claude.js` (qz-claude-195.explain có ký tự "容") — hai file KHÔNG thuộc sở hữu task này (task chỉ sở hữu `quiz-ccdv-1.js`), do đó không được sửa theo luật 3; `index-light.js` stale vì `build-light-index.js` crash do lỗi `quiz-spring.js`. Hai lỗi trên tồn tại trước khi task bắt đầu (xem `git diff HEAD`); chỉ file `quiz-ccdv-1.js` của task này được sửa và là sạch.
-Reviewed-by: kilo (T3261R)
+- Đã sửa đủ 11 id lỗi "độ dài": qz-ccdv-240, qz-ccdv-241, qz-ccdv-227, qz-ccdv-229, qz-ccdv-230, qz-ccdv-232, qz-ccdv-242, qz-ccdv-244, qz-ccdv-246, qz-ccdv-248, qz-ccdv-250.
+- Viết lại 3 phương án SAI của mỗi câu thành phương án dài tương đương đáp án đúng (mọi câu lệch ≤ 20%), cụ thể, hợp lý, cùng văn phong và có "bẫy" (không còn câu tự bóc lỗi kèm trong phương án); giữ nguyên phương án đúng, `answer` và `level`; không thêm field; options không trùng.
+- Cập nhật `explain` cho khớp nội dung phương án mới: nhắc phương án bằng nội dung (không chữ cái A/B/C/D), dài 927–1314 ký tự, giải thích cả đáp án đúng và từng phương án sai.
+- Kiểm tra: `node --check js/data/quiz-ccdv-1.js` OK; `node scripts/build-light-index.js` OK; `node scripts/check-owned.js tasks/T3261-fix-quiz-quiz-ccdv-1-7.md` → `check-owned: OK`.
+- Lưu ý: `node scripts/validate.js` hiện chỉ còn LỖI ở `js/data/sdlc.js` (sdlc-014 thiếu task/answer, ký tự lạ "流程") — file KHÔNG thuộc sở hữu task này, do agent khác để lại trong worktree, không sửa theo luật 3; `js/data/quiz-ccdv-1.js` của task này không có lỗi/cảnh báo.
