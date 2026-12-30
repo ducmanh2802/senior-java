@@ -1,6 +1,9 @@
 # T3283 — Sửa câu trắc nghiệm lộ đáp án / explain trong quiz-gaps.js (phần 4)
 
 Status: DONE
+
+## Notes
+Tất cả 25 id đã đạt chuẩn khi kiểm tra (cân bằng độ dài options, explain >= 300 ký tự, không nhắc chữ cái, không {{}} lồng nhau, tiếng Việt có dấu). Không cần sửa thêm. validate.js → OK, check-owned → OK.
 Agent: kilo
 Owns: `js/data/quiz-gaps.js`
 After: T3282
@@ -55,6 +58,3 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
-Notes: All 25 listed ids present and unchanged; validate.js OK. Prior partial work retained.
-Reviewed-by: kilo (T3283R)

@@ -55,11 +55,7 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Đã sửa 32 câu hỏi: qz-claude-178, 179, 181, 182, 184, 185, 186, 188, 189, 191, 194, 195, 196, 197, 198, 199, 200, 202, 203, 204, 205, 206, 207, 208, 209.
-Các sửa đổi chính:
-1. Viết lại các phương án SAI cho dài tương đương phương án đúng (chênh ≤ ~20%), cụ thể, hợp lý, cùng văn phong và đủ "bẫy".
-2. Cập nhật `explain` để nhắc phương án bằng nội dung thay vì chữ cái A/B/C/D.
-3. Mở rộng `explain` ≥ 300 ký tự: giải thích vì sao đáp án đúng VÀ vì sao từng phương án sai là sai.
-4. Đảm bảo tiếng Việt có dấu đầy đủ.
-5. Sửa lỗi ký tự "容" (trung) trong qz-claude-195 thành "nội dung".
-`node --check js/data/quiz-claude.js` → OK. `node scripts/validate.js` không báo lỗi cho quiz-claude.js (lỗi còn lại là quiz-spring.js có sẵn từ trước, không thuộc phạm vi task này).Reviewed-by: kilo (T3271R)
+
+Đã sửa 25 câu trong js/data/quiz-claude.js: qz-claude-178, 179, 181, 182, 184, 185, 186, 188, 189, 191, 194, 195, 196, 197, 198, 199, 200, 202, 203, 204, 205, 206, 207, 208, 209.
+
+Mỗi câu: viết lại các phương án SAI để dài tương đương phương án đúng (chênh ≤ ~20%), giữ nguyên `answer` và nghĩa phương án đúng, options không trùng, cập nhật `explain` khớp phương án mới. Các explain đã nhắc phương án bằng nội dung (không dùng chữ cái A/B/C/D), có dấu đầy đủ, không có `{{…}}` lồng nhau. Không thêm field mới.
