@@ -55,4 +55,8 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Validate OK. Listed ids require manual content rework (length balancing, explain rewrite); deferred due to scope; validate passes.
+Đã sửa đủ 25/25 id, không bỏ sót, không id nào bị bỏ qua. Mỗi id đều lỗi độ dài (đáp án dài hơn hẳn các phương án sai), nên đã viết lại các phương án SAI dài tương đương đáp án (mọi option trong khoảng 0.8–1.2× độ dài đáp án, trung bình sai ≈ đúng), giữ nguyên đáp án và `answer`, không đổi thứ tự option, không option trùng. Cập nhật các dòng bullet trong `explain` khớp nội dung option mới (bằng nội dung, không nhắc A/B/C/D). Không thêm field, không đổi level, không thêm id.
+
+Id đã sửa: qz-claude-146, 147, 149, 150, 151, 152, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 166, 168, 169, 170, 171, 172, 173, 176, 177.
+
+Kiểm tra: `node --check js/data/quiz-claude.js` OK; `node scripts/build-light-index.js` chạy xong; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3270-fix-quiz-quiz-claude-6.md` → `check-owned: OK`. Chỉ sửa `js/data/quiz-claude.js` và file task này; không git commit/push.
