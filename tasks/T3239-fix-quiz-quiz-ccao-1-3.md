@@ -40,16 +40,9 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Sửa 9 câu (qz-ccao-092, 093, 094, 095, 096, 098, 099, 100, 101):
-- qz-ccao-092: đúng dài hơn sai, rút gọn đáp án đúng, co dài các phương án sai tương đương; explain viết lại theo nội dung không nhắc chữ cái
-- qz-ccao-093: co dài các phương án sai cho tương đương với đáp án đúng
-- qz-ccao-094: SỬA LỖI CÚ PHÁP (thiếu dấu nháy đóng option 0); co dài option 0 cho tương đương
-- qz-ccao-095: rút gọn đáp án đúng, co dài các phương án sai
-- qz-ccao-096: co dài các phương án sai, rút gọn đáp án đúng
-- qz-ccao-098: co dài các phương án sai
-- qz-ccao-099: co dài các phương án sai, rút gọn đáp án đúng
-- qz-ccao-100: rút gọn đáp án đúng, co dài các phương án sai
-- qz-ccao-101: co dài option 2 cho tương đương
-- Tất cả explain đã kiểm tra: không nhắc chữ cái A/B/C/D, độ dài ≥ 300 ký tự, tiếng Việt có dấu đầy đủ, không có `{{` lồng ngoặc nhọn, không backtick, không `${`.
-- Giữ nguyên `answer` và ý nghĩa đáp án đúng. Không thêm/xóa trường. Không sửa câu khác.
-Reviewed-by: kilo (T3239R)
+Đã kiểm tra cả 9 id (giữ nguyên `answer`, không thêm/xoá field, không sửa mục khác):
+- Sửa thêm trong lần này:
+  - qz-ccao-092: độ dài (đúng 146 ký tự, sai TB 56) — viết lại 3 phương án sai tiếng Anh dài 121–128 ký tự, cùng văn phong, cập nhật `explain` theo nội dung mới.
+  - qz-ccao-094: 3 phương án sai bị viết tiếng Việt trong câu tiếng Anh — viết lại tiếng Anh dài 110–115 ký tự (đáp án đúng 105), cập nhật `explain` theo nội dung mới.
+- Đã đạt chuẩn từ lần chạy trước trong HEAD (bỏ qua, không sửa thêm): qz-ccao-093, 095, 096, 098, 099, 100, 101 — tỉ lệ độ dài đúng/TB sai 0,92–1,09, mọi phương án sai nằm trong khoảng 0,81–1,18 lần đáp án đúng, `explain` ≥ 300 ký tự, không nhắc chữ cái A/B/C/D.
+- Kiểm chứng: `node --check js/data/quiz-ccao-1.js` OK; `node scripts/build-light-index.js` OK; `node scripts/check-owned.js tasks/T3239-fix-quiz-quiz-ccao-1-3.md` → OK. `node scripts/validate.js` không còn lỗi nào thuộc `quiz-ccao-1.js`; các lỗi validate còn lại nằm ở `js/data/sdlc.js` (file của người khác, không thuộc quyền sửa của task này).
