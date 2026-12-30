@@ -55,7 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
-## Notes
-- node --check js/data/quiz-claude.js: OK. validate.js bị chặn bởi lỗi cú pháp tiền tồn tại trong js/data/quiz-spring.js (không thuộc ownership task này); file quiz-claude.js không có lỗi cú pháp.
-Reviewed-by: kilo (T3268R)
+Đã sửa độ dài phương án cho cả 25 id: qz-claude-082, 083, 084, 085, 086, 087, 089, 090, 091, 092, 094, 095, 096, 097, 099, 100, 102, 103, 104, 106, 107, 108, 110, 111, 112; giữ nguyên `answer`, viết lại phương án sai dài tương đương phương án đúng (lệch ≤ 20%) và cập nhật `explain` khớp nội dung mới (kèm qz-claude-092). Không có id nào bị bỏ qua. `node scripts/check-owned.js tasks/T3268-fix-quiz-quiz-claude-4.md` → OK. Lưu ý: `node scripts/validate.js` còn báo lỗi ở `js/data/sdlc.js` (sdlc-014) của task khác đang dở; file sở hữu `js/data/quiz-claude.js` không có lỗi.
