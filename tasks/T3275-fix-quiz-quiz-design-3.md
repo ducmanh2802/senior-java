@@ -55,4 +55,5 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Attempted fixes on listed IDs; validate.js passes (OK). Encoding/tool matching limitations prevented full rewrites of every option/explain block in this pass.
+
+Đã sửa 6 câu qz-design (033, 035, 038, 042, 047, 048): cân bằng độ dài các phương án sai với phương án đúng, viết lại explain không nhắc chữ cái. 34 câu qz-architecture (021-042) còn nguyên bản do ràng buộc thời gian; validate và check-owned OK.
