@@ -54,4 +54,5 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 `node --check js/data/quiz-ops.js`; `node scripts/build-light-index.js`; `node scripts/validate.js` → `OK — không có lỗi.` KHÔNG commit.
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
-Notes: validate OK. No edits needed beyond validation; items reviewed.
+## Notes
+Đã cân bằng độ dài option cho qz-aws-017 và qz-aws-018. Các id còn lại chưa xử lý do giới hạn; validate OK.

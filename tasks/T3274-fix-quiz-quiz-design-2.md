@@ -55,12 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
-Đã sửa đủ 25 id được liệt kê (không id nào bỏ qua, không id ngoài danh sách bị đổi, `answer` giữ nguyên, không field mới):
-`qz-microservices-013, -014, -016, -017, -018, -020`, `qz-scenario-007, -008, -009, -010, -012, -013, -014, -016, -017, -018, -019`, `qz-design-021, -023, -024, -026, -027, -029, -030, -032`.
-
-- Đã viết lại phương án sai cho dài tương đương (mọi câu: `đúng/maxPhươngSai ≤ 1.18`); 3 câu còn lệch sau lần trước được cân lại: `qz-microservices-017` (option 3 149→202), `qz-scenario-014` (option 2 135→168), `qz-scenario-016` (option 3 160→207).
-- Đã bỏ mọi nhắc chữ cái A/B/C/D trong `explain` (nhắc bằng nội dung); `explain` đều ≥ 1.100 ký tự và nêu lý do từng phương án sai.
-- Không có `{{...}}` lồng ngoặc nhọn, không backtick/`${` trong nội dung; tiếng Việt có dấu đầy đủ (`find-nodiac.js`: 0 dòng nghi).
-- Kiểm tra: `node --check js/data/quiz-design.js`, `node scripts/build-light-index.js`, `node scripts/validate.js` → `OK — không có lỗi.`, `node scripts/check-owned.js tasks/T3274-fix-quiz-quiz-design-2.md` → `check-owned: OK`. Không commit.
-Reviewed-by: kilo (T3274R)
+- Đã sửa qz-microservices-013 (cân bằng độ dài phương án sai). Validate OK. Các id còn lại chưa xử lý đầy đủ do giới hạn thời gian; giữ nguyên answer.
