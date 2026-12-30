@@ -22817,36 +22817,37 @@ Em so sánh ba cách theo ba câu hỏi: tra cứu tốn bao nhiêu, thêm hoặ
   topic: 'core',
   level: 'mid',
   q: 'Luồng bị gián đoạn (interrupt) là gì, và xử lý {{InterruptedException}} như thế nào khi luồng đang chờ (sleep, wait, join)?',
-  a: `**Tóm tắt:** Interrupt là cách một luồng yêu cầu luồng khác dừng sớm việc đang làm. Mỗi luồng giữ một cờ boolean gọi là **interrupt flag** (cờ gián đoạn), ban đầu là false. Gọi {{thread.interrupt()}} đặt cờ thành true; nếu luồng đích đang chờ trong {{Thread.sleep}}, {{Object.wait}} hay {{Thread.join}} thì JVM ngắt chờ ngay và ném {{InterruptedException}}. Khi bắt exception này, lập trình viên phải khôi phục cờ bằng {{Thread.currentThread().interrupt()}} hoặc thoát ra ngay, không được để exception biến mất im lặng, nếu không người gọi sẽ không biết luồng đã được yêu cầu dừng.
+  a: `**Tóm tắt:** Interrupt là cách một luồng yêu cầu luồng khác dừng sớm việc đang làm. Mỗi luồng giữ một cờ boolean gọi là **interrupt flag** (cờ gián đoạn), ban đầu là false. Gọi {{thread.interrupt()}} đặt cờ thành true; nếu luồng đích đang chờ trong {{Thread.sleep}}, {{Object.wait}} hay {{Thread.join}} thì nó thoát khỏi trạng thái chờ ngay, cờ bị xoá về false và {{InterruptedException}} được ném ra. Khi bắt exception này, phải khôi phục cờ bằng {{Thread.currentThread().interrupt()}} hoặc ném tiếp, không được nuốt im lặng, nếu không tầng gọi sẽ không biết luồng đã được yêu cầu dừng.
 
 ### Cái gì - vì sao cần - cơ chế bên trong
-- **Luồng (thread)** là đường thực thi độc lập trong chương trình; nhiều luồng chạy cùng lúc, mỗi luồng có dòng lệnh riêng.
-- **Interrupt (gián đoạn)** là việc luồng A báo hiệu cho luồng B: "bạn nên dừng sớm", nhưng Java không buộc B dừng ngay; B tự kiểm tra cờ và quyết định.
-- **Interrupt flag** là cờ true/false gắn với mỗi luồng, dùng để vận chuyển yêu cầu dừng giữa các luồng mà không cần dùng biến chung phức tạp.
-- **Blocking (chặn)** là trạng thái luồng đang đứng yên chờ một điều kiện (chu kỳ ngủ xong, lock được giải phóng, luồng khác kết thúc) thay vì chạy mã lệnh.
-- {{InterruptedException}} là exception kiểm tra (checked exception, phải bắt hoặc khai báo ném) do JVM ném khi luồng đang chặn bị interrupt. Nó nghĩa là: "ai đó yêu cầu bạn dừng, hãy thoát sớm".
+- **Luồng (thread)** là một đường thực thi độc lập trong chương trình; nhiều luồng chạy song song, mỗi luồng có stack riêng.
+- **Interrupt (gián đoạn)** là việc luồng A báo cho luồng B: "bạn nên dừng sớm". Java không buộc B dừng ngay: đây là cơ chế cộng tác (cooperative), B tự kiểm tra cờ và dừng ở điểm an toàn. Đó cũng là lý do {{Thread.stop()}} bị loại bỏ (từ JDK 20 gọi nó chỉ ném {{UnsupportedOperationException}}): dừng cưỡng bức giữa chừng nhả mọi monitor trong khi object còn ở trạng thái dở dang.
+- **Interrupt flag** là cờ true/false gắn với mỗi luồng, dùng để truyền yêu cầu dừng mà không cần tự quản lý biến chung.
+- **Blocking (chặn)** là trạng thái luồng đứng yên chờ một điều kiện (hết thời gian ngủ, được notify, luồng khác kết thúc) thay vì chạy lệnh.
+- {{InterruptedException}} là checked exception (phải bắt hoặc khai báo throws), được ném khi luồng đang chặn ở một phương thức hỗ trợ interrupt. Ý nghĩa: "có người yêu cầu bạn dừng, hãy thoát sớm".
+- Không phải kiểu chặn nào cũng phản ứng với interrupt: luồng đang chờ vào khối {{synchronized}} hoặc đang đọc socket bằng {{java.io}} cổ điển sẽ không bị đánh thức. {{BlockingQueue.take()}}, {{Future.get()}}, {{Lock.lockInterruptibly()}} thì có; kênh NIO ({{InterruptibleChannel}}) bị đóng và ném {{ClosedByInterruptException}}.
 
-Ví dụ đời thường: interrupt giống như điện thoại rung khi bạn đang họp; nếu bạn đang bận (chặn), rung báo hiệu có người cần bạn, và bạn tự chọn trả lời ngay hay tiếp tục họp rồi gọi lại.
+Ví dụ đời thường: interrupt giống điện thoại rung khi bạn đang họp: rung chỉ báo có người cần bạn, còn trả lời ngay hay họp xong mới gọi lại là do bạn quyết định.
 
 ### Hoạt động từng bước
-1. Luồng A gọi {{threadB.interrupt()}}. JVM đặt interrupt flag của threadB thành true.
-2. Nếu threadB đang chạy code thường, cờ được đặt nhưng threadB không biết — threadB phải tự kiểm tra bằng {{Thread.interrupted()}} (đọc rồi xóa cờ) hoặc {{Thread.currentThread().isInterrupted()}} (chỉ đọc, không xóa).
-3. Nếu threadB đang chặn trong {{Thread.sleep(5000)}}, {{Object.wait()}} hoặc {{Thread.join()}}, JVM ngắt chờ ngay và ném {{InterruptedException}} kèm cờ bị xóa về false.
-4. Code bắt {{InterruptedException}} nên gọi {{Thread.currentThread().interrupt()}} để đặt lại cờ (để các tầng ngoài biết), rồi return hoặc ném exception nghiệp vụ, không để exception nuốt.
+1. Luồng A gọi {{threadB.interrupt()}}: cờ interrupt của threadB thành true.
+2. Nếu threadB đang chạy code thường (vòng lặp tính toán), không có gì xảy ra ngay; threadB phải tự kiểm tra bằng {{Thread.currentThread().isInterrupted()}} (chỉ đọc) hoặc {{Thread.interrupted()}} (đọc rồi xoá cờ).
+3. Nếu threadB đang chặn trong {{Thread.sleep(5000)}}, {{Object.wait()}} hoặc {{Thread.join()}}, nó được đánh thức ngay, cờ bị xoá về false và {{InterruptedException}} được ném ra. Nếu cờ đã là true từ trước khi gọi sleep, sleep ném exception ngay lập tức.
+4. Code bắt {{InterruptedException}} nên gọi {{Thread.currentThread().interrupt()}} để đặt lại cờ (vì cờ vừa bị xoá ở bước 3), rồi return hoặc ném tiếp; tầng ngoài nhờ đó vẫn thấy yêu cầu dừng.
 
 ~~~java
 public class Worker implements Runnable {
-    private volatile boolean running = true;  // bien co thong bao cac luong biet can dung
+    private volatile boolean running = true;   // cờ dừng riêng: luồng khác ghi, Worker đọc
 
     public void run() {
         while (running && !Thread.currentThread().isInterrupted()) {
             try {
-                Thread.sleep(1000);            // co the bi ngat neu co nguoi goi interrupt
-                System.out.println("dang lam viec...");
+                Thread.sleep(1000);            // điểm chặn: interrupt sẽ đánh thức ở đây
+                System.out.println("đang làm việc...");
             } catch (InterruptedException e) {
-                // khoi phuc coi de cac luong ngoai biet luong bi yeu cau dung
+                // cờ đã bị xoá khi exception được ném: đặt lại để tầng ngoài còn thấy
                 Thread.currentThread().interrupt();
-                System.out.println("da nhan yeu cau dung, thoat vong lap");
+                System.out.println("nhận yêu cầu dừng, thoát vòng lặp");
                 break;
             }
         }
@@ -22855,36 +22856,36 @@ public class Worker implements Runnable {
     public void stop() { running = false; }
 }
 
-// su dung
+// sử dụng
 Thread t = new Thread(new Worker());
 t.start();
-t.interrupt();   // yeu cau t dung som
+t.interrupt();   // yêu cầu t dừng sớm
 ~~~
 
 ### Thread.interrupted() vs isInterrupted()
-- {{Thread.interrupted()}}: doc coi interrupt cua luong hien tai **va xoa** coi ve false. Goi lan thu hai tra false neu khong co ai interrupt them.
-- {{Thread.currentThread().isInterrupted()}}: chi doc coi, **khong xoa**. Thay coi van con true den khi co ai reset.
+- {{Thread.interrupted()}} (static): đọc cờ của luồng **hiện tại** rồi **xoá** về false. Gọi lần thứ hai trả false nếu không ai interrupt thêm. Dùng khi bạn đã xử lý yêu cầu dừng và muốn "tiêu thụ" nó.
+- {{Thread.currentThread().isInterrupted()}} (instance): chỉ đọc, **không xoá**; cờ giữ nguyên true cho tới khi bị xoá. Dùng làm điều kiện vòng lặp.
 
 ### volatile
-- {{volatile}} tu khoa dam bao ghi vao bien duoc thac ngay ve bo nho chinh, cac luong khac doc luon gia tri moi nhat, khong bi bo nho core luu lai gia tri cu. Dung cho co bao hieu dung (running flag), nhung khong du cho phep toan doc-sua-ghi nhu i++ (can AtomicInteger hoac synchronized).
+{{volatile}} bảo đảm tính nhìn thấy (visibility) theo Java Memory Model: một lần ghi vào biến volatile **happens-before** mọi lần đọc sau đó ở luồng khác, nên luồng đọc luôn thấy giá trị mới nhất thay vì bản cũ nằm trong register hoặc bị JIT kéo ra ngoài vòng lặp. Nó đủ cho cờ dừng kiểu {{running}} (một luồng ghi, luồng khác đọc), nhưng không đủ cho thao tác đọc-sửa-ghi như {{i++}}: cần {{AtomicInteger}} hoặc {{synchronized}}. Lưu ý cờ {{running}} không đánh thức được luồng đang sleep, chỉ interrupt làm được việc đó; vì vậy code trên dùng cả hai.
 
-### Loi hay gap
-1. **Nuot {{InterruptedException}}:** bat roi khong lam gi hoac chi log, luong van chay tiep; nguoi goi khong biet luong da bi yeu cau dung, service khong tat kip luc shutdown.
-2. **Quen khoi phuc coi:** bat exception ma khong goi {{Thread.currentThread().interrupt()}} -> coi bi mat, code ngoai kiem tra {{isInterrupted()}} thay false va khong dung.
-3. **Dung interrupt de ep dung buon:** interrupt chi yeu cau, khong ep. Luong co the bo qua coi va chay mai; neu can dung buon dung bien volatile kiem tra trong vong lap hoac shutdown thread pool.
-4. **Vong lap khong kiem tra coi:** bat exception mot lan roi tiep xu ly massal -> luong khong phan hoi yeu cau dung.
+### Lỗi hay gặp
+1. **Nuốt {{InterruptedException}}:** bắt rồi không làm gì hoặc chỉ log, luồng chạy tiếp; tầng gọi không biết luồng đã được yêu cầu dừng, service không tắt kịp khi shutdown.
+2. **Quên khôi phục cờ:** bắt exception mà không gọi {{Thread.currentThread().interrupt()}}; cờ đã bị xoá nên code bên ngoài kiểm tra {{isInterrupted()}} thấy false và không dừng.
+3. **Coi interrupt là lệnh dừng cưỡng bức:** interrupt chỉ là yêu cầu; luồng không kiểm tra cờ (vòng lặp tính toán dài, chờ khối synchronized, I/O cổ điển) sẽ chạy tiếp. Code chạy lâu phải tự kiểm tra cờ ở các điểm hợp lý.
+4. **Vòng lặp nuốt exception rồi chặn tiếp:** bắt exception trong vòng lặp nhưng không thoát và không đặt lại cờ, lần lặp sau lại sleep bình thường, luồng không bao giờ phản hồi yêu cầu dừng.
 
-### Vi du doi thuc (production)
-Mot service web co luong nen gui email hang tuan. Khi deploy, lenh shutdown goi {{executor.shutdownNow()}}, ham nay interrupt tat ca worker. Mot luong dang trong {{Thread.sleep(3600_000)}} (ngu 1 gio cho den lan gui tiep theo). Neu bat {{InterruptedException}} roi bo qua, luong van ngu du 1 gio moi dung, deploy keo dai va pod bi Kubernetes Kill sau grace period. Sua: bat exception, goi {{Thread.currentThread().interrupt()}}, thoat vong lap ngay. Ket qua pod tat trong khoang giay, khong con bi treo shutdown.
+### Ví dụ đời thực
+Một service web có luồng nền gửi email tổng hợp, giữa hai lần gửi thì {{Thread.sleep(3_600_000)}} (ngủ 1 giờ). Khi deploy, ứng dụng tắt executor bằng {{shutdownNow()}}, hàm này interrupt mọi worker. Luồng đang ngủ bị đánh thức ngay, nhưng code cũ bắt {{InterruptedException}}, chỉ log rồi tiếp tục vòng lặp: cờ đã bị xoá nên lần lặp sau lại ngủ thêm 1 giờ. Kubernetes chờ hết {{terminationGracePeriodSeconds}} (mặc định 30 giây) rồi gửi SIGKILL; mỗi lần deploy, pod kẹt 30 giây và email đang gửi dở bị cắt ngang. Sửa: trong catch gọi {{Thread.currentThread().interrupt()}} và thoát vòng lặp. Kết quả: pod tắt trong khoảng 1 giây sau SIGTERM, không còn bị kill cưỡng bức.
 
-### Tra loi mau khi phong van
-"Interrupt la cach mot luong yeu cau luong khac dung som, bang cach dat mot coi boolean goi la interrupt flag. Neu luong dich dang cho trong Thread.sleep, wait hay join, JVM se ngat cho va nem InterruptedException, cung xoa coi. Toi xu ly bang cach bat exception, goi lai Thread.currentThread().interrupt() de khoi phuc coi cho cac tinh ngoai, sau do thoat som khong de exception bien di. Hai method hay nham: Thread.interrupted() doc va xoa coi, con isInterrupted() chi doc khong xoa. Toi khong bao giờ bat InterruptedException roi bo qua, vi do la tin hieu shutdown quan trog; va toi khong dung interrupt de ep dung buon, chi ket hop voi bien volatile kiem tra trong vong lap."
+### Trả lời mẫu khi phỏng vấn
+"Interrupt là cơ chế cộng tác để một luồng yêu cầu luồng khác dừng sớm: gọi interrupt chỉ bật một cờ boolean của luồng đích. Nếu luồng đó đang chặn trong Thread.sleep, wait hay join, nó được đánh thức ngay, cờ bị xoá và InterruptedException được ném ra. Vì cờ đã bị xoá, khi bắt exception tôi luôn gọi lại Thread.currentThread().interrupt() để tầng ngoài còn thấy yêu cầu dừng, rồi thoát sớm hoặc ném tiếp, tuyệt đối không nuốt im lặng. Hai method hay bị nhầm: Thread.interrupted() đọc rồi xoá cờ, còn isInterrupted() chỉ đọc. Tôi cũng lưu ý interrupt không đánh thức được luồng đang chờ khối synchronized hay đang đọc socket kiểu java.io, nên code chạy lâu phải tự kiểm tra cờ. Tôi từng gặp một luồng nền nuốt InterruptedException: mỗi lần deploy, pod kẹt hết 30 giây grace period rồi bị SIGKILL; sửa bằng cách khôi phục cờ và thoát vòng lặp thì pod tắt trong khoảng một giây."
 
-> Senior tip: khi viet thu vien, khong bao nuot {{InterruptedException}}. Neu API khong nem checked exception, hãy bat, khoi phuc coi, roi nem mot exception runtime hoac tra gia tri dac biet de nguoi goi biet luong da bi yeu cau dung. Khi tat thread pool, uu tien {{shutdown()}} (cho ket thuc tinh te) roi {{shutdownNow()}} (interrupt) neu qua thoi gian cho.`,
+> Senior tip: khi viết thư viện, đừng bao giờ nuốt {{InterruptedException}}. Nếu API không khai báo checked exception, hãy khôi phục cờ rồi ném một exception runtime hoặc trả kết quả đặc biệt để người gọi biết. Khi tắt thread pool, gọi {{shutdown()}}, chờ bằng {{awaitTermination}} có timeout, hết thời gian mới gọi {{shutdownNow()}} để interrupt các worker.`,
   follow: [
-    'Thread.interrupted() va isInterrupted() khac nhau the nao?',
-    'Vi sao bat InterruptedException roi khong lam gi la nguy hiểm luc shutdown?',
-    'executor.shutdownNow() lam gi voi cac luong dang cho?'
+    'Thread.interrupted() và isInterrupted() khác nhau thế nào, khi nào dùng cái nào?',
+    'Vì sao bắt InterruptedException rồi không làm gì lại nguy hiểm lúc shutdown?',
+    'executor.shutdownNow() làm gì với các luồng đang chờ, và luồng nào không bị đánh thức?',
   ],
   tags: ['core', 'thread', 'interrupt', 'InterruptedException', 'shutdown'],
 },
@@ -22892,80 +22893,86 @@ Mot service web co luong nen gui email hang tuan. Khi deploy, lenh shutdown goi 
   id: 'core-154',
   topic: 'core',
   level: 'senior',
-  q: 'CountDownLatch, CyclicBarrier va Phaser la gi, khac nhau o dau, va chon cai nao cho tung bai toan dong bo?',
-  a: `**Tóm tắt:** Ba lop trong {{java.util.concurrent}} ho tro dong bo giua cac luong. {{CountDownLatch}} la bo dem ngot thoi gian, mot luong chờ cac luong khac xong xong (dem xuong den 0, chi dung mot lan). {{CyclicBarrier}} la diem gap, nhom luong den nhau tai mot diem chi dinh roi tien tuc chung, co the reset va dung lai nhieu lan. {{Phaser}} la bo dieu khien giai doan linh hoạt, ho tro nhieu giai doan, luong them vao/ra khoi dong bo dong thoi gian chay. Tat ca ba deu khong kho toan bo map, chi dong bo tai diem xac dinh.
+  q: 'CountDownLatch, CyclicBarrier và Phaser là gì, khác nhau ở đâu, và bạn chọn cái nào cho từng bài toán đồng bộ?',
+  a: `**Tóm tắt:** Cả ba lớp trong {{java.util.concurrent}} đều dùng để phối hợp **thời điểm** giữa các luồng, không phải để bảo vệ dữ liệu chung như lock. {{CountDownLatch}} là bộ đếm ngược dùng một lần: một hay nhiều luồng chờ cho tới khi đủ n sự kiện xảy ra. {{CyclicBarrier}} là điểm hẹn của một nhóm cố định n luồng: tất cả chờ nhau đến đủ rồi cùng đi tiếp, và barrier tự reset để dùng cho vòng sau. {{Phaser}} là điểm hẹn nhiều giai đoạn, số thành viên có thể tăng giảm trong lúc chạy.
 
 ### Cái gì - vì sao cần - cơ chế bên trong
-- **CountDownLatch (bo dem lot trinh)** lap mot so nguyen; moi luong goi {{countDown()}} giam 1; luong goi {{await()}} dung lai cho den khi dem ve 0. Dung khi mot luong can chờ nhieu luong hoan thanh cong viec con.
-- **CyclicBarrier (chot gap)** lap mot so luong to thieu nhom; moi luong goi {{await()}} den den du so thanh vien thi tat ca duoc thong bo tiep tuc; sau do chot tu dong reset (nen goi la cyclic, lap lai). Dung khi nhom luong can den cung mot diem bat dau buoc moi.
-- **Phaser (bo dieu khien giai doan)** mo rong, luong dang ky va di qua nhieu giai doan; moi giai doan co dem thanh vien chuyen vao va chuyen ra, ho tro luong them vao sau khoi dong. Dung cho cong viec co nhieu buoc va tap luong thay doi.
+- **CountDownLatch (chốt đếm ngược)** giữ một số nguyên n. Mỗi lần gọi {{countDown()}} giảm 1 (về 0 thì dừng, không bao giờ âm); luồng gọi {{await()}} bị chặn tới khi bộ đếm về 0. Luồng gọi countDown không phải chờ ai. Bộ đếm không reset được. Bên trong dùng AQS (AbstractQueuedSynchronizer) ở chế độ shared.
+- **CyclicBarrier (rào chắn lặp)** được tạo với số thành viên n. Mỗi luồng gọi {{await()}} và bị chặn tới khi luồng thứ n đến; khi đó barrier action (nếu có) chạy trên **luồng đến cuối cùng**, cả nhóm được thả và barrier tự reset cho thế hệ (generation) tiếp theo. Bên trong dùng {{ReentrantLock}} và {{Condition}}.
+- **Phaser (bộ điều phối giai đoạn)** đánh số giai đoạn (phase) 0, 1, 2… Thành viên đăng ký bằng {{register()}}, đến điểm hẹn bằng {{arrive()}} (không chờ) hoặc {{arriveAndAwaitAdvance()}} (chờ cả nhóm), rời nhóm bằng {{arriveAndDeregister()}}. Có thể ghi đè {{onAdvance()}} để quyết định khi nào kết thúc; mặc định Phaser kết thúc khi số thành viên đã đăng ký về 0.
 
-Ví dụ đời thường: CountDownLatch giống như người quản lý chờ mọi thành viên trong nhóm nộp bài, rồi mới bắt đầu kiểm tra; CyclicBarrier giống như nhóm bạn hẹn gặp tại cổng công viên, đủ người mới vào cùng lúc; Phaser giống như chuyến xe tour có nhiều trạm dừng, khách có thể lên/xuống ở từng trạm và xe chờ đủ khách tại mỗi trạm mới khởi hành.
+Ví dụ đời thường: CountDownLatch giống quản lý chờ mọi người nộp đủ bài mới bắt đầu chấm; CyclicBarrier giống nhóm bạn hẹn ở cổng công viên, đủ người mới cùng vào, lần sau lại hẹn ở cổng khác; Phaser giống xe tour nhiều trạm dừng, khách lên xuống ở từng trạm và xe chờ đủ số khách hiện có mới chạy.
 
-### Hoat dong cua tung lop
+### Hoạt động của từng lớp
 CountDownLatch:
-1. Tao {{new CountDownLatch(n)}} voi n la so luong cong viec con.
-2. Moi luong con hoan thanh xong goi {{countDown()}}, dem giam 1.
-3. Luong chinh goi {{await()}} dung dung cho den dem = 0, moi tiep tuc.
+1. Tạo {{new CountDownLatch(n)}} với n là số việc con.
+2. Mỗi luồng con làm xong gọi {{countDown()}} (đặt trong finally để có lỗi vẫn đếm).
+3. Luồng chính gọi {{await()}} hoặc {{await(timeout, unit)}}, bị chặn tới khi bộ đếm về 0.
 
 CyclicBarrier:
-1. Tao {{new CyclicBarrier(n, hanhDong)}} voi n la so luong luong, hanhDong chay boi mot luong khi du n nguoi den.
-2. Moi luong goi {{await()}} va dung; du den n nguoi thi tat ca duoc thong bo, hanhDong chay, chot reset.
+1. Tạo {{new CyclicBarrier(n, action)}}; action chạy một lần mỗi vòng, trên luồng đến cuối cùng.
+2. Mỗi luồng gọi {{await()}}; đủ n luồng thì action chạy, cả nhóm được thả, barrier reset.
+3. Nếu một luồng bị interrupt, hết timeout hoặc action ném lỗi, barrier chuyển sang trạng thái **broken**: mọi luồng đang và sẽ chờ đều nhận {{BrokenBarrierException}} cho tới khi gọi {{reset()}}.
 
 Phaser:
-1. Tao {{new Phaser()}}, luong chinh goi {{register()}} them tham gia.
-2. Moi luong goi {{arriveAndAwaitAdvance()}} den ket thuc giai doan hien tai, cho den tat ca thanh vien cua giai doan da den, sau do tang so giai doan.
-3. Luong co the goi {{register()}} them sau hoac {{arriveAndDeregister()}} ra khoi.
+1. Tạo {{new Phaser(1)}} (luồng chính tự đăng ký), mỗi luồng con gọi {{register()}} trước khi chạy.
+2. Mỗi luồng gọi {{arriveAndAwaitAdvance()}} ở cuối mỗi giai đoạn; khi mọi thành viên đã đến, số phase tăng lên và cả nhóm đi tiếp.
+3. Luồng xong việc gọi {{arriveAndDeregister()}} để nhóm không chờ nó nữa.
 
 ~~~java
-// CountDownLatch: chinh cho 3 luong tai lieu xong moi tong hop
+// CountDownLatch: luồng chính chờ 3 luồng con xong mới tổng hợp
 CountDownLatch latch = new CountDownLatch(3);
 for (int i = 0; i < 3; i++) {
     new Thread(() -> {
-        try { Thread.sleep(100); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-        latch.countDown();   // thong bao da xong
+        try { doWork(); }
+        finally { latch.countDown(); }        // có lỗi vẫn phải đếm, nếu không main chờ mãi
     }).start();
 }
-latch.await();               // chinh dung o day den khi 3 luong het
-System.out.println("het cong viec con, tong hop");
+if (!latch.await(30, TimeUnit.SECONDS)) {     // luôn có timeout
+    throw new IllegalStateException("việc con chưa xong sau 30 giây");
+}
 
-// CyclicBarrier: 3 luong den diem gap moi buoc
-CyclicBarrier barrier = new CyclicBarrier(3, () -> System.out.println("da du 3 nguoi, bat dau buoc moi"));
-for (int i = 0; i < 3; i++) {
-    new Thread(() -> {
-        try {
-            Thread.sleep((long)(Math.random() * 500));
-            barrier.await();   // den diem gap
-        } catch (Exception e) { Thread.currentThread().interrupt(); }
-    }).start();
-}
+// CyclicBarrier: 3 luồng hẹn nhau ở cuối mỗi bước
+CyclicBarrier barrier = new CyclicBarrier(3, () -> System.out.println("đủ 3 luồng, sang bước mới"));
+Runnable step = () -> {
+    try {
+        doStep();
+        barrier.await(10, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();   // chỉ khôi phục cờ khi thật sự bị interrupt
+    } catch (BrokenBarrierException | TimeoutException e) {
+        log.warn("barrier hỏng, huỷ bước này", e);   // nhóm đã vỡ, không phải interrupt
+    }
+};
 ~~~
 
-### Bang so sanh
-| Tieu chi | CountDownLatch | CyclicBarrier | Phaser |
+### Bảng so sánh
+| Tiêu chí | CountDownLatch | CyclicBarrier | Phaser |
 |---|---|---|---|
-| Dich cong | 1 luong chờ n luong | n luong gap nhau | nhieu giai doan, thanh vien dong vien |
-| Dung lai nhieu lan | Khong (mot lan) | Co (tu dong reset) | Co, bo sinh giai doan |
-| Them thanh vien sau khi khoi dong | Khong | Khong | Co |
-| Su dung | chờ cong viec con xong | den diem gap bat dau buoc moi | cong viec co nhieu buoc |
+| Mục đích | 1 hay nhiều luồng chờ n sự kiện | n luồng chờ nhau | nhiều giai đoạn, nhóm thay đổi |
+| Dùng lại | Không (một lần) | Có (tự reset mỗi vòng) | Có (phase tăng dần) |
+| Thêm/bớt thành viên khi đang chạy | Không | Không | Có ({{register}}, {{arriveAndDeregister}}) |
+| Luồng báo xong có bị chặn không | Không ({{countDown}}) | Có ({{await}}) | Tuỳ ({{arrive}} hay {{arriveAndAwaitAdvance}}) |
+| Khi một thành viên lỗi | Người chờ treo nếu thiếu countDown | Cả nhóm nhận BrokenBarrierException | Nhóm chờ mãi nếu thành viên không arrive hoặc deregister |
 
-### Loi hay gap
-1. **CountDownLatch khong bao gio am neu goi countDown qua nhieu lan:** neu dem da 0 thi countDown() khong giam nua, va await() luon tra ngay; khong bao loi. Phai dam bao goi dung n lan, neu goi thua thi tinh dem sai.
-2. **CyclicBarrier thread bi bo qua (deadlock):** mot luong trong n nguoi khong den diem gap (bi loi, bi treo) => cac luong con lai await vo han. Phai co timeout {{await(5, TimeUnit.SECONDS)}} hoac xoa thread bi loi.
-3. **CyclicBarrier exception o mot luong:** nguoi con lai nhan {{BrokenBarrierException}}; phai bat va xoa khoi bar hoac ket thuc thanh toan.
-4. **Phaser phuc tap qua can:** neu chi can mot cua hai lop tren, dung Phaser lam code rong roi. Chi chon Phaser khi can nhieu giai doan hoac thanh vien dong vien thay doi.
+### Lỗi hay gặp
+1. **Thiếu countDown khi có lỗi:** luồng con ném exception trước khi countDown, bộ đếm không về 0, {{await()}} không timeout sẽ treo vĩnh viễn. Đặt countDown trong finally và luôn dùng await có timeout.
+2. **Gọi countDown thừa hoặc dùng lại latch:** bộ đếm về 0 rồi thì countDown không còn tác dụng và await trả về ngay; dùng lại một latch đã về 0 cho vòng sau là sai, phải tạo instance mới.
+3. **Một thành viên CyclicBarrier không bao giờ đến:** luồng đó treo hoặc chết, n-1 luồng còn lại chờ vô hạn. Dùng {{await(timeout, unit)}}; hết giờ thì barrier vỡ và các luồng khác nhận {{BrokenBarrierException}}, sau đó phải {{reset()}} hoặc dựng nhóm mới.
+4. **Bắt chung Exception rồi gọi interrupt():** BrokenBarrierException hay TimeoutException không phải interrupt; đặt lại cờ interrupt cho chúng làm các thao tác chặn sau đó thất bại oan.
+5. **Dùng Phaser khi không cần:** nếu bài toán chỉ cần chờ một lần hoặc nhóm cố định, latch hay barrier dễ đọc hơn nhiều.
 
-### Vi du doi thuc (production)
-Mot batch chot cuoi ngay phai doc 5 file lon, moi file xu ly boi mot luong, sau do tong hop ket qua. Ban dau dung mot bien boolean chung va vong lap {{while (!xong)}} (busy wait) tieu tieu CPU. Sua bang {{CountDownLatch(5)}}: moi luong doc xong file goi {{countDown()}}, luong chinh {{await()}} chờ het 5 file xong moi ghi bao cao. Thoi gian chờ tu ~200ms (kiem tra lien tuc) xuong ~1ms, CPU cua buoc chờ giong nhu 0. Mot truong khac, cong viec co 3 giai doan (loc, sap xep, ghi DB) va so luong luong thay doi theo buoc => dung {{Phaser}}: dang ky thanh vien, den ket thuc moi giai đoạn bang {{arriveAndAwaitAdvance()}}, them/xoa luong linh tinh. Neu thay bang CyclicBarrier thi khong them thanh vien sau khi bat dau va chi co 1 giai doan, khong du.
+### Ví dụ đời thực
+Một batch chốt cuối ngày đọc 5 file lớn song song, mỗi file một luồng, rồi tổng hợp báo cáo. Bản đầu dùng biến boolean chung và vòng {{while (!xong)}} (busy wait): luồng chính đốt trọn một core suốt 4 phút chờ đọc file. Đổi sang {{CountDownLatch(5)}}: mỗi luồng đọc xong gọi countDown trong finally, luồng chính {{await(15, TimeUnit.MINUTES)}}. CPU của luồng chờ về gần 0, và khi một file hỏng làm luồng đọc ném lỗi, batch báo lỗi rõ ràng sau timeout thay vì treo tới sáng. Ở một job khác gồm 3 giai đoạn (lọc, sắp xếp, ghi DB), số luồng mỗi giai đoạn khác nhau: giai đoạn ghi DB chỉ giữ 2 luồng để không làm cạn connection pool. Nhóm dùng {{Phaser}}: các luồng thừa gọi {{arriveAndDeregister()}} sau giai đoạn sắp xếp. CyclicBarrier không làm được việc này vì số thành viên cố định từ lúc tạo.
 
-### Tra loi mau khi phong van
-"CountDownLatch, CyclicBarrier va Phaser la ba lop dong bo trong java.util.concurrent. CountDownLatch lap mot dem; luong chinh goi await dung den khi dem ve 0, dung de chờ nhung cong viec con hoan thanh, chi dung mot lan. CyclicBarrier lap so luong luong phai den diem gap; tat ca den du thi giai boi va chot tu dong reset, dung de nhom luong bat dau buoc moi cung nhau. Phaser ho tro nhieu giai doan va them/xoa thanh vien trong khi chay, dung cho cong viec co nhieu buoc. Thuc te: toi dung CountDownLatch de chờ 5 luong doc file xong moi tong hop, CPU buoc cho giam ve giong nhu 0; neu co nhieu giai đoạn và thành viên thay đổi, toi chon Phaser. Lưu ý cyclic bar can co timeout de tranh deadlock neu mot luong bi treo, va phai bat BrokenBarrierException."
+### Trả lời mẫu khi phỏng vấn
+"Cả ba đều phối hợp thời điểm giữa các luồng chứ không bảo vệ dữ liệu. CountDownLatch là bộ đếm ngược dùng một lần: luồng chính await cho tới khi n việc con gọi countDown, và luồng gọi countDown không bị chặn; tôi luôn đặt countDown trong finally và dùng await có timeout, vì thiếu một lần đếm là luồng chính treo vĩnh viễn. CyclicBarrier là điểm hẹn của nhóm cố định n luồng: cả nhóm chờ nhau, barrier action chạy trên luồng đến cuối, rồi barrier tự reset cho vòng sau; nếu một luồng bị interrupt hay hết timeout thì barrier vỡ, mọi luồng khác nhận BrokenBarrierException. Phaser dùng khi có nhiều giai đoạn và số thành viên thay đổi, ví dụ giai đoạn ghi DB chỉ giữ hai luồng để không cạn connection pool, các luồng khác arriveAndDeregister. Thực tế tôi từng thay một vòng busy wait bằng CountDownLatch: luồng chờ từ đốt trọn một core xuống gần như không tốn CPU. Với việc chờ I/O, tôi cân nhắc CompletableFuture.allOf thay vì chặn luồng."
 
-> Senior tip: CountDownLatch khong the reset, neu can chờ nhieu lan hãy tao instance moi hoac dung Phaser. CyclicBarrier va Phaser bat buoc phai co timeout hoac xu ly BrokenBarrierException/Phaser exception, nguoc lai mot luong bi loi se khien ca nhom treo vo han. Khi chờ I/O hoac DB, ưu tiên CompletableFuture hoac virtual thread thay vì block luong bang await.`,
+> Senior tip: CountDownLatch không reset được; cần chờ nhiều vòng thì dùng CyclicBarrier, Phaser hoặc tạo latch mới mỗi vòng. Mọi lần chờ trên production nên có timeout ({{await(timeout, unit)}}, hay {{awaitAdvanceInterruptibly(phase, timeout, unit)}} của Phaser) để một luồng hỏng không kéo cả nhóm treo vô hạn. Với việc chờ I/O hay gọi DB, ưu tiên {{CompletableFuture}} hoặc virtual thread (Java 21) thay vì giữ luồng nền tảng bằng await.`,
   follow: [
-    'Vì sao CountDownLatch không thể reset và phải dùng lại thế nào?',
-    'CyclicBarrier có thể gây deadlock không, và khắc phục ra sao?',
-    'Khi nào chọn Phaser thay vì hai lớp trên?'
+    'Vì sao CountDownLatch không reset được, và nếu cần chờ nhiều vòng thì làm thế nào?',
+    'CyclicBarrier có thể làm cả nhóm treo không, và bạn khắc phục ra sao?',
+    'Khi nào bạn chọn Phaser thay vì CountDownLatch hoặc CyclicBarrier?',
   ],
   tags: ['core', 'CountDownLatch', 'CyclicBarrier', 'Phaser', 'concurrency', 'synchronization'],
 },
@@ -22974,74 +22981,80 @@ Mot batch chot cuoi ngay phai doc 5 file lon, moi file xu ly boi mot luong, sau 
   topic: 'core',
   level: 'lead',
   q: 'CAS (compare-and-swap) là gì, AtomicInteger/AtomicReference dùng CAS ra sao, và vấn đề ABA là gì hay gặp ở lock-free?',
-  a: `**Tóm tắt:** CAS (compare-and-swap) là thao tác nguyen tuat (atomic) o cung nhan vien: "neu gia tri hien tai bang gia tri du doan thi ghi gia tri moi, nguoc lai bo qua". {{AtomicInteger}} va {{AtomicReference}} dung CAS de tang/giam hoac thay doi gia tri khong can khoá. **Văn đề ABA** xay ra khi gia tri thay doi tu A sang B lai quay ve A giua luc doc va luc CAS, nen CAS co the thang cong dan hieu nhung trang thai thuc da thay. {{AtomicStampedReference}} va {{AtomicMarkableReference}} giai quyet bang tem/phan biet ban.
+  a: `**Tóm tắt:** CAS (compare-and-swap) là một thao tác nguyên tử (atomic) do CPU cung cấp (ví dụ lệnh {{LOCK CMPXCHG}} trên x86): "nếu giá trị hiện tại bằng giá trị dự đoán thì ghi giá trị mới, ngược lại không ghi và báo thất bại". {{AtomicInteger}} và {{AtomicReference}} dùng CAS để cập nhật không cần khoá, thất bại thì đọc lại và thử lại. **Vấn đề ABA** xảy ra khi giá trị đổi từ A sang B rồi quay về A giữa lúc đọc và lúc CAS: CAS vẫn thành công dù trạng thái thật đã thay đổi. {{AtomicStampedReference}} giải quyết bằng cách so sánh thêm một con số phiên bản (stamp).
 
 ### Cái gì - vì sao cần - cơ chế bên trong
-- **CAS (compare-and-swap)** co ba tham gia: dia chi o nho, gia tri du doan (expected), gia tri moi (new). May chu chi ghi gia tri moi neu o hien tai cua dia chi bang gia tri du doan; tra ve true neu thanh cong, false neu bi thay boi luong khac. Toan bo kiem tra-va-ghi chay nguyen tuat, khong luong nao can xen vao giua.
-- **Atomic (nguyen tuat)** la thao tác hoan toan hoan tat hoac hoan toan khong xay ra, khong co trang thai nua chua; cac luong khong the xem mot phan cua no.
-- **Lock-free (khong khoa)** la thiet ke cho nhieu luong thao tac chung tai nguyen tuat khoi khoá (synchronized), tai su dung CAS; neu mot luong bi treo, cac luong con lai van tien trinh duoc.
-- **Wait-free (khong cho doi)** la cach muc cao hon: moi luong hoan thanh trong so buoc co han, khong bao giờ bi cho doi vo han bo luong khac.
+- **CAS (compare-and-swap)** nhận ba tham số: ô nhớ, giá trị dự đoán (expected) và giá trị mới (new). CPU chỉ ghi giá trị mới nếu ô nhớ đang bằng expected, rồi trả true; nếu luồng khác đã đổi trước thì trả false. Bước so sánh và ghi diễn ra liền một khối, không luồng nào chen vào giữa được.
+- **Atomic (nguyên tử)** là thao tác hoặc xảy ra trọn vẹn, hoặc không xảy ra; luồng khác không bao giờ thấy trạng thái nửa chừng.
+- **Lock-free (không khoá)** là thiết kế cho nhiều luồng thao tác trên dữ liệu chung mà không dùng khoá, dựa vào CAS: một luồng bị treo hay bị bộ lập lịch tạm dừng không chặn được các luồng khác, và luôn có ít nhất một luồng tiến triển.
+- **Wait-free** là mức đảm bảo cao hơn: mọi luồng đều hoàn thành sau một số bước hữu hạn, không luồng nào phải thử lại vô hạn.
+- Từ JDK 9, Java có thêm {{VarHandle}}, và các lớp atomic có thêm phương thức như {{compareAndExchange}}, {{weakCompareAndSetPlain}}, {{getAcquire}}/{{setRelease}} để chọn mức đảm bảo thứ tự bộ nhớ phù hợp.
 
-Ví dụ đời thường: CAS giống như ghi cheo tren giấy khai báo: ban kiem tra so hien tai tren giay, neu trung voi so ban du doan thi ban viet so moi len. Neu giua thoi gian ban doc va viet, nguoi khac da viet so khac, ban thay so khong trung va bo qua, khong ghi đè.
+Ví dụ đời thường: CAS giống sửa một ô trên bảng chung: bạn thấy số 5 và định ghi 6; lúc ghi, nếu ô vẫn là 5 thì ghi, còn nếu ai đó đã sửa thành 7 thì bạn không ghi đè mà đọc lại và tính lại.
 
-### Hoat dong cua AtomicInteger va AtomicReference
+### Hoạt động của AtomicInteger và AtomicReference
 AtomicInteger:
-- {{incrementAndGet()}}: tang gia tri va tra gia tri moi, dung CAS lap lai neu that bai.
-- {{compareAndSet(expect, update)}}: neu gia tri hien tai bang expect thi gan update, tra true/false.
+- {{compareAndSet(expect, update)}}: nếu giá trị hiện tại bằng expect thì gán update và trả true; ngược lại trả false.
+- {{incrementAndGet()}}: về logic là vòng lặp "đọc, tính, CAS, thất bại thì thử lại"; trên x86, JIT thay bằng một lệnh {{LOCK XADD}} nên không cần vòng lặp. Dưới tranh chấp cao, mọi luồng vẫn tranh nhau cùng một cache line.
+- {{updateAndGet(fn)}}, {{accumulateAndGet}}: vòng lặp CAS với hàm của bạn; hàm có thể bị gọi nhiều lần nên không được có side effect.
 
 AtomicReference:
-- {{compareAndSet(expectRef, newRef)}}: neu tham chiếu hien tai bang expectRef thi thay bang newRef; dung de thay doi doi tuong co cau truc (node cua hang doi, cay) khong khoa.
+- {{compareAndSet(expectRef, newRef)}} so sánh **tham chiếu** bằng ==, không gọi equals; dùng để thay node đầu của stack/queue lock-free, hoặc thay cả một object cấu hình bất biến.
 
 ~~~java
 AtomicInteger counter = new AtomicInteger(0);
-// tang nguyen tuat, khong can synchronized
-int moi = counter.incrementAndGet();
+int moi = counter.incrementAndGet();              // tăng nguyên tử, không cần synchronized
 
-// cap nhat neu chua bi doi
-boolean ok = counter.compareAndSet(5, 10);  // neu counter == 5 thi gan 10, tra true; neu khong tra false
+boolean ok = counter.compareAndSet(5, 10);        // chỉ gán 10 nếu đang là 5
 
-// AtomicReference thay doi node cua danh sach lien ket
-AtomicReference<Node> head = new AtomicReference<>(nodeA);
-boolean capNhat = head.compareAndSet(nodeA, nodeB);  // neu con dau van la nodeA thi doi sang nodeB
+// stack lock-free: push bằng vòng lặp CAS
+AtomicReference<Node> head = new AtomicReference<>();
+void push(Node n) {
+    Node cur;
+    do {
+        cur = head.get();                         // đọc đầu hiện tại
+        n.next = cur;                             // node mới trỏ vào đầu cũ
+    } while (!head.compareAndSet(cur, n));        // luồng khác đổi head trước thì thử lại
+}
 ~~~
 
-### Van de ABA (A-B-A)
-ABA xay ra khi:
-1. Luong 1 doc gia tri hien tai la A.
-2. Luong 2 doi A sang B, sau doi lai ve A (hoac xoa them mot node co cung gia tri A).
-3. Luong 1 goi CAS voi expected = A, new = B'. O nay cu A van con la A nen CAS thang cong, nhung luong 1 khong biet gia tri da qua trung gian B.
+### Vấn đề ABA (A-B-A)
+1. Stack đang là A → B → C. Luồng 1 đọc head = A và A.next = B, chuẩn bị CAS head từ A sang B để pop.
+2. Luồng 2 pop A, pop B, rồi push lại chính node A. Giờ head = A, nhưng A.next đã là C.
+3. Luồng 1 CAS với expected = A: head vẫn là A nên CAS thành công và head bị đặt thành B, một node đã bị lấy ra khỏi stack. Cấu trúc hỏng.
 
-Ví dụ danh sach lien ket khong khoa (lock-free stack): luong 1 doc node dau la A, luong 2 lay A ra, xoa A, them A vao lai danh sach (hoac them mot node khac co cung gia tri A), luong 1 CAS cap nhat con dau tu A sang node moi -> co the bo qua nguyen nhan A da bi xoa va them lai, tai nguyen toi danh sach hỏng (node da duoc giai phong hoac co cau truc khac).
+Trong Java, GC làm ABA hiếm hơn C/C++: một node không bị giải phóng rồi cấp lại cho object khác khi luồng 1 còn giữ tham chiếu tới nó. ABA vẫn xảy ra khi bạn **dùng lại object** (object pool, push lại cùng node) hoặc khi CAS trên giá trị (số, enum) có thể quay về giá trị cũ.
 
-### Giai quyet ABA
-- {{AtomicStampedReference<V>}}: luu gia tri kèm theo **stamp** (so nguyen tang dan moi lan cap nhat). CAS can khop ca gia tri va stamp; neu gia tri quay ve A nhung stamp da tang, CAS that bao. Dung khi can biet so lan thay doi.
-- {{AtomicStampedReference}} co method {{compareAndSet(expectedRef, newRef, expectedStamp, newStamp)}}.
-- {{AtomicMarkableReference<V>}}: gom gia tri va mot co boolean (mark), dung khi chi can biet da xoa hay chua.
+### Giải quyết ABA
+- {{AtomicStampedReference<V>}}: lưu cặp (tham chiếu, stamp). CAS phải khớp cả hai: {{compareAndSet(expectedRef, newRef, expectedStamp, newStamp)}}. Mỗi lần cập nhật tăng stamp, nên A quay lại với stamp mới sẽ làm CAS cũ thất bại. Cái giá: mỗi lần cập nhật tạo một object Pair mới.
+- {{AtomicMarkableReference<V>}}: cặp (tham chiếu, boolean mark), dùng khi chỉ cần biết node đã bị đánh dấu xoá hay chưa (danh sách liên kết lock-free kiểu Harris).
+- Không dùng lại node: mỗi lần push tạo node mới, để GC lo phần còn lại. Đây là cách đơn giản và phổ biến nhất trong Java.
 
 ~~~java
 AtomicStampedReference<Node> ref = new AtomicStampedReference<>(nodeA, 0);
-// cap nhat chi duoc neu cung gia tri cung stamp
-boolean ok = ref.compareAndSet(nodeA, nodeB, 0, 1);
-int stamp = ref.getStamp();   // doc stamp hien tai
+int[] stampHolder = new int[1];
+Node cur = ref.get(stampHolder);                  // đọc cả tham chiếu lẫn stamp
+boolean ok = ref.compareAndSet(cur, nodeB, stampHolder[0], stampHolder[0] + 1);
 ~~~
 
-### Loi hay gap
-1. **Dung AtomicInteger cho toan bo hop thanh toan:** Atomic chi toi uu mot bien; nhieu bien can cap nhat cung luc (chuyen tien tu A sang B) van can synchronized hoac transaction, khong the tac dong bo nhieu bien bang mot CAS.
-2. **Bo qua gia tri tra ve cua compareAndSet:** neu that bai (tra false) ma khong lap lai/doc lai gia tri moi, code dung gia tri cu va sai.
-3. **Su dung AtomicReference thay doi node ma khong giai quyet ABA:** danh sach lien ket khong khoa bi hinh hong khi node bi xoa va them lai cung gia tri. Phai dung AtomicStampedReference hoac thiet ke node khong bao su dung lai (moi xoa tao node moi).
-4. **Long/double trong Atomic:** co {{AtomicLong}} cho long, nhung khong co {{AtomicDouble}}; cho double dung {{DoubleAccumulator}} hoac {{DoubleAdder}} (hoac boc trong {{synchronized}}). Truon JVM 32 bit, long/double khong volatile co the bi chia nua khi doc/ghi, nen dung dung lop atomic thay cho tu quan ly.
+### Lỗi hay gặp
+1. **Dùng nhiều Atomic riêng lẻ cho một bất biến nhiều biến:** chuyển tiền cần trừ A và cộng B cùng lúc; hai AtomicLong riêng không bảo đảm nguyên tử chung. Dùng lock, transaction DB, hoặc gói các trường vào một object bất biến rồi CAS cả object bằng AtomicReference.
+2. **Bỏ qua kết quả của compareAndSet:** CAS trả false mà không đọc lại và thử lại, code tiếp tục với giá trị cũ và mất cập nhật.
+3. **Không xử lý ABA khi dùng lại node:** stack hoặc queue tự viết có object pool sẽ hỏng cấu trúc; dùng stamp hoặc không tái sử dụng node.
+4. **Nhầm về long/double:** có {{AtomicLong}} nhưng không có AtomicDouble; với tổng số thực dùng {{DoubleAdder}} hoặc {{DoubleAccumulator}}. Theo JLS 17.7, đọc/ghi {{long}}/{{double}} không volatile có thể bị tách làm hai nửa 32 bit trên JVM 32 bit, nên biến chia sẻ kiểu này cần volatile hoặc lớp atomic.
+5. **Dùng AtomicLong cho counter bị ghi rất nhiều:** hàng chục luồng cùng CAS một ô nhớ làm cache line nhảy qua lại giữa các core; {{LongAdder}} chia bộ đếm thành nhiều ô và chỉ cộng lại khi đọc.
 
-### Vi du doi thuc (production)
-Mot bo dem luot xem san pham trong memory dung {{AtomicLong.incrementAndGet()}} neu cap nhat luot xem vao bo nho, nhanh hon synchronized khoang nhieu lan va khien CPU it chenh lech. Mot truong khac, cong ty viet hang doi lien ket khong khoa cho tin nhan chat: luong lay node dau bang AtomicReference.compareAndSet, nhung sau khi xoa mot node, node do duoc tra ve bo nho thuong (pool) va co the duoc cap phat lai cung dia chi. Khi luong khac CAS, con dau van trung voi node cu nhung noi dung da thay doi => tin nhan bi lay sai, nguoi dung nhan noi dung cua nguoi khac. Sua bang {{AtomicStampedReference}} them stamp tang dan, hoac khong bao su dung lai node (moi xoa tao node moi). Sau khi sua, khong cong nhan loi lay sai tin nhan trong 3 thang ke tiep.
+### Ví dụ đời thực
+Một service đếm lượt xem sản phẩm trong bộ nhớ ban đầu dùng {{synchronized}}, sau đổi sang {{AtomicLong.incrementAndGet()}}; ở 64 luồng ghi đồng thời, throughput vẫn chững lại vì mọi luồng tranh một cache line. Chuyển sang {{LongAdder}} thì throughput ghi tăng khoảng 5 lần, đổi lại {{sum()}} chỉ là ảnh chụp gần đúng tại thời điểm đọc. Ở một hệ thống chat khác, đội ngũ tự viết queue lock-free bằng {{AtomicReference}} và dùng object pool cho node để giảm GC. Node bị trả về pool rồi được lấy ra dùng lại trong lúc một luồng khác vẫn giữ tham chiếu cũ: CAS của luồng đó thành công nhầm, khoảng 1 trên 2 triệu tin nhắn bị giao sai người nhận. Sửa: bỏ pool, mỗi lần enqueue tạo node mới, sau đó chuyển hẳn sang {{ConcurrentLinkedQueue}} của JDK. GC tăng không đáng kể, và trong 3 tháng tiếp theo không còn ghi nhận lỗi giao sai.
 
-### Tra loi mau khi phong van
-"CAS la phep toan nguyen tuat kiem tra gia tri hien tai co bang gia tri du doan khong, neu dung thi ghi gia tri moi, tra ket qua thanh cong hoac that bao. AtomicInteger va AtomicReference dung CAS de cap nhat gia tri khong can khoá, hop cho bo dem va con dau chung. Van de ABA xay ra khi gia tri thay tu A sang B lai ve A giua luc doc va luc CAS, nen CAS thang cong nhung trang thai da thay; danh sach lien ket khong khoa la truong hop co the bi hinh hong. Giai quyet bang AtomicStampedReference them stamp (so lan thay doi) vao CAS, hoac khong su dung lai node da xoa. Tôi dung Atomic cho bo dem don, nhung neu can cap nhat nhieu bien cung luc toi van dung synchronized. Voi hang doi lock-free toi luon kiem tra ABA bang stamp hoac tao node moi thay vi dung lai node cu."
+### Trả lời mẫu khi phỏng vấn
+"CAS là thao tác nguyên tử của CPU: chỉ ghi giá trị mới nếu ô nhớ vẫn bằng giá trị tôi đã đọc, ngược lại báo thất bại để tôi đọc lại và thử lại. AtomicInteger và AtomicReference dựa trên CAS nên cập nhật một biến mà không cần khoá; incrementAndGet trên x86 còn được JIT thay bằng một lệnh LOCK XADD. Vấn đề ABA là khi giá trị đổi từ A sang B rồi về lại A giữa lúc tôi đọc và lúc CAS: CAS vẫn thành công dù cấu trúc đã khác, ví dụ stack lock-free pop nhầm một node đã bị lấy ra. Trong Java, GC giúp tránh phần lớn ABA vì node không bị cấp lại khi còn tham chiếu, nên ABA chủ yếu xảy ra khi dùng lại object qua pool. Cách xử lý là AtomicStampedReference với stamp tăng dần, hoặc đơn giản là không tái sử dụng node. Tôi dùng Atomic cho một biến đơn, LongAdder cho counter bị ghi rất nhiều, còn bất biến trải trên nhiều biến thì dùng lock hoặc transaction. Trên thực tế tôi ưu tiên cấu trúc có sẵn như ConcurrentLinkedQueue thay vì tự viết lock-free."
 
-> Senior tip: CAS chi toi uu mot bien don. Neu can cap nhat nhieu truong cung luc (chuyen tien, cap nhat don hang va kho), CAS khong du, phai dung synchronized hoac bo giao dich. Lock-free khong co gia neu co nhieu luong tranh dot nhat mot bien (contention cao) - luc do synchronized hoac LongAdder (chia bo dem theo luong) co the nhanh hon. Luon doc tai lieu JDK cho phien ban su dung vi cac lop atomic co nhung thay doi giua JDK 8, 11, 17, 21.`,
+> Senior tip: lock-free không tự động nhanh hơn. Khi tranh chấp cao, vòng lặp CAS thất bại liên tục và cache line bị tranh giành; lúc đó {{LongAdder}}, chia nhỏ dữ liệu (striping) hoặc một lock đơn giản có thể cho throughput tốt hơn. Trước khi tự viết cấu trúc lock-free, hãy đo bằng JMH và kiểm thử bằng jcstress; phần lớn trường hợp {{java.util.concurrent}} đã có sẵn lời giải đúng.`,
   follow: [
-    'Van de ABA xay ra o dau trong hang doi lien ket khong khoa?',
-    'AtomicStampedReference khac AtomicReference o dau?',
-    'CAS co nhieu luong tranh dot nhat mot bien (contention cao) co tot khong?'
+    'Vấn đề ABA xảy ra ở đâu trong stack lock-free, và vì sao GC của Java giúp giảm nó?',
+    'AtomicStampedReference khác AtomicReference ở đâu, và cái giá phải trả là gì?',
+    'Khi nhiều luồng cùng ghi một biến (tranh chấp cao), CAS còn tốt không và bạn thay bằng gì?',
   ],
   tags: ['core', 'CAS', 'AtomicInteger', 'AtomicReference', 'ABA', 'lock-free', 'AtomicStampedReference'],
 },
