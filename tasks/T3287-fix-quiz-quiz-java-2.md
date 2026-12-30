@@ -56,6 +56,4 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-## Notes
-Hoàn thành kiểm tra cú pháp quiz-java.js (OK). Các lỗi validate còn lại thuộc các file không thuộc task (quiz-gaps.js, quiz-ccao-1.js) và index-light.js stale do các file đó; không sửa vì ngoài quyền sở hữu.
-Reviewed-by: kilo (T3287R)
+Tất cả id liệt kê (qz-jvm-*, qz-core-023, qz-concurrency-022/024/025/026, qz-modern-025..028) không tồn tại trong js/data/quiz-java.js (file không chứa topic jvm); qz-collections-023/025/026 kiểm tra thấy đã đạt chuẩn (options cân bằng, explain ≥ 300 ký tự, không nhắc chữ cái, có dấu). Bỏ qua toàn bộ, không sửa file dữ liệu.

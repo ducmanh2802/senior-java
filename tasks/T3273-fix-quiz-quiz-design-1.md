@@ -55,10 +55,19 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- DONE 2026-12-24, không commit. Đã sửa/hoàn tất đủ 25 id trong danh sách, không id nào bỏ qua vì đã đạt chuẩn:
-  design: 007, 009, 010, 012, 013, 014, 015, 017, 018, 019; architecture: 007, 008, 009, 011, 012, 013, 014, 016, 017, 018, 020; microservices: 008, 009, 010, 012.
-- Mỗi id: viết lại options sai dài tương đương phương án đúng (hệ số 0.92–1.17; kiểm tra bằng 0.8–1.2), cụ thể và có bẫy hiểu nhầm, không đổi answer/topic/level/multi (đối chiếu HEAD: 246 quiz, 25 id giữ nguyên field). Explain: ≥300 ký tự, nhắc phương án bằng nội dung không bằng A/B/C/D, không {{…}} lồng nhau, không ký tự Trung/Nhật/Hàn; 013 và 018 cập nhật thêm chi tiết khớp option mới.
-- File đã có nội dung lần chạy trước bị gián đoạn (một số id đã sửa một phần, có typo): giữ phần tốt, sửa tiếp. Sửa typo: "giá trịlatest"→"latest-write-wins", "từ chọi"→"từ chối", "anti-entropy reconciliate"→"reconciliation", "perdi"→"mất", "và cũng mục nếu"→bỏ, "contested"→"gây tranh chấp".
-- Ngoài danh sách id: qz-architecture-010 options[3] có token "这个标志" (ký tự Trung) gây lỗi validate duy nhất của file; đã đổi thành "bật cờ này", không đổi nội dung/direction. Nếu muốn đúng tuyệt đối "chỉ id liệt kê", mục này có thể revert riêng.
-- Kết quả: `node --check js/data/quiz-design.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → OK — không có lỗi; `node scripts/check-owned.js tasks/T3273-fix-quiz-quiz-design-1.md` → check-owned: OK. Không commit/branch, không kill process, không mở browser.
-Reviewed-by: kilo (T3273R)
+- DONE 2026-12-30 (tiếp nối lần chạy trước). File đã có nội dung từ commit c731c99b (T3273 trước) với toàn bộ 25 id đã được sửa; lần này kiểm tra lại 25/25 và sửa tiếp các lỗi còn sót: distractor tự "phủ định" chính nó, typo và code record sai cú pháp.
+- 25 id đều đạt chuẩn (16 id đã có từ commit c731c99b, 9 id sửa thêm trong lần này): design 007, 009, 010, 012, 013, 014, 015, 017, 018, 019; architecture 007, 008, 009, 011, 012, 013, 014, 016, 017, 018, 020; microservices 008, 009, 010, 012. Không id nào bỏ qua.
+- Sửa trong lần này (chỉ trong 25 id trên, không đổi answer/topic/level/multi/field):
+  - qz-design-009 options[1], options[3]: bỏ cụm "sai vì..." làm distractor tự phủ định; thành hiểu nhầm rõ ràng.
+  - qz-design-013 options[0], options[2]: bỏ "sai vì..."; options[0] nhầm bit worker → 1.024, options[2] reset sequence + tái dùng timestamp cũ khi clock lùi (sai).
+  - qz-architecture-007 options[1]: bỏ mâu thuẫn "không hỗ trợ DataSourceTransactionManager: cả hai đều hỗ trợ"; thành hiểu nhầm rõ.
+  - qz-architecture-016 options[1]: sửa câu "nhưng...nhưng..." gãy.
+  - qz-architecture-017 options[0]: bỏ "Singleton" lệch pattern và "nên nên", thành distractor "một class method dài 8 if" hợp lý.
+  - qz-architecture-020 options[0]: bỏ câu tự phản đối, thành hiểu nhầm "synchronized đủ cho mọi lần đọc".
+  - qz-microservices-009 options[1], [2], [3]: bỏ phương án "khẳng định sai rồi tự sửa"; thành hiểu nhầm rõ (transaction không chặn duplicate retry; acks=0 không phải mặc định; idempotence không cần in-flight=1).
+  - qz-design-018 explain: sửa typo "vỘ"→"vứt", "LuônTheo"→"Luôn theo".
+  - qz-architecture-012 explain: sửa code record sai cú pháp (block gán field final) sang compact constructor `Money { ... }`; đã compile/run bằng JDK 17 (1.230 + 2.345 VND → 3).
+- Kiểm tra 25/25: options sai dài 0.80–1.17× phương án đúng; explain ≥ 1147 ký tự; không A/B/C/D trong explain (nhắc bằng nội dung); không backtick/`${`/CJK/ký tự lạ; options không trùng; answer/topic/level/multi/field giữ nguyên so với c731c99b.
+- `node --check js/data/quiz-design.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3273-fix-quiz-quiz-design-1.md` → `check-owned: OK (js/data/quiz-design.js)`.
+- Không commit/branch, không kill process, không mở browser, không npm install.
+- Lưu ý: validate có warning ngoài phạm vi (related-index/search-index cũ, 188 lesson không nằm trong PATH, assess thiếu câu lead) — không phải lỗi và không thuộc file này.
