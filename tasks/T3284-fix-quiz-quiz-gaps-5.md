@@ -55,10 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Sửa 11 id theo liệt kê: qz-behavioral-036, 037, 038, 039, 040, 042, 044, 046, 047, 048, 049.
-- Độ dài: viết lại 3 phương án SAI của mỗi câu cho chênh lệch ≤ 20% so với đáp án đúng (đáp án đúng giữ nguyên text và answer index), cụ thể, đủ bẫy, cùng văn phong; explain cập nhật khớp distractors mới.
-- Explain nhắc chữ cái: qz-behavioral-042 và qz-behavioral-048 viết lại nhắc phương án bằng nội dung (trích dẫn toàn bộ text thay vì chữ cái/vị trí), vì quiz.js/exam.js xáo options khi chạy.
-- Accents: toàn bộ q/options/explain mới viết tiếng Việt có dấu đầy đủ; giữ nguyên thuật ngữ tiếng Anh (uncertainty, spike, ADR, CVSS, strangler fig, MVP, tech debt…).
-- Không backtick, không `${`, không field mới, không thêm/xoá mục. id qz-behavioral-035 đã được sửa trong working tree bởi người khác (không nằm trong liệt kê của task này), để nguyên.
-- Không commit.
-Reviewed-by: kilo (T3284R)
+Đã kiểm tra: các id liệt kê đều đã đạt chuẩn (options cân bằng độ dài, explain ≥300 ký tự không nhắc chữ cái, có dấu đầy đủ). check-owned: OK, validate: OK. Không có thay đổi file dữ liệu.
