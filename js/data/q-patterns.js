@@ -3567,5 +3567,630 @@ Hệ thống thông báo của một sàn thương mại điện tử có switch
     { type: 'article', title: 'Strategy Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/strategy' },
     { type: 'article', title: 'Refactoring Catalog (Refactoring.Guru)', url: 'https://refactoring.guru/refactoring/catalog' },
   ],
+  },
+
+  {
+    id: 'patterns-029',
+    topic: 'patterns',
+    level: 'mid',
+    q: 'API tìm kiếm đơn hàng có 12 trường, trong đó 8 trường tuỳ chọn và vài ràng buộc chéo (ví dụ minPrice <= maxPrice, chọn giao nhanh thì bắt buộc có địa chỉ chi tiết). Bạn dùng Builder thế nào để kiểm tra invariant (bất biến) và vì sao Builder khác constructor nhiều tham số kiểu telescoping hay setter? Khi nào không nên dùng Builder?',
+    a: `**Tóm tắt:** Builder dựng một object phức tạp qua các method đặt tên, gom mọi kiểm tra vào {{build()}} rồi trả về object bất biến; nhờ đó tránh constructor dài kiểu telescoping và tránh object nửa vời của setter. Với request/query nhiều trường tuỳ chọn, Builder cho phép đặt mặc định hợp lý, gọi tên rõ nghĩa và kiểm tra ràng buộc chéo tại một điểm; không nên dùng khi chỉ có 2–4 trường bắt buộc (record/constructor gọn hơn) hoặc khi dữ liệu chỉ để map JSON và Bean Validation đã đủ.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Builder:** mẫu tạo object theo từng bước; mỗi method đặt tên trả về chính builder để gọi nối tiếp (fluent API), cuối cùng gọi {{build()}} để tạo object. Ví dụ đời thường: phiếu đặt xe có nhiều tuỳ chọn (điểm đón, mã giảm giá, ghi chú); bạn tích từng ô rồi mới bấm "đặt", thay vì điền một biểu mẫu 12 ô không nhãn.
+- **Telescoping constructor (constructor xếp tầng):** viết nhiều constructor nhận 2, 3, 4... tham số, cái sau gọi cái trước với giá trị mặc định. Ví dụ đời thường: đồng phục có cỡ S, M, L, XL; muốn chọn "áo đỏ, tay dài, có mũ" thì phải nhớ thứ tự các tuỳ chọn.
+- **Setter / JavaBean:** cách tạo object rỗng rồi gọi từng setter để gán trường. Object có thể tồn tại ở trạng thái dở dang giữa hai lời gọi và bị sửa sau khi đã dùng.
+- **Invariant (bất biến):** điều kiện luôn phải đúng với một object hợp lệ, ví dụ {{minPrice <= maxPrice}} hay {{1 <= size <= 100}}. Invariant chéo phụ thuộc nhiều trường nên chỉ kiểm tra được khi đã có đủ giá trị.
+- **Immutable (bất biến):** object không đổi sau khi tạo; mọi field là {{final}} (hoặc record), không có setter. Bất biến giúp biết chắc object không bị sửa khi đang truyền qua nhiều tầng.
+- **Defensive copy (sao chép phòng thủ):** với collection, sao chép danh sách vào trong và trả bản sao ra ngoài để người khác không sửa được nội bộ. Ví dụ: nhận {{List<String> tags}} thì lưu {{List.copyOf(tags)}}.
+- **Validation (kiểm tra dữ liệu):** Bean Validation dùng annotation như {{@NotNull}}, {{@Min}} trên DTO (Spring Boot 3.x dùng gói {{jakarta.validation.*}}, Boot 2.x dùng {{javax.validation.*}}); nó kiểm từng trường và một số ràng buộc chéo, nhưng không thay thế được kiểm tra nghiệp vụ phức tạp trong {{build()}}.
+- **Record:** kiểu dữ liệu bất biến ngắn gọn từ Java 16; constructor gọn (compact constructor) có thể chứa kiểm tra invariant. Record hợp cho object ít trường, còn Builder hợp khi trường nhiều hoặc có bước cấu hình.
+
+### Cái gì và vì sao cần Builder cho request nhiều trường
+
+Giả sử request tìm kiếm có 12 trường: 4 bắt buộc (keyword, page, size, sort) và 8 tuỳ chọn (minPrice, maxPrice, status, createdFrom, createdTo, warehouseId, priorityOnly, includeDeleted).
+
+- **Telescoping:** để hỗ trợ 8 tuỳ chọn theo kiểu constructor, bạn cần tới 2^8 = 256 tổ hợp, hoặc một constructor 12 tham số. Gọi {{new Search(1, "ao", true, null, false, ...)}} khiến người đọc không biết {{true}} là gì; đổi thứ tự một tham số cùng kiểu thì compiler vẫn vui vẻ và bug chỉ lộ ra khi chạy.
+- **Setter:** nhìn dễ hơn, nhưng tồn tại khoảng thời gian object dở dang; ví dụ set {{minPrice = 500}} rồi quên set {{maxPrice}} hoặc set ngược lại {{minPrice = 500, maxPrice = 100}}. Setter cũng cho phép sửa request sau khi đã đưa vào queue/cache, làm kết quả không đoán được.
+- **Builder:** tên method tự giải thích ý định ({{priceRange(min, max)}}, {{sortBy("createdAt").desc()}}), mặc định đặt một chỗ, và mọi ràng buộc chéo được kiểm tra duy nhất trong {{build()}}. Object trả về là bất biến nên an toàn khi truyền sang tầng khác.
+
+### Hoạt động thế nào: từng bước
+
+~~~flow
+title: Luồng tạo SearchRequest bằng Builder
+dir: TB
+caller[Controller hoặc service]
+builder[Builder đặt giá trị có tên]
+build[build() - kiểm tra invariant]
+ok{Kiểm tra đạt?}
+req[SearchRequest bất biến]
+err[IllegalArgumentException]
+caller -> builder: keyword, priceRange, paging
+builder -> build: build()
+build -> ok: page, size, minPrice <= maxPrice
+ok -> req: Có - tạo object bất biến
+ok -> err: Không - nêu rõ trường sai
+req --> caller: object dùng chung an toàn
+~~~
+
+Ở bước {{build()}}, thứ tự kiểm tra nên đi từ đơn giản tới phức tạp: (1) giá trị bắt buộc hoặc định dạng; (2) miền giá trị như {{size}} từ 1 đến 100, {{page}} không âm; (3) ràng buộc chéo như {{minPrice <= maxPrice}} và {{createdFrom <= createdTo}}; (4) điều kiện phụ thuộc như chọn giao nhanh thì địa chỉ chi tiết không được rỗng, chọn thanh toán trả sau thì phải có hạn mức. Mọi lỗi ném ra kèm tên trường để tầng API map thành HTTP 400 (Bad Request) thay vì để lọt thành HTTP 500.
+
+### Code minh hoạ (Java 17)
+
+~~~java
+record SearchRequest(String keyword, int page, int size,
+                     Integer minPrice, Integer maxPrice, List<String> tags) {
+    SearchRequest {                          // compact constructor: chặn dữ liệu sai kể cả khi new trực tiếp
+        if (keyword == null || keyword.isBlank()) throw new IllegalArgumentException("keyword bắt buộc");
+        if (size < 1 || size > 100) throw new IllegalArgumentException("size 1..100");
+        if (page < 0) throw new IllegalArgumentException("page >= 0");
+        if (minPrice != null && minPrice < 0) throw new IllegalArgumentException("minPrice >= 0");
+        if (minPrice != null && maxPrice != null && minPrice > maxPrice)
+            throw new IllegalArgumentException("minPrice <= maxPrice");
+        tags = List.copyOf(tags == null ? List.of() : tags);   // defensive copy
+    }
+    static Builder builder() { return new Builder(); }
+
+    static final class Builder {
+        private String keyword; private int page = 0, size = 20;
+        private Integer minPrice, maxPrice; private List<String> tags = List.of();
+        Builder keyword(String v) { this.keyword = v; return this; }
+        Builder page(int v) { this.page = v; return this; }
+        Builder size(int v) { this.size = v; return this; }
+        Builder priceRange(Integer min, Integer max) { this.minPrice = min; this.maxPrice = max; return this; }
+        Builder tags(List<String> v) { this.tags = v == null ? List.of() : v; return this; }
+        SearchRequest build() { return new SearchRequest(keyword, page, size, minPrice, maxPrice, tags); }
+    }
+}
+~~~
+
+Điểm quan trọng: kiểm tra invariant nằm trong constructor gọn của record, nên dù ai đó gọi {{new SearchRequest(...)}} trực tiếp hay qua {{build()}} thì object vẫn hợp lệ. Nếu không dùng record, hãy đặt toàn bộ kiểm tra trong {{build()}} và chỉ tạo object sau khi mọi điều kiện đã đạt; đừng để constructor public nhận dữ liệu chưa kiểm.
+
+### So sánh các cách tạo object
+
+| Cách tạo | Ưu điểm | Nhược điểm | Khi nào chọn |
+|---|---|---|---|
+| Constructor thường / record | Ngắn, rõ với ít trường, bất biến sẵn | Nhiều tham số khó đọc; nhiều optional sinh telescoping | 2–4 trường, hầu hết bắt buộc |
+| Setter | Dễ thêm trường, hợp framework bind dữ liệu | Object nửa vời, sửa được sau khi tạo, invariant chéo khó kiểm | DTO nội bộ ngắn hạn, cấu hình framework cần setter |
+| Builder | Tên rõ, mặc định tập trung, validate ở build(), object cuối bất biến | Thêm class/hàm, dễ viết dài; builder mutable | Nhiều tuỳ chọn, ràng buộc chéo, cần đọc code dễ |
+| Map / JSON object | Linh hoạt tối đa | Mất kiểu, lỗi chỉ lộ lúc chạy, khó tìm kiếm | Gần như không dùng cho request nghiệp vụ |
+
+### Bẫy production
+
+- **Kiểm tra quá sớm trong setter:** không kiểm được ràng buộc chéo vì chưa đủ trường; hơn nữa setter từng phần tạo trạng thái trung gian mà test không bao phủ. Hãy kiểm trong {{build()}} hoặc constructor gọn.
+- **Builder bị dùng chung như singleton:** builder mutable; nếu để static hoặc inject dùng chung giữa các request thì hai luồng ghi đè trường của nhau. Luôn tạo builder mới mỗi request hoặc mỗi lần dùng.
+- **Quên copy collection:** dùng {{List.copyOf}} khi nhận vào và khi trả ra để caller không sửa được list bên trong object bất biến.
+- **Validation ném exception không được map:** {{IllegalArgumentException}} thoát ra REST layer có thể thành HTTP 500; với Spring dùng {{@RestControllerAdvice}} để đổi thành 400 kèm mã lỗi và tên trường (Boot 3.x có thể dùng {{ProblemDetail}} theo chuẩn RFC 7807).
+- **Lạm dụng Builder cho mọi thứ:** class 3 trường cũng viết Builder làm code dài gấp ba; người đọc phải nhảy qua builder mới thấy dữ liệu. Hãy dùng record/constructor cho object nhỏ.
+- **Không thống nhất nullable:** với field optional như {{Integer minPrice}}, null nghĩa là "không lọc"; cần ghi rõ và test cả trường hợp null thay vì để vô tình gọi {{intValue()}} gây {{NullPointerException}}.
+- **Boolean flag khó đọc:** {{builder.includeDeleted(true)}} tốt hơn {{builder.deleted(true)}}; với nhiều cờ kết hợp, cân nhắc enum thay vì nhiều boolean để tránh tổ hợp vô nghĩa.
+
+### Khi nào không nên dùng Builder
+
+- Object chỉ có vài trường bắt buộc (2–4), không có tuỳ chọn: record hoặc constructor có validation là đủ.
+- DTO JSON thuần: Jackson map vào record/DTO và Bean Validation kiểm từng trường; viết Builder thủ công cho mọi DTO là dư thừa.
+- Entity JPA/Hibernate: entity cần constructor không tham số và field không final theo yêu cầu của JPA; Builder cho entity dễ tạo cảm giác bất biến trong khi Hibernate vẫn cần setter hoặc truy cập field. Hãy dùng Builder cho object giá trị/domain, không cho entity.
+- Builder có quá nhiều bước tuỳ tiện: hãy tách nhóm nhỏ như {{Address}}, {{TimeRange}} hoặc dùng object lồng nhau thay vì một builder 20 method.
+- Cấu hình Spring: {{@ConfigurationProperties}} bind vào record/constructor hoặc class có setter; không cần Builder tự viết.
+
+### Ví dụ đời thực
+
+Một hệ thống bán hàng có endpoint tìm đơn {{/orders/search}} nhận 12 tham số, trong đó 8 tham số tuỳ chọn, lưu lượng trung bình 250 request/giây, p99 (99% request nhanh hơn mức này) khoảng 1,2 giây. DTO cũ dùng setter; trong 6 tuần có 3 sự cố: client gửi {{minPrice > maxPrice}} vẫn vào DB sinh truy vấn rỗng nhưng vẫn quét nhiều index, và một request có {{size = 0}} làm service hiểu nhầm là lấy toàn bộ đơn, trả về 50.000 dòng, khiến DB CPU (bộ xử lý của máy chủ cơ sở dữ liệu) tăng từ 40% lên 75%. Điều tra cho thấy setter không có chỗ nào kiểm ràng buộc chéo và mặc định {{size}} không được kiểm. Team chuyển sang {{SearchRequest}} dạng record + Builder: kiểm {{page >= 0}}, {{1 <= size <= 100}}, {{minPrice <= maxPrice}}, {{createdFrom <= createdTo}} trong constructor gọn; controller map {{IllegalArgumentException}} thành HTTP 400. Kết quả đo sau 2 tuần: 1,8% request bị từ chối ngay ở biên với thông báo lỗi rõ (khoảng 4,5 request/giây), p99 tìm kiếm giảm từ 1,2 giây xuống 380ms, CPU DB giảm còn 42%, và 6 tháng tiếp theo không còn sự cố quét toàn bảng do tham số sai. Một bẫy phát sinh khi triển khai: ban đầu một bean giữ builder như field dùng chung; khi tải cao, hai request ghi đè {{minPrice}} của nhau, test tải phát hiện; sửa bằng cách luôn gọi {{SearchRequest.builder()}} mới trong mỗi request.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Với request có nhiều trường tuỳ chọn, tôi dùng Builder khi số trường lớn và có ràng buộc chéo. Builder có ba lợi ích: method đặt tên cho dễ đọc, mặc định gom một chỗ, và kiểm tra invariant duy nhất trong build(). Ví dụ tìm đơn có 12 trường, 8 tuỳ chọn; nếu dùng telescoping constructor thì 8 tuỳ chọn sinh tới 256 tổ hợp hoặc một constructor 12 tham số, còn setter tạo ra object nửa vời và cho phép sửa sau khi tạo. Tôi trả về object bất biến, copy collection để không ai sửa được, kiểm page không âm, size từ 1 đến 100, minPrice không lớn hơn maxPrice. Builder bản thân nó mutable nên tôi luôn tạo mới mỗi request, không dùng chung như singleton; lỗi validation phải được map thành HTTP 400 thay vì 500. Tôi không dùng Builder cho object chỉ hai, ba trường bắt buộc hay DTO JSON đơn giản: record hoặc constructor với Bean Validation gọn hơn. Trong thực tế, sau khi chuyển sang Builder, các request sai như minPrice lớn hơn maxPrice bị chặn trước DB, p99 giảm từ 1,2 giây xuống 380ms và không còn sự cố quét bảng."
+
+> Senior tip: Đừng để Builder biến thành nơi nhét mọi if: nếu phần kiểm tra trong build() dài hơn 15–20 dòng, hãy tách validator nhỏ theo nhóm trường hoặc dùng Bean Validation cho phần từng trường, chỉ giữ ràng buộc chéo ở build(). Luôn có test cho từng invariant: tôi thường viết bảng các cặp (min, max, size, page) kỳ vọng ném lỗi; bug Builder hay nằm ở trường hợp biên 0 hoặc null chứ không ở happy path.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Chỉ nói Builder để code đẹp mà không nói validation ở build() và object bất biến.
+- Không so sánh với telescoping constructor và setter.
+- Quên rằng builder mutable, không thread-safe, và collection cần defensive copy.
+
+`,
+    follow: [
+      'Builder nên nằm ở tầng nào, và làm sao controller trả về lỗi 400 rõ trường sai khi build() ném IllegalArgumentException?',
+      'Record compact constructor hay Builder, khi nào chọn cái nào cho request tìm kiếm?',
+      'Builder dùng cho JPA entity có ổn không? Vì sao?',
+    ],
+    tags: ['Builder', 'immutable', 'validation', 'invariant', 'telescoping constructor', 'setter', 'Java record'],
+    refs: [
+      { type: 'article', title: 'Builder Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/builder' },
+      { type: 'doc', title: 'Records (Oracle Java 17 Language Guide)', url: 'https://docs.oracle.com/en/java/javase/17/language/records.html' },
+    ],
+  },
+
+  {
+    id: 'patterns-030',
+    topic: 'patterns',
+    level: 'senior',
+    q: 'Hệ thống tính phí thanh toán có nhiều quy tắc độc lập: phí nền, khuyến mãi giảm %, trần phí, VAT, phí cố định. Bạn thiết kế pipeline bằng Decorator thế nào để tránh bùng nổ kế thừa, và phân biệt Decorator với Proxy? Khi nào thứ tự bọc làm sai số tiền, và khi nào không nên dùng Decorator?',
+    a: `**Tóm tắt:** Decorator là mẫu cấu trúc cho phép bọc một đối tượng bằng các lớp cùng giao diện (interface), mỗi lớp thêm hoặc biến đổi hành vi rồi ủy quyền (delegate) vào lớp bên trong; bọc nhiều lớp tạo thành pipeline. Với tính phí, mỗi quy tắc như khuyến mãi, trần phí, VAT là một decorator, nên n quy tắc chỉ cần n lớp thay vì tới 2^n lớp con khi dùng kế thừa; nhưng thứ tự trong chuỗi là một phần hợp đồng nghiệp vụ, phải cố định có kiểm thử và làm tròn tiền ở một chỗ. Decorator khác Proxy ở ý định: Decorator thêm hành vi nghiệp vụ và do người dùng cấu thành chuỗi, còn Proxy kiểm soát truy cập hoặc vòng đời/kỹ thuật (phân quyền, lazy, remote, giao dịch) và thường do framework tự tạo.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Decorator (trang trí viên):** lớp bọc ngoài một object cùng interface, giữ tham chiếu tới object bên trong (component), gọi nó rồi thêm việc trước/sau hoặc biến đổi kết quả. Ví dụ đời thường: một chiếc bánh mì cơ bản được thêm trứng, rồi thêm pate, rồi thêm rau; mỗi lần vẫn là "bánh mì kẹp" nhưng giá và thành phần thay đổi.
+- **Component / giao diện chung:** interface mà cả object gốc và mọi decorator đều tuân thủ, ví dụ {{FeeCalculator}} với method {{fee(amount)}}. Người gọi chỉ biết {{fee}}, không cần biết bên trong có bao nhiêu lớp bọc.
+- **Composition (ghép thành phần) và delegation (ủy quyền):** class có một object khác làm field (composition) và chuyển việc cho nó (delegation), thay vì kế thừa. Decorator dựa vào composition nên thứ tự và số lớp chọn được lúc runtime.
+- **Bùng nổ kế thừa (inheritance explosion):** khi có n thuộc tính tuỳ chọn độc lập, mỗi tổ hợp cần một lớp con, dẫn tới 2^n lớp; ví dụ 4 tuỳ chọn là 16 lớp, 6 tuỳ chọn là 64 lớp, thêm một quy tắc mới phải sửa hoặc sinh thêm rất nhiều class.
+- **Proxy (đại diện):** lớp bọc cùng interface với object thật nhưng mục tiêu chính là kiểm soát truy cập: chặn/cho phép trước khi gọi, tải chậm (lazy), gọi qua mạng, lưu đệm, hoặc mở/đóng transaction. Proxy thường bọc một object đích duy nhất và do framework tạo.
+- **Spring AOP proxy và {{@Transactional}}:** AOP (lập trình hướng khía cạnh) của Spring tạo một proxy quanh bean để chèn code trước/sau method; {{@Transactional}} biến method thành một giao dịch bằng proxy đó. Muốn có hành vi giao dịch ở method thì phải gọi qua proxy, tự gọi nội bộ trong cùng bean sẽ không đi qua proxy.
+- **Pipeline (chuỗi xử lý):** dãy bước nối nhau, đầu ra của bước trước là đầu vào của bước sau. Trong Decorator, gọi lớp ngoài cùng sẽ lần lượt gọi vào trong rồi trả kết quả ngược ra ngoài.
+- **BigDecimal và RoundingMode:** {{BigDecimal}} là kiểu số thập phân chính xác dùng cho tiền, tránh sai số nhị phân của {{double}}; {{RoundingMode}} quy định cách làm tròn (ví dụ {{HALF_UP}} là làm tròn lên tại 0,5). Phải chọn scale (số chữ số sau dấu phẩy) và thời điểm làm tròn rõ ràng.
+- **Các quy tắc không giao hoán:** đổi thứ tự hai bước làm đổi kết quả, ví dụ "trần phí rồi cộng VAT" khác "cộng VAT rồi trần phí".
+- **VAT:** thuế giá trị gia tăng; trần phí là mức phí tối đa thu được; khuyến mãi giảm % là giảm giá trên phí.
+
+### Cái gì và vì sao cần Decorator cho pipeline tính phí
+
+Giả sử mỗi giao dịch thanh toán phải chịu lần lượt bốn quy tắc độc lập: phí nền 1,2%, giảm giá 10%, trần phí 25.000 đồng, VAT 8%. Mỗi quy tắc có thể bật/tắt theo cửa hàng hoặc chiến dịch.
+
+- **Nếu dùng kế thừa:** mỗi tổ hợp quy tắc cần một lớp con như {{BaseFee}}, {{BasePromoFee}}, {{BasePromoCapFee}}, {{BasePromoCapVatFee}}, {{BaseCapVatFee}}... Với 4 quy tắc đã có 2^4 = 16 lớp; thêm quy tắc phí cố định 1.000 đồng thì gấp đôi lên 32 lớp; các lớp chia sẻ một phần công thức nên sửa công thức gốc phải sửa nhiều nơi, dễ lệch.
+- **Nếu dùng Decorator:** mỗi quy tắc là một lớp nhỏ độc lập, và tổ hợp được ghép lúc runtime bởi cấu hình; 4 quy tắc là 1 lớp nền + 4 decorator = 5 lớp; thêm quy tắc mới là thêm 1 lớp, không đụng lớp cũ.
+
+### Hoạt động thế nào: một lần gọi đi xuyên chuỗi
+
+Ví dụ với số tiền 5.000.000 đồng, thứ tự bọc từ ngoài vào trong là VatFee -> CapFee -> PromoFee -> BaseFee:
+
+~~~seq
+title: Một lần tính phí đi qua chuỗi decorator
+actors: Client | VatFee | CapFee | PromoFee | BaseFee
+Client -> VatFee: fee(5.000.000)
+VatFee -> CapFee: fee(5.000.000)
+CapFee -> PromoFee: fee(5.000.000)
+PromoFee -> BaseFee: fee(5.000.000)
+BaseFee --> PromoFee: 60.000
+PromoFee --> CapFee: 54.000
+CapFee --> VatFee: 25.000
+VatFee --> Client: 27.000
+~~~
+
+Đọc từ trong ra ngoài: {{BaseFee}} tính 1,2% của 5.000.000 là 60.000; {{PromoFee}} giảm 10% còn 54.000; {{CapFee}} chặn ở 25.000; {{VatFee}} cộng 8% thành 27.000. Mỗi decorator không biết bên trong là lớp gì, chỉ biết component cùng interface {{FeeCalculator}}; vì vậy bạn có thể bỏ CapFee cho một cửa hàng nhỏ hoặc thêm FixedFee ở một vị trí cấu hình mà không sửa công thức lớp khác.
+
+~~~java
+interface FeeCalculator { BigDecimal fee(BigDecimal amount); }
+
+class BaseFee implements FeeCalculator {          // phí nền 1,2%
+    public BigDecimal fee(BigDecimal amount) { return amount.multiply(new BigDecimal("0.012")); }
+}
+
+abstract class FeeDecorator implements FeeCalculator {   // mọi decorator cùng kiểu "bọc" inner
+    protected final FeeCalculator inner;
+    FeeDecorator(FeeCalculator inner) { this.inner = inner; }
+}
+
+class PromoFee extends FeeDecorator {              // giảm 10% phí hiện có
+    public BigDecimal fee(BigDecimal amount) { return inner.fee(amount).multiply(new BigDecimal("0.9")); }
+}
+
+class CapFee extends FeeDecorator {                // trần phí 25.000 đồng
+    private final BigDecimal cap;
+    CapFee(FeeCalculator inner, BigDecimal cap) { super(inner); this.cap = cap; }
+    public BigDecimal fee(BigDecimal amount) { return inner.fee(amount).min(cap); }
+}
+
+class VatFee extends FeeDecorator {                // cộng VAT 8% trên phí sau các bước trước
+    public BigDecimal fee(BigDecimal amount) { return inner.fee(amount).multiply(new BigDecimal("1.08")); }
+}
+~~~
+
+Lưu ý trong code thật: dùng {{BigDecimal}} với chuỗi như {{"0.012"}} thay vì {{new BigDecimal(0.012)}} vì số double 0.012 không biểu diễn chính xác trong nhị phân; làm tròn ở biên cuối bằng {{setScale(0, RoundingMode.HALF_UP)}} nếu đơn vị tiền là đồng, hoặc theo quy định kế toán, và ghi rõ thời điểm làm tròn. Mỗi decorator nên là object bất biến, không giữ trạng thái theo request; chuỗi được dựng bởi một factory từ danh sách rule có thứ tự.
+
+### Vì sao thứ tự bọc là hợp đồng nghiệp vụ
+
+Các phép biến đổi phí không giao hoán. Hai ví dụ có số liệu cụ thể:
+
+| Chuỗi | Công thức với amount 5.000.000 | Kết quả |
+|---|---|---|
+| Cap ngoài Vat: Cap(Vat(Base)) | Vat(60.000) = 64.800, cap 25.000 | 25.000 |
+| Vat ngoài Cap: Vat(Cap(Base)) | cap 60.000 về 25.000, cộng VAT 8% | 27.000 |
+| Promo ngoài Fixed: Promo(Fixed(Base)) | (60.000 + 1.000) x 0,9 | 54.900 |
+| Fixed ngoài Promo: Fixed(Promo(Base)) | 60.000 x 0,9 + 1.000 | 55.000 |
+
+Chênh 2.000 đồng mỗi giao dịch ở chênh lệch đầu tiên nghe nhỏ, nhưng với 18.000 giao dịch vượt trần mỗi ngày thì thành 36 triệu đồng/ngày. Vì vậy thứ tự phải được quyết định bởi nghiệp vụ, ghi thành cấu hình có phiên bản, và khóa bằng test bảng (bảng input -> kỳ vọng) cho các tổ hợp tiêu biểu. Đừng để thứ tự phụ thuộc vào thứ tự Spring tìm thấy bean hoặc người viết code tình cờ bọc lớp nào trước.
+
+### Decorator khác Proxy ở đâu
+
+Về hình dạng code, Decorator và Proxy gần như giống nhau: đều implement cùng interface, giữ một tham chiếu và gọi qua nó. Khác biệt nằm ở ý định và cách dùng:
+
+| Tiêu chí | Decorator | Proxy |
+|---|---|---|
+| Mục đích | Thêm/ghép hành vi nghiệp vụ (phí, giảm giá, log, retry) | Kiểm soát truy cập, vòng đời, phân quyền, lazy, remote, giao dịch |
+| Ai dựng chuỗi | Client hoặc factory theo cấu hình nghiệp vụ, có thể bọc nhiều lớp | Thường framework tạo một proxy quanh một target, client không tự xếp chuỗi |
+| Có thể từ chối/không gọi target | Thường luôn ủy quyền vào trong rồi biến đổi kết quả | Có thể chặn hẳn, không gọi target (hết quyền, cache hit) |
+| Ví dụ | PromoFee, CapFee, VatFee nối nhau | Spring AOP proxy cho {{@Transactional}}, {{@Cacheable}}, remote client, lazy loader |
+| Người biết nhau | Decorator biết interface component, không biết lớp cụ thể bên trong | Proxy biết target cụ thể hoặc tạo target khi cần |
+
+Ranh giới không tuyệt đối: một caching decorator có thể bỏ qua lời gọi bên trong khi cache hit, gần với Proxy. Khi phỏng vấn, hãy trả lời bằng ý định và cách cấu thành: phí tính toán nghiệp vụ được ghép theo cửa hàng/chiến dịch là Decorator; khung giao dịch bao quanh một method Spring là Proxy. Đừng gọi {{@Transactional}} là Decorator nghiệp vụ.
+
+### Khi nào không nên dùng Decorator
+
+- Chỉ có 1–2 quy tắc cố định, ít đổi: một method với thứ tự rõ ràng và vài test dễ đọc hơn 5 class nhỏ.
+- Quy tắc phụ thuộc toàn cục, ví dụ bậc thuế theo tổng giá trị nhiều dòng hàng hoặc cần xem toàn bộ giỏ: hãy truyền một object ngữ cảnh (context) hoặc dùng Strategy/rule engine thay vì cố ép mọi thứ thành hàm một biến {{amount -> amount}}.
+- Cần báo cáo breakdown từng bước cho khách hàng: interface chỉ trả về một số tiền sẽ mất chi tiết; hãy thiết kế kết quả trả về gồm tổng và danh sách dòng {{rule, amountBefore, amountAfter}} hoặc ghi audit trail ngay trong từng bước.
+- Hành vi là quan tâm xuyên suốt kỹ thuật (log, metric, transaction): framework như Spring AOP/Filter đã có cơ chế; tự bọc tay dễ trùng lặp và khó kiểm soát thứ tự.
+- Cần cấu hình động từ xa mà không có kiểm soát: chuỗi decorator dựng từ chuỗi tên rule dễ tạo thứ tự sai hoặc vòng lặp; phải validate danh sách rule, chống trùng, giới hạn độ sâu và có phiên bản cấu hình.
+
+### Bẫy production
+
+- **Decorator có trạng thái và được chia sẻ:** nếu decorator là singleton Spring bean và giữ amount/merchant trong field, request đồng thời sẽ ghi đè nhau. Hãy để decorator không trạng thái, nhận amount qua tham số và trả kết quả mới.
+- **Làm tròn ở từng bước:** làm tròn 3 lần có thể lệch 1–2 đồng mỗi giao dịch; với 1 triệu giao dịch/ngày là triệu đồng mỗi ngày. Chỉ làm tròn tại biên theo quy định, hoặc ghi rõ scale trung gian.
+- **Dùng double cho tiền:** sai số nhị phân tích lũy; dùng {{BigDecimal}} hoặc số nguyên đồng nếu mọi quy tắc là số nguyên.
+- **Vòng lặp hoặc độ sâu bất thường:** ai đó vô tình bọc một decorator vào chính nó hoặc nối chuỗi vô hạn gây {{StackOverflowError}}; hãy dựng chuỗi từ danh sách hữu hạn và kiểm tra không trùng/không vòng.
+- **Khó debug khi chuỗi sâu:** thêm khả năng trả breakdown hoặc log ở mức debug có tên rule và số tiền trước/sau; không log toàn bộ dữ liệu nhạy cảm.
+- **Cache kết quả phí:** khi thuế hoặc khuyến mãi đổi, cache cũ trả sai tiền; nếu cache, đưa phiên bản cấu hình vào key hoặc xóa cache khi cập nhật.
+
+### Ví dụ đời thực
+
+Một cổng thanh toán xử lý khoảng 900.000 giao dịch/ngày, mỗi giao dịch chịu 4 quy tắc độc lập (phí nền 1,2%, khuyến mãi giảm 10%, trần 25.000 đồng, VAT 8%). Code cũ dùng kế thừa với 16 lớp con cho các tổ hợp; 2% giao dịch (18.000/ngày) vượt trần. Một bản sửa thêm phí cố định 1.000 đồng phải đụng nhiều lớp con và mất 5 ngày test. Trong lúc đó, hai lớp con áp VAT trước trần còn hai lớp khác áp trần trước VAT, gây lệch 2.000 đồng trên mỗi giao dịch vượt trần; sau 12 ngày đối soát phát hiện chênh 432 triệu đồng. Điều tra chỉ ra công thức bị nhân bản ở 16 lớp và thứ tự bước không được test. Team refactor thành {{BaseFee}} + 4 decorator, dựng chuỗi theo cấu hình có phiên bản, làm tròn một lần ở biên bằng {{BigDecimal}} và {{HALF_UP}}, thêm test bảng cho 16 tổ hợp trong đó có ca vượt trần. Kết quả: còn 5 lớp thay vì 16, thêm quy tắc phí cố định mất 1 ngày thay vì 5 ngày, chênh lệch đối soát về 0 trong 90 ngày liên tiếp, và p99 thời gian tính phí không thay đổi đáng kể (chi phí vài lời gọi method nhỏ so với lời gọi mạng tới cổng thanh toán). Một bài học phụ: lớp PromoFee ban đầu để trạng thái mã khuyến mãi trong field của singleton, gây rò rỉ khuyến mãi giữa các request khi tải cao; sửa bằng cách truyền mã khuyến mãi qua tham số mỗi lần tính.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Với pipeline tính phí, tôi dùng Decorator vì các quy tắc như khuyến mãi, trần phí, VAT là độc lập và có thể kết hợp; nếu dùng kế thừa thì 4 quy tắc sinh tới 16 lớp con, thêm quy tắc thành 32, còn Decorator chỉ cần một lớp nền và một lớp cho mỗi quy tắc. Mỗi decorator cùng interface, giữ tham chiếu tới lớp bên trong, gọi vào rồi biến đổi kết quả; chuỗi được dựng theo cấu hình cửa hàng. Điều quan trọng là thứ tự không giao hoán: trần phí trước VAT cho 25.000, VAT trước trần cho 27.000 trên cùng giao dịch 5 triệu; nên thứ tự phải là cấu hình có phiên bản và có test bảng. Tôi dùng BigDecimal, làm tròn một lần ở biên, decorator không giữ trạng thái. Decorator khác Proxy ở ý định: Decorator thêm hành vi nghiệp vụ và do mình ghép chuỗi, Proxy kiểm soát truy cập hoặc vòng đời và thường do framework tạo như proxy của @Transactional. Tôi không dùng Decorator khi chỉ một hai quy tắc cố định, hoặc khi quy tắc cần nhìn toàn bộ giỏ hàng; lúc đó method rõ ràng hoặc Strategy/rule engine phù hợp hơn."
+
+> Senior tip: Phí là tiền, nên mọi bước tính phí nên trả về breakdown có tên quy tắc và số tiền trước/sau; khi khách khiếu nại bạn có bằng chứng thay vì phải chạy lại code. Tôi từng thấy lệch 2.000 đồng mỗi giao dịch vì đặt trần trước hay sau VAT, và số lệch cộng dồn thành hàng trăm triệu đồng trước khi bị phát hiện; hãy biến thứ tự quy tắc thành cấu hình có phiên bản và test golden cho các tổ hợp quan trọng ngay từ đầu.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Kể Decorator nhưng không nói thứ tự bọc quyết định kết quả và phải test thứ tự.
+- Không phân biệt Decorator với Proxy, hoặc nói Proxy cũng chỉ là Decorator đổi tên.
+- Quên các chi tiết tiền tệ: BigDecimal, làm tròn một lần, không dùng double.
+- Không nêu khi nào Decorator là over-engineering (1–2 quy tắc cố định, hoặc quy tắc phụ thuộc toàn cục).
+
+`,
+    follow: [
+      'Nếu thứ tự quy tắc phí lấy từ database hoặc cấu hình xa, bạn validate và version thế nào?',
+      'Decorator và Chain of Responsibility khác nhau ở điểm nào khi cả hai đều là chuỗi xử lý?',
+      'Bạn làm gì để có breakdown từng bước phí mà không phá interface FeeCalculator?',
+    ],
+    tags: ['Decorator', 'Proxy', 'fee pipeline', 'BigDecimal', 'inheritance explosion', 'Spring AOP', 'VAT', 'structural pattern'],
+    refs: [
+      { type: 'article', title: 'Decorator Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/decorator' },
+      { type: 'article', title: 'Proxy Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/proxy' },
+    ],
+  },
+
+  {
+    id: 'patterns-031',
+    topic: 'patterns',
+    level: 'senior',
+    q: 'Một quy trình đặt hàng gồm các bước cố định: kiểm tra giỏ, giữ kho, tính phí, thu tiền, xác nhận. Phần giữ kho và thu tiền khác nhau theo kênh (thẻ, ví, COD, chuyển khoản). Khi nào bạn chọn Template Method (khung ở lớp cha), khi nào chọn Strategy (ghép thành phần)? Cho ví dụ và nói rõ lỗi hay gặp của mỗi cách.',
+    a: `**Tóm tắt:** Template Method và Strategy đều cho phép thay đổi một phần hành vi, nhưng khác nhau ở cơ chế và điểm mở rộng: Template Method đặt khung thứ tự các bước trong một lớp cha và để lớp con điền các bước con bằng kế thừa; Strategy tách phần biến đổi thành interface riêng và ghép implementation vào context bằng composition. Chọn Template Method khi thứ tự và các bước chung là hợp đồng cố định, chỉ vài bước nhỏ thay đổi ổn định theo lớp con; chọn Strategy khi cả thuật toán hoặc nhiều bước thay đổi theo kênh, tenant, cấu hình, cần chọn lúc runtime hoặc ghép nhiều biến thể. Thực tế tốt nhất thường là kết hợp: một khung cố định nhỏ và Strategy cho những bước thay đổi.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Template Method (phương thức mẫu):** mẫu hành vi trong đó lớp cha định nghĩa một method khung chứa thứ tự các bước của thuật toán; method khung gọi các bước trừu tượng (abstract) hoặc hook để lớp con cài đặt. Ví dụ đời thường: công thức nấu phở có thứ tự cố định (luộc xương, nêm nước dùng, trụng bánh, thêm thịt), còn mỗi quán khác nhau ở cách nêm và loại bánh.
+- **Strategy (chiến lược):** mẫu hành vi định nghĩa một interface cho họ thuật toán, mỗi implementation là một thuật toán cụ thể; context giữ tham chiếu tới interface và gọi nó. Ví dụ đời thường: một chuyến giao hàng không cần biết thuật toán tìm đường, chỉ gọi {{planRoute}}; thuật toán có thể đổi giữa "nhanh nhất", "rẻ nhất", "ít phát thải" mà không đổi chuyến xe.
+- **Inheritance (kế thừa) và composition (ghép thành phần):** kế thừa là quan hệ "là-một" (CardCheckout là một CheckoutFlow), ghép thành phần là quan hệ "có-một" (CheckoutService có một ChargeStrategy). Mỗi class Java chỉ kế thừa được một lớp cha, còn ghép nhiều thành phần thì thoải mái.
+- **Abstract method và hook:** abstract method là method không có thân, lớp con bắt buộc ghi đè; hook là method có cài đặt mặc định, lớp con có thể ghi đè nếu muốn (ví dụ {{confirm}} mặc định ghi nhận bình thường, kênh đặc biệt có thể chèn bước kiểm tra thêm).
+- **final method:** method không cho phép lớp con ghi đè. Trong Template Method, method khung thường là {{final}} để khóa thứ tự các bước, lớp con chỉ được thay đổi từng bước con.
+- **Hollywood principle:** "Đừng gọi chúng tôi, chúng tôi gọi bạn" — trong Template Method, lớp cha gọi ngược lại các method mà lớp con cài đặt; lớp con không tự điều khiển trình tự.
+- **Fragile base class (lớp cha dễ vỡ):** thay đổi nhỏ trong lớp cha có thể làm vỡ nhiều lớp con vì chúng phụ thuộc vào chi tiết hoặc thứ tự bên trong lớp cha dù không ghi trong hợp đồng.
+- **Functional interface / lambda:** interface có đúng một method trừu tượng; từ Java 8 có thể viết implementation ngắn bằng lambda, hữu ích khi Strategy chỉ một method và ít phức tạp. Ví dụ {{Function<Order, ChargeResult>}}.
+- **Dependency Injection (DI):** Spring tạo bean và truyền phụ thuộc vào constructor thay cho việc class tự gọi {{new}}; nhờ vậy context có thể nhận Strategy theo cấu hình hoặc theo kênh.
+- **COD và BNPL:** COD (cash on delivery) là thanh toán khi nhận hàng, chưa thu tiền lúc đặt; BNPL (buy now pay later) là mua trước trả sau, thường chưa có tiền ngay nhưng cần xác nhận bằng đơn vị tài chính.
+- **p95:** chỉ số 95% request nhanh hơn mức này; hữu ích để biết độ trễ thực tế thay vì chỉ nhìn trung bình.
+
+### Cái gì và vì sao cần chọn đúng
+
+Quy trình đặt hàng có 5 bước cố định: kiểm tra giỏ, giữ kho, tính phí, thu tiền, xác nhận. Có hai loại biến đổi khác nhau cần phân biệt:
+
+- **Thứ tự/thành phần khung cố định:** luôn phải kiểm tra giỏ trước khi thu tiền, luôn phải ghi nhận đơn sau khi thu tiền; các bước này là hợp đồng nghiệp vụ, không được cho kênh tự đổi.
+- **Cài đặt từng bước:** giữ kho cho thẻ có thể khác giữ kho cho COD (có thể không giữ hàng cho COD tới khi gọi khách), thu tiền qua cổng thẻ khác trừ ví, COD không gọi cổng mà ghi nợ.
+
+Template Method giải quyết loại thứ nhất bằng cách nhét thứ tự vào lớp cha; Strategy giải quyết loại thứ hai bằng cách tách phần cài đặt khỏi context. Nếu trộn lẫn hai điều này, bạn dễ có lớp cha phình to hoặc nhiều class con phải kế thừa lại phần khung chỉ để đổi một bước.
+
+### Template Method hoạt động thế nào
+
+~~~java
+abstract class CheckoutFlow {
+    final CheckoutResult placeOrder(Order o) {   // final: khóa thứ tự bước, lớp con không đổi được
+        validate(o);                             // luật chung
+        reserve(o);                              // bước thay đổi
+        charge(o);                               // bước thay đổi
+        return confirm(o);                       // hook có mặc định
+    }
+    private void validate(Order o) { /* kiểm tra giỏ, giá, tồn kho theo luật chung */ }
+    protected abstract void reserve(Order o);
+    protected abstract void charge(Order o);
+    protected CheckoutResult confirm(Order o) { return CheckoutResult.ok(o.id()); }
+}
+
+class CardCheckout extends CheckoutFlow {
+    protected void reserve(Order o) { /* giữ hàng cho thẻ */ }
+    protected void charge(Order o) { /* gọi cổng thẻ */ }
+}
+~~~
+
+Khi gọi {{new CardCheckout().placeOrder(order)}}, method {{placeOrder}} nằm ở lớp cha chạy trước; đến dòng {{reserve(o)}} thì JVM dùng cơ chế dynamic dispatch (gọi method theo kiểu thật của object lúc chạy) nên gọi bản ghi đè ở {{CardCheckout}}. Lớp cha kiểm soát trình tự, lớp con chỉ điền bước. JDK và Spring có nhiều ví dụ: {{HttpServlet.service()}} phân luồng sang {{doGet}}/{{doPost}}; {{AbstractApplicationContext.refresh()}} của Spring chạy chuỗi bước cố định và gọi hook {{onRefresh()}} cho subclass; {{AbstractList}} cài sẵn nhiều method dựa trên {{get}} và {{size}} mà lớp con phải cung cấp.
+
+Ưu điểm: không lặp thứ tự ở từng kênh, thêm luật chung một chỗ, lớp con ngắn. Nhược điểm: lớp con dính chặt vào lớp cha; thêm một biến thể mới là thêm một lớp con kế thừa toàn bộ; lớp cha đổi có thể làm vỡ các lớp con; Java chỉ cho kế thừa một lớp nên nếu sau này cần biến đổi cả cách giữ kho lẫn cách tính phí theo nhiều trục thì cây kế thừa phình ra.
+
+### Strategy hoạt động thế nào
+
+~~~java
+interface ChargeStrategy { ChargeResult charge(Order o); }
+
+class CardCharge implements ChargeStrategy {
+    public ChargeResult charge(Order o) { /* gọi cổng thẻ */ return ChargeResult.ok(); }
+}
+class CodCharge implements ChargeStrategy {
+    public ChargeResult charge(Order o) { /* ghi nợ, chưa thu tiền */ return ChargeResult.pending(); }
+}
+
+class CheckoutService {
+    private final ChargeStrategy charge;          // ghép lúc tạo, đổi theo kênh hoặc cấu hình
+    CheckoutService(ChargeStrategy charge) { this.charge = charge; }
+    CheckoutResult placeOrder(Order o) {
+        validate(o);
+        reserve(o);
+        ChargeResult r = charge.charge(o);        // chỉ bước biến đổi được tách ra
+        return confirm(o, r);
+    }
+}
+~~~
+
+Ở đây {{CheckoutService}} chỉ "có một" {{ChargeStrategy}}, không kế thừa. Có thể chọn implementation lúc runtime theo kênh thanh toán, theo tenant, theo môi trường; trong Spring, tiêm {{Map<String, ChargeStrategy>}} hoặc danh sách bean và chọn theo mã kênh, thêm kênh mới là thêm một bean, không sửa context. Nhược điểm: nhiều class nhỏ hơn, phải có chỗ chọn implementation (nếu chọn bằng switch thì lại tái sinh switch cũ), và bản thân Strategy không đảm bảo thứ tự các bước; context phải giữ trình tự hoặc kết hợp với một khung.
+
+### Bảng so sánh Template Method và Strategy
+
+| Tiêu chí | Template Method | Strategy |
+|---|---|---|
+| Cơ chế | Kế thừa: lớp cha giữ khung, lớp con ghi đè bước con | Ghép thành phần: context giữ interface, nhận implementation |
+| Khóa thứ tự bước | Có, nếu method khung là final | Không tự có; context hoặc pipeline phải giữ |
+| Thêm biến thể | Thêm lớp con kế thừa lớp cha | Thêm implementation mới, không đụng context |
+| Đổi lúc runtime | Hạn chế: thường chọn subclass lúc tạo; có thể đổi bằng cách tạo object khác | Dễ: đổi implementation theo request/cấu hình/tenant |
+| Số trục biến đổi | Một trục (cây kế thừa), kế thừa bị giới hạn một lớp cha | Nhiều trục: ghép nhiều Strategy độc lập, dễ phối hợp |
+| Test | Phải test cả lớp con và hành vi khung; khó test riêng nếu khung lớn | Test từng implementation độc lập, context test với fake strategy |
+| Nhược điểm chính | Fragile base class, lớp cha phình to, con dính cha | Nhiều object, cần cơ chế chọn, dễ tản mát luồng nếu không có khung |
+| Khi nên dùng | Thứ tự cố định, nhiều code dùng chung, vài bước nhỏ thay đổi ổn định | Thuật toán/biến thể thay đổi nhiều, cần chọn lúc runtime, nhiều trục biến đổi |
+
+~~~flow
+title: Chọn Template Method hay Strategy
+dir: TB
+change{Phần biến đổi là gì?}
+fixed{Thứ tự các bước cố định?}
+tm[Template Method - khung lớp cha]
+st[Strategy - ghép thành phần]
+hybrid[Khung cố định + Strategy cho bước đổi]
+change -> fixed: Cả quy trình
+fixed -> tm: Có, chỉ vài bước con đổi
+fixed -> st: Không, quy trình đổi theo kênh
+change -> st: Một bước độc lập
+change -> hybrid: Nhiều bước rời, có bước cố định
+~~~
+
+Thực tế thường không chọn một trong hai một cách cực đoan: giữ một method khung nhỏ, final trong một service (không cần subclass) để bảo đảm thứ tự, và dùng Strategy cho những bước thật sự biến đổi như giữ kho, thu tiền, tính phí. Cách kết hợp này có ưu điểm của cả hai: khóa thứ tự mà không tạo cây kế thừa. Nếu quy trình chỉ có một biến thể hoặc rất ít thay đổi, đừng tạo interface/strategy nào cả; một method với các bước rõ ràng và test là đủ.
+
+### Lỗi hay gặp của Template Method
+
+- **Gọi method overridable trong constructor:** lớp cha gọi {{init()}} hoặc một hook trong constructor; JVM dispatch vào bản ghi đè của lớp con trước khi field của lớp con được khởi tạo, nên field bằng null hoặc 0. Ví dụ lớp con có {{String channel = "CARD";}} nhưng {{channel}} còn null khi hook chạy. Quy tắc: constructor chỉ gán dữ liệu, không gọi method có thể bị ghi đè; hãy hoàn tất khởi tạo rồi mới gọi {{placeOrder}}.
+- **Quá nhiều hook và boolean flag:** 10–15 protected method cộng các cờ như {{isWallet}}, {{isCod}} biến lớp cha thành nơi chứa mọi logic của mọi kênh; thêm kênh mới phải sửa lớp cha, đúng thứ cần tránh. Khi số hook tăng hoặc xuất hiện cờ theo kênh, đó là tín hiệu chuyển phần biến đổi sang Strategy.
+- **Lớp con quên gọi {{super}}: hoặc ghi đè sai contract:** nếu lớp cha trông chờ lớp con gọi {{super.confirm()}} thì rất dễ quên; tốt hơn là giữ các bước chung trong method không ghi đè được và chỉ mở đúng điểm cần mở.
+- **Đặt annotation Spring lên method final:** CGLIB proxy được Spring dùng để thực hiện {{@Transactional}}, {{@Cacheable}} không thể ghi đè method final, nên annotation trên method khung final có thể bị bỏ qua âm thầm. Hãy đặt giao dịch ở method public không final hoặc ở object gọi vào.
+- **Kế thừa trái nghiệp vụ:** kênh thanh toán không phải là một loại "CheckoutFlow" theo nghĩa là-một; ép nó kế thừa khiến đổi cách giữ kho và cách thu tiền cùng lúc phải tạo cây lớp con tổ hợp.
+
+### Lỗi hay gặp của Strategy
+
+- **Tái sinh switch khi chọn Strategy:** tạo interface rồi vẫn viết {{switch (channel)}} để chọn implementation; hãy dùng Map từ mã kênh tới bean, kiểm tra trùng/thiếu lúc khởi động để fail fast.
+- **Strategy singleton giữ trạng thái:** bean Spring mặc định là singleton dùng chung; nếu giữ số tiền, mã đơn trong field thì request đồng thời ghi đè nhau. Strategy nên không trạng thái, dữ liệu theo request truyền qua tham số.
+- **Annotation không có hiệu lực:** nếu Strategy được tạo bằng {{new}} hoặc gọi nội bộ trong cùng bean, proxy của Spring không đi qua nên {{@Transactional}} bị bỏ qua; implementation phải là bean được inject hoặc gọi qua proxy.
+- **Không ai giữ trình tự:** nhiều Strategy cho nhiều bước nhưng context gọi sai thứ tự hoặc kênh tự gọi lẫn nhau; hãy giữ một method điều phối/pipeline rõ ràng.
+- **Quá nhiều interface cho một method đơn giản:** Strategy nhỏ có thể thay bằng lambda/functional interface hoặc vài dòng if; đừng tạo hệ thống class cho bài toán 2 biến thể cố định.
+
+### Ví dụ đời thực
+
+Một sàn thương mại điện tử có 5 kênh thanh toán: thẻ, ví điện tử, COD, chuyển khoản và BNPL (mua trước trả sau), dùng chung một quy trình 7 bước. Code cũ là lớp cha {{BaseCheckoutService}} khoảng 900 dòng với 14 protected hook và 5 boolean flag; mỗi lần thêm kênh phải sửa lớp cha và ít nhất 2 lớp con, thời gian release khoảng 6 ngày. Tháng 3/2025, một thay đổi cho BNPL trong lớp cha giả định hook {{charge()}} luôn trả về kết quả khác null; lớp con COD ghi đè {{charge()}} rỗng và trả null, nên bước {{confirm()}} ném {{NullPointerException}}. Khoảng 1.500 đơn COD/ngày bị treo ở trạng thái chờ thanh toán trong 4 giờ trước khi rollback, khoảng 250 khách phải đặt lại. Điều tra cho thấy lớp con phụ thuộc vào giả định ngầm của lớp cha, và không có test nào chạy riêng từng kênh qua thay đổi đó. Team refactor: giữ thứ tự 7 bước trong một method final của {{CheckoutService}} (không dùng subclass), tách hai bước biến đổi thành {{ReserveStrategy}} và {{ChargeStrategy}}; 5 kênh là 5 bean {{ChargeStrategy}}, COD trả rõ {{ChargeResult.pending()}} thay vì rỗng; bỏ cả 5 boolean flag. Kết quả: hook từ 14 xuống 2, thêm kênh BNPL trước đây 6 ngày còn 2 ngày, bộ test gồm 40 test strategy cộng 10 test luồng thay cho 180 integration test chạy chậm, 6 tháng tiếp theo không còn regression dây chuyền, p95 đặt hàng giảm từ 240ms xuống 190ms nhờ bỏ chuỗi if-else kênh lặp trong từng bước.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Tôi phân biệt bằng hai câu hỏi: thứ tự các bước có phải hợp đồng nghiệp vụ cố định không, và phần biến đổi là cả quy trình hay chỉ vài bước. Nếu thứ tự cố định và chỉ vài điểm nhỏ thay đổi theo kênh, tôi dùng Template Method: lớp cha giữ method final điều khiển thứ tự, gọi các abstract method hoặc hook; lớp con chỉ điền bước. Nếu cả thuật toán hoặc nhiều bước thay đổi theo kênh, tenant, hoặc cần chọn runtime hay ghép nhiều biến thể, tôi dùng Strategy: interface nhỏ, các implementation độc lập, context nhận qua constructor, Spring tiêm bean theo kênh để thêm kênh chỉ thêm class. Thực tế tôi thường kết hợp: giữ khung thứ tự trong một orchestrator ổn định, tách bước biến đổi thành Strategy; như vậy không cần kế thừa. Bẫy của Template Method là lớp cha phình to vì quá nhiều hook, fragile base class, và gọi method overridable trong constructor. Bẫy của Strategy là tạo lại switch chọn strategy hoặc để state trong singleton bean. Tôi luôn test thứ tự bước và từng strategy; khi refactor 5 kênh thanh toán từ base 14 hook xuống 2 strategy, thời gian thêm kênh giảm từ 6 ngày xuống 2 ngày."
+
+> Senior tip: Template Method khóa thứ tự nên hãy để method khung là final, nhưng nhớ CGLIB của Spring không proxy được method final: đừng đặt @Transactional hay @Cacheable lên chính method khung final đó. Khi số hook vượt quá 3 hoặc bắt đầu xuất hiện boolean flag theo kênh, đó là tín hiệu chuyển phần biến đổi sang Strategy. Tôi đã thấy một lớp cha 14 hook gây regression cho kênh không liên quan, mất 4 giờ và ảnh hưởng 1.500 đơn/ngày; từ đó quy ước của team là hook phải có lý do nghiệp vụ rõ và mỗi strategy phải có test riêng.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Chỉ mô tả định nghĩa hai pattern mà không nói tiêu chí chọn và ví dụ kết hợp.
+- Nói Template Method luôn tốt hơn hoặc Strategy luôn tốt hơn, không nói đánh đổi.
+- Quên bẫy gọi method overridable trong constructor hoặc annotation trên method final.
+- Không nhắc Strategy vẫn có thể tái sinh switch ở chỗ chọn implementation.
+
+`,
+    follow: [
+      'Template Method và Strategy có thể kết hợp trong cùng một service như thế nào?',
+      'Vì sao gọi method overridable trong constructor lại nguy hiểm trong Java? Cho ví dụ.',
+      'Với Spring bean, chọn Strategy theo kênh thanh toán thế nào để không sinh lại switch?',
+    ],
+    tags: ['Template Method', 'Strategy', 'inheritance', 'composition', 'fragile base class', 'polymorphism', 'Spring AOP'],
+    refs: [
+      { type: 'article', title: 'Template Method Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/template-method' },
+      { type: 'article', title: 'Strategy Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/strategy' },
+    ],
+  },
+
+  {
+    id: 'patterns-032',
+    topic: 'patterns',
+    level: 'lead',
+    q: 'Tầng nghiệp vụ đang rối vì OrderService gọi trực tiếp InventoryService, PaymentGateway, MailService, LoyaltyService và tự viết SQL; nhiều service gọi chéo nhau. Bạn dùng Mediator, Repository và Unit of Work thế nào để giảm phụ thuộc trực tiếp, và đánh đổi của từng mẫu khi áp dụng ở quy mô team lớn?',
+    a: `**Tóm tắt:** Ba mẫu giải ba vấn đề khác nhau: Mediator gom tương tác giữa nhiều cộng tác viên vào một điểm điều phối để chúng không gọi chéo nhau; Repository che chi tiết lưu trữ sau interface hướng nghiệp vụ; Unit of Work gom nhiều thay đổi của một use case vào một giao dịch, chỉ commit một lần. Trong backend Java, một use case (application service) thường đóng vai trò mediator, có biên Unit of Work, gọi các Repository/Port và để domain aggregate giữ invariant. Đánh đổi chính: mediator dễ thành God Service, Repository dễ rò rỉ JPA/lazy/N+1 và thêm mapping, Unit of Work dễ làm transaction dài, giữ kết nối và khóa quá lâu nếu gọi mạng bên ngoài trong giao dịch.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Mediator (hòa giải viên):** mẫu hành vi đưa một object trung tâm điều phối tương tác giữa nhiều object "đồng nghiệp" để chúng không tham chiếu trực tiếp lẫn nhau. Ví dụ đời thường: điều phối viên ở sân bay nhận yêu cầu từ hãng bay, khách và an ninh rồi điều phối; các bên không gọi nhau trực tiếp. Trong backend, use case orchestrator là một dạng mediator thực dụng.
+- **Facade và Mediator khác nhau:** Facade chỉ che một hệ thống con theo một chiều (client gọi vào, hệ thống con không biết Facade); Mediator điều phối tương tác giữa các đồng nghiệp, có thể hai chiều và có quyết định luồng xử lý.
+- **Repository (kho lưu trữ):** abstraction cung cấp giao diện giống collection cho object nghiệp vụ, ẩn SQL/JPA/HTTP bên dưới. Ví dụ đời thường: bạn nói với thủ thư "tìm quyển sách mã X", thủ thư tự vào kho tìm; bạn không cần biết sách nằm kệ nào hay kho dùng máy gì.
+- **DAO và Repository:** DAO (data access object) thường gắn với bảng/row và thao tác dữ liệu thô như {{insertOrderRow}}; Repository gắn với domain/aggregate, ví dụ {{save(order)}} lưu cả đơn và dòng hàng như một đơn vị nghiệp vụ. Repository có thể dùng DAO/ORM bên trong.
+- **Aggregate và aggregate root:** aggregate là cụm object nghiệp vụ phải luôn nhất quán cùng nhau (ví dụ Order và các OrderLine); aggregate root là object đại diện đứng ngoài cụm (Order). Mọi thay đổi đi qua root, mọi người bên ngoài chỉ được giữ id của root.
+- **DDD (Domain-Driven Design):** cách thiết kế phần mềm lấy mô hình nghiệp vụ làm trung tâm, chia hệ thống thành các miền và giữ nhất quán theo aggregate; không phải thư viện hay framework, chỉ là tập nguyên tắc thiết kế.
+- **Anemic domain model (mô hình miền thiếu máu):** entity chỉ có getter/setter, toàn bộ logic nghiệp vụ nằm ở service; dễ sinh mediator/God Service ôm hết logic và dữ liệu không tự bảo vệ invariant.
+- **Unit of Work (đơn vị công việc):** object theo dõi các thay đổi trên nhiều object trong một giao dịch nghiệp vụ và commit một lần ở cuối, hoặc rollback tất cả nếu có lỗi. Ví dụ đời thường: một phiếu thu ghi nhiều khoản, cuối ca kế toán đối soát và chốt một lần chứ không chốt từng dòng.
+- **Transaction (giao dịch) và ACID:** giao dịch DB đảm bảo tất cả hoặc không (atomicity), giữ trạng thái hợp lệ (consistency), cô lập giữa các giao dịch (isolation) và bền sau commit (durability). Commit là chốt, rollback là huỷ.
+- **JPA, Hibernate, ORM:** JPA là chuẩn Java cho ánh xạ object sang bảng; Hibernate là implementation phổ biến mà Spring Boot 3.x dùng mặc định; ORM (object-relational mapping) là kỹ thuật ánh xạ object sang bảng. Đọc thêm về Hibernate 6.x nếu phỏng vấn sâu.
+- **Persistence context, identity map, dirty checking, flush:** persistence context là vùng nhớ Hibernate quản lý entity trong một giao dịch; identity map đảm bảo mỗi dòng bảng chỉ có một object trong vùng; dirty checking so entity với snapshot để tự sinh câu UPDATE khi phát hiện thay đổi; flush là lúc các câu SQL được gửi xuống DB (thường trước commit).
+- **Spring @Transactional:** annotation đánh dấu method chạy trong giao dịch; Spring bọc bean bằng proxy để mở transaction trước method và commit/rollback sau. Mặc định chỉ rollback với RuntimeException và Error; checked exception phải khai báo {{rollbackFor}} nếu muốn rollback.
+- **AOP proxy và self-invocation:** Spring AOP tạo proxy quanh bean; nếu method trong cùng bean tự gọi method khác của chính nó (self-invocation), lời gọi không đi qua proxy nên @Transactional có thể mất tác dụng.
+- **Connection pool và HikariCP:** pool là tập kết nối DB được mở sẵn và dùng lại; HikariCP là pool mặc định trong Spring Boot. Nếu mọi kết nối đều bị giữ bởi transaction chậm, request mới phải chờ và có thể hết giờ.
+- **Little's Law:** số việc đang xử lý đồng thời xấp xỉ tốc độ đến nhân thời gian xử lý (ví dụ 50 request/giây nhân 0,5 giây = 25 request đồng thời).
+- **Port và adapter:** port là interface đặt ở lõi nghiệp vụ (ví dụ {{OrderRepository}}); adapter là implementation công nghệ ở ngoài (JPA, HTTP, Kafka). Lõi phụ thuộc vào port, adapter phụ thuộc vào lõi, nhờ đó thay DB hay test bằng fake không sửa nghiệp vụ.
+- **Idempotency (tính bất biến của thao tác):** gửi cùng một yêu cầu nhiều lần chỉ có tác dụng một lần nhờ khóa chống trùng (idempotency key). Ví dụ gửi lại yêu cầu trừ tiền với cùng mã khóa sẽ không bị trừ hai lần.
+- **Outbox pattern:** ghi việc cần gửi (ví dụ lệnh gọi cổng thanh toán hoặc sự kiện) vào một bảng trong cùng transaction DB, sau đó worker đọc bảng và gửi ra ngoài; đảm bảo không mất việc dù commit DB thành công rồi tiến trình chết.
+- **OSIV (open session in view):** thuộc tính của Spring Boot giữ EntityManager mở suốt quá trình render response để lazy loading chạy được; nó che lỗi thiết kế và kéo dài thời gian giữ kết nối, Spring Boot mặc định bật và có cảnh báo khi khởi động.
+
+### Cái gì và vì sao cần ba mẫu này
+
+Khi {{OrderService}} gọi trực tiếp 5 thành phần, tự viết SQL và các service gọi chéo nhau, có ba loại phụ thuộc bị trộn lẫn:
+
+- **Phụ thuộc giữa các cộng tác viên:** OrderService biết InventoryService, InventoryService lại biết OrderService, MailService được gọi từ nhiều chỗ; đồ thị phụ thuộc dày, khó test và dễ sinh phụ thuộc vòng (circular dependency). Mediator đưa tương tác về một use case trung gian.
+- **Phụ thuộc vào cơ chế lưu trữ:** service biết tên bảng, câu SQL, kiểu dữ liệu của DB; đổi schema hoặc viết test không cần DB trở nên khó. Repository tách nghiệp vụ khỏi chi tiết lưu trữ.
+- **Phụ thuộc về nhất quán dữ liệu:** một use case sửa đơn, trừ kho, ghi thanh toán; nếu mỗi repository tự commit thì có thể xong một phần rồi lỗi phần sau. Unit of Work gom toàn bộ thay đổi DB vào một giao dịch.
+
+Ba mẫu bổ sung cho nhau, không thay thế nhau: Mediator trả lời "ai điều phối ai làm việc gì", Repository trả lời "lưu dữ liệu ở đâu mà nghiệp vụ không cần biết", Unit of Work trả lời "các thay đổi đó có nhất quán hay không".
+
+### Kiến trúc kết hợp: use case là Mediator, biên là Unit of Work
+
+Luồng dưới đây cố ý tách hai giao dịch DB (tx1 và tx2) và gọi cổng thanh toán ở giữa, sau khi tx1 đã commit, để không giữ kết nối DB trong lúc chờ mạng:
+
+~~~seq
+title: Một use case đặt hàng qua Mediator và Unit of Work
+actors: Client | OrderUseCase | InventoryRepo | PaymentPort | OrderRepo
+Client -> OrderUseCase: placeOrder(cmd)
+note OrderUseCase: tx1 (Unit of Work): reserve + save PENDING
+OrderUseCase -> InventoryRepo: reserve(items)
+InventoryRepo --> OrderUseCase: đã giữ kho
+OrderUseCase -> OrderRepo: save(order PENDING)
+OrderRepo --> OrderUseCase: id, PENDING
+note OrderUseCase: commit tx1
+OrderUseCase -> PaymentPort: charge(idempotencyKey, amount)
+PaymentPort --> OrderUseCase: mã giao dịch
+note OrderUseCase: tx2 cập nhật PAID hoặc hủy nếu lỗi
+OrderUseCase -> OrderRepo: markPaid(id)
+OrderUseCase --> Client: 201 Created
+~~~
+
+~~~java
+interface OrderRepository { Order save(Order order); Optional<Order> findById(OrderId id); }
+interface InventoryPort { void reserve(OrderId id, List<Item> items); }
+interface PaymentPort { PaymentResult charge(OrderId id, Money amount); }
+
+@Service
+class PlaceOrderUseCase {                       // Mediator: điều phối một use case, không gọi chéo service
+    private final OrderRepository orders;
+    private final InventoryPort inventory;
+    private final PaymentPort payment;
+    private final TransactionTemplate tx;       // biên Unit of Work cho DB
+    PlaceOrderUseCase(OrderRepository o, InventoryPort i, PaymentPort p, TransactionTemplate tx) {
+        this.orders = o; this.inventory = i; this.payment = p; this.tx = tx;
+    }
+    OrderId handle(PlaceOrderCommand cmd) {
+        OrderId id = tx.execute(status -> {      // tx1: tất cả hoặc không cho DB
+            Order order = Order.create(cmd);     // invariant nằm trong aggregate Order
+            inventory.reserve(order.id(), cmd.items());
+            orders.save(order);                  // order ở trạng thái PENDING
+            return order.id();
+        });
+        // Gọi mạng SAU commit, không giữ connection/lock DB trong lúc chờ cổng thanh toán
+        PaymentResult result = payment.charge(id, cmd.amount());
+        tx.executeWithoutResult(status -> orders.findById(id).orElseThrow().markPaid(result));
+        // Production cần nhánh lỗi: charge lỗi -> tx2 đánh FAILED, nhả kho, retry cùng idempotency key
+        return id;
+    }
+}
+~~~
+
+Giải thích các quyết định trong code:
+
+- Ba interface {{OrderRepository}}, {{InventoryPort}}, {{PaymentPort}} là port ở lõi nghiệp vụ; implementation JPA gọi REST hoặc message queue là adapter ở ngoài. Đổi DB hoặc cổng thanh toán không sửa {{PlaceOrderUseCase}}; test use case dùng fake repository ghi vào {{HashMap}}.
+- {{PlaceOrderUseCase}} là mediator: nó là nơi duy nhất biết thứ tự của use case đặt hàng; Inventory, Payment, Order không biết nhau. Mỗi use case một lớp (đặt hàng, hủy, hoàn tiền) để tránh một mediator khổng lồ.
+- {{TransactionTemplate}} (hoặc {{@Transactional}} trên một bean public riêng) là biên Unit of Work. {{tx1}} chỉ chứa việc DB: reserve, save; nếu một bước ném RuntimeException, toàn bộ tx1 rollback. {{tx2}} cập nhật trạng thái sau khi cổng thanh toán trả về.
+- Trong JPA/Hibernate, entity {{Order}} được load trong tx2 và {{markPaid}} đổi field; dirty checking tự sinh UPDATE khi flush/commit, không cần gọi {{save}} lần nữa. Nếu dùng JDBC thuần hoặc MyBatis thì phải gọi câu UPDATE rõ ràng trong cùng tx.
+- Không đặt lời gọi HTTP/REST vào trong {{tx1}}: giao dịch DB không thể rollback việc cổng thanh toán đã trừ tiền, và giữ kết nối DB trong lúc chờ mạng sẽ làm cạn connection pool. Khi cần bảo đảm không mất việc, ghi ý định vào bảng outbox trong tx1 rồi worker gửi sau; khi gửi lại dùng idempotency key để không trừ tiền hai lần.
+
+### Mediator: giảm mạng phụ thuộc giữa các service
+
+**Cơ chế:** thay vì 5 service gọi nhau tạo tối đa N x (N-1) mũi tên, mỗi cộng tác viên chỉ nhận việc từ mediator/use case và không giữ tham chiếu tới cộng tác viên khác. Khi quy trình cần thêm bước (ví dụ kiểm tra gian lận trước khi giữ kho), bạn sửa một mediator thay vì sửa nhiều service và tránh vòng phụ thuộc.
+
+**Đánh đổi:**
+
+- Mediator dễ phình thành God Service (lớp làm quá nhiều việc, biết quá nhiều class) nếu một lớp điều phối cả chục use case; hãy tách theo use case và giữ mediator mỏng, chỉ điều phối thứ tự và transaction, còn invariant để aggregate đảm nhiệm.
+- Mediator có thể làm mô hình miền thiếu máu nếu mọi logic bị kéo từ entity lên mediator; hãy để {{Order}} tự kiểm tra trạng thái hợp lệ khi {{markPaid}} hoặc {{cancel}}.
+- Mediator là điểm nóng thay đổi và điểm nghẽn khi review; team lớn nên có quy ước mỗi use case một file, giới hạn số phụ thuộc (ví dụ 4–5) và không cho mediator gọi mediator khác.
+- Với luồng phân tán nhiều bước qua microservice, mediator in-memory không đủ; cần orchestrator bền (saga/state machine) có lưu trạng thái và bước bù trừ, cái giá là hạ tầng và độ phức tạp vận hành lớn hơn nhiều.
+
+### Repository: giảm phụ thuộc vào chi tiết lưu trữ
+
+**Cơ chế:** định nghĩa interface tại tầng lõi theo ngôn ngữ nghiệp vụ, ví dụ {{OrderRepository}} với {{findById}}, {{save}}; implementation ở tầng hạ tầng dùng JPA, JDBC hoặc gọi service khác. Mỗi aggregate root có một repository, {{save(order)}} lưu cả cụm Order và OrderLine trong một đơn vị nhất quán.
+
+**Đánh đổi:**
+
+- Thêm interface và lớp mapping giữa domain object và JPA entity; với CRUD đơn giản, mapping thủ công tốn công. Có thể dùng entity JPA làm domain nếu team chấp nhận phụ thuộc JPA trong domain, nhưng phải biết cái giá: lazy proxy, constructor, annotation rò rỉ vào nghiệp vụ.
+- Spring Data JPA cho phép viết {{interface OrderRepo extends JpaRepository<OrderEntity, Long>}} và tự sinh implementation, rất nhanh cho CRUD; nhưng nó trả về entity/Page của JPA, dễ kéo lazy association ra ngoài transaction gây {{LazyInitializationException}} hoặc N+1 query khi map sang DTO. Hãy đo số câu SQL, dùng fetch join hoặc {{@EntityGraph}}, hoặc projection cho màn hình đọc.
+- Repository generic kiểu {{BaseRepository<T, ID>}} cho mọi bảng làm mất ngôn ngữ nghiệp vụ và khuyến khích truy vấn chéo aggregate; ưu tiên repository theo aggregate, còn báo cáo phức tạp dùng query service/read model riêng.
+- Repository không nên tự mở transaction riêng cho từng lệnh khi nằm trong một use case nhiều bước; nếu mỗi {{save}} commit ngay thì bước sau lỗi để lại dữ liệu nửa vời. Transaction thuộc về use case/Unit of Work. Lưu ý trong Spring Data JPA, method ghi của repository mặc định có transaction riêng khi không có transaction bao ngoài.
+- Test: use case test bằng fake repository (nhanh, không cần DB); integration test repository nên chạy với DB thật cùng phiên bản, thường dùng Testcontainers (thư viện khởi động database thật trong container cho test) để bắt khác biệt SQL giữa H2 và PostgreSQL.
+
+### Unit of Work: gom thay đổi vào một giao dịch
+
+**Cơ chế:** mở giao dịch ở đầu use case, mọi thay đổi trên aggregate được ghi nhận; cuối use case gọi flush/commit một lần; lỗi xảy ra thì rollback toàn bộ thay đổi DB. Với JPA/Hibernate, {{EntityManager}} chính là Unit of Work: persistence context giữ identity map (mỗi dòng một object), dirty checking (tự phát hiện field đổi) và flush (sinh SQL) khi commit. Với JDBC thuần hoặc muốn kiểm soát rõ, dùng {{TransactionTemplate}} bọc các lệnh.
+
+**Đánh đổi và bẫy:**
+
+- Transaction dài giữ kết nối DB và khóa dòng; càng nhiều request đồng thời càng dễ cạn connection pool. Công thức Little's Law: số kết nối bị giữ xấp xỉ throughput nhân thời gian giữ transaction. Ví dụ 55 request/giây, mỗi transaction giữ 0,7 giây thì cần khoảng 38,5 kết nối; pool đặt 30 là chắc chắn có request phải chờ.
+- Không gọi mạng bên ngoài (HTTP, email, message queue đồng bộ) trong transaction DB; hãy gọi sau commit và dùng idempotency, outbox hoặc bước bù trừ. Nếu gọi trong transaction, DB rollback không lấy lại được tiền đã trừ ở cổng thanh toán.
+- Phát sự kiện trước commit có thể gửi email/thông báo cho đơn hàng cuối cùng bị rollback; dùng {{@TransactionalEventListener(phase = AFTER_COMMIT)}} hoặc ghi outbox trong cùng transaction.
+- {{@Transactional}} mất tác dụng khi self-invocation (method này gọi method khác cùng bean) hoặc khi bean được tạo bằng {{new}}; và mặc định không rollback với checked exception, phải khai báo {{rollbackFor}}.
+- Lazy loading ngoài transaction ném {{LazyInitializationException}}; bật OSIV để che lỗi là cái bẫy vì EntityManager bị giữ suốt request, dễ sinh N+1 và kéo dài connection. Nên tắt OSIV và fetch dữ liệu cần dùng trong transaction.
+- Transaction không phải công cụ chống mất cập nhật (lost update) khi hai người sửa cùng dòng; dùng khóa lạc quan {{@Version}} hoặc khóa bi quan tùy tình huống, và giữ transaction đủ ngắn.
+- Thay đổi đồng thời trên nhiều aggregate: một Unit of Work không nên ôm quá nhiều aggregate khác nhau nếu chúng không cần nhất quán tức thời; cân nhắc sự kiện/outbox hoặc saga để tránh lock chéo.
+
+### Bảng đánh đổi tổng hợp
+
+| Mẫu | Giảm phụ thuộc gì | Đánh đổi chính | Dấu hiệu lạm dụng | Nên dùng khi |
+|---|---|---|---|---|
+| Mediator | Phụ thuộc chéo giữa các cộng tác viên; gom thứ tự luồng | Thêm lớp trung gian; dễ thành God Service; điểm nóng thay đổi | Một lớp 1.000 dòng điều phối 20 use case; mediator gọi mediator khác | Luồng có nhiều cộng tác viên, cần thứ tự rõ, tránh vòng phụ thuộc |
+| Repository | Phụ thuộc SQL/JPA/DB trong nghiệp vụ | Mapping, interface; nguy cơ rò rỉ lazy/N+1; generic hóa quá mức | Repository cho từng bảng, trả entity lộ ra ngoài, query báo cáo nhét vào | Cần đổi lưu trữ, test nhanh bằng fake, giữ domain sạch |
+| Unit of Work | Phụ thuộc vào việc tự commit từng lệnh; đảm bảo nhất quán | Transaction dài, lock, cạn pool; bẫy proxy/lazy | Transaction bọc HTTP call, method @Transactional gọi nội bộ, OSIV bật | Một use case sửa nhiều dữ liệu DB cần tất cả hoặc không |
+
+### Lỗi hay gặp khi áp dụng
+
+- **Mediator thành God Service:** gộp mọi use case vào một {{OrderService}} 1.000 dòng; hãy tách {{PlaceOrderUseCase}}, {{CancelOrderUseCase}}, {{RefundOrderUseCase}} và giữ mỗi lớp vài chục dòng điều phối.
+- **Repository không tách khỏi transaction:** service gọi {{orders.save}} rồi {{inventory.decrease}}, mỗi lệnh commit riêng; lệnh thứ hai lỗi để lại đơn không có hàng đã trừ. Đặt biên giao dịch ở use case.
+- **Gọi cổng thanh toán trong transaction:** giữ kết nối DB trong lúc chờ HTTP và không rollback được giao dịch ngoài; gọi sau commit kèm idempotency.
+- **Gửi thông báo trước commit:** rollback xong khách vẫn nhận email xác nhận; dùng sau commit hoặc outbox.
+- **Quên self-invocation:** method public {{@Transactional}} gọi method khác trong cùng class; lời gọi không qua proxy nên không có transaction; tách sang bean khác hoặc gọi qua chính proxy.
+- **Tin vào OSIV và lazy:** mọi thứ chạy ở môi trường dev nhưng production bật/tắt khác nhau gây {{LazyInitializationException}} hoặc N+1; đo SQL và tắt OSIV có chủ đích.
+- **Không có trạng thái nghiệp vụ rõ:** cổng thanh toán lỗi sau khi DB đã ghi PENDING, cần state machine (PENDING -> PAID/FAILED/CANCELLED), retry với cùng idempotency key và bước bù nhả kho; đừng để trạng thái treo vô hạn.
+
+### Ví dụ đời thực
+
+Một nền tảng bán hàng online có {{OrderService}} 1.100 dòng, constructor nhận 9 phụ thuộc, trong đó {{OrderService}} và {{InventoryService}} gọi nhau vòng tròn. Khi nâng Spring Boot 2.5 lên 3.2, ứng dụng không khởi động được vì từ Spring Boot 2.6 mặc định cấm tham chiếu vòng (trước đó team bật tạm {{spring.main.allow-circular-references=true}} để che). Cùng lúc, method đặt hàng đánh dấu {{@Transactional}} và gọi cổng thanh toán HTTP mất trung bình 700ms bên trong giao dịch; SQL chỉ chiếm 9ms. HikariCP đặt tối đa 30 kết nối; giờ cao điểm 55 request/giây, theo Little's Law cần khoảng 55 x 0,7 = 38,5 kết nối nên pool luôn đầy, request phải chờ và báo lỗi hết giờ lấy kết nối ("Connection is not available, request timed out after 30000ms"). Khoảng 2% đơn thất bại giờ cao điểm, p99 đặt hàng 3,1 giây, APM (công cụ theo dõi thời gian từng request) cho thấy transaction kéo dài 720ms trong khi SQL chỉ 9ms. Team mất 6 tuần refactor: định nghĩa 3 port cho kho, thanh toán, đơn; tách 3 use case làm mediator; đưa invariant vào aggregate Order; repository JPA mỗi aggregate một cái; dùng {{TransactionTemplate}} cho biên Unit of Work; gọi thanh toán sau commit với idempotency key và worker retry/outbox; thông báo gửi sau commit; viết ADR (tài liệu ghi quyết định kiến trúc) để cả team thống nhất quy ước. Kết quả đo: constructor nhiều nhất 4 phụ thuộc, không còn vòng, nâng lên Spring Boot 3.2 khởi động bình thường; thời gian giữ transaction trung bình từ 700ms xuống 12ms; kết nối HikariCP cao nhất giảm từ 30/30 xuống 6; p99 đặt hàng từ 3,1 giây xuống 260ms; hệ thống chịu được 300 request/giây với cùng pool; lỗi hết giờ lấy kết nối từ 2% xuống 0 trong 6 tháng; 120 test use case chạy bằng fake repository mất khoảng 1 giây thay vì phải dựng DB. Cái giá: 6 tuần công sức, khoảng 12 file/interface mới phải bảo trì, và phải đào tạo team về quy ước transaction.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Tôi tách ba vấn đề. Mediator giảm phụ thuộc giữa các đối tượng: mỗi use case là một mediator mỏng điều phối kho, thanh toán, đơn hàng; các cộng tác viên không gọi nhau nên hết vòng phụ thuộc, mỗi use case một lớp tránh God Service. Repository che chi tiết lưu trữ: interface ở lõi theo aggregate, adapter JPA hoặc HTTP ở ngoài; test use case bằng fake repository; tránh generic repository theo bảng và trả entity lộ lazy/N+1. Unit of Work gom thay đổi của một use case vào một giao dịch; với JPA, EntityManager là Unit of Work nhờ identity map và dirty checking, Spring @Transactional mở đóng qua proxy. Nguyên tắc chính là transaction chỉ bao việc DB, không gọi mạng; thanh toán gọi sau commit với idempotency key và outbox hoặc bù trừ. Đánh đổi: mediator dễ phình và làm domain thiếu máu nên invariant nằm trong aggregate; repository thêm mapping và dễ rò rỉ JPA; transaction dài giữ lock và làm cạn pool, số kết nối đồng thời xấp xỉ throughput nhân thời gian transaction. Có dự án 55 request/giây nhân 0,7 giây là 38,5 kết nối trong khi pool có 30, nên chúng tôi tách thanh toán khỏi transaction; transaction từ 700ms xuống 12ms, p99 từ 3,1 giây xuống 260ms."
+
+> Senior tip: Câu hỏi tôi luôn hỏi khi review là: transaction của bạn kéo dài bao nhiêu ms và có cuộc gọi mạng nào bên trong không. Hãy đo bằng APM hoặc metric và nhớ Little's Law: số kết nối đồng thời xấp xỉ throughput nhân thời gian giữ transaction. Một pool 30 kết nối ăn 38 kết nối chỉ vì một lời gọi thanh toán 700ms nằm trong @Transactional là sự cố sẽ đến giờ cao điểm chắc chắn. Đặt ngân sách transaction DB dưới 50ms, cấm HTTP call bên trong, mỗi use case một mediator, mỗi aggregate một repository, và ghi quy ước đó thành tài liệu cho cả team không phải nhớ miệng.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Kể Mediator, Repository, Unit of Work như ba mẫu tách rời, không nói chúng bổ sung nhau thế nào trong một use case.
+- Không nói đánh đổi và dấu hiệu lạm dụng: God Service, generic repository, transaction dài/cạn pool.
+- Không biết JPA/Hibernate đã là Unit of Work với dirty checking; hoặc ngược lại nhầm Unit of Work luôn phải tự viết tay.
+- Quên các bẫy Spring: self-invocation của @Transactional, checked exception không rollback mặc định, lazy ngoài transaction, OSIV.
+
+`,
+    follow: [
+      'Repository và DAO khác nhau thế nào, và vì sao không nên tạo một generic repository cho mọi bảng?',
+      'Vì sao đặt @Transactional ở từng method repository là không đủ cho một use case nhiều bước?',
+      'Mediator khác Facade ở điểm nào, và làm sao ngăn mediator thành God Service khi team lớn?',
+    ],
+    tags: ['Mediator', 'Repository', 'Unit of Work', 'DDD', 'aggregate', 'transaction', '@Transactional', 'HikariCP', 'outbox', 'idempotency'],
+    refs: [
+      { type: 'article', title: 'Repository (Martin Fowler)', url: 'https://martinfowler.com/eaaCatalog/repository.html' },
+      { type: 'article', title: 'Unit of Work (Martin Fowler)', url: 'https://martinfowler.com/eaaCatalog/unitOfWork.html' },
+      { type: 'article', title: 'Mediator Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/mediator' },
+    ],
   }
 );
