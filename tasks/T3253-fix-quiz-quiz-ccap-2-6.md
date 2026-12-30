@@ -55,4 +55,11 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Reviewed-by: kilo (T3253R)
+
+Đã sửa 25 id trong `js/data/quiz-ccap-2.js` (không bỏ qua id nào): qz-ccap-333, 334, 335, 336, 337, 338, 339, 341, 342, 343, 345, 346, 347, 349, 350, 351, 353, 354, 355, 357, 358, 359, 361, 362, 363.
+
+- Viết lại các phương án SAI dài tương đương phương án đúng (chênh ≤ ~20%), bỏ phần giải thích nhét trong ngoặc ở options, có bẫy cụ thể; giữ nguyên `answer`, ý nghĩa phương án đúng, `q`, `level`, `topic`.
+- Cập nhật `explain` khớp phương án mới, giải thích vì sao đáp án đúng và vì sao từng phương án sai là sai, không nhắc chữ cái; câu tiếng Anh (333–339) viết explain tiếng Anh, câu tiếng Việt có dấu đầy đủ.
+- `node --check js/data/quiz-ccap-2.js` OK; `node scripts/build-light-index.js` OK; `node scripts/check-owned.js tasks/T3253-fix-quiz-quiz-ccap-2-6.md` → `check-owned: OK`.
+- Lưu ý: `node scripts/validate.js` toàn repo còn lỗi ở `js/data/sdlc.js` (sdlc-014, ký tự lạ) do agent khác đang sửa dở, không thuộc phạm vi T3253; file `js/data/quiz-ccap-2.js` không có lỗi/cảnh báo.
+- `qtool fix <id>` không dùng được với file này vì object nằm trên cùng dòng `{ id: ...`; đã dùng `@@ fix raw` (global, không id) với old/new là nguyên object, qtool vẫn kiểm tra chỉ các field khai báo thay đổi và giữ nguyên danh sách id.
