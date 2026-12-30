@@ -5809,6 +5809,8 @@ window.DATA_INDEX = {
     {"id":"sd-153","title":"Quản lý kho và giao hàng chặng cuối"},
     {"id":"sd-040","title":"Hệ thống tích điểm loyalty đa kênh cho chuỗi bán lẻ"},
     {"id":"sd-041","title":"Hệ thống thu hộ và đối soát hóa đơn đa nhà cung cấp"},
+    {"id":"sd-154","title":"Đặt phòng khách sạn đa kênh từ góc channel manager: phân phối tồn phòng/giá (ARI) tới nhiều OTA, allotment và stop-sell, nhận booking OTA idempotent, giữ phòng tạm và hoàn tiền kênh trực tiếp"},
+    {"id":"sd-155","title":"Quản lý kho và giao hàng chặng cuối kiểu quick commerce (giao 30 phút từ dark store): tồn kho từng điểm, giữ hàng khi checkout, picking, ghép chuyến và gán shipper, theo dõi đơn realtime"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},

@@ -23951,6 +23951,708 @@ CREATED -> RESERVED -> PICKED -> PACKED -> SHIPPED -> OUT_FOR_DELIVERY -> DELIVE
   ],
   related: ['sd-001']
 },
+{
+  id: 'sd-154',
+  title: 'Đặt phòng khách sạn đa kênh từ góc channel manager: phân phối tồn phòng/giá (ARI) tới nhiều OTA, allotment và stop-sell, nhận booking OTA idempotent, giữ phòng tạm và hoàn tiền kênh trực tiếp',
+  kind: 'bigtech',
+  level: 'lead',
+  prompt: `Bạn là kiến trúc sư của Mây Xanh Connect (công ty hư cấu), nhà cung cấp SaaS **channel manager + booking engine** cho 3.000 khách sạn và resort độc lập ở Việt Nam và Đông Nam Á. Mỗi khách sạn bán phòng qua website riêng (booking engine của Mây Xanh) và trung bình 6 OTA (Booking.com, Agoda, Expedia, Traveloka...); khoảng 10% khách sạn còn ký **allotment** (cam kết số phòng cố định) với công ty lữ hành. Mây Xanh giữ tồn phòng gốc: phải đẩy tồn phòng, giá và hạn chế bán (ARI) ra mọi kênh, nhận booking/sửa/huỷ từ OTA, **giữ phòng tạm 15 phút** khi khách thanh toán trên website, **không để overbooking**, xử lý **huỷ và hoàn tiền** cho booking trực tiếp. Quy mô: 240.000 phòng, khoảng 60.000 booking/ngày (75% từ OTA), mỗi ngày khoảng 1,2 triệu ô giá thay đổi do khách sạn và hệ thống định giá (RMS) cập nhật; peak gấp 10 lần lúc mở bán lễ. Mục tiêu: thay đổi tồn phòng tới mọi OTA p95 dưới 10 giây, tỉ lệ overbooking dưới 1/10.000 booking; mỗi OTA có rate limit riêng theo hợp đồng. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: (1) tồn phòng theo (khách sạn, loại phòng, đêm); giá và hạn chế theo (rate plan, đêm): stop-sell, CTA/CTD (không cho nhận/trả phòng vào đêm đó), min LOS (số đêm tối thiểu); (2) phân phối ARI tới từng OTA theo mapping loại phòng/rate plan của kênh; (3) nhận booking mới/sửa/huỷ từ OTA (kênh push qua webhook hoặc bắt channel manager poll định kỳ); (4) booking engine: tìm phòng, giữ tạm 15 phút, thanh toán, huỷ theo chính sách, hoàn tiền; (5) allotment cho lữ hành có release (trả phòng chưa bán về kho chung trước N ngày). Non-functional: không mất booking OTA, không xử lý trùng, tồn phòng tới OTA p95 dưới 10 giây (giá dưới 2 phút), overbooking dưới 1/10.000, audit đầy đủ. Hỏi interviewer: OTA có được từ chối booking không (thường là không: OTA đã xác nhận với khách), OTA giữ bản sao tồn phòng hay hỏi realtime, rate limit từng kênh, booking OTA do OTA thu tiền hay khách sạn thu, múi giờ khách sạn. Out-of-scope: PMS lễ tân, thuật toán định giá (RMS chỉ là nguồn đẩy giá), quy trình walk khách khi đã overbook.` },
+    { name: 'Estimation', minutes: 5, guide: `3.000 khách sạn x 80 phòng = 240.000 phòng; mỗi khách sạn 6 loại phòng, 24 rate plan, bán trước 365 ngày: room_inventory ~6,57 triệu dòng (~1,5 GB kèm index), rate_calendar ~26,3 triệu dòng (~4 GB). Booking 60.000/ngày ~ 0,7/s TB, peak ~7/s; huỷ 20% (12.000), sửa 5% (3.000). Hold website: 15.000 booking trực tiếp / 30% chuyển đổi = 50.000 hold/ngày, 35.000 hết hạn. Ô tồn phòng thay đổi: (60.000 + 12.000 + 3.000 + 50.000 + 35.000) sự kiện x 2 đêm ~ 320.000/ngày; ô giá 1,2 triệu/ngày. Nhân 6 kênh: ~9,1 triệu ô-kênh/ngày ~ 106/s TB, ~1.060/s peak. Gộp (coalescing) + nén khoảng ngày cùng giá trị, trung bình 30 ô/message => ~304.000 message/ngày ~ 3,5 msg/s TB, ~35 msg/s peak cho mọi OTA. Kết luận: DB ghi dưới 100 TPS, dữ liệu nóng vài GB; nút thắt là **API OTA có rate limit**, thứ tự cập nhật và **cửa sổ trễ** giữa lúc một OTA bán và lúc các kênh khác biết.` },
+    { name: 'API & data model', minutes: 5, guide: `Booking engine: GET /v1/hotels/{id}/availability?checkIn&checkOut; POST /v1/holds (Idempotency-Key) -> {holdId, expiresAt, amount}; POST /v1/payments/webhook (có chữ ký); POST /v1/bookings/{id}/cancel (Idempotency-Key) -> {fee, refundAmount, refundId}. Kênh: POST /v1/channels/{code}/reservations (OTA push) và pull worker cho kênh bắt poll. Extranet: PUT rates/restrictions/allotments theo khoảng ngày, POST full-sync. Bảng: room_inventory (hotel_id, room_type_id, stay_date, total_rooms, out_of_order, sold, held, allotment_reserved); rate_calendar; channel_allotment (allotted, sold, release_days, released_at); hold (UUID, idem_key UNIQUE, expires_at, status); booking UNIQUE(channel_id, channel_res_id) + policy_snapshot; channel_inbox UNIQUE(channel_id, channel_res_id, channel_version); hotel_ari_seq + ari_change (hotel_id, hotel_seq) ghi trong cùng transaction với thay đổi tồn/giá; channel_cursor (hotel_id, channel_id, prio, last_seq_acked); refund (refund_id, booking_id UNIQUE, status). Tiền BIGINT VND, đêm ở là DATE theo múi giờ khách sạn.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Booking engine + Extranet + Channel inbox (webhook/pull) -> Inventory service -> PostgreSQL (nguồn sự thật, UPDATE có điều kiện) + ari_change trong cùng transaction -> Kafka tín hiệu "hotel dirty" (key hotel_id) -> ARI dispatcher (mỗi khách sạn một consumer) đọc thay đổi sau cursor, đọc giá trị hiện tại, gộp, nén khoảng ngày -> Channel sender (token bucket theo OTA, ưu tiên P0 tồn phòng/stop-sell > P1 giá/hạn chế > P2 full sync, mỗi cặp khách sạn-kênh chỉ một request đang bay) -> API từng OTA. Luồng ngược: OTA -> inbox (commit rồi mới ACK) -> booking processor (theo version của từng reservation) -> trừ tồn -> ari_change -> đẩy tồn mới ra các kênh còn lại. Hold sweeper dùng SKIP LOCKED; job release allotment theo giờ địa phương; refund worker gọi cổng thanh toán qua outbox. Nói rõ: OTA bán trên bản sao tồn phòng, không có khoá xuyên hệ thống, nên overbooking đến từ cửa sổ trễ.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) vì sao không thể chống overbooking tuyệt đối khi OTA tự bán trên bản sao: chỉ thu hẹp cửa sổ (ưu tiên đẩy tồn, ingest booking nhanh) và giảm phơi nhiễm (buffer, allotment cứng, stop-sell sớm); (2) UPDATE có điều kiện cho mọi đêm trong một câu lệnh, so rowcount với số đêm, vì sao an toàn dưới READ COMMITTED; (3) booking OTA khi đã hết phòng: không từ chối được, ghi cờ overbooked, cảnh báo, stop-sell; (4) cursor theo hotel_seq và vì sao BIGSERIAL toàn cục làm cursor bỏ sót thay đổi (commit lệch thứ tự); (5) level-triggered (gửi trạng thái hiện tại) thay vì gửi từng delta; (6) inbox idempotent, huỷ đến trước tạo; (7) hold 15 phút, webhook thanh toán đến muộn, tự hoàn tiền; (8) release allotment idempotent; (9) sự cố: OTA 429/sập, mất feed booking của một kênh (ingest trước rồi mới đẩy tồn), failover DB, lỗi mapping.` }
+  ],
+  rubric: [
+    'Chốt yêu cầu: channel manager là nguồn tồn phòng gốc, OTA bán trên bản sao và không từ chối được booking đã xác nhận; ARI gồm tồn phòng, giá, hạn chế (stop-sell, CTA/CTD, min LOS)',
+    'Ước lượng có phép tính: ~9,1 triệu ô-kênh/ngày, ~35 msg/s peak sau gộp; nhận ra nút thắt là rate limit API OTA và cửa sổ trễ, không phải DB',
+    'Trừ tồn nhiều đêm bằng UPDATE có điều kiện trong một transaction, so rowcount với số đêm; giải thích vì sao an toàn dưới READ COMMITTED và cách tránh deadlock',
+    'Mô hình tồn phòng có sold, held, allotment_reserved; công thức số phòng công bố cho từng kênh kèm buffer; allotment có release idempotent',
+    'Hold 15 phút trong PostgreSQL với sweeper SKIP LOCKED; xử lý webhook thanh toán đến sau khi hold hết hạn (giữ lại hoặc tự hoàn tiền)',
+    'Inbox cho booking OTA: commit rồi mới ACK, UNIQUE theo (kênh, mã booking, version), xử lý sửa/huỷ đến lệch thứ tự, booking hết phòng gắn cờ overbooked',
+    'Phân phối ARI level-triggered: cursor, gộp và nén khoảng ngày, một request đang bay mỗi cặp khách sạn-kênh, ưu tiên tồn phòng hơn giá, token bucket theo OTA',
+    'Nêu được bẫy BIGSERIAL commit lệch thứ tự làm cursor bỏ sót và cách sửa (sequence theo khách sạn có khoá dòng, hoặc CDC đọc WAL)',
+    'Huỷ và hoàn tiền: snapshot chính sách lúc đặt, tính phí theo giờ địa phương, refund idempotent có trạng thái UNKNOWN và đối soát với cổng thanh toán',
+    'Failure modes và giám sát: OTA 429/sập, mất feed booking (ingest trước khi đẩy tồn), failover, lỗi mapping; đo ARI lag p95 theo kênh và tỉ lệ overbooking'
+  ],
+  reference: `**Tóm tắt:** Channel manager giữ **tồn phòng gốc** và phân phối ARI tới nhiều OTA, nhưng mỗi OTA bán trên **bản sao** tồn phòng của chính nó, nên không có khoá nào trải xuyên qua Booking.com hay Agoda. Chống overbooking vì thế có hai lớp: trong nhà, trừ tồn bằng UPDATE có điều kiện trên PostgreSQL nên kênh mình kiểm soát không bao giờ bán vượt; ngoài nhà, **thu hẹp cửa sổ trễ** (ưu tiên đẩy tồn phòng, gộp cập nhật, nhận booking nhanh) và **giảm phơi nhiễm** (buffer, allotment cứng, stop-sell sớm). Mọi đường vào đều idempotent: hold có Idempotency-Key, booking OTA đi qua inbox có UNIQUE, ARI gửi theo kiểu "trạng thái hiện tại" nên gửi lại bao nhiêu lần cũng đúng.
+
+### 1. Thuật ngữ cần nắm
+- **OTA (Online Travel Agency):** đại lý du lịch trực tuyến. OTA hiển thị phòng và nhận đặt dựa trên con số channel manager đã đẩy sang, rồi gửi booking về.
+- **Channel manager (CM):** phần mềm đồng bộ tồn phòng, giá, hạn chế bán giữa khách sạn và các kênh, đồng thời nhận booking từ kênh.
+- **ARI:** viết tắt Availability - Rates - Inventory; trong thực tế gồm số phòng còn bán, giá theo rate plan từng đêm và các hạn chế bán.
+- **Rate plan:** một gói giá trên một loại phòng, ví dụ "Deluxe - có ăn sáng - huỷ miễn phí".
+- **Stop-sell:** đóng bán một loại phòng/rate plan cho một đêm trên một hoặc mọi kênh. **CTA/CTD** (closed to arrival/departure): không cho nhận/trả phòng vào đêm đó. **Min LOS:** số đêm tối thiểu.
+- **Allotment:** số phòng cam kết riêng cho một đối tác (thường là lữ hành); **release period** là số ngày trước đêm ở mà phần chưa bán được trả về kho chung.
+- **Free-sell:** các kênh dùng chung một kho phòng, ai bán trước được trước.
+- **Buffer:** số phòng giữ lại, không công bố cho OTA, chỉ bán ở website hoặc quầy.
+- **Hold:** giữ phòng tạm trong lúc khách thanh toán, có hạn 15 phút.
+- **Level-triggered:** gửi giá trị hiện tại của ô; ngược với edge-triggered là gửi từng thay đổi ("trừ 1 phòng").
+- **Inbox:** bảng lưu bền mọi message nhận từ bên ngoài trước khi xử lý, dùng để chống xử lý trùng.
+- Chuẩn OpenTravel (OTA XML) có các message như {{OTA_HotelAvailNotifRQ}} (tồn phòng/hạn chế), {{OTA_HotelRateAmountNotifRQ}} (giá), {{OTA_HotelResNotifRQ}} (booking), và {{OTA_HotelInvCountNotifRQ}} mà một số kênh dùng riêng cho số phòng; mỗi đối tác dùng một tập con và biến thể riêng, nên luôn phải đọc spec của từng kênh.
+
+### 2. Yêu cầu và quy mô
+- 3.000 khách sạn, 240.000 phòng; trung bình 6 loại phòng và 24 rate plan mỗi khách sạn; bán trước tối đa 365 ngày.
+- Mỗi khách sạn nối website + trung bình 6 OTA (hệ thống hỗ trợ 12 OTA); khoảng 10% có allotment cho lữ hành.
+- 60.000 booking/ngày: 45.000 từ OTA, 15.000 trực tiếp; huỷ khoảng 20%, sửa khoảng 5%.
+- Tồn phòng tới mọi OTA p95 dưới 10 giây; giá p95 dưới 2 phút; overbooking dưới 1/10.000 booking.
+- Không mất booking OTA, không xử lý trùng; hold website 15 phút; huỷ theo chính sách từng rate plan, hoàn tiền tự động cho booking trực tiếp.
+- Ràng buộc bên ngoài (giả định theo hợp đồng kết nối, mỗi OTA một khác): 20 request/giây cho cả tài khoản CM và 2 request/giây cho mỗi khách sạn; có kênh push booking qua webhook, có kênh bắt CM poll mỗi 30 giây.
+
+### 3. Ước lượng (có phép tính)
+| Chỉ số | Phép tính | Kết quả |
+|---|---|---|
+| Phòng | 3.000 x 80 | 240.000 |
+| Dòng room_inventory | 3.000 x 6 loại x 365 đêm | ~6,57 triệu (~1,5 GB kèm index) |
+| Dòng rate_calendar | 3.000 x 24 rate plan x 365 | ~26,3 triệu (~4 GB) |
+| Booking | 60.000 / 86.400 | ~0,7/s TB, peak ~7/s |
+| Hold website | 15.000 booking / 30% chuyển đổi | 50.000 hold/ngày, 35.000 hết hạn |
+| Hold đồng thời lúc peak | 0,58/s x 10 x 900 giây | ~5.200 |
+| Ô tồn phòng đổi | (60.000 + 12.000 + 3.000 + 50.000 + 35.000) x 2 đêm | ~320.000/ngày |
+| Ô giá đổi | 3.000 x 400 | 1,2 triệu/ngày |
+| Ô-kênh cần đẩy | (0,32 + 1,2) triệu x 6 kênh | ~9,1 triệu/ngày (~106/s TB, ~1.060/s peak) |
+| Message sau gộp + nén | 9,1 triệu / 30 ô mỗi message | ~304.000/ngày (~3,5/s TB, ~35/s peak) |
+| Message booking OTA vào inbox | 45.000 mới + 9.000 huỷ + 2.250 sửa | ~56.250/ngày |
+| Lưu booking | 60.000 x 1,5 KB | ~90 MB/ngày, ~33 GB/năm |
+
+Kết luận: tải ghi DB dưới 100 TPS kể cả peak, dữ liệu nóng vài GB, một PostgreSQL primary là đủ. Ba cái khó thật sự: (1) **cửa sổ trễ** giữa lúc một OTA bán phòng và lúc các OTA khác nhận con số mới; (2) **rate limit** của từng OTA khi nhiều khách sạn cùng đổi giá; (3) **đúng thứ tự, không mất cập nhật** khi retry, crash, rebalance.
+
+### 4. Kiến trúc tổng quan
+~~~flow
+title: Channel manager Mây Xanh
+dir: TB
+guest((Khách website)) -> be[Booking engine]
+hotel((Khách sạn / RMS)) -> ext[Extranet API]
+ota((OTA)) -> inbox[Channel inbox]: webhook hoặc pull
+be -> inv[Inventory service]
+ext -> inv
+inbox -> inv: mới, sửa, huỷ
+inv -> db[(PostgreSQL)]: UPDATE có điều kiện
+db --> kafka[Kafka hotel dirty]: outbox
+kafka --> disp[ARI dispatcher]
+disp -> db: cursor + giá trị hiện tại
+disp -> sender[Channel sender]
+sender -> ota: ARI theo rate limit
+be -> pay[Cổng thanh toán]
+pay --> be: webhook có chữ ký
+group Mây Xanh: be, ext, inbox, inv, disp, sender
+~~~
+Mọi thay đổi tồn phòng, giá, hạn chế đều đi qua **Inventory service** và PostgreSQL. Cùng transaction đó ghi một dòng {{ari_change}} ("ô này đã bẩn"); Kafka chỉ là tín hiệu đánh thức dispatcher, còn nguồn sự thật để biết phải gửi gì là bảng {{ari_change}} và cursor. Dispatcher không chép giá trị từ message mà đọc **giá trị hiện tại** lúc gửi. Channel sender giữ token bucket cho từng OTA và bảo đảm mỗi cặp khách sạn-kênh chỉ có một request đang bay.
+
+### 5. Mô hình dữ liệu
+~~~sql
+CREATE TABLE room_inventory (
+  hotel_id           BIGINT NOT NULL,
+  room_type_id       BIGINT NOT NULL,
+  stay_date          DATE   NOT NULL,           -- đêm ở, theo múi giờ khách sạn
+  total_rooms        INT    NOT NULL,
+  out_of_order       INT    NOT NULL DEFAULT 0, -- phòng hỏng, bảo trì
+  sold               INT    NOT NULL DEFAULT 0, -- mọi booking đã xác nhận, mọi kênh
+  held               INT    NOT NULL DEFAULT 0, -- hold website còn hiệu lực
+  allotment_reserved INT    NOT NULL DEFAULT 0, -- phần allotment đã cam kết nhưng chưa bán
+  PRIMARY KEY (hotel_id, room_type_id, stay_date),
+  CHECK (sold >= 0 AND held >= 0 AND allotment_reserved >= 0)
+);
+CREATE TABLE channel_allotment (
+  hotel_id BIGINT, channel_id INT, room_type_id BIGINT, stay_date DATE,
+  allotted INT NOT NULL, sold INT NOT NULL DEFAULT 0,
+  release_days INT NOT NULL,                      -- trả phần chưa bán trước N ngày
+  released_at TIMESTAMPTZ,
+  PRIMARY KEY (hotel_id, channel_id, room_type_id, stay_date),
+  CHECK (sold <= allotted)
+);
+CREATE TABLE hold (
+  hold_id UUID PRIMARY KEY, idem_key TEXT NOT NULL UNIQUE,
+  hotel_id BIGINT NOT NULL, room_type_id BIGINT NOT NULL,
+  check_in DATE NOT NULL, check_out DATE NOT NULL, rooms INT NOT NULL,
+  amount_vnd BIGINT NOT NULL,
+  status TEXT NOT NULL,                           -- ACTIVE, CONVERTED, EXPIRED, RELEASED
+  expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX hold_expiring ON hold (expires_at) WHERE status = 'ACTIVE';
+~~~
+~~~sql
+CREATE TABLE booking (
+  booking_id UUID PRIMARY KEY, hotel_id BIGINT NOT NULL, channel_id INT NOT NULL,
+  channel_res_id TEXT NOT NULL,                   -- mã booking phía OTA, hoặc hold_id với website
+  channel_version BIGINT NOT NULL,                -- revision/thời điểm sửa do kênh cấp
+  room_type_id BIGINT NOT NULL, check_in DATE NOT NULL, check_out DATE NOT NULL, rooms INT NOT NULL,
+  status TEXT NOT NULL,                           -- CONFIRMED, CANCELLED
+  overbooked BOOLEAN NOT NULL DEFAULT false,
+  amount_vnd BIGINT NOT NULL, policy_snapshot JSONB NOT NULL,
+  UNIQUE (channel_id, channel_res_id)
+);
+CREATE TABLE channel_inbox (
+  id BIGSERIAL PRIMARY KEY, channel_id INT NOT NULL,
+  hotel_id BIGINT NOT NULL,                       -- adapter map mã khách sạn của kênh, dùng làm key Kafka
+  channel_res_id TEXT NOT NULL, channel_version BIGINT NOT NULL,
+  msg_type TEXT NOT NULL,                         -- NEW, MODIFY, CANCEL
+  payload JSONB NOT NULL, received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  processed_at TIMESTAMPTZ, outcome TEXT,         -- APPLIED, SUPERSEDED, OVERBOOKED, ERROR
+  UNIQUE (channel_id, channel_res_id, channel_version)
+);
+CREATE TABLE hotel_ari_seq (hotel_id BIGINT PRIMARY KEY, last_seq BIGINT NOT NULL DEFAULT 0);
+CREATE TABLE ari_change (
+  hotel_id BIGINT NOT NULL, hotel_seq BIGINT NOT NULL, item_no INT NOT NULL,
+  kind TEXT NOT NULL,                             -- AVAIL, STOP_SELL, RATE, RESTRICTION
+  room_type_id BIGINT, rate_plan_id BIGINT,
+  date_from DATE NOT NULL, date_to DATE NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (hotel_id, hotel_seq, item_no)
+);
+CREATE TABLE channel_cursor (
+  hotel_id BIGINT, channel_id INT, prio TEXT,     -- P0: AVAIL, STOP_SELL; P1: RATE, RESTRICTION
+  last_seq_acked BIGINT NOT NULL DEFAULT 0, last_ok_at TIMESTAMPTZ,
+  PRIMARY KEY (hotel_id, channel_id, prio)
+);
+~~~
+Thêm {{rate_calendar}} (hotel_id, rate_plan_id, stay_date, price_vnd, min_los, cta, ctd, stop_sell) và {{refund}} (refund_id, booking_id UNIQUE, amount_vnd, status, gateway_ref). Vì sao lưu mỗi đêm một dòng thay vì khoảng ngày: UPDATE có điều kiện theo từng đêm rất đơn giản, và 6,57 triệu dòng vẫn nhỏ. {{ari_change}} chỉ cần giữ 7 ngày (khi mọi cursor đã vượt qua), job dọn xoá theo lô.
+
+### 6. Công thức số phòng công bố cho từng kênh
+Với mỗi (khách sạn, loại phòng, đêm):
+- {{free = total_rooms - out_of_order - sold - held - allotment_reserved}}
+- Website: {{max(0, free)}}.
+- OTA free-sell c: {{max(0, free - buffer_c)}}; nếu khách sạn bật stop-sell thủ công thì 0.
+- Kênh allotment a: {{allotted_a - sold_a}} cho tới khi release.
+
+Ví dụ Deluxe đêm 30/04 của một resort:
+| Trường | Giá trị |
+|---|---|
+| total_rooms / out_of_order | 40 / 1 |
+| sold (gồm 3 phòng lữ hành TourCo đã bán) | 30 |
+| held (2 khách đang thanh toán trên website) | 2 |
+| allotment_reserved (TourCo cam kết 8, đã bán 3) | 5 |
+| free = 40 - 1 - 30 - 2 - 5 | 2 |
+| Công bố: website / mỗi OTA (buffer 1) / TourCo | 2 / 1 / 5 |
+
+Nếu OTA A bán 1 phòng: sold = 31, free = 1, mọi OTA nhận 0 kèm stop-sell (P0), website vẫn bán được phòng cuối. **Vì sao buffer hiệu quả:** trong cửa sổ trễ, hai OTA cùng thấy "1 phòng" và cùng bán; không có buffer thì free xuống -1 (overbook), có buffer 1 thì free về 0, vừa khít. Buffer b phòng hấp thụ được tối đa b lượt bán "đồng thời" trên các OTA. Cái giá: phòng buffer có thể ế nếu website ít khách, nên thường có luật nhả buffer trước ngày ở 48 giờ.
+
+### 7. Giữ phòng tạm 15 phút và xác nhận booking trực tiếp
+~~~seq
+title: Giữ phòng 15 phút rồi xác nhận
+actors: Khách | Booking engine | PostgreSQL | Cổng thanh toán
+Khách -> Booking engine: POST /v1/holds (Idempotency-Key)
+Booking engine -> PostgreSQL: UPDATE held + 1 có điều kiện mọi đêm
+PostgreSQL --> Booking engine: rowcount = 2, đủ cả 2 đêm
+Booking engine -> PostgreSQL: INSERT hold ACTIVE + ari_change, COMMIT
+Booking engine --> Khách: holdId, hết hạn sau 15 phút
+Khách -> Cổng thanh toán: thanh toán (phiên tối đa 12 phút)
+Cổng thanh toán -> Booking engine: webhook SUCCESS có chữ ký
+Booking engine -> PostgreSQL: hold thành CONVERTED, held - 1, sold + 1
+PostgreSQL --> Booking engine: booking CONFIRMED
+Booking engine --> Khách: email xác nhận
+~~~
+Bước giữ phòng, một câu lệnh cho mọi đêm:
+~~~sql
+-- 1 phòng Deluxe, nhận 30/04, trả 02/05 => 2 đêm
+UPDATE room_inventory
+SET held = held + :rooms
+WHERE hotel_id = :h AND room_type_id = :rt
+  AND stay_date >= :checkIn AND stay_date < :checkOut
+  AND total_rooms - out_of_order - sold - held - allotment_reserved >= :rooms;
+-- rowcount phải bằng số đêm (2); nhỏ hơn => ROLLBACK, báo hết phòng
+~~~
+**Vì sao an toàn dưới READ COMMITTED (mặc định của PostgreSQL):** hai khách cùng giữ phòng cuối. Transaction 1 khoá các dòng và tăng held. Transaction 2 chạm cùng dòng nên phải chờ; khi transaction 1 commit, PostgreSQL **đánh giá lại điều kiện WHERE trên phiên bản dòng mới nhất**, thấy free không còn đủ nên bỏ qua dòng đó, rowcount nhỏ hơn số đêm, transaction 2 rollback. Không cần SELECT rồi tính trong Java (hai round trip, quên khoá là lost update). Về deadlock: thứ tự khoá phụ thuộc plan (thường là quét index tăng dần theo stay_date); muốn chắc thì khoá trước bằng {{SELECT ... ORDER BY stay_date FOR UPDATE}}, và vẫn bắt lỗi {{40P01}} để retry.
+
+Cùng transaction: INSERT hold (idem_key UNIQUE, request lặp trả lại hold cũ), ghi {{ari_change}}. Xác nhận khi webhook đến:
+- {{UPDATE hold SET status = 'CONVERTED' WHERE hold_id = :id AND status = 'ACTIVE'}}. Được 1 dòng: chuyển held sang sold cho từng đêm, INSERT booking với policy_snapshot, chống webhook trùng bằng UNIQUE mã giao dịch cổng thanh toán.
+- Được 0 dòng nghĩa là hold đã EXPIRED: thử giữ lại bằng UPDATE sold có điều kiện như trên; còn phòng thì xác nhận, hết phòng thì **tự hoàn tiền** và gửi email xin lỗi kèm voucher.
+- Phiên thanh toán hết hạn sau 12 phút, hold 15 phút: 3 phút đệm cho webhook trễ, nên nhánh "đến muộn" hiếm.
+
+Sweeper nhả hold hết hạn, chạy mỗi 30 giây, nhiều instance:
+~~~sql
+WITH expired AS (
+  SELECT hold_id FROM hold
+  WHERE status = 'ACTIVE' AND expires_at < now()
+  ORDER BY expires_at
+  LIMIT 500
+  FOR UPDATE SKIP LOCKED
+)
+UPDATE hold h SET status = 'EXPIRED'
+FROM expired e WHERE h.hold_id = e.hold_id
+RETURNING h.hotel_id, h.room_type_id, h.check_in, h.check_out, h.rooms;
+-- cùng transaction: held = held - rooms cho từng đêm (sắp theo hotel_id,
+-- room_type_id, stay_date để mọi transaction khoá cùng thứ tự), ghi ari_change
+~~~
+**Vì sao SKIP LOCKED:** hold đang được xác nhận đã bị transaction xác nhận khoá, sweeper bỏ qua chứ không chờ; ngược lại nếu sweeper khoá trước, UPDATE xác nhận chờ rồi đánh giá lại {{status = 'ACTIVE'}}, được 0 dòng và rẽ sang nhánh giữ lại. Không bao giờ nhả hai lần hay vừa nhả vừa xác nhận.
+
+**Vì sao không giữ hold bằng Redis TTL:** sự kiện hết hạn của Redis (keyspace notification) là fire-and-forget và chỉ phát khi Redis thực sự xoá key, không đúng lúc TTL về 0, nên có thể trễ hoặc mất; thêm nữa sẽ có hai nguồn sự thật (held trong Redis, sold trong DB) phải đối soát. Tải hold chỉ ~6/s lúc peak, PostgreSQL thừa sức. Redis chỉ dùng làm cache cho trang tìm phòng.
+
+### 8. Nhận booking từ OTA: inbox idempotent
+~~~seq
+title: Booking OTA A làm giảm tồn trên OTA B
+actors: OTA A | Channel inbox | Booking processor | PostgreSQL | ARI dispatcher | OTA B
+OTA A -> Channel inbox: reservation NEW (mã 8812, version 1)
+Channel inbox -> PostgreSQL: INSERT inbox ON CONFLICT DO NOTHING
+Channel inbox --> OTA A: 200 OK sau khi commit
+Booking processor -> PostgreSQL: trừ tồn 2 đêm + booking + ari_change
+note Booking processor..PostgreSQL: hết phòng thì vẫn ghi booking, cờ overbooked
+ARI dispatcher -> PostgreSQL: đọc thay đổi sau cursor, giá trị hiện tại
+ARI dispatcher -> OTA B: availability mới (P0), qua channel sender
+OTA B --> ARI dispatcher: success
+ARI dispatcher -> PostgreSQL: nâng cursor có điều kiện
+~~~
+Từng bước và lý do:
+1. Nhận qua webhook (kênh push) hoặc pull mỗi 30 giây (kênh bắt poll); xác thực theo spec từng kênh (thông tin đăng nhập, IP allowlist, chữ ký).
+2. {{INSERT INTO channel_inbox ... ON CONFLICT (channel_id, channel_res_id, channel_version) DO NOTHING}}, **commit rồi mới trả 200** (hoặc gọi API xác nhận đã nhận với kênh pull). Nếu ACK trước rồi crash, booking mất vĩnh viễn vì OTA tin là đã giao. Commit rồi crash trước ACK thì OTA gửi lại, ON CONFLICT bỏ qua: at-least-once cộng idempotent.
+3. Booking processor xử lý inbox theo thứ tự nhận, mỗi khách sạn một consumer (Kafka key hotel_id), nên các message của cùng reservation không chạy song song. Message có {{channel_version}} nhỏ hơn hoặc bằng version đang lưu thì đánh dấu SUPERSEDED.
+4. NEW: UPDATE sold có điều kiện {{free >= rooms}} (không trừ buffer: buffer chỉ áp cho con số công bố, còn OTA đã bán thì dùng free thật). Đủ đêm thì CONFIRMED. Thiếu đêm: OTA đã xác nhận với khách, CM không có quyền từ chối, nên vẫn tăng sold không điều kiện, gắn {{overbooked = true}}, cảnh báo lễ tân trong 1 phút, đẩy P0 availability 0 + stop-sell các đêm đó ra mọi kênh. Booking qua kênh allotment thì tăng {{channel_allotment.sold}} có điều kiện (allotted - sold >= rooms) và chuyển đúng số phòng đó từ allotment_reserved sang sold.
+5. MODIFY: tính chênh lệch cũ/mới (ngày, loại phòng, số phòng); trong một transaction nhả đêm cũ và giữ đêm mới có điều kiện; giữ mới thất bại thì xử lý như overbooked.
+6. CANCEL: nhả các đêm có {{stay_date >= hôm nay}} theo giờ khách sạn. Nếu CANCEL đến trước NEW (retry lệch thứ tự): tạo booking ở trạng thái CANCELLED với version của message (tombstone), NEW version thấp hơn đến sau sẽ thành SUPERSEDED, không trừ tồn oan.
+7. Kênh không có revision thì adapter chuẩn hoá thời điểm sửa của kênh thành {{channel_version}} (epoch millis).
+
+Cửa sổ trễ của một booking OTA = thời gian kênh giao booking (push: vài giây; pull: tới 30 giây) + thời gian đẩy tồn mới ra kênh khác (p95 dưới 10 giây). Overbooking chỉ xảy ra khi một OTA khác bán đúng phòng cuối trong cửa sổ này, đó là lý do buffer và stop-sell sớm.
+
+### 9. Phân phối ARI: level-triggered, cursor, ưu tiên
+**Level-triggered:** {{ari_change}} chỉ ghi "ô nào bẩn", không ghi giá trị. Lúc gửi, dispatcher đọc giá trị hiện tại; 50 thay đổi cùng một ô trong 2 giây thành 1 lần gửi; gửi lại sau lỗi luôn lấy số mới nhất. Edge-triggered ("trừ 1 phòng") hỏng ngay khi retry (trừ hai lần) hoặc khi message đảo thứ tự.
+
+Vòng lặp cho mỗi (khách sạn, kênh, prio):
+1. Đọc {{last_seq_acked = s}}.
+2. {{SELECT ... FROM ari_change WHERE hotel_id = :h AND hotel_seq > :s AND kind IN (...) ORDER BY hotel_seq, item_no LIMIT 2000}}, được tập ô bẩn; m là seq lớn nhất đã đọc **trọn**. Một seq có nhiều item_no, nên khi lô đầy 2000 dòng thì seq cuối có thể mới đọc một phần: bỏ các dòng của seq đó, lấy m là seq liền trước, lần sau đọc lại (trường hợp hiếm một seq dài hơn 2000 dòng thì đọc hết seq đó). Nếu nâng cursor lên một seq mới đọc dở, các item còn lại bị bỏ sót vĩnh viễn.
+3. Đọc giá trị hiện tại từ room_inventory/rate_calendar/channel_allotment, áp mapping mã phòng/rate plan của kênh và công thức ở mục 6.
+4. Nén các đêm liên tiếp cùng giá trị thành khoảng (giá Deluxe 2.400.000 VND từ 01/05 tới 15/05 là 1 phần tử thay vì 15), chia message theo giới hạn kích thước của kênh.
+5. Gửi tuần tự; tất cả thành công thì nâng cursor có điều kiện; lỗi thì giữ cursor, backoff có jitter. Lần sau đọc lại giá trị mới hơn, tức là gộp miễn phí.
+~~~sql
+UPDATE channel_cursor
+SET last_seq_acked = :m, last_ok_at = now()
+WHERE hotel_id = :h AND channel_id = :c AND prio = :p
+  AND last_seq_acked = :s;   -- 0 dòng: dispatcher khác đã chạy, bỏ kết quả của mình
+~~~
+
+**Bẫy BIGSERIAL toàn cục.** Nếu {{ari_change}} dùng một sequence chung, số được cấp lúc INSERT nhưng thấy được lúc COMMIT, mà commit không theo thứ tự cấp số. Ví dụ: transaction T1 lấy seq 104 nhưng chậm, commit lúc 10:00:02; T2 lấy 105, commit lúc 10:00:01. Dispatcher đọc lúc 10:00:01,5 thấy 105, nâng cursor lên 105; khi 104 commit thì không bao giờ được đọc. Nếu ô của T1 không đổi nữa, OTA giữ con số cũ mãi, đó là overbooking âm thầm. Cách sửa: cấp số theo khách sạn bằng một dòng đếm có khoá:
+~~~sql
+-- câu lệnh gần cuối của mọi transaction đổi ARI của khách sạn :h
+UPDATE hotel_ari_seq SET last_seq = last_seq + 1
+WHERE hotel_id = :h
+RETURNING last_seq;   -- khoá dòng tới khi COMMIT, transaction sau phải chờ
+-- rồi INSERT các dòng ari_change với hotel_seq = last_seq, item_no = 1..k
+~~~
+Vì dòng đếm bị khoá tới khi commit, transaction sau của cùng khách sạn không thể lấy số mới trước khi transaction trước kết thúc; rollback thì số cũng rollback. Kết quả: các hotel_seq đã commit liền mạch và đúng thứ tự commit, cursor không bỏ sót. Giá phải trả: ghi ARI của một khách sạn bị tuần tự hoá ở đoạn cuối transaction (vài ms), chấp nhận được với vài transaction/giây mỗi khách sạn; một lần RMS đổi 1.800 ô trong một transaction chỉ tốn một số. Phương án khác là CDC (Debezium đọc WAL theo thứ tự commit) đẩy vào Kafka: đúng nhưng thêm một hệ thống phải vận hành.
+
+**Một request đang bay cho mỗi cặp khách sạn-kênh** (gộp mọi prio): nếu hai request về cùng ô bay song song, OTA có thể xử lý request cũ sau cùng và giữ giá trị cũ tới lần đổi tiếp theo. Song song hoá giữa các khách sạn và giữa các kênh, không song song trong một cặp.
+
+**Ưu tiên và rate limit:** sender lấy việc P0 (availability, stop-sell) trước P1 (giá, hạn chế) trước P2 (full sync), tiêu token ở hai bucket: theo kênh (20 request/giây) và theo (kênh, khách sạn) (2 request/giây). Vì sao: giá cũ vài phút chỉ mất một ít doanh thu; tồn phòng cũ gây overbooking. Đầu giờ sáng, nếu 10% ô giá trong ngày (120.000 ô) dồn vào 10 phút thì được 720.000 ô-kênh, tức 24.000 message trong 600 giây, ~40 msg/s, sát mức peak đã ước lượng; mỗi ô chỉ đi tới một OTA đúng một lần, nên kể cả OTA có mặt ở mọi khách sạn cũng chỉ nhận tối đa 120.000 ô, tức một phần sáu (~4.000 message, ~6,7 msg/s), vẫn dưới 20 request/giây.
+
+**Full sync** (khi onboard, đổi mapping hoặc sau sự cố dài): gửi trạng thái hiện tại của 365 đêm ở P2, qua đúng sender đó nên không đảo thứ tự. Một khách sạn: 6 loại phòng x 365 đêm x (1 tồn + 4 giá) = 10.950 ô mỗi kênh, nén còn ~365 message, ở 2 request/giây mất ~3 phút mỗi kênh, các kênh chạy song song.
+
+### 10. Allotment, release và stop-sell
+- Tạo allotment TourCo 8 phòng Deluxe từ 01/04 tới 30/06, release 7 ngày: mỗi đêm ghi channel_allotment(allotted 8) và tăng allotment_reserved thêm 8 với điều kiện free >= 8; không đủ thì không ký được.
+- Bán qua allotment: {{UPDATE channel_allotment SET sold = sold + 1 WHERE ... AND allotted - sold >= 1}}, đồng thời {{allotment_reserved - 1, sold + 1}} trên room_inventory: free không đổi, các OTA khác không bị ảnh hưởng.
+- Release chạy mỗi giờ (khách sạn ở nhiều múi giờ), với khách sạn vừa qua 00:00 giờ địa phương: chọn dòng {{released_at IS NULL AND stay_date <= ngày_địa_phương + release_days}} bằng FOR UPDATE, đặt {{allotted = sold, released_at = now()}}, giảm allotment_reserved đúng phần chưa bán, ghi ari_change. Điều kiện released_at IS NULL làm job **idempotent**: chạy lại hay chạy trùng cũng không nhả hai lần.
+- Stop-sell có hai nguồn: MANUAL (khách sạn đóng bán, ví dụ có sự kiện riêng) và AUTO (công bố về 0, hoặc phát hiện overbooked). Gửi cả availability 0 lẫn cờ stop-sell nếu kênh hỗ trợ, vì một số kênh tách hai khái niệm. Khi có huỷ làm free vượt buffer, chỉ tự mở lại stop-sell nguồn AUTO, không bao giờ ghi đè MANUAL.
+
+### 11. Huỷ và hoàn tiền
+Ví dụ: booking trực tiếp 2 đêm x 2.400.000 = 4.800.000 VND, chính sách lưu trong policy_snapshot: huỷ miễn phí trước 14:00 giờ khách sạn, 3 ngày trước nhận phòng 30/04 (hạn 14:00 ngày 27/04); sau hạn phí 1 đêm; no-show phí 100%. Khách huỷ lúc 10:00 ngày 28/04: phí 2.400.000, hoàn 2.400.000.
+1. POST /v1/bookings/{id}/cancel với Idempotency-Key.
+2. Một transaction: {{UPDATE booking SET status = 'CANCELLED' WHERE booking_id = :id AND status = 'CONFIRMED'}} (0 dòng: đã huỷ, trả lại kết quả cũ); nhả sold các đêm 30/04 và 01/05; tính phí từ snapshot theo múi giờ khách sạn; INSERT refund PENDING (booking_id UNIQUE); ghi ari_change và outbox RefundRequested. Tồn được nhả **ngay**, không chờ tiền về: các OTA thấy thêm 1 phòng trong khoảng 10 giây.
+3. Refund worker gọi cổng thanh toán với idempotency key = refund_id. Timeout thì chuyển UNKNOWN và **hỏi trạng thái theo refund_id trước khi gửi lại**, không bao giờ tạo refund_id mới cho lần thử lại.
+4. Đối soát hằng ngày với báo cáo của cổng: SUCCEEDED trong DB phải có bên cổng; UNKNOWN quá 24 giờ chuyển vận hành.
+
+Booking OTA: CM nhả tồn và ghi nhận huỷ; tiền đi theo mô hình thanh toán của booking đó: OTA thu tiền thì OTA hoàn cho khách và điều chỉnh khoản trả cho khách sạn; khách sạn thu thì khách sạn tính phí theo chính sách. CM lưu phí huỷ kênh gửi về để báo cáo. Đêm đã qua (no-show) không nhả lại vì không bán được nữa.
+
+### 12. Trade-off chính
+| Cách phân bổ cho kênh | Ưu | Nhược | Khi nào dùng |
+|---|---|---|---|
+| Free-sell pool chung | lấp đầy cao nhất, đơn giản | rủi ro overbook ở phòng cuối trong cửa sổ trễ | đa số khách sạn, ngày thấp điểm |
+| Allotment cứng | không overbook giữa các kênh | phòng nằm im ở kênh bán chậm, giảm lấp đầy | lữ hành, hợp đồng đoàn |
+| Buffer + stop-sell sớm | giảm rủi ro phòng cuối, vẫn dùng pool chung | có thể ế phòng buffer | ngày lễ, khách sạn nhỏ |
+
+| Quyết định | Chọn | Thay thế | Lý do |
+|---|---|---|---|
+| Cách gửi ARI | Level-triggered + cursor | Gửi từng delta qua queue | gộp miễn phí, retry không sai, không phụ thuộc thứ tự |
+| Thứ tự thay đổi | hotel_seq có khoá dòng | BIGSERIAL chung / CDC | BIGSERIAL bỏ sót khi commit lệch; CDC đúng nhưng thêm vận hành |
+| Hold | PostgreSQL + SKIP LOCKED | Redis TTL | một nguồn sự thật; sự kiện hết hạn Redis không bảo đảm |
+| Nhận booking | Inbox commit rồi ACK | Xử lý ngay trong request | không mất khi crash, chống trùng bằng UNIQUE |
+| Booking OTA khi hết phòng | Nhận, cờ overbooked, stop-sell | Từ chối | OTA đã xác nhận với khách; từ chối chỉ dồn vấn đề ra quầy |
+| Nhận booking | Push khi kênh hỗ trợ | Pull 30 giây | push thu hẹp cửa sổ trễ; pull vẫn cần làm dự phòng |
+
+### 13. Sự cố và phương án dự phòng
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| OTA trả 429 hoặc 5xx | ARI tới kênh đó trễ | backoff có jitter, cursor đứng yên, gộp giữ hàng đợi nhỏ, P0 đi trước; cảnh báo khi lag vượt 2 phút |
+| OTA sập cả ARI lẫn feed booking | OTA vẫn bán theo số cũ, CM không biết | báo khách sạn đóng bán thủ công trên extranet OTA cho ngày sắp cháy phòng; khi kênh sống lại: **nhận hết booking trước, rồi mới đẩy ARI**, sau đó full sync P2 |
+| Mất ACK webhook | OTA gửi lại | ON CONFLICT DO NOTHING trong inbox |
+| Pull bỏ sót booking (lỗi phân trang phía kênh) | tồn lệch | đối soát định kỳ danh sách booking với kênh nếu có API, cảnh báo lệch |
+| Webhook thanh toán đến sau khi hold hết hạn | khách đã trả tiền nhưng phòng đã nhả | giữ lại có điều kiện; hết phòng thì tự hoàn tiền + xin lỗi + voucher |
+| PostgreSQL failover | transaction đang chạy rollback | client retry cùng Idempotency-Key; dispatcher đọc lại cursor, gửi lại trạng thái hiện tại |
+| Lỗi mapping (loại phòng chưa map trên OTA) | kênh từ chối message | cách ly theo cặp khách sạn-kênh (bulkhead), không chặn khách sạn khác; báo khách sạn sửa |
+| Dispatcher chạy trùng khi rebalance | gửi hai lần | vô hại vì level-triggered; cursor nâng có điều kiện |
+
+Vì sao "nhận booking trước, đẩy ARI sau": nếu đẩy trước, CM công bố một con số chưa trừ các phòng OTA đã bán trong lúc sập, mở thêm cửa cho overbooking đúng lúc nguy hiểm nhất.
+
+### 14. Mở rộng
+- Dữ liệu nhỏ: 1 primary + 2 replica (replica phục vụ tìm phòng và báo cáo). Các bảng nóng (room_inventory, rate_calendar, ari_change, channel_cursor) có khoá chính bắt đầu bằng hotel_id, các bảng còn lại đều mang cột hotel_id (refund tra qua booking), nên khi vượt khoảng 20.000 khách sạn hoặc cần cô lập chuỗi lớn thì shard theo hotel_id (bảng định tuyến ở tầng ứng dụng hoặc Citus).
+- Topic hotel-dirty 48 partition, key hotel_id: một khách sạn chỉ một dispatcher tại một thời điểm; thêm instance để chia partition.
+- Channel sender là việc chờ IO: Java 21 virtual threads (Spring Boot 3.2+ bật bằng {{spring.threads.virtual.enabled=true}}) cho phép hàng nghìn HTTP call đang chờ mà không tốn OS thread; giới hạn thật là token bucket, không phải số thread. Mỗi OTA một connection pool riêng để một OTA chậm không kéo cả hệ thống.
+- Tìm phòng trên website: cache Redis theo (khách sạn, khoảng ngày) TTL 5 giây; con số chỉ để hiển thị, hold mới là nơi quyết định.
+
+### 15. Giám sát
+- ARI lag theo kênh và prio: now trừ created_at của thay đổi cũ nhất chưa ACK; mục tiêu P0 p95 dưới 10 giây, P1 dưới 2 phút.
+- Inbox lag (nhận tới xử lý), số message ERROR, SUPERSEDED.
+- Số booking overbooked/ngày, tỉ lệ trên 10.000 booking, danh sách đêm có free âm.
+- Tỉ lệ 429/5xx theo OTA, số lần bucket cạn, lỗi mapping theo khách sạn.
+- Hold tạo/hết hạn/chuyển đổi, số webhook đến sau khi hết hạn, số hoàn tiền tự động; refund UNKNOWN quá 1 giờ thì cảnh báo, quá 24 giờ thì chuyển vận hành (mục 11).
+
+### 16. Ví dụ đời thực
+**Triệu chứng:** phiên bản cũ của Mây Xanh gửi mỗi thay đổi thành một message riêng qua một hàng đợi chung cho cả giá lẫn tồn, không ưu tiên, nhiều worker gửi song song. Tối mở bán lễ 30/04, RMS của một resort 200 phòng đổi 1.800 ô giá trong 1 phút (nhân 6 kênh = 10.800 message), nhiều khách sạn khác cũng đổi giá cùng lúc; OTA lớn nhất trả 429. Hàng đợi dồn 40.000 message, cập nhật tồn phòng phải xếp sau giá, độ trễ tồn phòng lên 18 phút. Kết quả: 37 booking overbooked ở 9 khách sạn trong một tối, mỗi ca walk khách tốn khoảng 1,5-3 triệu đồng.
+**Điều tra:** log cho thấy message tồn của Deluxe đêm 30/04 nằm sau khoảng 6.000 message giá của cùng khách sạn; vài ô bị ghi đè bằng giá trị cũ vì hai worker gửi song song cho cùng cặp khách sạn-kênh.
+**Xử lý:** chuyển sang level-triggered + cursor theo hotel_seq, tách P0/P1/P2, một request đang bay mỗi cặp khách sạn-kênh, buffer 1 phòng cho ngày lễ, stop-sell tự động khi free bằng buffer.
+**Kết quả đo được:** 1.800 ô của resort nén còn ~60 message mỗi kênh, gửi xong trong ~30 giây ở 2 request/giây; ARI lag P0 p95 giảm từ 18 phút xuống 6 giây kể cả khi OTA trả 429 (P1 trễ, P0 thì không); overbooking còn khoảng 2 vụ/tháng trên ~1,8 triệu booking, đều ở ngày không cài buffer khi hai OTA bán phòng cuối cách nhau dưới 5 giây.
+
+### 17. Trả lời mẫu khi phỏng vấn
+"Tôi bắt đầu bằng một sự thật: mỗi OTA bán trên bản sao tồn phòng của nó, nên không có khoá nào trải xuyên qua Booking hay Agoda. Vì vậy tôi chia hai lớp. Trong nhà, Mây Xanh là nguồn sự thật trên PostgreSQL: hold và booking trừ tồn bằng một câu UPDATE có điều kiện cho mọi đêm rồi so rowcount, nên kênh mình kiểm soát không bao giờ bán vượt. Ngoài nhà, tôi thu hẹp cửa sổ trễ: mọi thay đổi ghi ari_change trong cùng transaction, dispatcher đọc theo cursor và gửi giá trị hiện tại chứ không gửi delta, nên gộp được và retry an toàn; tồn phòng và stop-sell đi trước giá, mỗi cặp khách sạn-kênh chỉ một request đang bay để không đảo thứ tự. Tôi giảm phơi nhiễm bằng buffer ở phòng cuối và allotment cứng cho lữ hành. Booking OTA vào inbox, commit rồi mới ACK, UNIQUE theo mã và version; nếu hết phòng thì vẫn nhận, gắn cờ overbooked và stop-sell ngay, vì OTA đã xác nhận với khách. Hold 15 phút nằm trong DB, sweeper SKIP LOCKED; webhook thanh toán đến muộn thì giữ lại hoặc tự hoàn tiền. Tôi đo ARI lag p95 theo kênh và tỉ lệ overbooking trên 10.000 booking."
+
+> Senior tip: Đừng hứa "không bao giờ overbooking" khi có OTA trong cuộc chơi; hãy hứa một con số đo được (dưới 1/10.000) và chỉ ra ba núm vặn: độ trễ (ưu tiên, gộp, push thay vì pull), phơi nhiễm (buffer, allotment, stop-sell) và phục hồi (cờ overbooked, cảnh báo, walk). Lưu log gửi ARI kèm timestamp và nội dung theo từng cặp khách sạn-kênh: khi tranh chấp với OTA, đó là bằng chứng ai sai.
+`,
+  followups: [
+    'OTA lớn nhất sập API 40 phút đúng tối mở bán lễ: bạn làm gì với tồn phòng trên các kênh còn lại, và trình tự khôi phục khi kênh đó sống lại là gì?',
+    'Khách sạn muốn overbooking có chủ đích 3% vì tỉ lệ no-show cao: bạn đổi công thức công bố, cảnh báo và quy trình phục hồi thế nào?',
+    'Số khách sạn tăng lên 30.000 và một chuỗi 300 khách sạn dùng chung một tài khoản OTA với rate limit chung: bạn shard và chia token bucket ra sao?',
+    'Làm sao chứng minh với khách sạn rằng một vụ overbooking là do OTA trễ chứ không phải do Mây Xanh?'
+  ],
+  related: ['design-044', 'microservices-022', 'api-033', 'design-016']
+},
+{
+  id: 'sd-155',
+  title: 'Quản lý kho và giao hàng chặng cuối kiểu quick commerce (giao 30 phút từ dark store): tồn kho từng điểm, giữ hàng khi checkout, picking, ghép chuyến và gán shipper, theo dõi đơn realtime',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Bạn là kiến trúc sư của ChợGần (công ty hư cấu), dịch vụ giao tạp hoá trong 30 phút từ 100 **dark store** (kho nhỏ trong khu dân cư, không bán tại chỗ, chỉ phục vụ đơn online) ở Hà Nội và TP.HCM. Mỗi dark store có khoảng 4.000 SKU, phục vụ bán kính 2,5-3 km, có đội nhặt hàng (picker) và shipper riêng. Yêu cầu: khách chỉ thấy hàng còn ở đúng dark store phục vụ địa chỉ của mình; **giữ hàng khi checkout** để không bán vượt; picker nhặt và đóng gói; hệ thống **ghép đơn và gán shipper** để đơn tới tay khách trong 30 phút; khách và CSKH **theo dõi trạng thái và vị trí shipper realtime**; xử lý thiếu hàng khi nhặt, huỷ đơn và hoàn tiền phần thiếu. Quy mô: 80.000 đơn/ngày, giờ cao điểm 18-19h chiếm 12% (9.600 đơn/giờ), mỗi đơn trung bình 9 dòng SKU, khoảng 3.100 shipper hoạt động lúc cao điểm. SLA: p90 thời gian giao dưới 30 phút, tỉ lệ đơn thiếu hàng khi nhặt dưới 1%. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: (1) xác định dark store phục vụ theo địa chỉ (vùng phủ), chỉ hiện tồn của đúng điểm đó; (2) checkout giữ hàng cho cả đơn, báo đủ danh sách món thiếu; thanh toán online giữ 10 phút, COD xác nhận ngay; (3) picker nhận việc, nhặt theo vị trí kệ, quét mã, báo thiếu, đóng gói; (4) dispatcher ghép tối đa 2 đơn cùng hướng và gán shipper; (5) theo dõi trạng thái + vị trí shipper + ETA cho khách và CSKH; (6) huỷ, thay thế món thiếu, hoàn tiền phần thiếu. Non-functional: p90 giao dưới 30 phút, không bán vượt, thiếu hàng khi nhặt dưới 1%, vị trí tới màn hình khách dưới 5 giây, store mất mạng không làm hỏng đơn đã nhận. Hỏi: một đơn có được lấy từ hai store không (thường không, vì 30 phút), shipper là nhân viên riêng hay tài xế tự do (ảnh hưởng nhận/từ chối), cổng thanh toán có hỗ trợ authorize/capture không, khách có chọn sẵn chính sách thay thế không. Out-of-scope: nhập hàng từ kho tổng (chỉ cần ghi nhận hàng vào store), tính lương shipper, đối soát COD chi tiết.` },
+    { name: 'Estimation', minutes: 5, guide: `80.000 đơn/ngày; cao điểm 9.600 đơn/giờ ~ 2,7 đơn/s, phút đỉnh x2 ~ 5,3 đơn/s; mỗi store cao điểm 96 đơn/giờ (~1,6 đơn/phút). Ghi tồn khi checkout: 5,3 x 9 dòng ~ 48 UPDATE/s, rất nhẹ. Bảng tồn: 100 x 4.000 = 400.000 dòng. Picker (nhặt và đóng gói): 96 đơn x 5 phút (nhặt 4 + gói 1) = 480 phút-người/giờ => ~8 người bận, bố trí 10/store để còn đệm. Shipper: khứ hồi 10 phút đi + 3 phút giao + 10 phút về + 2 phút đệm ~ 25 phút, ghép trung bình 1,3 đơn/chuyến => ~3,1 đơn/shipper/giờ => ~31 shipper/store, ~3.100 toàn hệ thống. GPS 5 giây/lần: tối đa 3.100/5 = 620 điểm/s; ~25.800 giờ-shipper/ngày x 720 điểm ~ 18,6 triệu điểm ~ 1,9 GB/ngày. Kết nối tracking theo Little's law: 9.600 đơn/giờ x 0,5 giờ ~ 4.800 đơn đang mở => ~5.000 kết nối; ~1.550 shipper đang ở chiều đi x 0,2 msg/s ~ 310 msg/s xuống khách. Kết luận: throughput nhỏ; khó ở **ngân sách thời gian 30 phút**, độ chính xác tồn (phantom stock) và quyết định gán shipper nhanh, đúng.` },
+    { name: 'API & data model', minutes: 5, guide: `Khách: PUT /v1/me/address -> {storeId, etaMinutes, serviceable}; GET /v1/stores/{id}/catalog; POST /v1/checkout (Idempotency-Key) -> 201 {orderId, status, reservationExpiresAt, promisedAt} hoặc 409 {shortages[]}; POST /v1/orders/{id}/cancel; GET /v1/orders/{id}/tracking (snapshot); WebSocket /v1/realtime (subscribe orderId). Picker: POST /v1/pick-tasks/claim, /scan, /short, /packed. Shipper: POST /v1/riders/me/locations (batch), POST /v1/trips/{id}/ack, POST /v1/trips/{id}/pickup-scan, POST /v1/orders/{id}/delivered. Bảng: serviceable_cell (h3_cell PK, store_id, ring, enabled); store_stock (store_id, sku_id, on_hand, reserved, safety_stock) với CHECK không âm; stock_movement append-only; orders (status, status_version, promised_at, reservation_expires_at, trip_id) UNIQUE(customer_id, idem_key); order_line (qty, picked_qty, substitution); pick_task (order_id UNIQUE, status, picker_id, promised_at); rider (status, current_trip_id, version); trip; outbox. Vị trí shipper không ghi từng điểm vào PostgreSQL: Redis giữ vị trí mới nhất, Kafka + kho rẻ giữ lịch sử.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: App khách -> API gateway -> Order service (checkout, giữ hàng) -> PostgreSQL (tồn + đơn, nguồn sự thật) + outbox -> Kafka order-events (key store_id) -> Pick service (hàng đợi nhặt, SKIP LOCKED) và Dispatcher (mỗi store một luồng ghi duy nhất) -> Rider app. Rider app -> Location ingest -> Kafka rider-location (key rider_id) -> Tracking service -> Redis (vị trí mới nhất, Pub/Sub theo đơn) -> Realtime gateway (WebSocket) -> App khách. Serviceability service đọc backlog từng store để đổi ETA hứa và bật/tắt ô vùng ngoài. Catalog đọc tồn từ cache theo store (trễ vài giây chấp nhận được), checkout luôn kiểm tra ở PostgreSQL. Trình bày ngân sách 30 phút: 1 phút xác nhận + 6 phút chờ/nhặt/đóng gói + 2 phút bàn giao + 12 phút đường + 3 phút giao = 24 phút, còn 6 phút đệm.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) giữ hàng bằng UPDATE có điều kiện từng dòng, sắp theo sku_id để tránh deadlock, chạy hết các dòng để báo đủ món thiếu rồi ROLLBACK; vì sao giữ lúc checkout chứ không lúc thêm vào giỏ; hạn 10 phút cho đơn chờ thanh toán, sweeper SKIP LOCKED; (2) thiếu hàng khi nhặt: điều chỉnh on_hand theo số đếm thực, báo trước cho các đơn khác đang giữ cùng SKU, thay thế hoặc capture/hoàn phần thiếu; (3) hàng đợi nhặt bằng FOR UPDATE SKIP LOCKED; (4) dispatcher một luồng ghi mỗi store + UPDATE có điều kiện/version làm hàng rào chống gán trùng khi rebalance; luật ghép theo hướng, khoảng cách và slack; (5) tracking: lọc điểm lệch thứ tự, gộp cập nhật, snapshot khi kết nối lại, status_version; (6) quá tải lúc mưa: serviceability động; (7) sự cố: store mất mạng, Redis sập, Kafka lag, webhook thanh toán đến muộn.` }
+  ],
+  rubric: [
+    'Chốt yêu cầu: một đơn một dark store, vùng phủ theo địa chỉ, ngân sách 30 phút chia theo từng chặng có đệm',
+    'Ước lượng có phép tính: 9.600 đơn/giờ cao điểm, ~48 UPDATE tồn/s, ~31 shipper/store, ~620 điểm GPS/s, ~5.000 kết nối realtime; nhận ra throughput nhỏ, khó ở thời gian và độ chính xác tồn',
+    'Giữ hàng lúc checkout bằng UPDATE có điều kiện (on_hand - reserved - safety_stock >= qty), sắp sku_id tránh deadlock, trả đủ danh sách thiếu; giải thích an toàn dưới READ COMMITTED',
+    'Idempotency-Key cho checkout; giữ hàng có hạn 10 phút cho thanh toán online, sweeper SKIP LOCKED, webhook đến muộn thì giữ lại hoặc hoàn tiền',
+    'Thiếu hàng khi nhặt: điều chỉnh tồn theo số đếm, ledger stock_movement, báo trước các đơn đang giữ cùng SKU, thay thế hoặc capture/hoàn phần thiếu, cycle count',
+    'Hàng đợi việc nhặt dùng FOR UPDATE SKIP LOCKED theo promised_at, nêu vì sao không dùng SELECT thường hay FOR UPDATE thường',
+    'Dispatcher một luồng ghi mỗi store, ghép tối đa 2 đơn theo hướng/khoảng cách/slack, gán bằng UPDATE có điều kiện để chống gán trùng, quét QR túi khi bàn giao',
+    'Tracking tách khỏi DB giao dịch: Kafka theo rider_id, Redis vị trí mới nhất, gộp cập nhật, WebSocket snapshot + delta, status_version, push notification và polling dự phòng',
+    'Serviceability động khi quá tải (tăng ETA, tắt ô vùng ngoài) để bảo vệ SLA đơn đã nhận',
+    'Failure modes và giám sát: store mất mạng, Redis/Kafka sự cố, tỉ lệ thiếu hàng, p90 theo chặng, backlog từng store'
+  ],
+  reference: `**Tóm tắt:** Quick commerce là bài toán **ngân sách thời gian**: 30 phút chia cho xác nhận, nhặt hàng, bàn giao và đường đi, nên mọi quyết định (chọn store, giữ hàng, gán shipper) phải nhanh và đúng ngay lần đầu. Ba trụ cột: (1) mỗi địa chỉ thuộc đúng một dark store, tồn kho theo store và **giữ hàng lúc checkout** bằng UPDATE có điều kiện trên PostgreSQL; (2) **picking và dispatch theo store**: hàng đợi nhặt dùng SKIP LOCKED, dispatcher một luồng ghi mỗi store, ghép tối đa 2 đơn cùng hướng, gán bằng UPDATE có điều kiện; (3) **tracking tách khỏi DB giao dịch**: GPS qua Kafka, vị trí mới nhất ở Redis, WebSocket gửi snapshot rồi delta. Lưu lượng nhỏ (dưới 50 UPDATE tồn/giây); thứ thật sự làm vỡ SLA là tồn sai (phantom stock) và quá tải lúc mưa.
+
+### 1. Thuật ngữ cần nắm
+- **Dark store:** kho nhỏ trong khu dân cư, không bán tại chỗ, chỉ phục vụ đơn online trong bán kính vài km.
+- **SKU:** mã một mặt hàng cụ thể, ví dụ "Trứng gà hộp 10 quả".
+- **Picker / pick task:** nhân viên nhặt hàng / một lượt nhặt cho một đơn.
+- **Phantom stock:** hệ thống nghĩ còn hàng nhưng kệ thực tế không có (vỡ, hết hạn, để sai chỗ, chưa ghi nhận).
+- **Cycle count:** đếm lại một phần SKU định kỳ trong lúc vẫn bán, thay cho kiểm kê đóng cửa.
+- **Serviceability:** địa chỉ có được phục vụ không và ETA hứa bao nhiêu.
+- **H3:** hệ chia bản đồ thành ô lục giác nhiều độ phân giải; độ phân giải 8 có ô trung bình khoảng 0,74 km².
+- **Slack:** giờ hứa giao trừ thời điểm dự kiến giao; slack âm nghĩa là sẽ trễ.
+- **Batching (ghép chuyến):** một shipper chở nhiều đơn trong một chuyến.
+- **Authorize/capture:** giữ tiền trên thẻ/ví trước, trừ thật số tiền cuối cùng sau.
+
+### 2. Yêu cầu và ngân sách thời gian 30 phút
+- 100 dark store, mỗi store ~4.000 SKU, bán kính 2,5-3 km; một đơn chỉ lấy từ một store.
+- 80.000 đơn/ngày, cao điểm 9.600 đơn/giờ; mỗi đơn 9 dòng SKU.
+- p90 giao dưới 30 phút; thiếu hàng khi nhặt dưới 1%; vị trí shipper tới màn hình khách dưới 5 giây.
+- Thanh toán online giữ hàng 10 phút; COD xác nhận ngay.
+
+| Chặng | Mục tiêu | Ai chịu trách nhiệm |
+|---|---|---|
+| Xác nhận + thanh toán | 1 phút | Order service, cổng thanh toán |
+| Chờ + nhặt + đóng gói | 6 phút (chờ 1, nhặt 4, gói 1) | Pick service, picker |
+| Bàn giao cho shipper | 2 phút | Dispatcher, quầy bàn giao |
+| Đường đi tối đa 3 km (~18 km/h) | 10-12 phút | Shipper |
+| Giao tận tay | 3 phút | Shipper |
+| Đệm | 6 phút | mưa, kẹt xe, thang máy chung cư |
+
+Đặt ngân sách theo chặng giúp biết chặng nào đang "ăn" thời gian khi p90 xấu đi, thay vì chỉ thấy một con số tổng.
+
+### 3. Ước lượng (có phép tính)
+| Chỉ số | Phép tính | Kết quả |
+|---|---|---|
+| Cao điểm | 12% x 80.000 | 9.600 đơn/giờ ~ 2,7 đơn/s; phút đỉnh ~5,3 đơn/s |
+| Mỗi store cao điểm | 9.600 / 100 | 96 đơn/giờ |
+| UPDATE tồn khi checkout | 5,3 x 9 dòng | ~48/s |
+| Dòng store_stock | 100 x 4.000 | 400.000 |
+| Picker mỗi store (nhặt 4 + gói 1 phút) | 96 x 5 phút / 60 | ~8 người bận, bố trí 10 |
+| Năng suất shipper | 60 / 25 phút x 1,3 đơn | ~3,1 đơn/giờ |
+| Shipper mỗi store | 96 / 3,1 | ~31 (toàn hệ thống ~3.100) |
+| Điểm GPS cao điểm | 3.100 / 5 giây | tối đa 620 điểm/s |
+| GPS mỗi ngày | 80.000 / 3,1 ~ 25.800 giờ-shipper x 720 | ~18,6 triệu điểm ~ 1,9 GB |
+| Đơn đang mở (Little's law) | 9.600/giờ x 0,5 giờ | ~4.800 => ~5.000 kết nối realtime |
+| Message tracking xuống khách | 1.550 shipper chiều đi x 0,2/s | ~310/s |
+| Lưu đơn | 80.000 x 3 KB | ~240 MB/ngày, ~88 GB/năm |
+
+Kết luận: một PostgreSQL primary dư sức cho tồn và đơn; Kafka/Redis chỉ cần cỡ nhỏ. Thiết kế phải tối ưu **độ trễ quyết định** và **độ chính xác dữ liệu**, không phải throughput.
+
+### 4. Kiến trúc tổng quan
+~~~flow
+title: ChợGần quick commerce
+dir: TB
+cust((App khách)) -> gw[API gateway]
+gw -> svc[Serviceability]: địa chỉ ra store, ETA
+gw -> order[Order service]
+order -> pg[(PostgreSQL tồn + đơn)]: giữ hàng có điều kiện
+pg --> kafka[Kafka order-events]: outbox
+kafka --> pick[Pick service]
+kafka --> disp[Dispatcher theo store]
+picker((Picker app)) -> pick
+disp -> riderapp((Rider app)): gán chuyến
+riderapp -> loc[Location ingest]: GPS 5 giây
+loc --> track[Tracking service]: Kafka rider-location
+track -> redis[(Redis vị trí + PubSub)]
+redis --> rt[Realtime gateway]
+rt --> cust: WebSocket
+~~~
+Đường giao dịch (checkout, nhặt, gán) đi qua PostgreSQL và outbox; đường tracking (GPS, vị trí, ETA) đi qua Kafka và Redis, không ghi từng điểm GPS vào DB giao dịch. Hai đường gặp nhau ở trạng thái đơn: status đổi trong PostgreSQL rồi phát qua outbox tới Tracking service để đẩy xuống khách.
+
+### 5. Mô hình dữ liệu
+~~~sql
+CREATE TABLE serviceable_cell (
+  h3_cell  TEXT PRIMARY KEY,            -- ô H3 độ phân giải 8, dạng hex
+  store_id INT NOT NULL,
+  ring     SMALLINT NOT NULL,           -- 1: dưới 1,5 km; 2: 1,5-2,5 km; 3: 2,5-3 km
+  enabled  BOOLEAN NOT NULL DEFAULT true
+);
+CREATE TABLE store_stock (
+  store_id INT, sku_id BIGINT,
+  on_hand INT NOT NULL,                 -- đang nằm trên kệ theo hệ thống
+  reserved INT NOT NULL DEFAULT 0,      -- đã giữ cho đơn chưa đóng gói
+  safety_stock INT NOT NULL DEFAULT 0,  -- đệm cho SKU hay hỏng/hay lệch
+  PRIMARY KEY (store_id, sku_id),
+  CHECK (on_hand >= 0 AND reserved >= 0)
+);
+CREATE TABLE stock_movement (            -- append-only: giải thích mọi thay đổi on_hand
+  id BIGSERIAL PRIMARY KEY, store_id INT NOT NULL, sku_id BIGINT NOT NULL,
+  qty_delta INT NOT NULL,
+  reason TEXT NOT NULL,                 -- RECEIVE, PICK, SHORT_ADJUST, DAMAGE, RESTOCK, COUNT
+  ref_id TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+~~~
+~~~sql
+CREATE TABLE orders (
+  order_id UUID PRIMARY KEY, customer_id BIGINT NOT NULL, idem_key TEXT NOT NULL,
+  store_id INT NOT NULL,
+  status TEXT NOT NULL,                 -- PAYMENT_PENDING, CONFIRMED, PICKING, PACKED,
+                                        -- PICKED_UP, DELIVERED, FAILED, CANCELLED, EXPIRED
+  status_version INT NOT NULL DEFAULT 1,
+  promised_at TIMESTAMPTZ NOT NULL, reservation_expires_at TIMESTAMPTZ,
+  trip_id UUID, authorized_vnd BIGINT, final_vnd BIGINT,
+  UNIQUE (customer_id, idem_key)
+);
+CREATE INDEX orders_pending_exp ON orders (reservation_expires_at) WHERE status = 'PAYMENT_PENDING';
+CREATE TABLE order_line (
+  order_id UUID, line_no INT, sku_id BIGINT NOT NULL, qty INT NOT NULL, picked_qty INT,
+  unit_price_vnd BIGINT NOT NULL,
+  substitution TEXT NOT NULL,           -- SIMILAR, CALL_ME, REMOVE
+  PRIMARY KEY (order_id, line_no)
+);
+CREATE TABLE pick_task (
+  task_id UUID PRIMARY KEY, order_id UUID NOT NULL UNIQUE, store_id INT NOT NULL,
+  status TEXT NOT NULL, picker_id INT, promised_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX pick_ready ON pick_task (store_id, promised_at) WHERE status = 'READY';
+CREATE TABLE rider (
+  rider_id INT PRIMARY KEY, store_id INT NOT NULL,
+  status TEXT NOT NULL,                 -- AVAILABLE, ASSIGNED, DELIVERING, RETURNING, OFF
+  current_trip_id UUID, version BIGINT NOT NULL DEFAULT 0
+);
+~~~
+Thêm {{trip}} (trip_id, store_id, rider_id, status, picked_up_at) và {{outbox}}. Số lượng bán được = {{on_hand - reserved - safety_stock}}. {{stock_movement}} là sổ cái: on_hand chỉ là con số tổng hợp được cập nhật trong cùng transaction, khi lệch có thể truy ra từng lần nhận, nhặt, hỏng, đếm. Gán shipper không đổi status đơn mà đặt {{trip_id}}; đơn chuyển PICKED_UP khi shipper quét túi.
+
+### 6. Vùng phủ và chọn dark store
+- Khi khách đặt địa chỉ: geocode ra toạ độ, đổi sang ô H3 độ phân giải 8, tra {{serviceable_cell}} để có store_id và ring. Không có ô hoặc ô bị tắt thì báo "chưa phục vụ".
+- Giỏ hàng gắn store_id; catalog chỉ hiện tồn của store đó. Đổi sang địa chỉ thuộc store khác thì kiểm tra lại giỏ.
+- Một đơn một store, không tách đơn: lấy thêm từ store thứ hai phá ngân sách 30 phút. Món hết thì hiện "hết hàng" và gợi ý thay thế trong cùng store.
+- **Serviceability động:** mỗi 30 giây tính backlog từng store (đơn CONFIRMED, PICKING, PACKED chưa PICKED_UP) và số shipper rảnh. Backlog trên 25: ring 3 hứa 45 phút. Trên 40: tắt ring 3, ring 2 hứa 45 phút. Store mất heartbeat quá 2 phút: tắt mọi ô của store.
+- **Vì sao phải chặn bớt:** khi lượng đơn vào vượt năng lực nhặt/giao, hàng đợi dài ra và mọi đơn (kể cả đơn đã nhận) đều trễ. Nhận ít đi nhưng giao đúng giờ tốt hơn nhận hết rồi trễ tất cả.
+- ETA hiển thị = chờ nhặt (theo hàng đợi) + nhặt + chờ shipper + đường đi theo ring và hệ số khung giờ; tính từ số liệu tổng hợp theo store, không gọi dịch vụ bản đồ cho mỗi lượt xem.
+
+### 7. Giữ hàng khi checkout (trái tim chống bán vượt)
+~~~seq
+title: Checkout giữ hàng rồi thanh toán online
+actors: App khách | Order service | PostgreSQL | Cổng thanh toán | Pick service
+App khách -> Order service: POST /v1/checkout (Idempotency-Key)
+Order service -> PostgreSQL: INSERT orders + 9 UPDATE có điều kiện
+PostgreSQL --> Order service: đủ hàng, PAYMENT_PENDING hạn 10 phút
+Order service --> App khách: 201 orderId, sang trang thanh toán
+App khách -> Cổng thanh toán: authorize số tiền tối đa
+Cổng thanh toán -> Order service: webhook AUTHORIZED có chữ ký
+Order service -> PostgreSQL: PAYMENT_PENDING thành CONFIRMED + outbox
+Order service -> Pick service: OrderConfirmed qua Kafka
+Pick service --> App khách: PICKING khi picker nhận việc, qua realtime
+~~~
+Từng bước:
+1. App tạo một UUID cho mỗi lần bấm "Đặt hàng" và gửi kèm Idempotency-Key. Server INSERT orders trước với {{UNIQUE (customer_id, idem_key)}}: trùng thì trả lại kết quả cũ, nên app retry khi mất sóng trong thang máy không tạo hai đơn.
+2. Trong cùng transaction, sắp các dòng theo sku_id tăng dần và chạy cho từng dòng:
+~~~sql
+UPDATE store_stock
+SET reserved = reserved + :qty
+WHERE store_id = :store AND sku_id = :sku
+  AND on_hand - reserved - safety_stock >= :qty;
+-- 0 dòng: SKU này thiếu, ghi vào shortages rồi chạy tiếp dòng sau
+~~~
+3. shortages rỗng: đơn PAYMENT_PENDING ({{reservation_expires_at = now() + 10 phút}}) hoặc CONFIRMED nếu COD (kèm outbox OrderConfirmed), rồi COMMIT. Có món thiếu: ROLLBACK toàn bộ, trả 409 kèm **đủ** danh sách món thiếu và số còn lại, để khách sửa giỏ một lần thay vì bị từ chối từng món.
+
+**Vì sao đúng dưới READ COMMITTED:** hai đơn tranh 2 hộp trứng cuối. T1 khoá dòng và tăng reserved thêm 2; T2 chạm cùng dòng nên chờ; T1 commit, PostgreSQL đánh giá lại WHERE của T2 trên phiên bản dòng mới: còn bán được 0, nhỏ hơn 2, nên 0 dòng, T2 báo thiếu. Không bán vượt, không cần SELECT rồi kiểm tra trong Java (hai round trip, quên khoá là lost update).
+
+**Vì sao sắp theo sku_id:** đơn X có (trứng, sữa), đơn Y có (sữa, trứng). Không sắp thì X khoá trứng chờ sữa, Y khoá sữa chờ trứng: deadlock. PostgreSQL chỉ phát hiện sau {{deadlock_timeout}} (mặc định 1 giây) rồi huỷ một transaction, tức là mất thêm 1 giây và phải retry. Cùng thứ tự khoá thì không thể có vòng chờ.
+
+**Vì sao không dùng Redis cho tồn:** 48 UPDATE/s là rất nhỏ; đưa reserved vào Redis tạo hai nguồn sự thật phải đối soát và có thể mất dữ liệu khi Redis failover. Redis chỉ làm cache đọc cho catalog (cờ còn/hết theo store, làm mới từ event outbox, trễ 2-3 giây chấp nhận được vì checkout mới là cổng quyết định). Dòng nóng: khuyến mãi trứng ở một store với 300 đơn trong 10 phút chỉ là 0,5 transaction/giây trên một dòng, mỗi transaction giữ khoá vài ms, còn xa mới nghẽn.
+
+### 8. Hết hạn giữ hàng và webhook thanh toán đến muộn
+- Sweeper mỗi 15 giây, nhiều instance: {{SELECT order_id FROM orders WHERE status = 'PAYMENT_PENDING' AND reservation_expires_at < now() ORDER BY reservation_expires_at LIMIT 200 FOR UPDATE SKIP LOCKED}}, chuyển EXPIRED và trừ reserved của từng dòng (sắp sku_id). SKIP LOCKED để các instance không giẫm nhau và không chờ đơn đang được xác nhận.
+- Webhook AUTHORIZED: {{UPDATE orders SET status = 'CONFIRMED', status_version = status_version + 1 WHERE order_id = :id AND status = 'PAYMENT_PENDING'}}. Được 1 dòng: ghi outbox. Được 0 dòng và đơn đã EXPIRED: chạy lại các UPDATE giữ hàng; đủ thì CONFIRMED với promised_at mới, không đủ thì huỷ authorization (hoặc hoàn tiền nếu đã trừ) và báo khách. Webhook trùng bị chặn bằng UNIQUE mã giao dịch của cổng.
+- Trang thanh toán hết hạn sau 8 phút, giữ hàng 10 phút: 2 phút đệm cho webhook trễ.
+
+### 9. Picking: hàng đợi SKIP LOCKED và xử lý thiếu hàng
+~~~sql
+WITH next AS (
+  SELECT task_id FROM pick_task
+  WHERE store_id = :store AND status = 'READY'
+  ORDER BY promised_at
+  LIMIT 1
+  FOR UPDATE SKIP LOCKED
+)
+UPDATE pick_task t SET status = 'PICKING', picker_id = :picker
+FROM next WHERE t.task_id = next.task_id
+RETURNING t.task_id, t.order_id;
+~~~
+**Vì sao SKIP LOCKED:** 10 picker cùng bấm "Nhận việc". SELECT thường thì hai người đọc cùng một task và nhặt trùng; FOR UPDATE thường thì cả 10 xếp hàng chờ đúng dòng đầu tiên. SKIP LOCKED cho mỗi người lấy một task khác nhau ngay, đơn gấp nhất (promised_at sớm nhất) đi trước.
+
+Luồng nhặt: app sắp các dòng theo thứ tự kệ (dãy, tầng) để đi ít nhất; quét mã từng món, sai mã thì từ chối. Khi picker nhận việc, cùng transaction chuyển đơn sang PICKING ({{status_version + 1}}) để khách thấy trạng thái mới. Khi đóng gói, một transaction: trước hết chuyển đơn PICKING sang PACKED có điều kiện (0 dòng nghĩa là đơn vừa bị huỷ, dừng lại; khoá dòng đơn trước rồi mới khoá tồn, giống thứ tự của checkout và huỷ đơn), sau đó với từng dòng (sắp sku_id): {{on_hand = on_hand - picked_qty, reserved = reserved - picked_qty}} (phần thiếu, nếu có, đã được nhả khỏi reserved lúc báo thiếu), INSERT stock_movement PICK, tính final_vnd, ghi outbox OrderPacked.
+
+**Thiếu hàng khi nhặt** (đơn cần 2 hộp, kệ chỉ còn 1):
+1. App buộc picker nhập số thực tế còn trên kệ (ví dụ 0 sau khi lấy 1). Hàng đã nhặt nhưng chưa đóng gói vẫn còn nằm trong on_hand (chỉ trừ lúc đóng gói), nên hệ thống đặt {{on_hand = số trên kệ + tổng picked_qty của SKU này ở các đơn đang PICKING}} (ở đây 0 + 1 hộp trong giỏ của chính đơn này = 1) và ghi SHORT_ADJUST cho phần chênh. Nếu đặt thẳng on_hand = 0 thì lúc đóng gói trừ tiếp 1 sẽ ra âm. Đồng thời nhả phần thiếu của dòng này khỏi reserved (reserved - 1).
+2. Ngay sau đó kiểm tra {{on_hand - reserved < 0}}: nếu âm, các đơn khác đang giữ SKU này chắc chắn sẽ thiếu; đánh dấu "rủi ro" và nhắn khách chọn thay thế **trước khi** tới lượt nhặt. Ví dụ hệ thống từng ghi on_hand 5, reserved 4 (đơn này 2, đơn khác 2): sau bước 1 còn on_hand 1, reserved 3, hiệu số -2, đúng bằng 2 hộp mà đơn kia sẽ thiếu.
+3. Thay thế theo lựa chọn của khách: SIMILAR (cùng loại, không đắt hơn; món thay thế cũng được giữ bằng UPDATE có điều kiện như lúc checkout trước khi picker lấy), CALL_ME (nút gọi trong app picker, tối đa 60 giây), REMOVE.
+4. Tiền: capture đúng final_vnd (nhỏ hơn hoặc bằng số đã authorize). Cổng không hỗ trợ authorize/capture thì trừ đủ lúc checkout và tự hoàn phần thiếu sau khi đóng gói, idempotency key {{orderId + ":short"}}.
+5. SKU vừa thiếu được xếp cycle count ngay; 300 SKU bán chạy nhất mỗi store được đếm hằng ngày. Mục tiêu thiếu hàng dưới 1%.
+
+### 10. Ghép chuyến và gán shipper
+**Vì sao một luồng ghi cho mỗi store:** gán là quyết định chung trong một store (shipper nào nhận lô nào). Hai dispatcher chạy song song sẽ chọn trùng shipper hoặc trùng đơn. Kafka order-events có key store_id nên mỗi store do đúng một consumer xử lý; UPDATE có điều kiện trong DB là hàng rào cho lúc rebalance có hai consumer chồng lấn vài giây.
+
+Kích hoạt bằng event (OrderPacked, dự báo đóng gói xong trong 2 phút, shipper vào geofence 100 m của store) và một tick 10 giây. Luật:
+1. Đơn ứng viên: PACKED, hoặc PICKING với dự báo xong trong 2 phút.
+2. Shipper ứng viên: AVAILABLE tại store, hoặc RETURNING còn tối đa 3 phút tới store.
+3. Ghép tối đa 2 đơn (3 khi quá tải và slack cho phép): chênh hướng từ store không quá 30°, hai điểm giao cách nhau không quá 1 km, slack mỗi đơn sau khi đi vòng vẫn ít nhất 3 phút.
+4. Xếp lô theo slack nhỏ nhất (gấp nhất trước), giao cho shipper rảnh sớm nhất.
+
+Ví dụ lúc 18:20 tại một store ở quận 7: đơn A đã PACKED, hứa 18:44, giao cách 2,1 km hướng 40°; đơn B sẽ đóng gói xong 18:21, hứa 18:47, cách 2,4 km hướng 55°, cách A 0,6 km. Shipper R12 đang rảnh. Rời store 18:22 (chờ B + quét túi), 2,1 km ở 18 km/h mất 7 phút, tới A 18:29, giao xong 18:32; đi tiếp 0,6 km mất 2 phút, tới B 18:34, xong 18:37. Slack A 12 phút, B 10 phút, đều trên 3 phút: ghép được.
+~~~sql
+BEGIN;
+UPDATE rider SET status = 'ASSIGNED', current_trip_id = :trip, version = version + 1
+WHERE rider_id = :r AND status IN ('AVAILABLE', 'RETURNING') AND version = :v;  -- phải 1 dòng
+UPDATE orders SET trip_id = :trip
+WHERE order_id IN (:a, :b) AND status IN ('PICKING', 'PACKED') AND trip_id IS NULL;  -- phải 2 dòng
+INSERT INTO trip (trip_id, store_id, rider_id, status) VALUES (:trip, :s, :r, 'ASSIGNED');
+INSERT INTO outbox (aggregate_id, event_type, payload) VALUES (:trip, 'TripAssigned', :json);
+COMMIT;  -- sai số dòng ở bất kỳ câu nào: ROLLBACK, tính lại ở vòng sau
+~~~
+- Shipper nhận thông báo và phải ack trong 30 giây; không ack thì nhả có điều kiện và gán lại.
+- Tại quầy, shipper quét QR từng túi; túi không thuộc trip thì app báo đỏ. Hợp lệ thì đơn sang PICKED_UP ({{status_version + 1}}). Đây là chỗ chặn lỗi hay gặp nhất: cầm nhầm túi.
+- Giao thất bại (gọi không được 5 phút): FAILED, mang về store, quét RESTOCK cho hàng khô; hàng tươi theo chính sách huỷ.
+- **Vì sao tham lam theo độ gấp mà không tối ưu toàn cục:** mỗi store lúc cao điểm chỉ có khoảng 5-10 đơn chờ và vài shipper rảnh; tham lam cho kết quả gần tối ưu trong dưới 100 ms và dễ giải thích với vận hành. Thuật toán Hungarian hay VRP đáng làm khi đội shipper dùng chung nhiều store.
+
+### 11. Theo dõi đơn realtime
+~~~seq
+title: Vị trí shipper tới màn hình khách
+actors: Rider app | Location ingest | Kafka | Tracking service | Redis | Realtime gateway
+Rider app -> Location ingest: batch 1-5 điểm GPS mỗi 5 giây
+Location ingest -> Kafka: rider-location, key rider_id
+Kafka --> Tracking service: tiêu thụ theo partition
+Tracking service -> Redis: SET vị trí mới nhất, TTL 120 giây
+Tracking service -> Redis: PUBLISH order:{id} nếu đi quá 20 m
+Redis --> Realtime gateway: message cho đơn đang mở
+note Realtime gateway: kết nối lại thì gửi snapshot trước, delta sau
+~~~
+Hai loại dữ liệu khác bản chất:
+- **Trạng thái đơn** quan trọng và bền: nằm trong PostgreSQL với {{status_version}} tăng dần, phát qua outbox. Client bỏ qua event có version nhỏ hơn hoặc bằng version đang hiển thị, nên event đến lệch thứ tự không làm màn hình "lùi" trạng thái.
+- **Vị trí** ngắn hạn: chỉ điểm mới nhất có ý nghĩa. Kafka key rider_id giữ thứ tự theo từng shipper; Tracking service bỏ điểm có giờ thiết bị cũ hơn điểm cuối và điểm "nhảy" ứng với tốc độ trên 80 km/h; lưu vị trí mới nhất vào Redis TTL 120 giây; tính lại ETA; chỉ PUBLISH khi shipper đi thêm quá 20 m hoặc ETA đổi từ 1 phút (gộp cập nhật; ở 18 km/h shipper đi ~25 m mỗi 5 giây nên khi đang chạy gần như điểm nào cũng được phát, còn khi đứng chờ ở quầy, đèn đỏ hay đang quay về store thì không phát). 620 điểm/s vào còn khoảng 310 message/s ra.
+- Realtime gateway: app mở WebSocket, đăng ký orderId (kiểm tra đơn thuộc người dùng); gateway gửi **snapshot** (trạng thái, version, vị trí cuối, ETA) rồi các **delta** từ kênh Pub/Sub của đơn. Mất kết nối thì nối lại và nhận snapshot mới, không cần phát lại các điểm đã lỡ.
+- Redis Pub/Sub là at-most-once: mất một message chấp nhận được vì điểm mới đến sau 5 giây và trạng thái luôn lấy lại được từ snapshot. Đổi trạng thái còn gửi push notification (FCM/APNs) để tới được app đang chạy nền.
+- Dự phòng: WebSocket bị chặn hoặc chập chờn thì app poll GET /v1/orders/{id}/tracking mỗi 10 giây kèm ETag.
+- Quyền riêng tư: chỉ hiện vị trí shipper từ PICKED_UP tới DELIVERED; điểm GPS thô giữ 30 ngày rồi chỉ giữ dữ liệu tổng hợp cho mô hình ETA.
+
+### 12. Huỷ đơn và hoàn tiền
+- Trước PICKING: huỷ miễn phí, chuyển CANCELLED có điều kiện, trừ reserved, huỷ authorization hoặc hoàn tiền.
+- Đang PICKING: on_hand chưa bị trừ (chỉ trừ lúc đóng gói), nên chỉ trừ reserved và báo picker trả món về kệ.
+- Đã PACKED: on_hand đã trừ; nhân viên trả hàng về kệ và quét RESTOCK để cộng lại on_hand.
+- Sau PICKED_UP: không huỷ trong app; khách từ chối nhận thì FAILED và mang về store.
+- Hoàn tiền idempotent với key {{orderId + ":cancel"}}, trạng thái PENDING, SUBMITTED, SUCCEEDED, FAILED, UNKNOWN; UNKNOWN thì hỏi trạng thái cổng trước khi gửi lại; đối soát với báo cáo cổng hằng ngày.
+
+### 13. Trade-off chính
+| Thời điểm giữ hàng | Ưu | Nhược |
+|---|---|---|
+| Khi thêm vào giỏ | khách biết sớm là có hàng | phần lớn giỏ bị bỏ dở, khoá hàng ảo, store trông như hết hàng |
+| Khi checkout (chọn) | chỉ giữ khi khách định trả tiền; 409 rõ ràng | khách có thể thấy "hết" ở bước cuối nếu cache trễ |
+| Khi nhặt | không cần giữ | bán vượt thường xuyên, thiếu hàng sau khi đã thu tiền |
+
+| Bộ đếm tồn | Ưu | Nhược |
+|---|---|---|
+| PostgreSQL UPDATE có điều kiện (chọn) | một nguồn sự thật, chung transaction với đơn | giới hạn khoảng vài trăm transaction/giây trên một dòng nóng |
+| Redis Lua rồi ghi DB sau | rất nhanh cho flash sale toàn quốc | hai nguồn sự thật, cần đối soát, rủi ro khi Redis failover |
+| Chia quota trước theo shard | chịu được dòng cực nóng | phức tạp, có thể ế quota ở shard này khi shard khác hết |
+
+| Cách gán shipper | Ưu | Nhược |
+|---|---|---|
+| Tham lam theo độ gấp mỗi store (chọn) | nhanh, dễ giải thích | không tối ưu toàn cục |
+| Tối ưu toàn cục (Hungarian, VRP) | tốt hơn khi đội xe dùng chung nhiều store | chậm hơn, khó debug, lợi ích nhỏ khi mỗi store ít đơn chờ |
+| Mời shipper tự nhận (mô hình gig) | không cần đội riêng | thời gian chờ nhận khó đoán, phá ngân sách 30 phút |
+
+| Kênh tracking | Ưu | Nhược |
+|---|---|---|
+| Polling 10 giây | đơn giản, qua được mọi proxy | trễ, tốn request |
+| SSE | một chiều, chạy trên HTTP thường | chỉ server tới client; kết nối dài dễ bị một số proxy/mạng di động cắt |
+| WebSocket (chọn) | hai chiều (chat với shipper), trễ thấp | gateway giữ kết nối, phải xử lý reconnect |
+| Push notification | tới được khi app chạy nền | không bảo đảm thời gian, không hợp cho vị trí liên tục |
+
+### 14. Sự cố và phương án dự phòng
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| Store mất mạng (Wi-Fi và 4G dự phòng đều mất) | picker/shipper không cập nhật | heartbeat quá 2 phút thì tắt serviceability của store; app picker giữ hàng đợi cục bộ, in phiếu nhặt dự phòng; CSKH chủ động báo khách |
+| Webhook thanh toán đến sau khi hết hạn giữ hàng | khách đã trả, hàng đã nhả | giữ lại có điều kiện; không đủ thì huỷ authorization/hoàn tiền tự động |
+| Dispatcher crash hoặc rebalance | đơn chờ gán lâu hơn | consumer mới đọc DB (đơn chưa có trip_id) để tính lại; UPDATE có điều kiện chặn gán trùng từ consumer cũ |
+| Redis sập | mất vị trí realtime | app chuyển sang polling snapshot từ DB (trạng thái) và vị trí cuối do Tracking service giữ trong bộ nhớ; checkout không ảnh hưởng |
+| Kafka lag | dispatcher và tracking chậm | tick 10 giây của dispatcher quét DB trực tiếp làm dự phòng; cảnh báo consumer lag |
+| GPS nhảy hoặc lệch thứ tự | bản đồ giật, ETA sai | lọc tốc độ trên 80 km/h, bỏ điểm cũ hơn điểm cuối |
+| Mưa lớn, đơn tăng đột biến | backlog tăng, p90 vượt SLA | serviceability động, ghép tới 3 đơn khi slack cho phép, gọi shipper trực dự phòng |
+| Phantom stock | thiếu hàng khi nhặt | SHORT_ADJUST + báo trước đơn rủi ro + cycle count |
+
+### 15. Mở rộng
+- Kiến trúc cell theo thành phố: mỗi thành phố một bộ PostgreSQL (primary + replica), Kafka, gateway; sự cố ở Hà Nội không kéo TP.HCM. Khối lượng hiện tại vừa một primary mỗi cell.
+- Kafka order-events key store_id (24 partition mỗi cell), rider-location key rider_id; thêm consumer để chia partition khi mở thêm store.
+- Realtime gateway 3 node mỗi cell (5.000 kết nối toàn hệ thống là nhỏ), không giữ dữ liệu ngoài danh sách đăng ký.
+- Lịch sử GPS: Kafka Connect (S3 sink) ghi topic rider-location xuống S3 dạng Parquet theo ngày để huấn luyện ETA; giữ 30 ngày nóng (~56 GB).
+- Lên 500 store: tăng partition, tách tracking thành cụm riêng; DB giao dịch vẫn nhỏ.
+
+### 16. Giám sát
+- p50/p90 thời gian giao theo store và **theo chặng**: xác nhận tới bắt đầu nhặt, thời gian nhặt, PACKED tới PICKED_UP, đường đi.
+- Tỉ lệ thiếu hàng theo store và SKU (dưới 1%), tỉ lệ 409 khi checkout, số đơn bị đánh dấu rủi ro.
+- Backlog từng store, số shipper rảnh, tỉ lệ ghép chuyến, số ô đang bị tắt.
+- Đơn hết hạn giữ hàng, webhook đến muộn, hoàn tiền UNKNOWN.
+- Kafka consumer lag, độ trễ GPS tới màn hình khách (p95 dưới 5 giây), số kết nối WebSocket, heartbeat store.
+
+### 17. Ví dụ đời thực
+**Phantom stock:** tại một store ở Hà Nội, hệ thống ghi on_hand 120 hộp trứng khuyến mãi nhưng thực tế chỉ 80 vì 40 hộp vỡ lúc nhận hàng không được quét DAMAGE. 40 đơn thiếu trứng chỉ lộ ra ở bước nhặt, phải hoàn tiền phần thiếu, điểm đánh giá store giảm. Điều tra: stock_movement ngày nhận hàng không có dòng DAMAGE nào, và các lần thiếu dồn vào một SKU. Xử lý: bắt buộc quét DAMAGE khi nhận, SHORT_ADJUST tự kiểm tra on_hand trừ reserved để báo trước cho đơn đang giữ, cycle count hằng ngày 300 SKU bán chạy. Kết quả: tỉ lệ thiếu hàng toàn hệ thống giảm từ 2,3% xuống 0,7% sau 6 tuần.
+
+**Mưa lớn lúc 18:30 ở TP.HCM:** tốc độ shipper giảm từ 18 xuống 12 km/h, chuyến khứ hồi từ 25 lên 35 phút (15 phút đi + 3 phút giao + 15 phút về + 2 phút đệm), năng lực mỗi shipper còn ~2,2 đơn/giờ (60/35 x 1,3); 31 shipper chỉ giao được ~69 đơn/giờ trong khi đơn vào tăng 40% lên ~134 đơn/giờ mỗi store. Khi chưa có serviceability động: backlog lên 45 đơn/store, p90 giao 52 phút, 9% đơn bị huỷ. Sau khi áp luật tắt ring 3 và hứa 45 phút cho ring 2, cho ghép tới 3 đơn khi slack đủ, gọi thêm 8 shipper trực: năng lực ước tính 39 x 60/35 x 1,6 ~ 107 đơn/giờ, lượng đơn nhận còn ~105 đơn/giờ; p90 của đơn đã nhận còn 34 phút, tỉ lệ huỷ 2,1%.
+
+### 18. Trả lời mẫu khi phỏng vấn
+"Với quick commerce tôi coi 30 phút là một ngân sách: khoảng 1 phút xác nhận, 6 phút nhặt và đóng gói, 2 phút bàn giao, 12 phút đường và 3 phút giao, còn 6 phút đệm. Mỗi địa chỉ map sang đúng một dark store qua ô H3, giỏ hàng gắn với store đó. Tồn kho nằm ở PostgreSQL; lúc checkout tôi giữ hàng bằng UPDATE có điều kiện on_hand trừ reserved trừ safety stock, sắp theo sku_id để tránh deadlock, thiếu món nào thì trả đủ danh sách rồi rollback; đơn thanh toán online giữ 10 phút, sweeper SKIP LOCKED nhả hàng. Picker nhận việc từ hàng đợi SKIP LOCKED theo giờ hứa; thiếu hàng thì điều chỉnh tồn theo số đếm và báo trước cho các đơn khác đang giữ SKU đó. Dispatcher chạy một luồng ghi cho mỗi store, ghép tối đa hai đơn cùng hướng nếu slack còn đủ, gán bằng UPDATE có điều kiện nên không gán trùng. Tracking tách khỏi DB: GPS qua Kafka, vị trí mới nhất trong Redis, WebSocket gửi snapshot rồi delta. Khi mưa hay quá tải, tôi tăng ETA và tắt vùng ngoài để bảo vệ đơn đã nhận, và đo p90 theo từng chặng cùng tỉ lệ thiếu hàng."
+
+> Senior tip: Ở quick commerce, độ chính xác tồn kho quan trọng hơn thuật toán. Giữ hàng hoàn hảo trên một con số sai vẫn sinh ra đơn thiếu hàng; hãy đo tỉ lệ thiếu theo SKU và theo store, buộc quét hàng hỏng lúc nhận, và để mỗi lần thiếu hàng tự kích hoạt cycle count. Với SLA, nhận ít đơn hơn nhưng giao đúng giờ luôn tốt hơn nhận hết rồi trễ tất cả.
+`,
+  followups: [
+    'Một SKU khuyến mãi toàn quốc (1.000 hộp chia cho 100 store) mở bán cùng lúc 20:00: phần giữ hàng và catalog thay đổi gì?',
+    'Nếu chuyển sang shipper tự do có quyền từ chối đơn, thuật toán gán và ngân sách 30 phút thay đổi thế nào?',
+    'Store mất mạng hoàn toàn khi đang có 30 đơn đã xác nhận: hệ thống và nhân viên xử lý ra sao để khách không bị bỏ rơi?',
+    'Làm sao tính ETA hiển thị lúc khách chọn địa chỉ đủ chính xác mà không gọi dịch vụ bản đồ cho từng lượt xem?'
+  ],
+  related: ['design-004', 'concurrency-025', 'api-029', 'concurrency-098']
+},
 ];
 
 

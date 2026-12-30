@@ -7588,56 +7588,51 @@ Với team 6 người, tôi mặc định chọn ECS Fargate cho API Spring Boot
   id: 'aws-109',
   topic: 'aws',
   level: 'senior',
-  q: 'Thiết kế partition key cho bảng transactions trên DynamoDB để tránh hot partition khi traffic tập trung vào một merchant hoặc một khoảng thời gian.',
-  a: `**Tóm tắt:** Hot partition xảy ra khi nhiều write cùng partition key. Giải pháp: phân tán write bằng composite key + sharding suffix, tách read/write, dùng write sharding và time-bucket. Thiết kế phải cân bằng giữa write throughput và query pattern.
+  q: 'SaaS email marketing của bạn dùng chung một bảng DynamoDB on-demand cho 1.800 tenant, partition key là tenantId. Lúc 9 giờ sáng, một chuỗi bán lẻ gửi chiến dịch 3 triệu email, sự kiện open/click đổ về 2.400 sự kiện/giây, và hàng chục tenant nhỏ bỗng bị throttle, p99 tăng từ 35 ms lên 1,6 giây. Bạn xử lý noisy neighbor thế nào: phân tầng pool/silo, rate limit theo tenant, đo chi phí theo tenant và giám sát bằng Contributor Insights?',
+  a: `**Tóm tắt:** Ở mô hình pool, các tenant không chỉ chung bảng mà chung cả partition vật lý, capacity, GSI và quota. Partition key tenantId biến tenant lớn thành một key đơn lẻ vượt trần khoảng 1.000 WCU của một partition, nên tenant nhỏ có key nằm cùng partition bị throttle theo. Tôi xử lý bốn lớp: key phân tán theo dữ liệu thay vì theo tenant, phân tầng pool/silo, rate limit theo tenant tính bằng capacity unit, và đo tiêu thụ theo tenant để giám sát và tính giá.
 
-### Cơ chế DynamoDB
-- DynamoDB chia dữ liệu thành partition theo partition key (hash). Mỗi partition có giới hạn ~3000 RCU / 1000 WCU.
-- Nếu 90% write vào cùng partition key → hot partition → throttling dù tổng capacity còn dư.
-- Adaptive capacity giúp nhưng không giải quyết triệt để.
+### Vì sao tenant nhỏ bị vạ lây
+1. DynamoDB băm partition key để chọn partition. Một partition chứa key của nhiều tenant, và trần khoảng 1.000 WCU / 3.000 RCU áp cho cả partition, không cho từng tenant.
+2. Chiến dịch của tenant lớn sinh 2.400 sự kiện/giây, mỗi sự kiện 0,6 KB tốn 1 WCU, tất cả vào key {{TENANT#t-0007}}. Partition đó quá tải nên từ chối mọi request, kể cả của tenant nhỏ chỉ ghi vài lần mỗi giây.
+3. On-demand nới capacity của bảng, không nới trần partition. Adaptive capacity có thể tách key nóng ra partition riêng, nhưng với sort key tăng theo thời gian thì key đó vẫn kẹt ở trần. Tenant lớn còn retry dồn dập, đẩy tải thực vượt 2.400.
+4. Ngoài partition, tenant còn chung quota 40.000 WRU mỗi bảng on-demand, GSI (GSI thiếu sức ghi kéo bảng chính throttle theo) và hoá đơn.
 
-### Thiết kế cho bảng transactions
-Yêu cầu thường: query theo user_id (lịch sử), theo merchant_id + thời gian, theo transaction_id.
+### Phân tầng tenant
+| Tầng | Mô hình | Cô lập bằng | Đổi lại |
+|---|---|---|---|
+| Basic (đa số) | Pool: bảng chung | Rate limit + IAM LeadingKeys | Rẻ, một bảng; cô lập yếu |
+| Pro | Pool + hàng đợi ingest riêng | Token bucket lớn hơn, consumer riêng | Vẫn chung partition, phải giám sát |
+| Enterprise | Silo: bảng riêng | Capacity, backup, cost allocation tag theo bảng | Nhiều bảng, IaC và migration phức tạp |
 
-**Lựa chọn 1: PK = user_id, SK = timestamp#tx_id**
-- Write phân tán theo user → tốt.
-- Query theo user dễ. Query theo merchant cần GSI.
+Key của pool đổi thành tenantId kèm contactId để số giá trị key tăng theo số liên hệ, không theo số tenant; báo cáo chiến dịch đọc từ bảng tổng hợp cập nhật qua Streams. Không silo tất cả: quota ban đầu 2.500 bảng mỗi region (tối đa 10.000 qua account team), mỗi bảng thêm alarm, backup, dashboard. Tiêu chí lên silo: tenant chiếm trên 10% WCU nhiều tuần liền, hoặc hợp đồng đòi cô lập dữ liệu, khoá KMS riêng. Router tra bảng tenant registry (tenantId → tầng, tên bảng, hạn mức), cache vài phút.
 
-**Lựa chọn 2 (hot merchant): PK = merchant_id#shard, SK = timestamp**
-- Thêm suffix shard (0..N-1) để phân tán write cho merchant lớn.
-- Query phải fan-out N shard rồi merge.
+### Rate limit theo tenant: hai lớp
+- **Lớp ngoài là API Gateway usage plan**: mỗi tenant một API key với rate, burst, quota. AWS ghi rõ throttling và quota của usage plan là best-effort, không phải giới hạn cứng; API key cũng không dùng để xác thực.
+- **Lớp trong là token bucket trong service**, tính bằng WCU ước theo kích thước item (item 3,2 KB tốn 4 WCU, không phải "1 request"), rồi trừ bù theo ConsumedCapacity trả về ({{ReturnConsumedCapacity = INDEXES}} để thấy cả phần GSI). Nhiều instance thì chia hạn mức hoặc giữ bucket chung trên ElastiCache.
+- **Ingest đi qua SQS**, consumer giới hạn concurrency theo tenant: đỉnh 2.400/giây được san thành 800/giây, xả hết 3 triệu sự kiện trong khoảng một giờ.
 
-### Write sharding pattern
-~~~java
-// Tính shard suffix để phân tán write
-int shard = ThreadLocalRandom.current().nextInt(SHARD_COUNT);
-String pk = "MERCHANT#" + merchantId + "#" + shard;
-// Khi đọc: query tất cả shard rồi merge-sort theo timestamp
-~~~
-
-### GSI cho access pattern khác
-- GSI1: PK = status, SK = created_at (cho job xử lý pending).
-- GSI2: PK = merchant_id (không shard) cho query merchant, chấp nhận hot nếu merchant nhỏ.
+### Đo chi phí theo tenant và giám sát
+- Hoá đơn DynamoDB không tách theo partition key. Trong pool, mỗi lệnh đọc/ghi log ConsumedCapacity kèm tenantId ra Firehose → S3, Athena tổng hợp theo ngày. Không dùng tenantId làm dimension metric CloudWatch: 1.800 tenant là 1.800 metric tính tiền. Tenant silo thì dùng cost allocation tag trên bảng.
+- **Contributor Insights** chỉ ra key được truy cập và bị throttle nhiều nhất (tối đa 25 contributor, đo bằng ConsumedThroughputUnits = 3 × WCU + RCU). Chế độ throttled keys chỉ tính phí sự kiện khi có throttle (ngoài phí cố định mỗi rule) nên bật thường trực được, kèm alarm trên rule. Nó để phát hiện, không để tính tiền: không thấy đuôi dài 1.800 tenant, và giá trị key hiện cho ai có quyền CloudWatch.
 
 ### Pitfall production
-- Dùng timestamp làm partition key → hot partition theo thời gian (mọi write cùng giây).
-- GSI projection ALL → write amplification, chi phí cao.
-- Quá nhiều shard → query fan-out chậm, complexity cao.
+- Pool mà quên cô lập truy cập: policy cần {{ForAllValues:StringLike}} trên dynamodb:LeadingKeys với tiền tố tenant lấy từ tag của phiên, kèm điều kiện Null, và không cấp Scan.
+- Đặt maximum throughput cho bảng pool để "chặn tenant lớn": giới hạn áp cho cả bảng nên chặn luôn tenant nhỏ.
 
 ### Ví dụ đời thực
-Ví điện tử có merchant "topup" nhận 60% traffic. Ban đầu PK = merchant_id → throttling 503. Thêm write sharding 10 suffix: write phân tán, p99 write giảm từ 200ms xuống 12ms. Query merchant history fan-out 10 shard, latency tăng 30ms nhưng chấp nhận.
+Nền tảng hư cấu MailNhanh có 1.800 tenant trên bảng pool. **Triệu chứng:** khi tenant t-0007 gửi 3 triệu email, 31 tenant nhỏ báo dashboard lỗi, p99 từ 35 ms lên 1,6 giây, 6% request bị throttle dù bảng dùng chưa tới 10% quota. **Điều tra:** Contributor Insights cho thấy {{TENANT#t-0007}} đứng đầu cả most accessed lẫn most throttled, danh sách throttled còn 24 key tenant nhỏ khác; log ConsumedCapacity cho thấy t-0007 chiếm 38% WCU cả tháng nhưng chỉ đóng 4% doanh thu. **Xử lý:** đổi key sang tenant kèm contactId, ingest qua SQS với hạn mức 800 WCU cho gói Pro, chuyển t-0007 lên silo có maximum throughput 3.000 WRU, bật Contributor Insights chế độ throttled keys. **Kết quả:** chiến dịch 3,5 triệu email tiếp theo không làm tenant nào khác bị throttle, p99 tenant nhỏ giữ 38 ms, bảng giá mới tính theo sự kiện.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi thiết kế partition key theo access pattern chính, thường PK = user_id cho lịch sử người dùng, và dùng write sharding suffix cho entity hot như merchant lớn. Sort key chứa timestamp và id để range query. GSI phục vụ access pattern thứ cấp với projection tối thiểu. Tránh timestamp làm PK. Luôn đo hot partition bằng CloudWatch throttled requests và adaptive capacity metrics trước khi scale capacity. Và luôn thiết kế theo access pattern từ đầu vì thay đổi PK sau này rất đắt. Tôi cũng luôn bật CloudWatch Contributor Insights để phát hiện hot key sớm. Và luôn dùng on-demand cho workload khó đoán, provisioned khi traffic ổn định. Tôi cũng luôn bắt đầu với composite key và thêm shard suffix khi cần, rồi đo throttling trước khi scale capacity.
+"Ở mô hình pool, tenant không chỉ chung bảng mà chung cả partition vật lý. Partition key là tenantId nên tenant lớn thành một key đơn lẻ vượt trần khoảng một nghìn WCU của partition, và tenant nhỏ nằm cùng partition bị throttle theo; on-demand không cứu vì trần tính theo partition. Tôi xử lý bốn lớp. Một, đổi key để độ phân tán đến từ dữ liệu. Hai, phân tầng: tenant nhỏ ở pool, tenant lớn hoặc có yêu cầu hợp đồng lên silo bảng riêng; không silo hết vì quota bảng và chi phí vận hành. Ba, rate limit hai lớp: usage plan của API Gateway chỉ là best-effort, nên trong service tôi có token bucket theo tenant tính bằng WCU, đối chiếu với ConsumedCapacity thực, và luồng ingest đi qua hàng đợi để san đỉnh. Bốn, đo lường: log ConsumedCapacity theo tenant ra S3 để tính chi phí, Contributor Insights chế độ throttled keys bật thường trực có alarm. Song song là cô lập truy cập bằng LeadingKeys trong IAM."
 
-> Senior tip: DynamoDB không phải "SQL với throughput cao" — thiết kế theo access pattern từ đầu, thay đổi PK sau này rất đắt (phải migrate toàn bộ data).
+> Senior tip: hãy đo "WCU trên doanh thu" của từng tenant từ tháng đầu. Noisy neighbor hiếm khi chỉ là chuyện kỹ thuật: tenant chiếm 38% capacity mà đóng 4% doanh thu là tín hiệu phải đổi bảng giá hoặc lên silo, và con số đó chỉ có nếu bạn log ConsumedCapacity theo tenant.
 `,
   follow: [
-    'Adaptive capacity của DynamoDB hoạt động thế nào?',
-    'Khi nào nên dùng GSI vs bảng riêng?',
-    'On-demand vs provisioned capacity chọn thế nào?'
+    'Tiêu chí cụ thể nào để chuyển một tenant từ pool sang silo, và bạn chuyển nó mà không làm gián đoạn tenant đó ra sao?',
+    'Rate limit theo tenant chạy trên 20 instance service thì giữ token bucket ở đâu để hạn mức không bị nhân lên 20 lần?',
+    'Làm sao bảo đảm code của tenant A không bao giờ đọc được item của tenant B khi dùng chung một bảng?'
   ],
-  tags: ['DynamoDB', 'partition key', 'hot partition', 'write sharding', 'GSI']
+  tags: ['DynamoDB', 'multi-tenant', 'noisy neighbor', 'pool', 'silo', 'rate limit', 'Contributor Insights', 'cost per tenant']
 },
 {
   id: 'aws-110',
@@ -8071,92 +8066,54 @@ Với 12 service Spring Boot trên Fargate x86, tôi chuyển sang Graviton ARM 
   id: 'aws-115',
   topic: 'aws',
   level: 'senior',
-  q: 'Bảng giao dịch DynamoDB lưu 5 năm, cần lịch sử theo tài khoản, đối soát merchant theo ngày và tra đơn lẻ theo {{transactionId}}: thiết kế partition key, sort key, TTL, sparse GSI và Streams + Kinesis cho audit trail thế nào?',
-  a: `**Tóm tắt:** Với 3 truy vấn chính, tôi chọn partition key = accountId (phân tán tốt theo user), sort key = createdAt#transactionId (range query theo thời gian trong một tài khoản). Tạo GSI1: pk=merchantId, sk=createdAt cho đối soát merchant (cẩn thận hot partition merchant lớn). GSI2 (sparse): pk=transactionId chỉ cho giao dịch cần tra cứu nhanh, projection KEYS_ONLY để tiết kiệm. Bật TTL = createdAt + 5 năm để xóa tự động dữ liệu cũ. DynamoDB Streams + Kinesis đẩy sự kiện ghi sang S3/OpenSearch cho audit trail, không ảnh hưởng latency ghi chính.
- 
-### Thuật ngữ (giải thích từ gốc)
-- **TTL (Time To Live)**: thuộc tính timestamp (epoch seconds) trên item; DynamoDB xóa tự động item hết hạn, không tính WCU.
-- **Sparse GSI**: chỉ mục phụ chỉ chứa item có thuộc tính khóa GSI; item thiếu thuộc tính đó không xuất hiện trong GSI, tiết kiệm lưu trữ và WCU.
-- **Projection KEYS_ONLY**: GSI chỉ lưu partition key + sort key của bảng chính, không copy toàn bộ attribute; đọc cần fetch thêm từ bảng chính.
-- **DynamoDB Streams**: bắt sự kiện INSERT/MODIFY/REMOVE theo thứ tự, giữ 24h, tiêu thụ bằng Lambda/Kinesis.
-- **Kinesis Data Streams**: lưu sự kiện lâu dài (365 ngày), throughput cao, phù hợp audit trail cần truy vết đầy đủ.
-- **Idempotency key**: khóa duy nhất do client sinh, dùng attribute_not_exists để ghi một lần.
- 
-### Thiết kế khóa chính và truy vấn
-| Truy vấn | Partition key | Sort key | GSI |
-|---|---|---|---|
-| (1) Lịch sử tài khoản | accountId | createdAt#txnId | Bảng chính |
-| (2) Đối soát merchant | merchantId | createdAt | GSI1 (pk=merchantId, sk=createdAt) |
-| (3) Tra cứu đơn lẻ | transactionId | — | GSI2 sparse (pk=transactionId) |
- 
-### Xử lý hot partition merchant lớn
-Nếu một merchant chiếm >30% traffic (flash sale), GSI1 pk=merchantId sẽ nóng. Giải pháp:
-1. **Write sharding trên bảng chính**: pk = accountId#shard (0-9) thay vì accountId thuần, sk = createdAt#txnId. Ghi phân tán 10 shard, đọc scatter-gather 10 Query.
-2. **Tách merchant lớn**: tạo bảng riêng {{transactions_merchant_<id>}} với pk=createdAt, sk=txnId, hoặc dùng cache (DAX/ElastiCache) cho dashboard đối soát.
-3. **On-demand capacity** cho đợt flash sale ngắn, không cần thiết kế shard phức tạp vĩnh viễn.
- 
-### TTL cho vòng đời 5 năm
-Item có attribute {{ttl}} = {{createdAt_epoch + 5*365*24*3600}}. DynamoDB xóa tự động (background, không đảm bảo đúng giờ nhưng thường trong 48h). Không tính WCU, giảm chi phí lưu trữ dữ liệu lạnh. Không cần job dọn dẹp thủ công.
- 
-### Sparse GSI cho tra cứu transactionId
-Không phải giao dịch nào cũng cần tra cứu đơn lẻ. Tạo GSI2: pk=transactionId, **chỉ thêm attribute {{gsi2_pk}} vào item cần tra cứu** (ví dụ giao dịch high-value, disputed). Projection KEYS_ONLY. Khi tra cứu: Query GSI2 lấy pk/sk, sau đó GetItem bảng chính lấy chi tiết. Tiết kiệm 80-90% chi phí GSI so với projection ALL.
- 
-### DynamoDB Streams + Kinesis cho audit trail
-1. Bật Stream trên bảng chính: {{NEW_AND_OLD_IMAGES}}.
-2. Lambda consumer đọc Stream, lọc loại bỏ attribute nhạy cảm (mật khẩu, CVV), đẩy sang Kinesis Data Streams (retention 365 ngày).
-3. Kinesis -> Firehose -> S3 (Parquet, partitioned by date) cho audit query bằng Athena.
-4. Kinesis -> OpenSearch cho tìm kiếm full-text giao dịch.
-5. Stream consumer có checkpoint (sequence number), retry với backoff, dead-letter queue cho sự kiện lỗi.
- 
-### Ví dụ code: ghi có TTL, sparse GSI, idempotency (≤ 30 dòng)
-~~~java
-var item = Map.<String, AttributeValue>of(
-    "pk", AttributeValue.fromS("ACCOUNT#" + accountId),
-    "sk", AttributeValue.fromS("TXN#" + createdAt + "#" + transactionId),
-    "accountId", AttributeValue.fromS(accountId),
-    "merchantId", AttributeValue.fromS(merchantId),
-    "transactionId", AttributeValue.fromS(transactionId),
-    "amount", AttributeValue.fromN(String.valueOf(amount)),
-    "status", AttributeValue.fromS(status),
-    "createdAt", AttributeValue.fromS(createdAt),
-    "ttl", AttributeValue.fromN(String.valueOf(Instant.parse(createdAt).plus(5, ChronoUnit.YEARS).getEpochSecond())),
-    // Sparse GSI: chỉ set khi cần tra cứu đơn lẻ
-    "gsi2_pk", highValue ? AttributeValue.fromS(transactionId) : AttributeValue.fromNull(true)
-);
+  q: 'Ví điện tử của bạn ghi 6 triệu giao dịch/ngày vào DynamoDB; app chỉ tra 13 tháng gần nhất, nhưng hợp đồng với đối tác yêu cầu giữ và đối soát được 5 năm. Sau 23 tháng bảng đã 4,2 TB, tiền storage gấp 3,5 lần tiền đọc ghi. Bạn thiết kế vòng đời dữ liệu thế nào với TTL, Streams/Kinesis, Firehose, S3/Glacier, table class Standard-IA, Export to S3 + Athena và PITR, và làm sao chứng minh không mất bản ghi nào?',
+  a: `**Tóm tắt:** Tôi tách dữ liệu thành tầng nóng và tầng lưu trữ. DynamoDB chỉ giữ 13 tháng, TTL tự xoá phần cũ mà không tốn WCU. Mọi thay đổi được đẩy sang S3 ngay lúc ghi qua Streams → Lambda → Firehose (Firehose không đọc trực tiếp DynamoDB Streams), rồi S3 Lifecycle chuyển dần sang Glacier cho đủ 5 năm. Bảng chuyển sang Standard-IA vì storage là chi phí chính. Export to S3 cộng Athena dùng để đối soát định kỳ, và PITR là lưới an toàn khi có sự cố.
 
-// Idempotency: chỉ ghi nếu chưa có transactionId này
-PutItemRequest req = PutItemRequest.builder()
-    .tableName("transactions")
-    .item(item)
-    .conditionExpression("attribute_not_exists(transactionId)")
-    .build();
-ddb.putItem(req);
+### TTL hoạt động thế nào và vì sao không dùng cho nghiệp vụ "xoá đúng giờ"
+- Thuộc tính TTL phải là Number, epoch **giây**. Item hết hạn bị một tiến trình nền xoá, thường trong vòng vài ngày, không tốn WCU. Trước khi bị xoá, item vẫn hiện trong Query/Scan và vẫn tính tiền storage, nên câu truy vấn phải lọc {{expireAt > :now}}.
+- Item bị TTL xoá vẫn đi vào DynamoDB Streams, nhưng dưới dạng service deletion: bản ghi REMOVE có {{userIdentity.type = Service}} và {{principalId = dynamodb.amazonaws.com}}. Nhờ đó ta tách được "hết hạn" với "bị người hay code xoá".
+- TTL lùi quá 5 năm trong quá khứ bị bỏ qua, và giá trị ghi nhầm bằng mili giây thành một mốc rất xa trong tương lai nên không bao giờ bị xoá. Cả hai đều là lỗi hay gặp khi gắn TTL hàng loạt cho dữ liệu cũ.
+- Với global tables, lệnh xoá TTL được nhân bản và tốn replicated write ở các region khác; TTL deletion chỉ nhận diện được trong stream của region nơi item hết hạn.
+
+### Lưu trữ lúc ghi, không lưu trữ lúc xoá
+Cách dễ nghĩ là chờ TTL xoá rồi bắt REMOVE để chép sang S3. Cách này mong manh: DynamoDB Streams chỉ giữ bản ghi 24 giờ, nên consumer chết quá 24 giờ thì item đã biến khỏi bảng mà chưa kịp vào S3, mất vĩnh viễn. Vì vậy tôi chép **mọi INSERT/MODIFY** sang S3 ngay khi ghi. Nếu consumer chết, item vẫn còn trong bảng 13 tháng, nên khoảng trống vá được bằng incremental export (cửa sổ 15 phút đến 24 giờ, nằm trong PITR window). Bản ghi REMOVE của TTL chỉ còn vai trò đánh dấu "đã hết hạn" phục vụ đối soát. Nếu cần retention dài hơn, Kinesis Data Streams for DynamoDB giữ được tới 365 ngày và Firehose đọc thẳng được, nhưng bản ghi có thể trùng hoặc lệch thứ tự, nên khi dựng bảng Athena phải khử trùng theo key cộng {{ApproximateCreationDateTime}}.
+
+Bộ lọc event source của Lambda chỉ nhận lệnh xoá do TTL:
+~~~json
+{
+  "eventName": ["REMOVE"],
+  "userIdentity": { "type": ["Service"], "principalId": ["dynamodb.amazonaws.com"] }
+}
 ~~~
- 
+
+### Các tầng lưu trữ và chi phí
+| Tầng | Dữ liệu | Vì sao |
+|---|---|---|
+| DynamoDB Standard-IA | 13 tháng, khoảng 2,3 TB ổn định | Storage rẻ hơn 60%, đọc ghi đắt hơn khoảng 25% |
+| S3 Standard (Parquet theo ngày) | 13 tháng gần nhất của bản lưu trữ | Athena đọc trực tiếp cho đối soát |
+| S3 Glacier Deep Archive | Năm thứ 2 đến 5 | Rẻ nhất, muốn đọc phải restore mất hàng giờ |
+
+AWS khuyên cân nhắc Standard-IA khi storage vượt 50% chi phí đọc ghi. Với tỉ lệ 3,5 : 1 của bảng này, tổng chi phí bảng tính theo đơn vị là 3,5 × 0,4 + 1 × 1,25 = 2,65 so với 4,5, tức giảm khoảng 41%. Đổi table class chạy nền, không downtime, nhưng tối đa 2 lần trong 30 ngày và áp luôn cho mọi GSI. Bucket lưu trữ bật S3 Object Lock chế độ compliance để không ai sửa hay xoá được trước hạn; kiểm thử trước việc Firehose ghi vào bucket có default retention, nếu vướng thì đặt Object Lock ở bucket đích của S3 Replication.
+
+### Export to S3, Athena và PITR
+- Export to S3 bắt buộc bật PITR, không tốn RCU, xuất ra DynamoDB JSON hoặc Ion. Có thể xuất tại bất kỳ thời điểm nào trong PITR window.
+- PITR giữ điểm khôi phục từ 1 đến 35 ngày (cấu hình được), restore ra bảng mới. Nó chống lỗi ghi sai hay xoá nhầm, **không** phải kho 5 năm.
+- Chứng minh không mất bản ghi: job hằng tháng so số lượng và tổng tiền theo từng ngày giữa ba nguồn: bản lưu trữ S3 (đã khử trùng, lấy ảnh mới nhất theo transactionId), export của bảng, và sổ quyết toán với đối tác. Chênh lệch phải bằng 0 hoặc giải thích được theo từng mã giao dịch. Alarm thêm trên lỗi của Lambda/Firehose và IteratorAge.
+
 ### Ví dụ đời thực
-Một ví điện tử 10 triệu user, 50k giao dịch/giây cao điểm (flash sale 12h/ngày). Hệ thống thanh toán dùng DynamoDB bảng {{transactions}} với thiết kế pk=accountId, sk=createdAt#txnId. GSI1 pk=merchantId cho đối soát, GSI2 sparse pk=transactionId projection KEYS_ONLY cho tra cứu đơn lẻ high-value. TTL 5 năm (createdAt + 5*365*24*3600 epoch seconds). DynamoDB Streams -> Lambda -> Kinesis Data Streams (retention 365 ngày) -> Firehose -> S3 Parquet (partition by date) + OpenSearch.
-**Triệu chứng:** Giờ flash sale merchant lớn (Shopee) chiếm 35% traffic -> GSI1 pk=merchantId hot partition, {{ConsumedWriteCapacityUnits}} GSI1 chạm 1000 WCU, table chính bị throttle ngược (GSI throttle back-pressure). CloudWatch {{ThrottledRequests}} tăng vọt, p99 ghi từ 8 ms lên 450 ms. Compliance team phàn nại query Athena "giao dịch > 100M VND tháng 3" chạy 5 phút do scan S3 Parquet không partition tốt.
-**Điều tra:** CloudWatch Contributor Insights trên GSI1: top partition key {{merchantId}} (SHOPEE) chiếm 38% WCU; bảng chính vẫn phân tán tốt theo accountId. Kinesis {{PutRecord.Latency}} tăng do Lambda consumer xử lý batch 10k records/lần, memory 128 MB bị OOM. S3 Parquet partition by {{createdAt}} (ngày) nhưng query compliance thường filter {{amount > 100M}} -> full scan partition.
-**Nguyên nhân gốc:** (1) Merchant lớn không có write sharding, GSI1 pk=merchantId đơn lẻ nhận toàn bộ ghi. (2) Lambda consumer memory quá nhỏ, batch size lớn gây OOM. (3) S3 Parquet partition chỉ by date, thiếu partition by {{merchantId}} hoặc {{amount_range}} cho query compliance.
-**Xử lý:**
-1. **GSI1 write sharding merchant lớn**: GSI1 pk={{merchantId#shard}}, sk=createdAt (vẫn giữ pk bảng chính là accountId). Ghi phân tán 10 shard, WCU/shard ~350, throttle biến mất.
-2. Đọc đối soát merchant lớn: scatter-gather 10 Query GSI1 + merge sort client-side.
-3. **Lambda consumer**: tăng memory 512 MB, batch size 100, checkpoint sequence number, DLQ cho record lỗi. Throughput Kinesis ổn định 50k records/s.
-4. **S3 Parquet**: thêm partition key {{merchantId}} + {{amount_bucket}} (0-10M, 10M-100M, 100M+). Query Athena {{amount > 100M}} chỉ scan các partition của bucket 100M+ thay vì full scan. Thời gian query từ 5 phút -> 12 giây.
-5. **TTL**: tự dọn 5 năm, không cần job cleanup. Item disputed không set thuộc tính {{ttl}} (giữ vĩnh viễn).
-**Kết quả đo được:** Ghi flash sale 50k TPS ổn định, p99 ghi 12 ms (từ 450 ms). Chi phí GSI2 sparse chỉ 8% so với ALL. Query compliance Athena < 15 giây. Audit trail đầy đủ 365 ngày trên Kinesis/S3, truy vết giao dịch bất kỳ < 5 giây. On-demand capacity chỉ bật 2h flash sale, tiết kiệm 60% so với provisioned vĩnh viễn.
- 
+Ví điện tử hư cấu PayCò ban đầu chép sang S3 lúc TTL xoá. **Triệu chứng:** đối soát tuần lệch khoảng 1,5 triệu giao dịch của một ngày cũ. **Điều tra:** một lần đổi IAM làm Lambda lưu trữ lỗi quyền suốt 30 giờ; Streams chỉ giữ 24 giờ nên mất 6 giờ bản ghi REMOVE, khoảng 250 nghìn item mỗi giờ. **Xử lý:** vì PITR đặt 35 ngày, đội export bảng tại thời điểm trước khi các item đó bị xoá, lọc bằng Athena rồi bù vào S3. Sau đó chuyển sang lưu trữ lúc ghi, vá khoảng trống bằng incremental export, thêm alarm IteratorAge, chuyển bảng sang Standard-IA. **Kết quả:** storage bảng ổn định quanh 2,3 TB thay vì tăng thêm khoảng 180 GB mỗi tháng, chi phí bảng giảm khoảng 55% (TTL cắt gần nửa storage, Standard-IA làm phần còn lại rẻ hơn 60%), đối soát lệch 0 trong 6 tháng liên tiếp.
+
 ### Trả lời mẫu khi phỏng vấn
-Với 3 truy vấn chính, tôi chọn pk=accountId, sk=createdAt#txnId cho lịch sử tài khoản. GSI1 pk=merchantId cho đối soát (merchant lớn write-sharding 10 hoặc tách bảng riêng). GSI2 sparse pk=transactionId projection KEYS_ONLY cho tra cứu đơn lẻ, chỉ set cho giao dịch high-value; khi tra cứu query GSI rồi GetItem bảng chính. TTL 5 năm xóa tự động, nhưng TTL có trễ tới 48h nên không dùng cho nghiệp vụ "xóa ngay" — job xử lý xóa riêng. DynamoDB Streams -> Kinesis -> S3 Athena/OpenSearch cho audit trail, không ảnh hưởng latency ghi; consumer có checkpoint và dead-letter queue. Idempotency key dùng attribute_not_exists(transactionId) để một giao dịch chỉ ghi một lần. Đợt flash sale merchant lớn tôi bật on-demand 2 giờ thay vì shard phức tạp vĩnh viễn. Kinh nghiệm: thiết kế DynamoDB bắt đầu bằng danh sách truy vấn kèm tần suất, không bắt đầu bằng ERD; sparse GSI + KEYS_ONLY tiết kiệm chi phí lớn cho tra cứu thưa.
- 
-> Senior tip: TTL không xóa ngay lập tức (có thể trễ 48h) — đừng dùng cho logic nghiệp vụ "xóa ngay". Với audit trail, Streams -> Kinesis -> S3 Parquet + Athena là mẫu chuẩn: rẻ, scale, query được SQL. Luôn bật CloudWatch Contributor Insights để thấy hot key trước khi customer phàn nàn.`,
- 
+"Tôi tách tầng nóng và tầng lưu trữ. DynamoDB chỉ giữ 13 tháng bằng TTL; TTL xoá nền trong vài ngày, không tốn WCU, nên câu truy vấn vẫn phải lọc item đã hết hạn. Điểm quan trọng nhất là lưu trữ lúc ghi chứ không lưu trữ lúc xoá: mọi INSERT và MODIFY đi qua Streams, Lambda đẩy sang Firehose rồi xuống S3 dạng Parquet. Nếu consumer chết, item vẫn còn trong bảng nên tôi vá bằng incremental export. Còn nếu chờ TTL xoá mới chép, chỉ cần consumer chết quá 24 giờ là mất vĩnh viễn. Bản ghi REMOVE có userIdentity là dịch vụ DynamoDB chỉ dùng để đánh dấu hết hạn. S3 Lifecycle đưa dữ liệu cũ hơn 13 tháng xuống Glacier Deep Archive, bucket bật Object Lock. Bảng chuyển sang Standard-IA vì storage gấp 3,5 lần tiền đọc ghi; riêng việc đổi class đã giảm khoảng 40% chi phí bảng. Hằng tháng tôi đối soát số lượng và tổng tiền theo ngày giữa bản lưu trữ, export của bảng và sổ quyết toán. PITR 35 ngày là lưới an toàn, không phải kho 5 năm."
+
+> Senior tip: hãy coi bản lưu trữ trên S3 là nguồn sự thật dài hạn và DynamoDB chỉ là cache 13 tháng của nó. Câu hỏi cần trả lời trước khi bật TTL là "nếu luồng chép chết 3 ngày, tôi vá bằng gì?". Nếu câu trả lời là "không vá được", thiết kế đó chưa xong.
+`,
   follow: [
-    'Sparse GSI projection KEYS_ONLY đọc cần fetch thêm từ bảng chính, latency như thế nào?',
-    'Kinesis Data Streams vs DynamoDB Streams trực tiếp cho audit trail khác ra sao?',
-    'Khi nào nên tách merchant lớn sang bảng riêng thay vì write sharding?'
+    'Vì sao lưu trữ ngay lúc ghi an toàn hơn lưu trữ khi TTL xoá, và nếu consumer Streams chết hai ngày thì bạn vá khoảng trống bằng gì?',
+    'Khi nào bạn chọn Kinesis Data Streams for DynamoDB thay cho DynamoDB Streams cho luồng lưu trữ, và phải xử lý bản ghi trùng hay lệch thứ tự thế nào?',
+    'Một giao dịch đang tranh chấp sắp hết hạn TTL: bạn giữ lại nó thế nào mà không đụng vào các bản ghi khác?'
   ],
-  tags: ['DynamoDB', 'partition key', 'sort key', 'TTL', 'sparse GSI', 'Streams', 'Kinesis', 'audit', 'senior']
+  tags: ['DynamoDB', 'TTL', 'data lifecycle', 'Streams', 'Firehose', 'S3 Glacier', 'Standard-IA', 'Export to S3', 'PITR']
 },
 {
   id: 'aws-116',
@@ -8597,109 +8554,64 @@ Một startup 6 người vận hành API đặt hàng Spring Boot trên EKS vớ
   id: 'aws-121',
   topic: 'aws',
   level: 'lead',
-  q: 'Bảng thanh toán DynamoDB chống hot partition: partition key, sort key, GSI, write sharding cho merchant lớn, idempotency key, TransactWriteItems chuyển tiền nguyên tử. Khi nào tách merchant lớn ra bảng riêng?',
-  a: `**Tóm tắt:** DynamoDB băm partition key để quyết định giao dịch nằm ở phân vùng nào, mỗi phân vùng trần khoảng 1000 WCU ghi mỗi giây. Merchant lớn ghi hàng ngàn giao dịch/giây vào cùng partition key gây hot partition và bị throttle dù bảng còn sức. Thiết kế phải chọn partition key theo truy vấn chính, dùng sort key để lấy lịch sử theo thời gian, thêm shard suffix cho merchant lớn, dùng idempotency key và TransactWriteItems để chuyển tiền nguyên tử giữa hai tài khoản, và tách merchant lớn sang bảng riêng khi đọc scatter-gather trở nên quá tốn kém.
+  q: 'Fintech của bạn đang chạy ví trên DynamoDB, đỉnh 1.400 giao dịch thanh toán/giây, và CTO muốn đặt luôn sổ cái kế toán kép (double-entry ledger) lên DynamoDB cho đồng bộ công nghệ. Với vai trò lead, bạn có đồng ý không? Hãy phân tích giới hạn TransactWriteItems, nhu cầu báo cáo và đối soát, phương án lai DynamoDB + Aurora PostgreSQL, tiêu chí quyết định và rủi ro vận hành.',
+  a: `**Tóm tắt:** Ở bối cảnh này tôi không đồng ý đặt sổ cái chính thức chỉ trên DynamoDB. DynamoDB rất hợp cho hot path: idempotency key, giữ tiền tạm, số dư hiển thị. Nhưng sổ cái cần bất biến trên nhiều dòng (tổng Nợ = tổng Có), truy vấn ad-hoc của kế toán, số liệu chốt tại một thời điểm và audit. PostgreSQL có sẵn những thứ đó, DynamoDB bắt ta tự xây. Phương án của tôi: DynamoDB cho idempotency và hot path, Aurora PostgreSQL cho ledger, hai bên nối với nhau bằng transactional outbox.
 
-### Hiểu nhanh
-DynamoDB giống một bưu điện có hàng nghìn ô thư. Partition key giống mã bưu chính: máy tự băm mã đó để quyết định thư vào ô nào. Nếu ai cũng gửi thư đến cùng một mã (ví dụ một merchant lớn trong flash sale), một ô bị nghẽn trong khi các ô khác trống: đó là hot partition. Sort key giống sắp xếp thư trong cùng một ô theo giờ, nên lấy giao dịch của tài khoản 42 trong tháng 5 rất nhanh. GSI giống cuốn danh bạ thứ hai sắp xếp theo tiêu chí khác (mã merchant, mã giao dịch), được sao chép sau mỗi lần có thư mới, nên đôi khi chậm một nhịp.
+### DynamoDB làm được tới đâu
+TransactWriteItems gom tối đa 100 action trên nhiều bảng cùng account và region, request tối đa 4 MB, thành công hết hoặc không gì cả, và idempotent bằng ClientRequestToken trong 10 phút. Bút toán 8 item (1 journal, 4 posting, 3 cập nhật số dư) hoàn toàn làm được. Vấn đề nằm ở chỗ khác.
 
-### Thuật ngữ
-- Partition key (khóa phân vùng): thuộc tính DynamoDB băm (hash) để chọn phân vùng lưu trữ; cùng giá trị luôn lưu cùng một phân vùng.
-- Sort key (khóa sắp xếp): sắp xếp các item trong cùng một partition key, cho phép truy vấn theo khoảng và lấy nhiều item một lần.
-- WCU/RCU: 1 WCU ghi một item tối đa 1 KB mỗi giây; 1 RCU đọc một item tối đa 4 KB mỗi giây (strongly consistent).
-- Partition (phân vùng): đơn vị lưu trữ và throughput bên trong DynamoDB, khoảng 10 GB, 3000 RCU và 1000 WCU.
-- Hot partition (phân vùng nóng): một phân vùng nhận quá nhiều request so với các phân vùng khác, vượt 1000 WCU ghi, bị throttle dù bảng còn sức.
-- Adaptive capacity: DynamoDB tự dồn sức cho phân vùng nóng, nhưng không cứu được một partition key đơn lẻ nhận toàn bộ lưu lượng.
-- Write sharding: thêm hậu tố ngẫu nhiên (0-9) vào partition key khi ghi để trải tải ra nhiều phân vùng.
-- Scatter-gather: đọc bằng cách gọi truy vấn trên mọi shard rồi gộp kết quả ở ứng dụng.
-- GSI (Global Secondary Index): chỉ mục phụ có partition key riêng, cập nhật bất đồng bộ, có throughput riêng.
-- Idempotency key (khóa idempotency): mã duy nhất do client sinh, dùng để không xử lý yêu cầu lặp hai lần.
-- Condition expression (biểu thức điều kiện): điều kiện DynamoDB phải thỏa mãn mới thực hiện ghi, ví dụ attribute_not_exists(idempotencyKey).
-- TransactWriteItems: ghi nhiều item nguyên tử trong một giao dịch (thành công hết hoặc thất bại hết), dùng để chuyển tiền giữa hai tài khoản.
-- Optimistic locking (khóa lạc quan): dùng thuộc tính version để phát hiện khi hai client cùng cập nhật một item, tránh ghi đè mất dữ liệu.
-- TTL (Time To Live): thuộc tính timestamp trên item, DynamoDB xóa tự động item hết hạn, không tính WCU.
+### Giới hạn thật khi lên production
+1. **Chi phí và item nóng.** DynamoDB ghi mỗi item trong transaction hai lần (prepare và commit). Bút toán 8 item dưới 1 KB tốn 16 WCU, nên 1.400 TPS là 22.400 WCU/giây; transaction bị huỷ vẫn tốn capacity. Tài khoản phí doanh thu và tài khoản clearing bị mọi giao dịch chạm vào, nhưng một item chỉ chịu khoảng 1.000 WCU/giây, tức chừng 500 cập nhật transactional/giây, chưa kể conflict khi nhiều transaction chạm cùng item. Hot row cũng gây tranh chấp lock ở PostgreSQL, nên chia sub-account là bắt buộc ở cả hai phía.
+2. **Batch vượt 100 action.** Quyết toán cuối ngày gồm 12.000 dòng posting chi trả merchant phải tách thành ít nhất 120 transaction. Cả lô mất tính nguyên tử, cần state machine riêng.
+3. **Bất biến nhiều dòng.** Condition expression chỉ kiểm từng item. Không có CHECK, foreign key hay trigger để bảo đảm tổng Nợ = tổng Có, hoặc bảo đảm posting trỏ tới tài khoản có thật; bất biến nằm trong code, một bug là sổ lệch âm thầm.
+4. **Báo cáo và đối soát.** Kế toán hỏi "số dư thử lúc 23:59:59 ngày 31/12" hay "phát sinh tài khoản 131 quý 4 theo merchant". DynamoDB không có truy vấn ad-hoc hay aggregate, nên phải Export to S3 (bắt buộc PITR) rồi Athena. Theo tài liệu AWS, export đúng lúc transaction còn đang lan truyền có thể chỉ chứa một phần của nó, và stream record của một transaction có thể xen kẽ với transaction khác.
+5. **Đa region.** Với global tables, transaction chỉ ACID trong region nhận lệnh ghi; region khác có thể thấy bút toán dở dang.
 
-### Thiết kế khóa chính và truy vấn
-| Truy vấn phổ biến | Partition key | Sort key | Ghi chú |
-|---|---|---|---|
-| Lấy lịch sử giao dịch của một tài khoản | accountId | createdAt#transactionId | Truy vấn chính, chọn cái này |
-| Lấy giao dịch của một merchant trong ngày | merchantId | createdAt#transactionId | Dùng GSI1, merchant lớn cần shard |
-| Tra cứu một giao dịch chính xác | transactionId | | Dùng GSI2 partition key = transactionId |
-
-Cách làm thực tế: partition key chính = accountId, sort key = createdAt#transactionId. Các item cùng accountId lưu cùng một phân vùng và sắp xếp theo thời gian, truy vấn khoảng rất nhanh. Khi cần tra theo merchant, tạo GSI1 có partition key = merchantId, sort key = createdAt#transactionId. Khi cần tra theo giao dịch, tạo GSI2 có partition key = transactionId.
-
-Tôi không dùng transactionId làm partition key chính vì transactionId ngẫu nhiên (UUID) phân tán tốt nhưng không gom nhóm được mọi truy vấn lấy lịch sử giao dịch của merchant sẽ phải quét toàn bảng (Scan), rất chậm và tốn RCU.
-
-### Xử lý hot partition merchant lớn
-Nếu một merchant lớn flash sale ghi 5000 giao dịch/giây vào partition key merchantId, cùng một phân vùng chạm 1000 WCU và bị throttle. Hai cách:
-1. Write sharding trên partition key của bảng: thêm hậu tố 0-9 vào merchantId khi ghi (merchantId#0 đến merchantId#9), đọc phải gọi 10 Query trên các shard (scatter-gather) và gộp kết quả. Giảm ghi mỗi phân vùng 10 lần, đổi lại đọc phức tạp hơn và tốn 10 lần RCU.
-2. Tách merchant lớn sang bảng riêng: tạo bảng transactions_merchant_<id> với partition key = createdAt, sort key = transactionId. Đọc không cần scatter-gather, nhưng phải quản lý nhiều bảng.
-
-Quyết định: nếu ghi chiếm ưu thế (flash sale) thì write sharding; nếu đọc dashboard doanh số merchant lớn thường xuyên thì tách sang bảng riêng hoặc dùng cache (DAX/ElastiCache), không nên scatter-gather 10 Query mỗi lần đọc.
-
-### Chuyển tiền nguyên tử với TransactWriteItems
-Chuyển tiền từ tài khoản A sang B phải thành công hết hoặc thất bại hết: trừ tiền A, cộng tiền B, ghi hai bản ghi giao dịch. Dùng TransactWriteItems để ba thao tác chạy trong một giao dịch DynamoDB, không có tình trạng chỉ trừ một bên.
-
-### Mã Java: ghi giao dịch có idempotency và TransactWriteItems chuyển tiền (≤ 30 dòng)
-~~~java
-var item = Map.of(
-    "pk", AttributeValue.fromS("ACCOUNT#" + accountId),
-    "sk", AttributeValue.fromS("TXN#" + createdAt + "#" + transactionId),
-    "accountId", AttributeValue.fromS(accountId),
-    "transactionId", AttributeValue.fromS(transactionId),
-    "amount", AttributeValue.fromN(String.valueOf(amount)),
-    "status", AttributeValue.fromS("PENDING"),
-    "createdAt", AttributeValue.fromS(createdAt)
-);
-var put = PutItemRequest.builder()
-    .tableName("transactions")
-    .item(item)
-    .conditionExpression("attribute_not_exists(transactionId)")
-    .build();
-
-var transfer = TransactWriteItems.builder()
-    .transactItems(
-        TransactWriteItem.builder()
-            .update(Update.builder()
-                .tableName("accounts")
-                .key(Map.of("pk", AttributeValue.fromS("ACCOUNT#" + sourceAccount)))
-                .updateExpression("SET balance = balance - :amt")
-                .expressionAttributeValues(Map.of(":amt", AttributeValue.fromN(String.valueOf(amount))))
-                .conditionExpression("balance >= :amt")
-                .build())
-            .build(),
-        TransactWriteItem.builder()
-            .update(Update.builder()
-                .tableName("accounts")
-                .key(Map.of("pk", AttributeValue.fromS("ACCOUNT#" + destAccount)))
-                .updateExpression("SET balance = balance + :amt")
-                .expressionAttributeValues(Map.of(":amt", AttributeValue.fromN(String.valueOf(amount))))
-                .build())
-            .build(),
-        TransactWriteItem.builder()
-            .put(Put.builder()
-                .tableName("transactions")
-                .item(item)
-                .conditionExpression("attribute_not_exists(transactionId)")
-                .build())
-            .build()
-    )
-    .build();
-ddb.transactWriteItems(transfer);
+### Phương án lai
+~~~flow
+title: Thanh toán với sổ cái lai
+api((Payment API))
+idem[(DynamoDB idempotency)]
+led[(Aurora PostgreSQL ledger)]
+relay[Outbox relay]
+bus[Kafka hoặc EventBridge]
+view[(DynamoDB số dư hiển thị)]
+api -> idem: put có điều kiện
+api -> led: journal + postings + outbox
+led -> relay: đọc outbox
+relay -> bus
+bus --> view: cập nhật read model
 ~~~
+- **DynamoDB:** idempotency key ghi bằng {{attribute_not_exists}}, kèm trạng thái PENDING/DONE và response, TTL 72 giờ; read model số dư cho app; hạn mức theo người dùng.
+- **Aurora PostgreSQL:** bảng journal và posting chỉ cho phép thêm (thu hồi quyền UPDATE/DELETE), một transaction SQL ghi journal, posting và outbox; constraint trigger {{DEFERRABLE INITIALLY DEFERRED}} kiểm tổng Nợ = Có lúc commit. Báo cáo chạy trên Aurora replica.
+- **Outbox thay cho dual-write:** hai hệ không có transaction chung. Relay (Debezium đọc WAL hoặc poller) bảo đảm sự kiện chỉ phát khi ledger đã commit. Tôi không đồng bộ theo chiều DynamoDB Streams → Aurora, vì stream chỉ giữ 24 giờ và không giữ ranh giới transaction.
+
+### Tiêu chí quyết định
+| Tiêu chí | Nghiêng DynamoDB-only | Nghiêng lai |
+|---|---|---|
+| Mẫu bút toán | Ít loại, ít item, không batch lớn | Nhiều loại, quyết toán theo lô |
+| Báo cáo | Chấp nhận trễ qua export và Athena | Kế toán cần SQL ad-hoc trong ngày |
+| Tải ghi | Vượt xa sức một writer | Trong sức một writer, còn dư địa |
+| Đội ngũ | Thạo modeling DynamoDB, tự viết bất biến | Thạo SQL, muốn DB giữ ràng buộc |
+
+Tín hiệu thị trường: AWS ngừng Amazon QLDB từ 31/07/2025 và đưa Aurora PostgreSQL làm đích migration cho ledger.
+
+**Rủi ro của phương án lai:** vận hành hai hệ dữ liệu; read model trễ sau ledger (chi tiêu phải kiểm số dư trên ledger hoặc qua hold); failover writer Aurora gây gián đoạn ghi ngắn, nên API retry idempotent nhờ key ở DynamoDB.
 
 ### Ví dụ đời thực
-Một ví điện tử tổ chức flash sale, merchant A ghi 5000 giao dịch/giây vào pk = MERCHANT#A. Triệu chứng: một phân vùng chạm 1000 WCU, API thanh toán báo ProvisionedThroughputExceededException, merchant khác bị ảnh hưởng dù bảng tổng thể còn sức. Đội xem CloudWatch Contributor Insights: một phân vùng 100% consumed capacity, các phân vùng khác gần không dùng. Nguyên gốc: partition key chỉ có một giá trị (merchant A), tất cả ghi cùng một phân vùng hot partition. Xử lý: shard pk bảng = MERCHANT#A#0-9 khi ghi, đọc scatter-gather qua 10 Query, thêm GSI2 partition key = transactionId, bật on-demand cho đợt flash sale. Kết quả: WCU trải đều khoảng 500 mỗi shard, throttle biến mất, và khi đọc dashboard doanh số merchant A thì dùng cache thay vì scatter-gather 10 Query mỗi lần. Một merchant khác bị throttling khi nhiều phòng ban cùng cập nhật tài khoản chung; đổi sang TransactWriteItems với version attribute, mất giao dịch về 0.
+Fintech hư cấu SaoLa Pay chạy PoC ledger trên DynamoDB. **Triệu chứng:** load test 1.400 TPS cho 7% giao dịch nhận TransactionCanceledException, WCU lên 22.400/giây, và số dư thử dựng từ export lệch vài bút toán ở ranh giới thời điểm. **Điều tra:** metric TransactionConflict và Contributor Insights đều chỉ vào item tài khoản phí doanh thu. **Xử lý:** chọn phương án lai; tài khoản phí tách 32 sub-account, cuối ngày cộng gộp. **Kết quả:** một writer chịu 2.000 TPS với p99 commit 18 ms, conflict bằng 0, số dư thử ngày 31/12 chạy 40 giây trên replica, đối soát lệch 0 suốt 3 tháng.
 
 ### Trả lời mẫu khi phỏng vấn
-DynamoDB băm partition key để quyết định giao dịch nằm ở phân vùng nào, mỗi phân vùng trần khoảng 1000 WCU ghi mỗi giây. Với bảng thanh toán, tôi chọn partition key theo truy vấn chính là lấy lịch sử của một tài khoản, nên pk = accountId, sk = createdAt#transactionId để truy vấn khoảng và sắp xếp theo thời gian; tôi tạo GSI1 theo merchantId và GSI2 theo transactionId cho các truy vấn khác. Tôi không dùng transactionId làm partition key chính vì nó ngẫu nhiên, phân tán tốt nhưng không gom nhóm mọi truy vấn theo merchant sẽ phải quét bảng. Khi merchant lớn flash sale gây hot partition, tôi dùng write sharding: thêm hậu tố 0-9 vào merchantId khi ghi và đọc scatter-gather qua 10 Query; nhưng đọc dashboard thường xuyên thì scatter-gather tốn RCU, lúc đó tách merchant lớn sang bảng riêng hoặc dùng cache. Chuyển tiền giữa hai tài khoản tôi dùng TransactWriteItems để ba thao tác (trừ nguồn, cộng đích, ghi giao dịch) chạy nguyên tử, và dùng idempotency key với condition_expression attribute_not_exists(transactionId) để không xử lý yêu cầu lặp hai lần. Kinh nghiệm: thiết kế DynamoDB bắt đầu bằng danh sách truy vấn chính kèm tần suất, không bắt đầu bằng ERD.
-> Senior tip: thiết kế DynamoDB luôn bắt đầu từ truy vấn thực tế kèm tần suất, không bắt đầu bằng ERD; merchant lớn chỉ tách sang bảng riêng khi scatter-gather đọc trở thành bottleneck thực tế, không tách sớm chỉ vì "có merchant lớn".`,
+"Tôi sẽ không đặt sổ cái chính thức chỉ trên DynamoDB, dù về kỹ thuật là làm được: TransactWriteItems gom tới 100 action, 4 MB, có token idempotent. Vấn đề là chi phí và tính đúng. Mỗi item trong transaction ghi hai lần, nên bút toán 8 item tốn 16 WCU. Tài khoản phí bị mọi giao dịch chạm vào nên thành item nóng và sinh conflict. Quyết toán 12.000 dòng phải tách lô và mất nguyên tử. Bất biến tổng Nợ bằng tổng Có nằm hết trong code. Kế toán muốn số dư thử tại một thời điểm và truy vấn ad-hoc thì phải export rồi dùng Athena, mà export còn có thể cắt ngang một transaction. Vì vậy tôi chọn phương án lai: DynamoDB giữ idempotency key và read model số dư; Aurora PostgreSQL giữ journal và posting chỉ-thêm, với deferred constraint kiểm cân Nợ Có; sự kiện đi ra qua transactional outbox chứ không dual-write. Tài khoản nóng tách sub-account. Tôi sẽ đổi ý nếu tải ghi vượt xa sức một writer, báo cáo chấp nhận trễ, và đội đủ mạnh để tự giữ bất biến."
+
+> Senior tip: câu hỏi đúng không phải "DynamoDB có transaction không" mà là "ai giữ bất biến Nợ = Có, và kế toán hỏi dữ liệu bằng gì". Nếu câu trả lời là "code của chúng ta" và "một job export", hãy tính luôn chi phí của lần lệch sổ đầu tiên vào quyết định.
+`,
   follow: [
-    'Vì sao shard suffix làm đọc phức tạp hơn, và khi nào chấp nhận được?',
-    'TransactWriteItems khác ghi riêng lẻ ra sao, và giới hạn là gì?',
-    'Khi nào nên tách merchant lớn sang bảng riêng thay vì write sharding?'
+    'Tài khoản phí doanh thu bị mọi giao dịch chạm vào: bạn thiết kế sub-account thế nào để không thành điểm nóng, ở cả DynamoDB lẫn PostgreSQL?',
+    'Vì sao bạn dùng transactional outbox thay vì ghi thẳng cả DynamoDB lẫn Aurora trong cùng request?',
+    'Trong điều kiện nào bạn sẽ đổi ý và chấp nhận ledger chạy hoàn toàn trên DynamoDB?'
   ],
-  tags: ['DynamoDB', 'partition key', 'sort key', 'hot partition', 'write sharding', 'TransactWriteItems', 'idempotency', 'thanh toán']
+  tags: ['DynamoDB', 'ledger', 'double-entry', 'TransactWriteItems', 'Aurora PostgreSQL', 'outbox', 'architecture decision']
 },
 {
   id: 'aws-122',
@@ -12314,77 +12226,75 @@ Một công ty thương mại điện tử 6 người chạy API thanh toán và
   id: 'aws-167',
   topic: 'aws',
   level: 'senior',
-  q: 'Bảng giao dịch DynamoDB đang dùng partition key merchantId. Một merchant lớn flash sale ghi 5.000 giao dịch/giây và gây hot partition, trong khi bảng vẫn còn capacity. Bạn đã có dữ liệu thật và không được downtime: làm sao đo hot partition, thiết kế key mới, backfill và chuyển đổi an toàn?',
-  a: `**Tóm tắt:** Hot partition xảy ra vì DynamoDB băm partition key và dồn nhiều giá trị cùng key vào một partition vật lý; mỗi partition có trần khoảng 1.000 WCU ghi/giây (và 3.000 RCU đọc/giây), nên 5.000 ghi/giây mỗi cái 1 KB dồn một key sẽ bị throttle dù bảng còn sức. Không sửa trực tiếp primary key, phải tạo bảng mới với key shard (ví dụ merchantId#0..9), ghi song song/backfill dữ liệu cũ, đo Contributor Insights và throttle, rồi chuyển dần đọc/ghi; giữ bảng cũ để rollback và xoá sau một thời gian.
-### Hiểu nhanh
-Hãy hình dung DynamoDB như một tủ hồ sơ nhiều ngăn. Partition key quyết định hồ sơ nằm ở ngăn nào; sort key quyết định thứ tự trong ngăn. Nếu toàn bộ hồ sơ của một merchant nằm trong cùng một ngăn, ngăn đó dễ đầy và từ chối ghi, dù các ngăn khác còn trống. **Hot partition** là ngăn nóng đó. Sửa key không giống đổi nhãn trên cùng một tủ; DynamoDB primary key là cố định, nên phải tạo tủ mới, chuyển hồ sơ, rồi dừng dùng tủ cũ.
+  q: 'Nền tảng thi trực tuyến của bạn lưu bài làm trong bảng DynamoDB 180 triệu item (240 GB), partition key là examId. Đội đã xác định key này nóng mỗi kỳ thi lớn và chốt key mới là studentId#examId. Hệ thống chạy 24/7, không được downtime và phải quay lui được. Bạn tổ chức migration thế nào: đồng bộ ghi mới bằng dual-write hay Streams, backfill có giới hạn tốc độ, xử lý race giữa backfill và ghi mới, đối chiếu, cutover và rollback?',
+  a: `**Tóm tắt:** DynamoDB không đổi được primary key tại chỗ, nên tôi tạo bảng mới và cho ba luồng (đồng bộ ghi mới qua Streams, backfill có giới hạn tốc độ, tombstone cho lệnh xoá) cùng ghi theo một quy tắc: bản có version lớn hơn thắng. Sau đó đối chiếu theo examId, chuyển đọc rồi ghi bằng feature flag, kèm đồng bộ ngược sang bảng cũ để rollback.
 
-### Thuật ngữ
-- **Partition key**: khóa chính quyết định item nằm ở partition nào; DynamoDB hash nó để chọn partition.
-- **Sort key**: khóa phụ sắp xếp item trong cùng partition, cho phép query theo khoảng.
-- **WCU**: Write Capacity Unit; 1 WCU = một lần ghi item tối đa 1 KB mỗi giây (ghi không phân biệt strongly/eventually consistent; ghi trong transaction tốn gấp đôi). Item lớn hơn 1 KB tốn nhiều WCU hơn, làm tròn lên theo từng KB (ví dụ item 3,5 KB = 4 WCU).
-- **Hot partition**: partition nhận vượt tải so với trần, gây throttle dù tổng bảng còn capacity.
-- **Backfill**: đọc dữ liệu cũ và ghi vào bảng mới để tạo bản sao theo thiết kế key mới.
-- **Dual-write**: ứng dụng ghi cả bảng cũ và mới trong giai đoạn chuyển tiếp, để không mất dữ liệu khi chưa chuyển xong.
-- **Idempotency**: cùng một request gửi lại không gây tác dụng hai lần; với DynamoDB dùng condition expression hoặc key duy nhất.
-- **Contributor Insights**: tính năng CloudWatch của DynamoDB chỉ ra partition key (và cặp partition + sort key) được truy cập hoặc bị throttle nhiều nhất, giúp phát hiện hot key thay vì chờ throttle.
-- **GSI**: global secondary index, index phụ với key khác; cập nhật bất đồng bộ và có thể cũng hot hoặc làm tăng chi phí write.
+### Chọn cách đồng bộ ghi mới
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Dual-write trong app | Đồng bộ, dễ hiểu | Hai lệnh ghi không nguyên tử; UpdateItem trên bảng mới tạo item dở dang nếu chưa backfill |
+| Streams (NEW_AND_OLD_IMAGES) → Lambda | Ảnh đầy đủ, đúng thứ tự theo từng item, app chỉ ghi một nơi | Trễ cỡ giây; stream chỉ giữ 24 giờ |
+| Export to S3 + Import from S3 + replay | Import không tốn WCU | Import chỉ tạo bảng mới, phải replay thay đổi từ lúc export; 24 giờ của Streams có thể không đủ |
 
-### Cơ chế từng bước: từ hot partition sang key shard
-1. **Vì sao merchantId nóng.** DynamoDB chia bảng thành nhiều partition dựa trên hash partition key. Nếu merchant A là merchant duy nhất ghi 5.000 giao dịch/giây, mọi item của A rơi vào cùng partition (hoặc ít partition nếu key có suffix). Partition đó chạm ~1.000 WCU/giây; item 1 KB cần 1 WCU/ghi, nên 5.000 WCU cần ít nhất 5 partition. Nếu chỉ 1 key, phần lớn request bị ProvisionedThroughputExceededException/throttle dù bảng có nhiều partition khác.
-2. **Vì sao không đổi key trực tiếp.** Primary key (partition key + sort key) là khóa định danh item và quyết định vị trí lưu; DynamoDB không có lệnh đổi primary key in-place. Phải tạo bảng mới, sao chép/ghi lại, rồi chuyển truy vấn. Đừng xóa bảng cũ ngay, vì cần rollback và đối chiếu.
-3. **Thiết kế key mới.** Với truy vấn theo merchant + thời gian, dùng pk = merchantId#<shard>, sk = createdAt#transactionId. Chọn shard từ hash ổn định của merchantId + transactionId (hoặc transactionId) để ghi dàn đều; đọc theo merchant cần fan-out sang N shard và gộp kết quả. Với 5.000 ghi/giây, N=10 đủ ~500 WCU/shard nếu mỗi item 1 KB; N càng lớn thì đọc fan-out nhiều hơn. Nếu merchant chỉ đột biến, có thể dùng N nhỏ cho merchant bình thường và tách merchant cực lớn sang bảng riêng, nhưng phức tạp tăng; team 6 người nên bắt đầu bằng N cố định 10 và đo.
-4. **Backfill an toàn.** Tạo bảng transactions_v2 với key schema mới (và GSI nếu cần), chạy job backfill tự viết theo lô: đọc bảng cũ bằng Scan/Query có pagination (LastEvaluatedKey), ghi sang bảng mới bằng put có condition attribute_not_exists(sk) để gửi lại không ghi trùng. Chạy nhiều worker song song nhưng giới hạn tải đọc/ghi, lưu checkpoint (LastEvaluatedKey, thời điểm, số đã ghi) để resume. Đừng quên GSI: nếu bảng mới có GSI, mỗi item ghi cũng cập nhật GSI và tốn thêm WCU (WRU nếu on-demand) trên GSI; chọn GSI thật cần thiết, projection gọn, và đừng tạo GSI chỉ để backup.
-5. **Dual-write và cutover.** Trong giai đoạn chuyển, ứng dụng ghi cả bảng cũ và mới (hoặc ghi bảng cũ + dùng Streams để đưa sang mới). Cần đảm bảo nếu ghi bảng cũ thành công mà bảng mới thất bại thì có retry/alert và không commit giao dịch nghiệp vụ hai lần; nếu cần nguyên tử giữa hai bảng, dùng TransactWriteItems (giới hạn 100 item) hoặc outbox. Khi backfill xong và dual-write ổn định, chuyển read sang bảng mới theo tỉ lệ, sau đó write; giữ bảng cũ read-only để rollback. Chỉ xóa bảng cũ sau khi đã đối chiếu số item/tổng tiền và qua một retention an toàn.
-6. **Đo và ngưỡng.** Bật CloudWatch Contributor Insights trên bảng cũ/mới, theo dõi ThrottledRequests, WriteThrottleEvents, ConsumedWriteCapacityUnits, SuccessfulRequestLatency; xem top partition key tiêu thụ nhiều nhất. Đặt alarm trước khi throttle (ví dụ alarm trên rule Contributor Insights khi key nóng nhất tiến gần 80% trần; CloudWatch không có metric consumed theo từng partition). Test bằng load simulation nhỏ trước khi backfill lớn; nếu dùng provisioned capacity, tính autoscaling và burst; on-demand linh hoạt nhưng chi phí theo ghi/đọc và có thể đắt ở tải cao ổn định. Đừng chỉ nhìn "table still has capacity": capacity tổng không có nghĩa partition đang nóng.
-7. **Chi phí và rủi ro.** Backfill tốn read/ghi theo số item; dual-write làm gấp đôi chi phí write trong lúc chuyển; GSI tăng write cost; fan-out đọc 10 shard có thể tốn read và latency; bảng cũ vẫn trả storage. Cần ước lượng trước và đặt ngân sách migration. Rủi ro chính: ghi trùng, mất item, lệch tổng tiền, schema/GSI khác nhau, và đọc fan-out quá chậm khi merchant lớn. Có thể chạy shadow read (đọc cả hai, so kết quả mẫu) để phát hiện lỗi trước khi cutover.
+Tôi chọn Streams: mỗi stream record xuất hiện đúng một lần, theo đúng thứ tự sửa đổi của item. Lambda retry có thể giao lại cả batch nên lệnh ghi phải idempotent.
 
-### Mã Java: ghi có shard và điều kiện chống trùng (≤ 30 dòng)
+### Race giữa backfill và ghi mới: quy tắc version
+Backfill đọc ảnh cũ của item X; trong lúc đó học sinh sửa X và Streams đã chép bản mới; backfill ghi đè vô điều kiện là mất nó. Vì vậy app tăng thuộc tính {{ver}} mỗi lần ghi (deploy trước; item chưa có ver coi là 0, khỏi ghi lại 180 triệu item), và cả hai luồng dùng chung một lệnh ghi có điều kiện:
+
 ~~~java
-import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
-import software.amazon.awssdk.services.dynamodb.model.*;
-import java.util.*;
-
-public class TxWrite {
-  static final int SHARDS = 10;
-
-  static String shard(String merchantId, String transactionId) {
-    int h = (merchantId + "|" + transactionId).hashCode();
-    return String.valueOf(Math.floorMod(h, SHARDS));
-  }
-
-  static void put(DynamoDbClient ddb, String merchantId, String txnId, String createdAt, long amount) {
-    String pk = merchantId + "#" + shard(merchantId, txnId);
-    String sk = createdAt + "#" + txnId;
-    Map<String, AttributeValue> item = new HashMap<>();
-    item.put("pk", AttributeValue.builder().s(pk).build());
-    item.put("sk", AttributeValue.builder().s(sk).build());
-    item.put("transactionId", AttributeValue.builder().s(txnId).build());
-    item.put("amount", AttributeValue.builder().n(Long.toString(amount)).build());
-    try {
-      ddb.putItem(b -> b.tableName("transactions_v2").item(item)
-          .conditionExpression("attribute_not_exists(sk)"));
-    } catch (ConditionalCheckFailedException e) {
-      // retry cùng transactionId và cùng createdAt (lấy từ request gốc, không sinh lại): bỏ qua, không ghi trùng
+// Dùng chung cho backfill và consumer Streams: bản mới hơn luôn thắng
+void upsertIfNewer(Map<String, AttributeValue> img, boolean isDelete) {
+    Map<String, AttributeValue> item = new HashMap<>(img);
+    item.put("pk", AttributeValue.fromS(img.get("studentId").s() + "#" + img.get("examId").s()));
+    item.put("sk", img.get("questionId"));                    // key mới
+    AttributeValue v = img.get("ver");                       // chưa có ver: coi là 0
+    long ver = (v == null ? 0 : Long.parseLong(v.n())) + (isDelete ? 1 : 0);
+    item.put("ver", AttributeValue.fromN(Long.toString(ver)));
+    if (isDelete) {                                           // tombstone, không xoá thật
+        item.put("deleted", AttributeValue.fromBool(true));
+        item.put("expireAt", AttributeValue.fromN(Long.toString(
+            Instant.now().plus(14, ChronoUnit.DAYS).getEpochSecond())));
     }
-  }
+    try {
+        ddb.putItem(b -> b.tableName("submissions_v2").item(item)
+            .conditionExpression("attribute_not_exists(pk) OR ver < :v")
+            .expressionAttributeValues(Map.of(":v", item.get("ver"))));
+    } catch (ConditionalCheckFailedException stale) {
+        // Bảng mới đã có bản mới hơn hoặc bằng: bỏ qua
+    }
 }
 ~~~
+Lệnh xoá thành tombstone có version lớn hơn nên backfill chậm chân không làm item "sống lại"; TTL dọn tombstone sau 14 ngày, đường đọc coi {{deleted = true}} là không tồn tại.
+
+### Backfill có giới hạn tốc độ
+- Bật Streams → Lambda trước rồi mới backfill: thay đổi nào xảy ra sau lúc backfill đọc đều được Streams mang sang.
+- Parallel Scan 32 segment (Segment/TotalSegments), đọc eventually consistent. Lưu LastEvaluatedKey từng segment để chạy tiếp sau sự cố; chạy lại một trang vẫn an toàn nhờ version.
+- Giới hạn bằng capacity, không bằng số item: bật {{ReturnConsumedCapacity = TOTAL}}, token bucket nhắm 3.000 WCU/giây cho bảng mới. p99 của API thật vượt ngưỡng hoặc có throttle thì giảm nửa tốc độ, ổn định thì tăng dần.
+
+### Đối chiếu trước khi tin
+- Với mỗi examId, tính số item và tổng hash của (studentId, questionId, ver, nội dung) trên hai bảng; lệch thì chép lại dải đó.
+- Shadow read: 1% request đọc cả hai bảng, log chỗ lệch.
+- Đừng so bằng ItemCount: giá trị này chỉ cập nhật khoảng 6 giờ một lần.
+
+### Cutover và rollback
+1. Chuyển đọc 5% → 25% → 100% qua feature flag.
+2. Chuyển ghi sang bảng mới, đồng thời bật Streams của bảng mới → Lambda → bảng cũ (cùng quy tắc version). Bản dội về có ver bằng nên bị chặn; nhưng lúc chuyển dần, hai instance có thể cùng ghi ver 6 vào hai bảng, nên điều kiện cần phá hoà bằng updatedAt.
+3. Giữ đồng bộ ngược 14 ngày; rollback chỉ là lật flag vì bảng cũ vẫn đủ. Hết hạn thì tắt đồng bộ ngược, backup on-demand bảng cũ rồi xoá.
 
 ### Ví dụ đời thực
-Một sàn thương mại có merchant A flash sale 5.000 giao dịch/giây, mỗi giao dịch ~1 KB. Bảng cũ dùng merchantId, bảng có 20 partition nhưng gần như tất cả traffic dồn partition của A; CloudWatch Contributor Insights cho thấy key merchantId của A đứng đầu cả danh sách truy cập lẫn danh sách bị throttle, ăn sát trần ~1.000 WCU trong khi bảng còn dư capacity, API báo ProvisionedThroughputExceededException trong vài giây mỗi phút. Đội tạo transactions_v2 với pk = merchantId#0..9, sk = createdAt#transactionId, bật dual-write cho 24 giờ và backfill 30 triệu giao dịch cũ bằng 100 worker, tốc độ ~3.000 item/giây, mất khoảng 2,8 giờ; có checkpoint và điều kiện attribute_not_exists(sk). Trong lúc backfill, họ so mẫu 0,1% giữa hai bảng và theo dõi tổng số/số tiền. Cutover read 10% → 50% → 100% trong một giờ thấp điểm, sau đó tắt dual-write, giữ bảng cũ 7 ngày. Kết quả: throttle biến mất, p99 ghi ổn định, chi phí migration khoảng vài trăm USD (đọc/ghi backfill và dual-write), và không mất giao dịch. Bảng cũ được xoá sau khi đối chiếu và hết thời gian rollback.
+Nền tảng hư cấu ThiNhanh: 180 triệu item trung bình 1,4 KB (2 WCU mỗi lần ghi); trần 3.000 WCU/giây tương đương 1.500 item/giây nên backfill tối thiểu 33 giờ, thực tế 38 giờ vì hai lần tự giảm tốc khi p99 API vượt 80 ms giờ học buổi tối. **Triệu chứng:** đối chiếu lệch ở 3 examId, bảng mới có bài mà bảng cũ không có. **Điều tra:** consumer xử lý REMOVE bằng DeleteItem thật; backfill đã đọc bài trước khi giáo viên xoá nên ghi lại, làm bài sống lại. **Xử lý:** thêm tombstone, chép lại 3 dải; shadow read 5 ngày sau lệch 0. Ngày thứ 4 sau khi chuyển ghi, báo cáo giáo viên chậm vì bảng mới thiếu một GSI: đội lật flag đọc về bảng cũ trong 2 phút (đủ dữ liệu nhờ đồng bộ ngược), thêm GSI rồi chuyển lại. **Kết quả:** kỳ thi tiếp theo có 65.000 thí sinh, không còn throttle, p99 ghi 11 ms.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi sẽ không đổi primary key in-place vì DynamoDB không cho vậy. Gốc của vấn đề là trần khoảng 1.000 WCU mỗi partition: 5.000 ghi mỗi giây dồn vào một merchantId thì tăng capacity của bảng cũng không cứu được. Tôi tạo bảng mới với partition key là merchantId kèm shard, sort key là createdAt#transactionId; shard tính ổn định từ merchantId và transactionId để ghi dàn đều, đọc fan-out 10 shard. Đo bằng Contributor Insights cùng các metric throttle và consumed capacity trước khi làm, đặt alarm khi key nóng nhất tiến gần trần. Backfill 30 triệu giao dịch bằng worker song song, có checkpoint và điều kiện chống trùng; dual-write trong lúc chuyển để không mất dữ liệu, dùng TransactWriteItems hoặc outbox nếu cần nguyên tử. Chuyển read 10% rồi 50% rồi 100%, so mẫu và tổng số/tiền, giữ bảng cũ để rollback; chỉ xoá sau khi đối chiếu và hết thời gian an toàn. Chi phí migration gồm backfill, dual-write, GSI và fan-out đọc, nên tôi ước lượng trước và chạy trong cửa sổ thấp điểm."
+"Primary key không đổi tại chỗ được, nên tôi tạo bảng mới. Cái khó không phải chép dữ liệu mà là ba luồng cùng ghi vào bảng mới: ghi mới, backfill và lệnh xoá. Tôi đồng bộ ghi mới qua Streams sang Lambda thay vì dual-write trong app, vì Streams có ảnh đầy đủ và giữ thứ tự theo từng item. Mọi lệnh ghi vào bảng mới đều có điều kiện: chưa tồn tại, hoặc version cũ hơn. Nhờ vậy backfill chậm chân không đè được bản mới, và lệnh xoá biến thành tombstone có version lớn hơn để item không sống lại. Tôi bật Streams trước rồi mới backfill bằng parallel Scan, giới hạn theo WCU tiêu thụ và tự giảm tốc khi latency của API thật tăng. Đối chiếu bằng số lượng và hash theo examId cộng shadow read. Cutover theo flag: đọc trước, ghi sau; khi chuyển ghi thì bật đồng bộ ngược sang bảng cũ, nên rollback chỉ là lật flag."
 
-> Senior tip: Đừng chọn partition key cho "phân tán tốt" mà không liệt kê truy vấn. UUID rất phân tán nhưng nếu bạn phải scan để lấy lịch sử một merchant thì đắt hơn nhiều. Với bảng giao dịch, hãy viết 5–10 truy vấn chính, tần suất và tải đỉnh, rồi chọn key; bật Contributor Insights ngay từ đầu và đặt alarm trước trần partition, không chờ throttle.
+> Senior tip: thứ tự bật quan trọng hơn tốc độ chép. Luồng đồng bộ chạy trước backfill, version có trong mọi lệnh ghi, và đồng bộ ngược phải có trước khi chuyển ghi. Thiếu một trong ba thì "không downtime" thành "không biết mất bao nhiêu bản ghi".
 `,
   follow: [
-    'Vì sao không dùng UUID làm partition key duy nhất cho bảng giao dịch?',
-    'Backfill 30 triệu item mất bao lâu và bạn giới hạn tải thế nào để không làm nghẽn production?',
-    'Khi nào bạn tách merchant cực lớn sang bảng riêng thay vì shard nhiều?'
+    'Vì sao phải bật luồng đồng bộ ghi mới trước khi chạy backfill, và nếu làm ngược lại thì mất dữ liệu ở đâu?',
+    'Khi nào bạn chọn Export to S3 + Import from S3 thay cho backfill bằng Scan, và phần replay sau import cần lưu ý gì?',
+    'Sau khi đã chuyển ghi sang bảng mới, rollback mà không mất bản ghi nào thì cần chuẩn bị gì từ trước?'
   ],
-  tags: ['DynamoDB', 'partition key', 'hot partition', 'backfill', 'dual-write', 'sharding', 'idempotency', 'cost']
+  tags: ['DynamoDB', 'migration', 'zero downtime', 'backfill', 'Streams', 'CDC', 'cutover', 'rollback']
 },
 {
   id: 'aws-168',

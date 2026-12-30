@@ -12614,4 +12614,759 @@ Khi hệ thống ngoài có timeout, trạng thái 'không chắc chắn' là ng
   tags: ['bnpl', 'payments', 'concurrency', 'idempotency', 'canary', 'incident', 'partner-integration']
 }
 
+,
+{
+  id: 'sdlc-015',
+  title: 'eKYC mở tài khoản online: CCCD gắn chip, đọc NFC, selfie + liveness, hàng đợi duyệt thủ công, 50.000 hồ sơ/ngày',
+  level: 'senior',
+  domain: 'Ngân hàng số — định danh khách hàng điện tử (eKYC)',
+  context: `Bạn là **Senior Java Developer** trong squad Onboarding của **KiteBank**, thương hiệu ngân hàng số hư cấu của một ngân hàng truyền thống. Trước nay khách phải ra quầy để mở tài khoản; ban lãnh đạo muốn mở **tài khoản thanh toán hoàn toàn online** và chạy chiến dịch thu hút khách với mục tiêu **50.000 hồ sơ/ngày** vào ngày cao điểm.
+Squad gồm: 1 PO, 1 BA, 5 dev backend (Java 21, Spring Boot 3.3, PostgreSQL 16, Kafka 3.7), 2 dev mobile (dùng SDK đọc chip và SDK liveness của vendor), 2 QA, 1 SRE. Squad làm việc chặt với **Compliance**, **DPO** (bảo vệ dữ liệu cá nhân), **Fraud/Risk** và **khối Vận hành** (30 nhân viên duyệt hồ sơ, 2 ca 08:00–15:00 và 15:00–22:00). Hạ tầng AWS: EKS, RDS PostgreSQL, MSK, S3, KMS; Argo CD + Argo Rollouts; môi trường DEV → SIT → UAT → PROD, có thêm môi trường perf cho load test.
+
+Hệ thống liên quan:
+- {{onboarding-service}} (squad bạn sở hữu): vòng đời hồ sơ eKYC, cấp URL upload, máy trạng thái, API cho app và cho màn hình duyệt.
+- {{ekyc-check-worker}} (squad bạn sở hữu): consumer Kafka chạy các bước kiểm tra tự động và rule engine.
+- {{visionid-api}}: vendor liveness + so khớp khuôn mặt (face match), HTTP, p95 1,1 s, p99 2,5 s, hợp đồng giới hạn **60 rps**.
+- {{aml-screening}}: sàng lọc danh sách cấm vận/PEP (team Risk sở hữu).
+- {{review-console}}: web cho nhân viên duyệt hồ sơ (frontend của squad bạn, gọi API của onboarding-service).
+- {{core-banking}}: tạo CIF và tài khoản thanh toán (API của vendor core).
+
+> Đi lần lượt từng giai đoạn. Ở mỗi giai đoạn: đọc tình huống + artifact, tự làm phần "Việc của bạn" (viết ra, càng cụ thể càng tốt), rồi mới mở đáp án mẫu hoặc nhờ AI chấm.`,
+  stages: [
+    {
+      key: 'requirement',
+      title: 'Nhận requirement',
+      role: 'PO gửi epic; bạn cùng BA, Compliance, DPO và Vận hành làm rõ',
+      story: `Đầu tháng 9/2026, PO đưa epic ONB-2100 vào backlog: go-live dự kiến **16/11/2026**, chiến dịch lớn với livestream KOL vào tháng 12. Buổi refinement kéo dài 60 phút, có thêm đại diện Compliance, DPO và trưởng nhóm Vận hành duyệt hồ sơ; bạn là người review kỹ thuật.
+
+Epic viết theo góc nhìn marketing: con số 50.000 rất rõ, nhưng không nói gì về dữ liệu sinh trắc học, thời gian lưu, hàng đợi duyệt tay hay chuyện gì xảy ra khi đọc chip thất bại.`,
+      artifacts: [
+        { name: 'ONB-2100.txt', lang: 'text', content: `ONB-2100  [Epic]  Mở tài khoản thanh toán online bằng eKYC
+Priority: Highest     Reporter: PO Onboarding     Target: go-live 16/11/2026
+Labels: ekyc, onboarding, campaign
+
+Mô tả:
+  Là người dùng mới, tôi muốn mở tài khoản KiteBank trên app trong 5 phút
+  bằng CCCD gắn chip và khuôn mặt, không phải ra quầy.
+  Mục tiêu chiến dịch: 50.000 hồ sơ/ngày cao điểm, tỷ lệ hoàn thành > 70%.
+  Hồ sơ nghi ngờ thì nhân viên duyệt tay.
+
+Luồng mong muốn (theo mockup của team design):
+  1. Chụp CCCD mặt trước, mặt sau
+  2. Áp CCCD vào lưng điện thoại để đọc chip
+  3. Quay selfie theo hướng dẫn (liveness)
+  4. Nhận kết quả, có tài khoản ngay
+
+Acceptance criteria:
+  - Khách mở được tài khoản online
+  - Chặn được hồ sơ giả mạo` }
+      ],
+      task: `Trước khi team ước lượng, bạn phải biến epic này thành thứ dev, QA và Vận hành làm được.
+1. Liệt kê **ít nhất 10 câu hỏi làm rõ** cho PO, Compliance, DPO và Vận hành (nghiệp vụ, pháp lý/dữ liệu, phi chức năng, vận hành).
+2. Viết acceptance criteria Given/When/Then cho ít nhất 6 tình huống, trong đó có: đọc chip thất bại, hồ sơ vào duyệt tay, khách gửi lại hồ sơ.
+3. Nêu các yêu cầu phi chức năng phải có con số trước khi ước lượng.`,
+      answer: `**Tóm tắt:** epic mới nói "mở được tài khoản online, 50.000 hồ sơ/ngày". Với eKYC, các quyết định khó nằm ở chỗ khác: **dữ liệu nào là nguồn sự thật** (chip hay ảnh chụp), **khi nào máy được tự duyệt**, **đội duyệt tay xử lý được bao nhiêu hồ sơ mỗi ngày**, và **ảnh CCCD, ảnh khuôn mặt được lưu ở đâu, bao lâu, ai được xem**. Senior phải kéo Compliance, DPO và Vận hành vào trả lời trước khi team ước lượng.
+
+### Câu hỏi làm rõ
+| Nhóm | Câu hỏi | Vì sao quan trọng |
+|---|---|---|
+| Pháp lý | Compliance yêu cầu gì về đối chiếu sinh trắc học? Có bắt buộc so khuôn mặt với ảnh **trong chip** không? | Quyết định chip là bắt buộc hay tuỳ chọn, ảnh hưởng toàn bộ luồng |
+| Pháp lý | Không đọc được chip thì sao: thử lại, duyệt tay, hay mời ra quầy? | Nhánh lỗi phổ biến nhất (máy không có NFC, ốp lưng dày) |
+| Dữ liệu | Lưu những gì: ảnh CCCD, gói liveness, dữ liệu chip? Mỗi loại giữ bao lâu? Hồ sơ bị từ chối giữ bao lâu? | Chi phí lưu trữ và nghĩa vụ bảo vệ dữ liệu nhạy cảm |
+| Dữ liệu | Màn hình đồng ý xử lý dữ liệu (consent) nói gì, ai duyệt nội dung? | Dữ liệu sinh trắc học cần căn cứ xử lý rõ ràng |
+| Truy cập | Ai được xem ảnh khuôn mặt, ảnh CCCD? Có cần nhật ký ai xem hồ sơ nào không? | Thiết kế phân quyền và audit cho review-console |
+| Tự duyệt | Tiêu chí tự duyệt/tự từ chối do ai quyết, đổi ngưỡng thế nào, ai ký? | Ngưỡng face match không được hard-code |
+| Vận hành | Đội duyệt có bao nhiêu người, ca nào, mỗi hồ sơ mất bao lâu, SLA duyệt tay bao nhiêu? | Suy ra tỷ lệ duyệt tay tối đa chịu được |
+| Trùng lặp | Một CCCD đang có hồ sơ chờ mà nộp hồ sơ mới thì sao? Đã có tài khoản thì sao? | Tránh mở 2 CIF cho một người, tránh spam |
+| Tải | 50.000 là hồ sơ **đã nộp** hay số người bắt đầu? Giờ cao điểm chiếm bao nhiêu %? | Định cỡ worker, Kafka, lượt gọi vendor (60 rps) |
+| Gian lận | Có tín hiệu thiết bị (máy ảo, root/jailbreak) không? Một thiết bị được nộp bao nhiêu hồ sơ? | Gian lận eKYC thường đi theo đàn, từ cùng loại thiết bị |
+| Trải nghiệm | Khách biết kết quả lúc nào: ngay lập tức hay nhận thông báo sau? | Chọn luồng đồng bộ hay bất đồng bộ |
+
+### Câu trả lời sau refinement (ghi vào mục Decisions của epic)
+- **Compliance:** đối chiếu khuôn mặt với **ảnh lưu trong chip** là bắt buộc để tài khoản được giao dịch điện tử (căn cứ Thông tư 17/2024/TT-NHNN về mở và sử dụng tài khoản thanh toán, đã được sửa đổi bởi Thông tư 25/2025/TT-NHNN). Không đọc được chip thì **không tự duyệt**.
+- **DPO:** ảnh khuôn mặt và kết quả sinh trắc học được xếp vào nhóm dữ liệu cá nhân nhạy cảm (Luật Bảo vệ dữ liệu cá nhân số 91/2025/QH15, hiệu lực 01/01/2026, và Nghị định 356/2025/NĐ-CP hướng dẫn): cần consent riêng, mã hoá, phân quyền tối thiểu, nhật ký truy cập. Thời hạn lưu cụ thể chốt ở bước Phân tích cùng Legal.
+- **Vận hành:** 30 người, 2 ca, SLA duyệt tay 30 phút trong khung 08:00–22:00.
+
+### Acceptance criteria mẫu
+- **AC1 – Tự duyệt:** Given chip đọc được, chữ ký số trên chip hợp lệ, liveness đạt, điểm face match (selfie so với ảnh trong chip) ≥ ngưỡng tự duyệt và AML không trùng, When khách nộp hồ sơ, Then hồ sơ AUTO_APPROVED và tài khoản được tạo trong ≤ 2 phút.
+- **AC2 – Đọc chip thất bại:** Given đọc chip lỗi 3 lần, Then hồ sơ chuyển INCOMPLETE, app hướng dẫn tháo ốp lưng/đổi vị trí hoặc đặt lịch ra quầy; hồ sơ **không** vào luồng tự duyệt.
+- **AC3 – Dữ liệu chip bị sửa:** Given hash của một data group không khớp SOD hoặc chứng thư ký không chuỗi về CSCA tin cậy, Then AUTO_REJECTED với mã {{CHIP_AUTH_FAILED}} và gắn cờ cho Fraud.
+- **AC4 – Duyệt tay:** Given điểm face match nằm trong vùng xám, When hồ sơ vào hàng đợi, Then đúng một nhân viên nhận hồ sơ và quyết định trong SLA 30 phút; mọi lượt xem ảnh và quyết định đều có audit (ai, lúc nào, lý do).
+- **AC5 – Trùng hồ sơ:** Given CCCD đang có hồ sơ chờ xử lý, When nộp hồ sơ mới, Then từ chối với {{APPLICATION_IN_PROGRESS}} và chỉ cho tiếp tục hồ sơ cũ.
+- **AC6 – Gửi lại an toàn:** Given mạng chập chờn và app gửi lại {{submit}} cùng {{Idempotency-Key}}, Then không tạo hồ sơ thứ hai, trả kết quả lần đầu.
+- **AC7 – Quyền xem ảnh:** Given người dùng nội bộ không thuộc nhóm duyệt, When mở URL ảnh, Then bị từ chối và sự kiện được ghi log bảo mật.
+
+### NFR phải có số trước khi ước lượng
+Hồ sơ/ngày và % giờ cao điểm; số lượt gọi vendor mỗi hồ sơ so với giới hạn 60 rps; thời gian ra kết quả tự động (p95); SLA duyệt tay; năng lực đội duyệt (người × giờ × phút/hồ sơ); dung lượng ảnh mỗi hồ sơ và thời hạn lưu từng loại; RPO/RTO của kho ảnh.
+
+### Pitfall thực tế
+- Coi eKYC là "gọi API vendor rồi lưu kết quả", quên rằng đội duyệt tay là một **hệ thống có năng lực giới hạn**, giống một service có rate limit.
+- Để dev tự chọn thời hạn lưu ảnh: đây là quyết định pháp lý, phải có người chịu trách nhiệm ký.
+
+> Senior tip: với dữ liệu sinh trắc học, mời DPO vào ngay buổi refinement đầu tiên chứ đừng chờ tới lúc pen-test. Câu "ảnh selfie giữ bao lâu?" hỏi sớm tiết kiệm cả tuần sửa lifecycle, consent và bucket policy về sau.`,
+      pitfalls: ['Không hỏi nhánh đọc chip thất bại', 'Không hỏi năng lực đội duyệt tay', 'Để dev tự quyết thời hạn lưu dữ liệu sinh trắc học', 'Ước lượng khi chưa có Compliance và DPO trong phòng']
+    },
+    {
+      key: 'analysis',
+      title: 'Phân tích & ước lượng',
+      role: 'Bạn định cỡ hệ thống bằng phép tính, chia việc, ghi rõ giả định',
+      story: `Closed beta 3 tuần (1.500 nhân viên + 2.700 khách mời) vừa kết thúc trên bản prototype. BA gửi số liệu beta, SRE và Marketing gửi dự báo ngày cao điểm. PO hỏi thẳng: "50.000 hồ sơ/ngày có chạy được không, và cần gì?". Bạn phải trả lời bằng phép tính, chia việc cho 3 sprint còn lại và nêu rủi ro trước khi cam kết.`,
+      artifacts: [
+        { name: 'beta-report.txt', lang: 'text', content: `Closed beta eKYC  (19/08 - 08/09/2026)   4.200 hồ sơ đã nộp
+  Đọc chip NFC    : thành công lần 1 93,0%  |  trong 3 lần 98,5%  |  trung vị 6 s
+                    Android 91,2%   iOS 96,1%  (lần 1)
+  Liveness        : đạt lần 1 81%, số lần quay trung bình 1,3
+  Kết quả         : tự duyệt 84%  |  tự từ chối 4%  |  duyệt tay 12% (504 hồ sơ)
+  Lý do duyệt tay : face match vùng xám 0,80-0,88   41%
+                    ảnh CCCD mờ/lóa                  27%
+                    AML trùng tên gần đúng            19%
+                    khác                              13%
+  Thời gian duyệt tay (n=504, quy trình: xem ảnh + điểm, không gọi khách)
+                    p50 2,9 phút   trung bình 3,0 phút   p95 7,0 phút   max 16 phút
+  Dung lượng/hồ sơ: CCCD trước 0,8 MB + sau 0,8 MB + gói liveness 1,5 MB
+                    + dữ liệu chip (DG1, DG2, DG13, DG14, SOD) ~0,06 MB   = ~3,2 MB` },
+        { name: 'campaign-forecast.txt', lang: 'text', content: `Dự báo ngày cao điểm chiến dịch (SRE + Marketing)
+  hồ sơ nộp/ngày           : 50.000
+  giờ cao nhất 20:00-21:00 : 12% = 6.000 hồ sơ (~100 hồ sơ/phút)
+  đỉnh livestream KOL      : x3 trong 15 phút = 300 hồ sơ/phút
+  visionid-api             : 2 lượt/hồ sơ (liveness + face match), +0,4 lượt
+                             (quay lại liveness 0,3 theo beta + gọi lại do lỗi tạm thời 0,1)
+                             p95 1,1 s   p99 2,5 s   hợp đồng 60 rps
+  đội duyệt                : 30 người, 2 ca x 7 giờ; tối chiến dịch có thể thêm 5 người ca tối` }
+      ],
+      task: `1. Tính: năng lực duyệt tay tối đa/ngày và **tỷ lệ duyệt tay tối đa** chịu được ở 50.000 hồ sơ; số rps gọi vendor lúc đỉnh; dung lượng lưu trữ mỗi ngày và mỗi năm.
+2. Từ lý do duyệt tay trong beta, đề xuất cách đưa tỷ lệ duyệt tay về dưới ngưỡng mà **không** hạ chuẩn an toàn.
+3. Chia việc (mỗi task ≤ 3 ngày) và nêu 4 rủi ro lớn nhất. Ghi rõ các **giả định** bạn đang dựa vào.`,
+      answer: `**Tóm tắt:** nút thắt của 50.000 hồ sơ/ngày không phải CPU hay database mà là **con người**: đội duyệt chỉ xử lý được khoảng 4.200 hồ sơ/ngày, nên tỷ lệ duyệt tay phải ≤ 8,4% (beta đang 12%). Vendor lúc đỉnh chỉ cần khoảng 12 rps, xa giới hạn 60 rps, miễn là không có retry storm. Kho ảnh tăng khoảng 160 GB/ngày, nên thời hạn lưu từng loại dữ liệu phải chốt ngay.
+
+### Phép tính
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Năng lực duyệt tay | 30 người × 7 giờ × 60 phút / 3 phút mỗi hồ sơ (trung bình đo ở beta: 3,0 phút) | ~4.200 hồ sơ/ngày |
+| Tỷ lệ duyệt tay tối đa | 4.200 / 50.000 | **8,4%** (beta 12% = 6.000 hồ sơ, thiếu 1.800) |
+| Hồ sơ/giây lúc đỉnh | 300 / 60 | 5 hồ sơ/s |
+| Gọi vendor lúc đỉnh | 5 × 2,4 lượt | **12 rps** (giới hạn 60) |
+| Dung lượng/ngày | 50.000 × 3,2 MB | ~160 GB |
+| Dung lượng/năm nếu giữ tất cả | 160 GB × 365 | ~58 TB |
+
+Vì sao năng lực tính bằng **trung bình** 3 phút mà không dùng p50 hay p95: năng lực là tổng phút làm việc chia cho thời gian **trung bình** mỗi hồ sơ. Phân phối thời gian duyệt lệch phải (đuôi dài tới 16 phút) nên trung bình luôn lớn hơn p50; lấy p50 sẽ ước năng lực cao hơn thực tế. p95 dùng cho chuyện khác, ví dụ đặt thời gian giữ hồ sơ cho một người (xem phần giả định). Lưu ý thêm: 4.200 là **trần** khi cả đội bận 100%, chưa tính nghỉ giữa ca và thời gian trống giữa hai hồ sơ; chạy sát trần thì hàng chờ dài ra rất nhanh.
+
+### Đưa tỷ lệ duyệt tay từ 12% xuống dưới 8,4%
+- **Ảnh mờ/lóa (27% số ca duyệt tay):** đây là lỗi chụp, không phải dấu hiệu nghi ngờ. Chặn ngay trên app bằng kiểm tra chất lượng ảnh (độ nét, vùng lóa) trước khi cho chụp tiếp. Quan trọng hơn: dữ liệu nhân thân lấy từ chip, ảnh chụp CCCD chỉ để lưu hồ sơ và cho nhân viên đối chiếu, nên không cần OCR server-side.
+- **AML trùng tên gần đúng (19%):** họ tên tiếng Việt trùng rất nhiều. Đề xuất với Risk: so trùng theo họ tên **và** ngày sinh lấy từ chip; chỉ đẩy duyệt tay khi khớp cả hai hoặc khớp số giấy tờ. Ước tính giảm 60% nhóm này.
+- **Face match vùng xám (41%, khoảng 207 ca):** **không** tự hạ ngưỡng. Ảnh trong chip (DG2) nhỏ và chụp từ lúc làm thẻ; nhờ Risk phân tích 207 ca vùng xám của beta rồi mới chỉnh ngưỡng, có người ký duyệt.
+- Ước tính sau hai thay đổi đầu: 12% × (1 − 0,27) − 12% × 0,19 × 0,6 ≈ **7,4%**. Biên mỏng (7,4% so với 8,4%), nên vẫn cần 5 người tăng cường ca tối trong ngày chiến dịch và một **kill switch** "danh sách chờ".
+
+### Chia việc (3 sprint)
+1. Máy trạng thái hồ sơ, API phiên, idempotency (2 ngày).
+2. Cấp presigned URL; bucket S3, KMS, lifecycle bằng Terraform cùng SRE (3 ngày).
+3. Xác thực chip ở server: chữ ký SOD, chuỗi chứng thư về CSCA, so hash từng data group; kiểm tra kết quả chip authentication (3 ngày).
+4. Client vendor liveness + face match: timeout, rate limit, retry có backoff (3 ngày).
+5. ekyc-check-worker + rule engine cấu hình được (3 ngày).
+6. Hàng đợi duyệt tay: nhận hồ sơ, quyết định, audit (3 ngày) + review-console (3 ngày, frontend).
+7. Tạo CIF/tài khoản qua core-banking bằng outbox + idempotency (2 ngày).
+8. Load test 500 hồ sơ/phút, diễn tập hàng đợi với Vận hành, pen-test bên ngoài (3 ngày).
+Phụ thuộc: 1 → 2, 3, 4 → 5 → 6, 7; task 8 ở cuối sprint 3.
+
+### Rủi ro
+| Rủi ro | Dấu hiệu | Giảm thiểu |
+|---|---|---|
+| Hàng đợi duyệt tay quá tải | 12% > 8,4% | 2 thay đổi trên, thêm 5 người ca tối, kill switch danh sách chờ |
+| Retry storm vào vendor | p99 2,5 s, timeout ngắn + retry ngay | Rate limiter phía client, retry có backoff + jitter, chỉ retry lỗi tạm thời |
+| Rò rỉ dữ liệu sinh trắc học | 160 GB ảnh/ngày, nhiều người cần xem | SSE-KMS, phân quyền theo vai trò, URL xem ngắn hạn, audit mọi lượt xem |
+| Đọc chip thất bại trên một số dòng máy | Android 91,2% lần 1 | Hướng dẫn trong app, đo theo dòng máy, nhánh ra quầy |
+
+### Quyết định lưu trữ (Legal + DPO ký)
+- Hồ sơ mở tài khoản thành công: ảnh CCCD, dữ liệu chip, ảnh khuôn mặt dùng để đối chiếu giữ **tối thiểu 5 năm kể từ ngày đóng tài khoản** (Luật Phòng, chống rửa tiền 2022, Điều 38, yêu cầu lưu hồ sơ nhận biết khách hàng ít nhất 5 năm; Legal theo dõi các bản sửa đổi).
+- Gói liveness đầy đủ (khung hình, tín hiệu chống giả mạo): giữ **30 ngày** để điều tra gian lận rồi xoá; giảm khoảng 47% dung lượng lâu dài (1,5 / 3,2 MB).
+- Hồ sơ bị từ chối: 12 tháng (phát hiện gian lận lặp lại, có nêu trong thông báo xử lý dữ liệu). Hồ sơ bỏ dở: xoá sau 7 ngày.
+
+### Giả định (ghi vào design doc, có người xác nhận)
+- **G1:** thời gian duyệt tay trung bình 3,0 phút (p50 2,9), **p95 7 phút**, đo trên 504 hồ sơ beta với quy trình "xem ảnh + điểm, không gọi khách".
+- **G2:** 2,4 lượt gọi vendor mỗi hồ sơ.
+- **G3:** 12% hồ sơ trong ngày rơi vào giờ cao nhất.
+
+> Senior tip: một giả định không có metric đi kèm là một quả bom hẹn giờ. Ghi rõ "p95 duyệt tay 7 phút, đo khi chưa gọi khách" cạnh con số, giao người sở hữu, và gắn alert khi số thực tế vượt ngưỡng, vì các quyết định thiết kế sau sẽ dựa trên chính con số này.`,
+      pitfalls: ['Định cỡ server mà quên năng lực đội duyệt tay', 'Hạ ngưỡng face match để giảm tải duyệt tay', 'Dùng p95 để tính năng lực trung bình', 'Ghi giả định mà không có metric và người sở hữu']
+    },
+    {
+      key: 'design',
+      title: 'Thiết kế kỹ thuật',
+      role: 'Bạn viết design doc; tech lead, SRE, Security và DPO review',
+      story: `Bạn viết design doc cho luồng eKYC production. Trong buổi design review, Security mang tới luồng của **prototype dùng cho beta** (một dev viết nhanh cho kịp beta) và yêu cầu bạn chỉ ra vì sao không thể đưa bản này lên production, rồi trình bày thiết kế thay thế.`,
+      artifacts: [
+        { name: 'prototype-flow.md', lang: 'text', content: `Prototype beta (KHÔNG dùng cho production)
+POST /api/v1/ekyc/submit   (multipart: front.jpg, back.jpg, selfie.mp4, chip.json)
+  1. Lưu 3 file vào /data/ekyc/{soCCCD}/ trên volume dùng chung của pod (EFS)
+  2. Đọc chip.json do app gửi lên:
+       {"fullName": "...", "idNumber": "...", "dob": "...", "photo": "base64..."}
+  3. Gọi visionid-api liveness (timeout 10s, retry 3 lần ngay)
+  4. Gọi visionid-api face match: selfie so với photo trong chip.json
+  5. if score >= 0.80 -> APPROVED, gọi core-banking tạo tài khoản (đồng bộ)
+     else -> INSERT vào bảng manual_queue
+  6. Trả kết quả cho app (request trung bình 9 s, tối đa 40 s)
+Màn hình duyệt: nhân viên mở /admin/queue, thấy toàn bộ danh sách, bấm vào hồ sơ nào cũng được
+Bảng manual_queue(id, cccd, status, officer)   -- không có khoá, không có audit` }
+      ],
+      task: `1. Liệt kê các vấn đề của prototype (ít nhất 6), xếp theo mức nghiêm trọng.
+2. Đề xuất thiết kế production: upload và lưu ảnh, xác thực chip, pipeline kiểm tra (đồng bộ hay bất đồng bộ), hàng đợi duyệt tay (làm sao để 2 người không duyệt cùng một hồ sơ), tạo tài khoản. Nêu rõ trade-off và các tham số bạn chọn, kèm giả định đứng sau mỗi tham số.`,
+      answer: `**Tóm tắt:** prototype tin dữ liệu chip **do app tự khai** (chip.json), lưu ảnh nhạy cảm trên ổ đĩa chung theo số CCCD, xử lý đồng bộ 9–40 giây và không có cơ chế nhận hồ sơ cho nhân viên. Thiết kế production: app upload thẳng lên S3 (SSE-KMS) bằng presigned URL ngắn hạn; server **tự xác thực chữ ký số của chip**; pipeline kiểm tra bất đồng bộ qua Kafka; hàng đợi duyệt tay trên PostgreSQL với {{FOR UPDATE SKIP LOCKED}}, lease có hạn và fencing token.
+
+### Vấn đề, theo mức nghiêm trọng
+1. **Tin dữ liệu chip do client gửi:** chip.json chỉ là JSON; kẻ gian sửa app là gửi được ảnh và họ tên bất kỳ. Chip thật có **SOD** (Document Security Object) chứa hash của từng data group, được ký bởi chứng thư Document Signer chuỗi về **CSCA** của cơ quan cấp thẻ (chuẩn ICAO 9303). Server phải nhận dữ liệu thô (DG1, DG2, DG13, DG14, SOD) và tự kiểm tra.
+2. **Ảnh sinh trắc học trên EFS, thư mục theo số CCCD:** không có khoá mã hoá riêng, pod nào mount được là đọc được; số CCCD lộ trong đường dẫn, log, backup.
+3. **Màn hình duyệt không phân quyền, không audit:** nhân viên nào cũng xem được mọi hồ sơ, trái nguyên tắc quyền tối thiểu với dữ liệu nhạy cảm.
+4. **Không có cơ chế nhận hồ sơ:** 2 người mở cùng hồ sơ, một người duyệt một người từ chối, quyết định sau ghi đè quyết định trước.
+5. **Đồng bộ 9–40 s + retry 3 lần ngay:** lúc đỉnh 5 hồ sơ/s × 9 s = 45 request treo thread chỉ để chờ vendor; vendor chậm thì retry nhân tải lên tới 4 lần, vượt 60 rps.
+6. **Gọi core-banking đồng bộ trong request:** core lỗi thì hồ sơ đã duyệt mà không có tài khoản, không ai biết để làm lại.
+7. **Ngưỡng 0,80 hard-code:** đúng vùng xám mà beta cho thấy kém tin cậy.
+
+### Kiến trúc
+~~~flow
+title: Luồng eKYC KiteBank
+dir: TB
+app((App + SDK)) -> onb[onboarding-service]: phiên, presigned URL
+app -> s3[(S3 SSE-KMS)]: upload ảnh, dữ liệu chip
+onb --> k[Kafka ekyc.submitted]: outbox
+k --> w[ekyc-check-worker]
+w -> s3: đọc dữ liệu
+w -> v[visionid-api]: liveness, face match
+w -> aml[aml-screening]
+w -> rule{Rule engine}
+rule -> rq[(review_task)]: vùng xám
+rule --> core[core-banking]: tự duyệt, qua outbox
+rq -> rc[review-console]: nhận hồ sơ
+rc --> core: duyệt tay, qua outbox
+group AWS VPC: onb, k, w, rq
+~~~
+
+### 1. Upload và lưu ảnh
+- App tạo hồ sơ ({{POST /api/v2/onboarding/applications}}), server trả {{applicationId}} (UUID ngẫu nhiên). Mỗi phần (mặt trước, mặt sau, gói liveness, dữ liệu chip) được cấp một presigned URL **hết hạn 15 phút**, object key dạng {{liveness/2026/11/<applicationId>/<uuid>}} hoặc {{idcard/...}}, {{chip/...}}: không chứa số CCCD, mỗi lần upload một key mới.
+- Bucket: Block Public Access; mã hoá mặc định SSE-KMS bằng customer managed key riêng cho eKYC, bật **S3 Bucket Key** để giảm mạnh số lượt gọi KMS; bucket policy từ chối request không qua TLS ({{aws:SecureTransport}} = false).
+- Key policy của KMS chỉ cho role IRSA của onboarding-service, ekyc-check-worker và BFF của review-console giải mã. Dev không có quyền decrypt trên PROD.
+- Lifecycle theo tiền tố: {{liveness/}} xoá sau 30 ngày; {{idcard/}} và {{chip/}} chuyển sang lớp lưu trữ rẻ hơn sau 90 ngày. Thời hạn "5 năm kể từ ngày đóng tài khoản" không biết trước lúc upload, nên không đặt bằng lifecycle được: một job xoá chạy theo sự kiện đóng tài khoản.
+- Không bật Object Lock compliance mode cho ảnh: nó chặn cả việc xoá hợp lệ (hết hạn lưu). Bucket chứa audit log thì nên bật.
+
+### 2. Xác thực chip ở server (passive authentication)
+1. App đọc MRZ ở mặt sau thẻ để mở khoá chip (BAC/PACE), đọc dữ liệu thô và gửi lên S3 cùng các ảnh.
+2. Worker kiểm tra chữ ký trên SOD bằng chứng thư Document Signer đi kèm, rồi kiểm tra chứng thư đó chuỗi về CSCA trong trust store (nạp từ nguồn chính thức, có quy trình cập nhật khi CSCA đổi).
+3. Tự tính hash của DG1, DG2, DG13, DG14 rồi so với giá trị trong SOD; lệch một byte nghĩa là dữ liệu bị sửa.
+4. Passive authentication chỉ chứng minh dữ liệu **không bị sửa**, không chứng minh chip **không bị sao chép**. App thực hiện thêm chip authentication/active authentication khi thẻ hỗ trợ, server kiểm tra kết quả.
+Dữ liệu chip là **nguồn sự thật** cho họ tên, ngày sinh, số định danh; ảnh DG2 là ảnh để face match.
+
+### 3. Pipeline kiểm tra bất đồng bộ
+- {{submit}} chỉ ghi trạng thái SUBMITTED + bản ghi outbox trong 1 transaction, trả 202 trong < 300 ms; app hiển thị "đang xác minh", nhận kết quả qua push hoặc polling.
+- Topic {{ekyc.submitted}} 24 partition, key = applicationId; ekyc-check-worker 6 pod × 4 consumer thread = 24. Mỗi hồ sơ ~2,5 s (liveness 1,1 + face match 0,9 + AML 0,3 + chip và rule 0,2) → 24 / 2,5 ≈ 9,6 hồ sơ/s ≈ **576 hồ sơ/phút**, gần gấp đôi đỉnh 300.
+- Client vendor: timeout 3 s, rate limiter phía client, retry tối đa 2 lần chỉ cho 5xx/timeout, backoff lũy thừa + jitter, tôn trọng {{Retry-After}} khi gặp 429. Mỗi bước idempotent theo (applicationId, bước).
+- Rule engine: ngưỡng và luật nằm trong bảng cấu hình có version, Risk duyệt; mỗi quyết định lưu version luật đã dùng.
+
+### 4. Hàng đợi duyệt tay
+~~~sql
+CREATE TABLE review_task (
+  id             BIGSERIAL PRIMARY KEY,
+  application_id UUID        NOT NULL UNIQUE,
+  risk           VARCHAR(8)  NOT NULL,           -- NORMAL, HIGH
+  priority       SMALLINT    NOT NULL,
+  status         VARCHAR(16) NOT NULL,           -- PENDING, IN_REVIEW, APPROVED, REJECTED
+  assignee       VARCHAR(64),
+  claim_version  INT         NOT NULL DEFAULT 0, -- fencing token
+  claimed_at     TIMESTAMPTZ,
+  lease_until    TIMESTAMPTZ,
+  decided_by     VARCHAR(64),
+  decided_at     TIMESTAMPTZ,
+  reason_code    VARCHAR(32),
+  enqueued_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_review_pending ON review_task (priority DESC, enqueued_at)
+  WHERE status = 'PENDING';
+~~~
+- **Nhận hồ sơ:** một câu UPDATE với subquery {{FOR UPDATE SKIP LOCKED}}: 30 người bấm "Nhận hồ sơ" cùng lúc, mỗi người nhận một hồ sơ khác, không ai chờ khoá của ai. Nhân viên **không tự chọn** hồ sơ trong danh sách (giữ thứ tự ưu tiên, tránh chọn hồ sơ người quen). Hồ sơ HIGH chỉ dành cho nhân viên senior.
+- **Lease 10 phút:** p95 duyệt 7 phút (giả định G1) + 3 phút biên. Hết lease mà chưa quyết định thì reaper trả hồ sơ về PENDING, tránh hồ sơ "chết" khi nhân viên đóng trình duyệt hoặc hết ca.
+- **Fencing token:** mỗi lần nhận tăng {{claim_version}}; quyết định phải gửi kèm version và chỉ thành công khi {{assignee}}, {{claim_version}} khớp và lease còn hạn. Người đã mất lease không thể ghi đè.
+- **Ngoài phạm vi MVP (ghi rủi ro, ticket ONB-2207):** gia hạn lease khi nhân viên vẫn đang xử lý. Lý do: theo G1, 95% hồ sơ xong trong 7 phút; heartbeat từ console cần thêm xử lý mất mạng và đóng tab.
+
+### 5. Tạo tài khoản
+Quyết định APPROVED ghi outbox cùng transaction; consumer gọi core-banking với idempotency key = applicationId; core lỗi thì retry có backoff, quá 30 phút thì alert và đưa vào màn hình xử lý ngoại lệ.
+
+### Trade-off chính
+| Quyết định | Chọn | Thay thế | Lý do |
+|---|---|---|---|
+| Pipeline | Bất đồng bộ (Kafka) | Đồng bộ trong request | Vendor p99 2,5 s; đồng bộ làm treo thread, khó retry |
+| Hàng đợi duyệt | PostgreSQL + SKIP LOCKED | Redis sorted set, SQS | Cần chung transaction với trạng thái hồ sơ, audit, outbox; chỉ vài nghìn lượt nhận/ngày |
+| Lưu ảnh | S3 SSE-KMS + Bucket Key | EFS, BLOB trong DB | Lifecycle theo tiền tố, kiểm soát giải mã bằng key policy, chi phí |
+| Nguồn dữ liệu | Chip đã xác thực | OCR ảnh chụp | Có chữ ký số, không phụ thuộc chất lượng ảnh |
+
+> Senior tip: khi chọn một tham số dựa trên số đo (lease 10 phút vì p95 7 phút), hãy ghi cả con số và **điều kiện đo** ngay cạnh tham số trong design doc, kèm ticket cho phần còn thiếu. Khi quy trình nghiệp vụ thay đổi, đó là chỗ đầu tiên phải xem lại.`,
+      pitfalls: ['Tin dữ liệu chip do app gửi lên mà không kiểm tra chữ ký SOD', 'Đặt số CCCD vào object key hoặc đường dẫn file', 'Cho nhân viên tự chọn hồ sơ trong danh sách', 'Xử lý đồng bộ khi vendor có p99 vài giây', 'Bật Object Lock compliance mode cho dữ liệu phải xoá đúng hạn']
+    },
+    {
+      key: 'dev',
+      title: 'Phát triển',
+      role: 'Bạn code hàng đợi duyệt tay (nhận hồ sơ, quyết định, reaper) và test',
+      story: `Thiết kế đã chốt. Bạn nhận task 6 (hàng đợi duyệt tay). Quy ước của team: truy vấn phức tạp dùng {{JdbcClient}} (Spring Framework 6.1, có từ Spring Boot 3.2), test tích hợp với Testcontainers PostgreSQL 16, cấu hình qua {{@ConfigurationProperties}}. Bảng {{review_task}} đã có (migration V12); lớp ghi outbox và audit đã có sẵn. Controller dưới đây do đồng đội viết, bạn viết service.`,
+      artifacts: [
+        { name: 'ReviewController.java', lang: 'java', content: `@RestController
+@RequestMapping("/internal/review")
+@RequiredArgsConstructor
+class ReviewController {
+    private final ReviewQueueService queue;
+
+    @PostMapping("/claim")
+    ResponseEntity<ClaimView> claim(@AuthenticationPrincipal Officer officer) {
+        return queue.claimNext(officer.id(), officer.isSenior())
+                .map(c -> ResponseEntity.ok(ClaimView.of(c)))
+                .orElse(ResponseEntity.noContent().build());   // hàng đợi trống
+    }
+
+    @PostMapping("/tasks/{id}/decision")
+    void decide(@PathVariable long id, @AuthenticationPrincipal Officer officer,
+                @Valid @RequestBody DecisionRequest req) {
+        queue.decide(id, officer.id(), req.claimVersion(), req.decision(), req.reasonCode());
+    }
+}` },
+        { name: 'application-prod.yml', lang: 'yaml', content: `onboarding:
+  review:
+    lease: PT10M        # giả định G1: p95 duyệt tay 7 phút (beta, không gọi khách) + 3 phút biên
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 20
+  jpa:
+    open-in-view: false` }
+      ],
+      task: `1. Viết {{ReviewQueueService}} gồm {{claimNext}}, {{decide}} và reaper trả hồ sơ hết lease về hàng đợi.
+2. Liệt kê test (tên + kiểm tra gì), trong đó có test nhiều nhân viên nhận hồ sơ đồng thời và test quyết định bằng claim cũ.`,
+      answer: `**Tóm tắt:** toàn bộ tính đúng nằm trong 3 câu SQL: nhận hồ sơ bằng UPDATE + subquery {{FOR UPDATE SKIP LOCKED}}, quyết định bằng UPDATE có điều kiện trên {{assignee}} + {{claim_version}} + lease, reaper bằng một UPDATE idempotent. Service Java chỉ nối chúng với audit, outbox và biến "0 dòng bị sửa" thành lỗi 409 rõ nghĩa.
+
+### Nhận hồ sơ
+~~~java
+@Service
+@RequiredArgsConstructor
+public class ReviewQueueService {
+    private final JdbcClient jdbc;
+    private final ReviewProperties props;   // onboarding.review.lease = PT10M
+    private final ReviewAudit audit;
+    private final Outbox outbox;
+    private final MeterRegistry meter;
+
+    @Transactional
+    public Optional<Claim> claimNext(String officerId, boolean senior) {
+        Optional<Claim> claim = jdbc.sql("""
+            UPDATE review_task t
+               SET status = 'IN_REVIEW', assignee = :officer, claimed_at = now(),
+                   claim_version = t.claim_version + 1,
+                   lease_until = now() + :leaseSecs * interval '1 second'
+             WHERE t.id = (SELECT id FROM review_task
+                            WHERE status = 'PENDING' AND (risk <> 'HIGH' OR :senior)
+                            ORDER BY priority DESC, enqueued_at
+                            LIMIT 1 FOR UPDATE SKIP LOCKED)
+            RETURNING t.id, t.application_id, t.claim_version, t.lease_until""")
+            .param("officer", officerId)
+            .param("leaseSecs", props.lease().toSeconds())
+            .param("senior", senior)
+            .query((rs, n) -> new Claim(rs.getLong("id"),
+                    rs.getObject("application_id", UUID.class),
+                    rs.getInt("claim_version"),
+                    rs.getObject("lease_until", OffsetDateTime.class)))
+            .optional();
+        claim.ifPresent(c -> audit.claimed(c, officerId));   // cùng transaction
+        return claim;
+    }
+~~~
+- **Vì sao subquery có SKIP LOCKED:** nếu chỉ {{FOR UPDATE}}, 30 người cùng khoá dòng đầu tiên và xếp hàng chờ nhau; nếu SELECT rồi mới UPDATE ở câu riêng, hai người đọc cùng một id và cùng nhận. SKIP LOCKED bỏ qua dòng người khác đang khoá, nên mỗi người lấy dòng kế tiếp.
+- **Lease tính bằng {{now()}} của database:** một nguồn đồng hồ duy nhất; đồng hồ của 6 pod có thể lệch nhau.
+- Partial index {{idx_review_pending}} giữ cho subquery nhanh dù bảng có hàng triệu hồ sơ đã xong.
+
+### Quyết định và reaper
+~~~java
+    @Transactional
+    public void decide(long taskId, String officerId, int claimVersion,
+                       Decision decision, String reasonCode) {
+        int updated = jdbc.sql("""
+            UPDATE review_task
+               SET status = :status, decided_by = :officer,
+                   decided_at = now(), reason_code = :reason
+             WHERE id = :id AND status = 'IN_REVIEW' AND assignee = :officer
+               AND claim_version = :ver AND lease_until > now()""")
+            .param("status", decision.name()).param("officer", officerId)
+            .param("reason", reasonCode).param("id", taskId).param("ver", claimVersion)
+            .update();
+        if (updated == 0) {
+            throw new ClaimLostException(taskId, officerId);   // map sang 409 CLAIM_LOST
+        }
+        audit.decided(taskId, officerId, decision, reasonCode);
+        outbox.append(new ReviewDecided(taskId, decision));    // relay đẩy sang Kafka
+    }
+
+    @Scheduled(fixedDelay = 60_000)                // chạy trên cả 6 pod cũng an toàn
+    public void reapExpiredLeases() {
+        int n = jdbc.sql("""
+            UPDATE review_task SET status = 'PENDING', assignee = NULL
+             WHERE status = 'IN_REVIEW' AND lease_until < now()""").update();
+        if (n > 0) meter.counter("review.lease.expired").increment(n);
+    }
+}
+~~~
+- Điều kiện {{lease_until > now()}} trong {{decide}}: lease đã hết mà reaper chưa chạy thì người cũ vẫn không quyết định được. Ngữ nghĩa nhất quán: **hết lease là mất quyền**.
+- Reaper là một câu UPDATE tự commit, idempotent: 6 pod cùng chạy thì dòng nào cũng chỉ bị sửa một lần nhờ row lock, nên không cần ShedLock. Hồ sơ quay lại **giữ nguyên {{enqueued_at}}** nên đứng đầu hàng đợi và được nhận lại ngay, đúng mục tiêu SLA 30 phút.
+- {{ClaimLostException}} map sang HTTP 409 với mã {{CLAIM_LOST}} để console hiển thị thông điệp riêng, không gộp vào lỗi chung.
+
+### Test nên viết
+| Test | Kiểm tra |
+|---|---|
+| claimNext_returnsHighestPriorityThenOldest | 3 hồ sơ khác priority/thời gian → nhận đúng thứ tự |
+| claimNext_skipsHighRiskForNonSenior | nhân viên thường không nhận được hồ sơ HIGH |
+| claimNext_emptyQueue_returnsEmpty | controller trả 204 |
+| **concurrentClaims_30Officers_noDuplicate** | 100 hồ sơ PENDING, 30 thread bắt đầu cùng lúc bằng {{CountDownLatch}}, lặp 20 lần → đúng 30 hồ sơ khác nhau, mỗi hồ sơ claim_version = 1 |
+| **decide_withStaleClaimVersion_throwsClaimLost** | A nhận → đặt {{lease_until}} về quá khứ bằng SQL → reaper → B nhận → A quyết định → 409, hồ sơ vẫn IN_REVIEW của B |
+| decide_afterLeaseExpiredBeforeReaper_rejected | lease hết, reaper chưa chạy → 409 |
+| decide_twice_secondFails | bấm đúp → lần 2 bị 409, chỉ 1 bản ghi outbox |
+| decide_outboxFails_rollsBackDecision | lỗi khi ghi outbox → quyết định cũng rollback |
+| reaper_returnsOnlyExpired | lease còn hạn không bị đụng tới |
+
+Không dùng H2 cho các test này: SKIP LOCKED và hành vi khoá dòng phải được kiểm trên PostgreSQL thật.
+
+> Senior tip: test hết lease bằng cách sửa {{lease_until}} trực tiếp trong database thay vì {{Thread.sleep}} 10 phút hay đặt lease 1 giây: test chạy nhanh, xác định, và vẫn đi qua đúng câu SQL của production.`,
+      pitfalls: ['SELECT rồi mới UPDATE ở hai câu riêng', 'Quyết định chỉ kiểm tra status mà không kiểm tra assignee và claim_version', 'Dùng đồng hồ của pod để tính lease', 'Test hết lease bằng Thread.sleep']
+    },
+    {
+      key: 'review',
+      title: 'Code review & CI',
+      role: 'Bạn review PR cấp URL upload của đồng đội; CI báo đỏ',
+      story: `Một dev mid mở PR-1187 cho task 2 (cấp presigned URL để app upload ảnh CCCD, gói liveness và dữ liệu chip). Pipeline CI (GitHub Actions: build → unit test → Testcontainers → gitleaks → SonarQube → build image → Trivy) vừa chạy xong. Tác giả nhắn: "chỉ còn mấy cảnh báo linh tinh, anh approve giúp để kịp demo".`,
+      artifacts: [
+        { name: 'PR-1187.diff', lang: 'java', content: `--- src/main/java/com/kitebank/onboarding/media/MediaUploadController.java
++@Slf4j
++@RestController
++@RequiredArgsConstructor
++public class MediaUploadController {
++    private final S3Presigner presigner;
++    private final EkycProperties props;
++
++    @PostMapping("/api/v2/onboarding/applications/{appId}/media-urls")
++    public MediaUrl issue(@PathVariable UUID appId, @RequestBody MediaRequest req) {
++        String key = "ekyc/" + req.idNumber() + "/" + req.part() + ".jpg";
++        PutObjectRequest put = PutObjectRequest.builder()
++                .bucket(props.bucket()).key(key).build();
++        PresignedPutObjectRequest url = presigner.presignPutObject(p -> p
++                .signatureDuration(Duration.ofHours(24))
++                .putObjectRequest(put));
++        log.info("issued upload url {} for idNumber={} part={}", url.url(), req.idNumber(), req.part());
++        return new MediaUrl(url.url().toString(), url.expiration());
++    }
++}
+--- src/main/resources/application-sit.yml
++ekyc:
++  bucket: kb-ekyc-media-sit
++  id-hash-key: 9f8e2c41d7a05b3e6c19f0a2d84b7e55c3a1f6d92e08b4c7` },
+        { name: 'ci-run-5582.log', lang: 'text', content: `[test]     MediaUploadControllerTest > issue_returnsPresignedUrl        PASSED
+[test]     MediaUploadControllerTest > issue_keyContainsPart             PASSED
+[gitleaks] 1 leak found
+           RuleID: generic-api-key   File: src/main/resources/application-sit.yml   Line: 3
+           Secret: 9f8e2c41d7******************   Commit: 3c7a91e
+[sonar]    Quality gate: FAILED
+           - Coverage on new code: 64.2% (required >= 80%)
+           - 1 Security Hotspot: "Make sure logging this data is safe" (MediaUploadController.java:17)
+[trivy]    ghcr.io/kitebank/onboarding-service:sha-3c7a91e   HIGH: 0   CRITICAL: 0
+Result: FAILED (gitleaks, quality gate)` }
+      ],
+      task: `Viết các comment review bạn sẽ để lại (ghi rõ **blocker**, **major** hay **nit**, kèm kịch bản thất bại cụ thể), và nói cần làm gì để CI xanh **mà không** tắt gitleaks hay hạ quality gate.`,
+      answer: `**Tóm tắt:** PR có 4 blocker: không kiểm tra hồ sơ có thuộc người đang gọi không (IDOR), số CCCD nằm trong object key và log, presigned URL hạn 24 giờ bị ghi nguyên văn vào log (ai đọc được log là upload/ghi đè được ảnh của khách), và khoá HMAC dùng để băm số định danh bị commit vào git. CI đỏ là đúng. Khoá đã lộ phải **xoay (rotate)**; chỉ xoá khỏi file là chưa đủ.
+
+### Comment review
+1. **[Blocker] IDOR:** endpoint nhận {{appId}} từ path nhưng không kiểm tra hồ sơ thuộc phiên đang đăng nhập và đang ở trạng thái cho phép upload (DRAFT). Kịch bản: kẻ gian lấy được appId của người khác (từ log, từ ảnh chụp màn hình) → xin URL → ghi đè ảnh CCCD của họ trước khi nộp. Sửa: tải hồ sơ theo (appId, chủ phiên); không khớp thì trả 404 (không trả 403 để tránh lộ việc hồ sơ tồn tại).
+2. **[Blocker] Số CCCD trong object key:** key xuất hiện trong CloudTrail data events, S3 server access log, S3 Inventory, log ứng dụng, và không xoá được khỏi những nơi đó khi hết hạn lưu. Mọi lần nộp lại dùng **cùng key** nên ghi đè bằng chứng của lần trước, mất dấu vết nếu đó là gian lận. Ở bước này client cũng không được gửi số định danh: số định danh lấy từ chip sau khi xác thực. Sửa đúng design: {{<part>/yyyy/MM/<appId>/<uuid>}}.
+3. **[Blocker] Log presigned URL, hạn 24 giờ:** presigned URL là **bearer credential**: ai có chuỗi URL đều PUT được tới khi hết hạn, và log tập trung có hàng chục người đọc. Sửa: không log URL, chỉ log appId, part, thời điểm hết hạn; hạn 15 phút theo design. Thêm nữa, pod chạy bằng IRSA (credential tạm): URL ký bằng credential tạm hết hiệu lực khi session của credential hết hạn, nên "24 giờ" thực tế không đạt được và khách tải chậm sẽ gặp lỗi khó hiểu.
+4. **[Blocker] Secret trong git:** {{id-hash-key}} là khoá HMAC để băm số định danh phục vụ kiểm tra trùng hồ sơ. Đã nằm trong commit 3c7a91e nên coi như lộ: xoay khoá, chuyển sang AWS Secrets Manager (đưa vào pod qua External Secrets Operator hoặc Secrets Store CSI Driver), ghi vào sổ sự cố bảo mật theo quy trình. Đã xoay thì không bắt buộc viết lại lịch sử git.
+5. **[Major] Client tự chọn tiền tố qua {{part}}:** {{part}} là chuỗi tự do, nên client có thể gửi gói liveness với part = "idcard" để né lifecycle xoá sau 30 ngày, hoặc tạo tiền tố lạ không có lifecycle nào. Sửa: enum {{FRONT, BACK, LIVENESS, CHIP}}, server tự map sang tiền tố; bỏ hậu tố {{.jpg}} gắn cứng cho mọi loại.
+6. **[Major] Không giới hạn loại và kích thước file:** app phải khai loại, kích thước, checksum khi xin URL; server từ chối nếu vượt giới hạn và ký {{Content-Type}} cùng checksum vào URL để S3 từ chối upload không khớp. Worker kiểm tra lại kích thước thật (HeadObject) và magic bytes trước khi xử lý. Muốn S3 tự chặn theo khoảng kích thước thì dùng POST policy với {{content-length-range}} (S3Presigner của AWS SDK for Java v2 chỉ ký các request như PutObject/GetObject; POST policy thường phải tự dựng và ký theo SigV4).
+7. **[Major] Không rate limit việc xin URL:** giới hạn theo hồ sơ/thiết bị (ví dụ 20 URL/hồ sơ) để chống spam làm phình kho ảnh.
+8. **[Nit]** {{MediaUrl}} nên trả kèm danh sách header bắt buộc khi PUT để app không phải đoán.
+
+### Làm CI xanh đúng cách
+- **gitleaks:** xoay khoá và chuyển sang Secrets Manager. **Không** thêm khoá thật vào {{.gitleaksignore}}.
+- **Sonar hotspot:** sửa log như trên rồi mới đánh dấu reviewed, kèm lý do.
+- **Coverage 64,2%:** thêm test cho các nhánh mà PR bỏ quên: hồ sơ không thuộc phiên (404), hồ sơ không ở DRAFT (409), part không hợp lệ (400), kích thước vượt giới hạn (400), và một test khẳng định object key **không** chứa chuỗi 12 chữ số. Test hiện có {{issue_keyContainsPart}} chỉ kiểm tra điều dễ; test giá trị nhất là test cho thứ PR quên.
+
+> Senior tip: với PR chạm dữ liệu sinh trắc học, review bằng câu hỏi "chuỗi này sẽ xuất hiện ở những đâu trong 5 năm tới?": log, CloudTrail, S3 access log, inventory, backup, dashboard APM. Dữ liệu cá nhân đã lọt vào những nơi đó gần như không thể xoá sạch khi hết hạn lưu.`,
+      pitfalls: ['Thêm secret thật vào .gitleaksignore cho CI xanh', 'Chỉ xoá secret khỏi file mà không xoay khoá', 'Log presigned URL', 'Để client tự chọn tiền tố object key']
+    },
+    {
+      key: 'test',
+      title: 'Kiểm thử (SIT / UAT / hiệu năng)',
+      role: 'Bạn cùng QA lập test plan, đọc báo cáo load test và kết quả diễn tập hàng đợi',
+      story: `Sprint 3. Code đã lên SIT và UAT. QA hỏi bạn danh sách test ngoài happy path, đặc biệt các ca gian lận. SRE chạy load test Gatling **500 hồ sơ/phút trong 30 phút** (gấp 5 lần giờ cao nhất dự báo, khoảng 1,7 lần đỉnh livestream) trên môi trường perf, dùng vendor sandbox cấu hình giới hạn 60 rps như production và chèn độ trễ ở phút 9–14. Cùng tuần, Vận hành diễn tập hàng đợi duyệt tay với 30 nhân viên.`,
+      artifacts: [
+        { name: 'load-test-2910.txt', lang: 'text', content: `Gatling: ekyc_campaign_stress   500 hồ sơ/phút x 30 phút = 15.000 hồ sơ   (perf, 29/10/2026)
+onboarding-service
+  POST /applications/{id}/submit   p95 182 ms   p99 410 ms   lỗi 0,02%
+  upload presigned (S3)            thành công 99,6%  |  0,4% 403 "Request has expired"
+                                   (profile mạng 3G chậm: app xin URL cả lô lúc mở hồ sơ, upload sau > 15 phút)
+ekyc-check-worker (6 pod x 4 thread)
+  kafka lag ekyc.submitted         max 1.420 (phút 9-14)   |  bình thường < 50
+  thời gian ra kết quả tự động     p50 6 s   p95 48 s   p99 3 phút 40 s
+visionid-api (sandbox, giới hạn 60 rps; phút 9-14 chèn độ trễ p99 4 s)
+  rps gửi đi                       trung bình 21 rps  |  đỉnh 74 rps (phút 9-14)
+  429 Too Many Requests            3,2% số lượt gọi
+  timeout (> 3 s)                  phút 9-14: 6,8%
+cấu hình retry đang chạy (resilience4j, instance visionid):
+  max-attempts=3  wait-duration=100ms  enable-exponential-backoff=false
+  retry-exceptions: SocketTimeoutException, VendorServerException, VendorTooManyRequestsException` },
+        { name: 'review-drill-3010.txt', lang: 'text', content: `Diễn tập hàng đợi duyệt tay (UAT, 30/10/2026, 30 nhân viên, 90 phút)
+  hồ sơ đưa vào hàng đợi    : 1.000 (HIGH 15%)   kịch bản: xem ảnh + điểm, không gọi khách
+  thời gian xử lý           : p50 2,7 phút   p95 6,4 phút   max 11,2 phút
+  thời gian chờ trong hàng  : p95 21 phút   (SLA 30 phút)
+  lease hết hạn (10 phút)   : 3 lượt (0,3%) -> hồ sơ quay lại hàng đợi, người cũ nhận 409 khi quyết định
+  nhận trùng cùng lúc       : 0` }
+      ],
+      task: `1. Lập danh sách test case (ít nhất 12) gồm các nhóm: dữ liệu chip, gian lận, trùng lặp/idempotency, vendor lỗi, hàng đợi, bảo mật, lưu trữ, tạo tài khoản.
+2. Đọc kết quả load test: nguyên nhân gốc của lag và 429, cách kiểm chứng, cách sửa, **trước khi** ai đó đề xuất "xin vendor nâng lên 120 rps".
+3. Kết quả diễn tập hàng đợi có đủ để ký go-live không? Còn thiếu gì?`,
+      answer: `**Tóm tắt:** load test cho thấy một **retry storm**: retry cố định 100 ms, retry cả 429, không đọc {{Retry-After}}, khiến lượt gọi vendor tăng từ 21 lên 74 rps đúng lúc vendor chậm, vượt hạn mức 60 rps, kéo theo lag Kafka. Sửa client trước, không xin thêm rps. Diễn tập hàng đợi đạt SLA và cơ chế lease/fencing chạy đúng thiết kế, nhưng mới chỉ có kịch bản "xem ảnh + điểm".
+
+### Test case
+| # | Nhóm | Case | Kỳ vọng |
+|---|---|---|---|
+| 1 | Chip | Sửa 1 byte trong DG2 | AUTO_REJECTED {{CHIP_AUTH_FAILED}} |
+| 2 | Chip | Chứng thư Document Signer không chuỗi về CSCA trong trust store | AUTO_REJECTED, cờ Fraud |
+| 3 | Chip | Đọc chip thất bại 3 lần | INCOMPLETE, không vào tự duyệt |
+| 4 | Chip | Thẻ hết hạn theo dữ liệu chip | Từ chối, lý do rõ ràng |
+| 5 | Gian lận | Selfie là ảnh chụp màn hình hoặc video phát lại | Liveness FAIL |
+| 6 | Gian lận | App chạy trên máy ảo, có tín hiệu root | HIGH → duyệt tay |
+| 7 | Gian lận | 1 thiết bị nộp hồ sơ thứ 4 trong ngày | Theo luật của Risk: chặn hoặc HIGH |
+| 8 | Trùng | Nộp hồ sơ mới khi CCCD đang có hồ sơ chờ | {{APPLICATION_IN_PROGRESS}} |
+| 9 | Idempotency | Gửi lại submit cùng key | Không tạo hồ sơ thứ hai |
+| 10 | Vendor | 5xx/timeout | Retry có backoff; quá giới hạn thì hồ sơ vào retry topic, không AUTO_REJECTED oan |
+| 11 | Vendor | 429 có Retry-After | Chờ đúng thời gian, không gọi dồn |
+| 12 | Hàng đợi | 30 người bấm nhận cùng lúc | Không ai nhận trùng |
+| 13 | Hàng đợi | Lease hết hạn rồi người khác nhận | Người cũ nhận 409 khi quyết định |
+| 14 | Hàng đợi | Nhân viên thường nhận hồ sơ HIGH | Không được |
+| 15 | Bảo mật | Mở URL ảnh sau khi hết hạn, hoặc bằng tài khoản ngoài nhóm duyệt | Bị từ chối, có log |
+| 16 | Lưu trữ | Gói liveness quá 30 ngày | Bị lifecycle xoá; ảnh CCCD vẫn còn |
+| 17 | Tạo tài khoản | core-banking 5xx sau khi duyệt | Retry cùng idempotency key, chỉ 1 CIF |
+
+### Đọc kết quả load test
+- **Chuyện gì xảy ra:** phút 9–14 vendor có p99 4 s > timeout 3 s nên 6,8% lượt gọi timeout. Cấu hình thực tế chờ cố định 100 ms, không backoff, và retry cả {{VendorTooManyRequestsException}}: mỗi lượt timeout/429 sinh thêm tối đa 2 lượt gọi trong vòng vài trăm ms. Gọi nhiều hơn → bị 429 nhiều hơn → retry nhiều hơn: một vòng phản hồi dương. 21 rps "thật" thành 74 rps. Đây là sai lệch so với design (backoff + jitter, không retry ngay khi 429).
+- **Vì sao lag:** thread consumer bị chiếm lâu hơn (xấu nhất 3 lượt × 3 s); thời gian xử lý trung bình mỗi hồ sơ tăng từ 2,5 s lên khoảng 6–7 s, nên 24 thread chỉ còn khoảng 3,6 hồ sơ/s so với 8,3 hồ sơ/s đổ vào. Thiếu khoảng 4,7 hồ sơ/s trong 5 phút → tồn khoảng 1.400, khớp lag 1.420.
+- **Kiểm chứng:** metric {{resilience4j_retry_calls_total}} theo nhãn {{kind}} (nhiều {{failed_with_retry}} đúng phút 9–14); đếm số lượt gọi vendor theo (applicationId, bước) trong log truy cập; so rps gửi đi với số hồ sơ xử lý được.
+- **0,4% upload 403 "Request has expired":** app đang xin URL cho cả lô ngay khi mở hồ sơ. Sửa: xin URL ngay trước khi upload từng phần; gặp 403 thì tự xin URL mới, không bắt khách làm lại từ đầu.
+- "Xin vendor 120 rps" chỉ che triệu chứng, tăng chi phí hợp đồng, và lần sau vendor chậm thì storm lại đuổi kịp giới hạn mới.
+
+### Cách sửa retry storm
+1. 429 không retry ngay: đọc {{Retry-After}}, trả hồ sơ về retry topic có độ trễ thay vì giữ thread.
+2. Backoff lũy thừa có jitter, tối đa 3 lượt; chỉ retry timeout và 5xx.
+3. Rate limiter phía client: 55 rps chia 6 pod ≈ 9 rps/pod. RateLimiter của Resilience4j tính theo từng instance, nên khi HPA thêm pod phải chỉnh lại hoặc dùng limiter phân tán.
+4. Retry budget: tổng lượt retry ≤ 10% lượt gọi, vượt thì ngừng retry và fail nhanh vào retry topic.
+5. Chạy lại đúng kịch bản; kỳ vọng đỉnh ≤ 30 rps, lag < 200.
+
+~~~yaml
+resilience4j:
+  ratelimiter:
+    instances:
+      visionid:
+        limit-for-period: 9          # 55 rps / 6 pod
+        limit-refresh-period: 1s
+        timeout-duration: 500ms      # chờ quá 500 ms thì trả hồ sơ về retry topic
+  retry:
+    instances:
+      visionid:
+        max-attempts: 3
+        wait-duration: 200ms
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 2
+        retry-exceptions:
+          - java.net.SocketTimeoutException
+          - com.kitebank.ekyc.vendor.VendorServerException
+~~~
+Khối YAML trên chỉ bật backoff lũy thừa (200 ms, 400 ms), chưa có jitter. Để chắc chắn có jitter (mục 2), cấu hình interval function trong code cho instance visionid, ví dụ {{IntervalFunction.ofExponentialRandomBackoff(200, 2, 0.5)}}, thay vì đoán cách hai cờ exponential và randomized wait kết hợp trong properties (kiểm tra theo đúng phiên bản Resilience4j đang dùng).
+
+### Diễn tập hàng đợi: đủ ký go-live chưa?
+- **Đạt:** không nhận trùng; chờ p95 21 phút < SLA 30 phút; 3 lượt hết lease (0,3%) xử lý đúng thiết kế, người cũ nhận 409.
+- **Còn thiếu:** kịch bản chỉ "xem ảnh + điểm", đúng điều kiện đo của G1. Chưa có ca HIGH cần xử lý lâu (hỏi trưởng ca, liên hệ khách), chưa đo thời gian xử lý **theo mức rủi ro**. Đề xuất trước go-live: thêm một vòng diễn tập có ca kéo dài 15–20 phút, thêm metric thời gian xử lý theo risk và alert khi p95 của HIGH vượt 10 phút (ticket ONB-2231). Hỏi thêm: "khi lease hết lúc nhân viên vẫn đang làm, người đó và người nhận sau thấy gì?".
+
+> Senior tip: một bài test chỉ chứng minh hệ thống làm đúng **thiết kế**; nó không chứng minh thiết kế đúng với **cách con người sẽ dùng**. Với mỗi tham số dựa trên hành vi người dùng (lease, timeout phiên, SLA), hãy thêm ít nhất một kịch bản ở đuôi phân phối, không chỉ kịch bản trung bình.`,
+      pitfalls: ['Xin vendor tăng rate limit thay vì sửa retry storm', 'Retry cả lỗi 429 mà không đọc Retry-After', 'Diễn tập hàng đợi chỉ với ca dễ', 'Ký go-live khi chưa có metric theo mức rủi ro']
+    },
+    {
+      key: 'deploy',
+      title: 'Deploy lên production',
+      role: 'Bạn viết kế hoạch go-live và điều phối mở dần lưu lượng',
+      story: `Go-live thứ Hai **16/11/2026**. Đây là sản phẩm mới nên không có bản cũ để canary theo pod; rủi ro nằm ở hành vi người dùng thật, vendor thật và đội duyệt thật. App mobile 1.0 (đã qua duyệt store) có màn hình eKYC bật/tắt theo phần trăm người dùng bằng remote config. Retry storm đã được sửa; load test lại ngày 04/11: vendor đỉnh 27 rps, không có 429, lag tối đa 130. Vòng diễn tập bổ sung đã chạy với 20 hồ sơ, trong đó 4 ca giả lập kéo dài 15–20 phút: cả 4 ca này hết lease, người cũ nhận 409 đúng thiết kế, nên nhóm đánh giá cơ chế an toàn và để ONB-2207 (gia hạn lease) ở backlog. Ticket ONB-2231 (metric và alert theo mức rủi ro) chưa làm xong. Chiến dịch livestream KOL dự kiến tối thứ Sáu **11/12**.`,
+      artifacts: [
+        { name: 'golive-day3.txt', lang: 'text', content: `eKYC go-live, ngày 3 (18/11/2026), mở cho 25% người dùng mới (remote config)
+  hồ sơ nộp hôm nay (tới 21:00)     : 7.940
+  đọc chip thành công lần 1          : 92,4%   (Android 90,6% | iOS 95,8%)
+  tự duyệt / tự từ chối / duyệt tay  : 86,1% / 6,3% / 7,6%
+  ra kết quả tự động p95             : 14 s
+  visionid-api                       : đỉnh 3 rps, 429 = 0, timeout 0,3%
+  hàng đợi duyệt tay                 : chờ p95 12 phút, xử lý p95 6,1 phút (gộp mọi mức rủi ro)
+  lease hết hạn                      : 0,4% lượt nhận (3/742, gồm cả hồ sơ tồn từ ngày 2)
+  core-banking tạo tài khoản lỗi     : 0,05% (đã retry thành công)
+  phản ánh tổng đài "không đọc được chip": 61` }
+      ],
+      task: `1. Viết kế hoạch go-live: thứ tự hạ tầng → migration → secrets → mở lưu lượng; các nấc mở, **tiêu chí dừng bằng số**, kill switch.
+2. Với số liệu ngày 3: có mở lên 50% không? Cần theo dõi gì thêm?
+3. Chuẩn bị gì riêng cho tối chiến dịch 11/12?`,
+      answer: `**Tóm tắt:** go-live một sản phẩm mới thì "canary" là **mở dần theo phần trăm người dùng** bằng remote config, kèm kill switch chuyển sang chế độ danh sách chờ. Hạ tầng (S3, KMS, IAM, Kafka topic, trust store CSCA) lên trước và được kiểm bằng hồ sơ nội bộ; mỗi nấc mở có tiêu chí dừng định lượng, gồm cả chỉ số của **con người** (hàng đợi duyệt tay), không chỉ chỉ số của máy.
+
+### Kế hoạch
+1. **T-7 ngày:** Terraform: bucket S3 (Block Public Access, SSE-KMS + Bucket Key, lifecycle theo tiền tố), KMS key policy, IRSA role; Security review. Kafka topic {{ekyc.submitted}} 24 partition và retry topic.
+2. **T-5:** Flyway migration (bảng hồ sơ, review_task, outbox, audit). Nạp trust store CSCA, kiểm bằng 20 thẻ thật của nhân viên, có cả thẻ hết hạn và thẻ đọc lỗi.
+3. **T-3:** secrets (khoá HMAC đã xoay, credential vendor PROD) qua Secrets Manager; pen-test kiểm lại các phát hiện mức cao đã đóng.
+4. **T-1:** dark launch: 200 nhân viên mở tài khoản thật trên PROD; đối soát 200/200 hồ sơ ↔ CIF, kiểm tra audit xem ảnh.
+5. **Mở dần:** ngày 1–2: 5% người dùng mới; ngày 3: 25%; ngày 5: 50%; ngày 8: 100%. Mỗi nấc phải đi qua ít nhất một khung 20:00–21:00.
+6. Các bản vá sau go-live đi qua Argo Rollouts canary 10% → 50% → 100% như service bình thường.
+
+### Tiêu chí dừng và kill switch
+| Chỉ số | Dừng mở rộng nếu | Bật danh sách chờ nếu |
+|---|---|---|
+| Đọc chip lần 1 | < 90% | < 80% |
+| Tỷ lệ duyệt tay | > 8,4% | > 12% hoặc tồn hàng đợi > 600 |
+| Chờ duyệt tay p95 | > 25 phút | > 45 phút |
+| Ra kết quả tự động p95 | > 60 s | > 5 phút |
+| visionid 429 | > 0,5% | > 3% |
+| Hồ sơ đã duyệt chưa có CIF sau 30 phút | > 0 | — |
+Kill switch "danh sách chờ": app vẫn nhận đăng ký nhưng hẹn mở eKYC sau, không đẩy thêm hồ sơ vào pipeline khi đội duyệt hoặc vendor quá tải. Rollback code không giải quyết được hàng đợi tồn; giảm lưu lượng vào thì được.
+
+### Ngày 3: mở 50%?
+- Đọc chip 92,4% (> 90%), duyệt tay 7,6% (< 8,4%), chờ p95 12 phút, vendor đỉnh 3 rps không 429 → **mở 50%**.
+- Android 90,6% sát ngưỡng: phân tích theo dòng máy, cải thiện hướng dẫn vị trí ăng-ten NFC trong app; 61 phản ánh tổng đài là chỉ số trải nghiệm cần kéo xuống.
+- Tự từ chối 6,3% cao hơn beta (4%): nhờ Fraud xem mẫu 100 hồ sơ để chắc không từ chối oan.
+- Lease hết hạn 0,4% và xử lý p95 6,1 phút là số **gộp mọi mức rủi ro**, trong khi HIGH chỉ chiếm phần nhỏ hồ sơ. Số gộp này che mất đuôi phân phối; ONB-2231 (metric và alert theo risk) phải xong **trước chiến dịch**, không để sau.
+
+### Chuẩn bị tối chiến dịch 11/12
+- **Năng lực:** 50.000 × 7,6% ≈ 3.800 hồ sơ duyệt tay. Ca sáng 15 người × 7 giờ × 20 hồ sơ/giờ = 2.100; ca tối 20 người (15 + 5 tăng cường) = 2.800; tổng 4.900 ≥ 3.800. Xin Vận hành kéo ca tối tới 23:00.
+- **Vendor:** báo lịch chiến dịch, xác nhận 60 rps và người trực bên vendor.
+- **War room 19:30–23:00:** SRE, on-call backend (bạn), trưởng ca Vận hành, Fraud.
+- **Alert bổ sung:** tỷ lệ hết lease theo risk, p95 xử lý hồ sơ HIGH, tồn hàng đợi; ngưỡng kill switch bật sẵn trên dashboard.
+- **Hỏi lại Vận hành và Compliance:** từ go-live tới nay quy trình duyệt có gì thay đổi không? Mọi tham số của hàng đợi dựa trên quy trình lúc beta.
+
+> Senior tip: với hệ thống có con người trong vòng lặp, kill switch quan trọng nhất không phải rollback code mà là **giảm lưu lượng vào**. Và hãy hỏi "quy trình của người dùng nội bộ có đổi gì không?" trước mỗi sự kiện lớn: đó là thay đổi không đi qua CI/CD nên không ai review.`,
+      pitfalls: ['Coi go-live sản phẩm mới như canary theo pod', 'Chỉ có tiêu chí dừng cho chỉ số kỹ thuật', 'Đọc số trung bình gộp mọi mức rủi ro', 'Dời alert sang sau chiến dịch']
+    },
+    {
+      key: 'bugfix',
+      title: 'Sự cố production & fix bug',
+      role: 'Bạn là on-call backend trong war room tối chiến dịch',
+      story: `Thứ Sáu 11/12/2026, chiến dịch "Mở tài khoản nhận 100.000đ" với livestream KOL lúc 20:00. Phần máy chịu tải tốt: 20:00–22:00 có 9.600 hồ sơ, vendor đỉnh 18 rps, không có 429, ra kết quả tự động p95 19 s. ONB-2231 vẫn chưa xong vì sprint trước ưu tiên tính năng mã giới thiệu cho chiến dịch.
+
+21:40, trưởng ca Vận hành báo trong war room: nhiều nhân viên gặp "Lỗi hệ thống, vui lòng thử lại" khi bấm **Từ chối** các hồ sơ vừa gọi điện xác minh xong; một nhân viên nói "hồ sơ tôi định từ chối vì nghi giả mạo, giờ thấy đã được duyệt". review-console giữ ô ghi chú trong trình duyệt và chỉ gửi lên server cùng quyết định.
+
+(Bổ sung sáng 12/12: Fraud xác nhận 3 tài khoản mở trong tối đó thuộc một đường dây tài khoản thuê/mượn (mule), đã nhận tổng 186.500.000đ từ các nạn nhân lừa đảo.)`,
+      artifacts: [
+        { name: 'onboarding-review-1211.log', lang: 'text', content: `2026-12-11T20:41:05.212+07:00 INFO  [onboarding-service-6f7b9-qk2lp] ReviewQueueService : claimed task=5520931 app=7f3a1c2e..9b41 risk=HIGH officer=vh.an.nt claimVersion=1 leaseUntil=20:51:05
+2026-12-11T20:52:00.031+07:00 INFO  [onboarding-service-6f7b9-x8d2m] ReviewQueueService : reaper returned 11 expired tasks to PENDING (5520931, 5520957, 5521002, ...)
+2026-12-11T20:52:07.488+07:00 INFO  [onboarding-service-6f7b9-x8d2m] ReviewQueueService : claimed task=5520931 app=7f3a1c2e..9b41 risk=HIGH officer=vh.binh.lq claimVersion=2 leaseUntil=21:02:07
+2026-12-11T20:54:30.902+07:00 INFO  [onboarding-service-6f7b9-x8d2m] ReviewQueueService : decided task=5520931 officer=vh.binh.lq decision=APPROVED reason=OK_VISUAL_MATCH claimVersion=2
+2026-12-11T20:54:33.117+07:00 INFO  [account-opener-5c4d8-m1v7t] CoreBankingClient : CIF created app=7f3a1c2e..9b41 cif=40912377 idempotencyKey=7f3a1c2e..9b41
+2026-12-11T20:58:12.640+07:00 WARN  [onboarding-service-6f7b9-qk2lp] ReviewController : 409 CLAIM_LOST task=5520931 officer=vh.an.nt claimVersion=1 decision=REJECTED reason=FRAUD_SUSPECTED
+2026-12-11T20:58:19.004+07:00 WARN  [onboarding-service-6f7b9-qk2lp] ReviewController : 409 CLAIM_LOST task=5520931 officer=vh.an.nt claimVersion=1 decision=REJECTED reason=FRAUD_SUSPECTED
+2026-12-11T20:58:31.775+07:00 WARN  [onboarding-service-6f7b9-qk2lp] ReviewController : 409 CLAIM_LOST task=5520931 officer=vh.an.nt claimVersion=1 decision=REJECTED reason=FRAUD_SUSPECTED` },
+        { name: 'review-metrics-1211.txt', lang: 'text', content: `Hàng đợi duyệt tay 11/12/2026, 20:00-23:00 (20 nhân viên)         NORMAL         HIGH
+  hồ sơ vào hàng đợi                                             777            77
+  lượt nhận (gồm nhận lại sau khi hết lease)                     786            131
+  thời gian xử lý p50 / p95 (phút)                               2,6 / 6,2      13,8 / 21,5
+  lease hết hạn (10 phút)                                        9              54
+  bị người khác nhận khi người đầu vẫn đang xử lý                0              41
+    - người sau DUYỆT, người đầu định TỪ CHỐI                                   9
+    - cùng kết luận                                                             29
+    - người sau TỪ CHỐI, người đầu định DUYỆT                                   3
+  409 CLAIM_LOST (lượt bấm)                                      11             117
+Tham chiếu tuần 23-27/11 (trước 01/12): HIGH xử lý p95 7,4 phút, lease hết hạn 2,1%` },
+        { name: 'SOP-VH-07-v2.txt', lang: 'text', content: `SOP-VH-07  Duyệt hồ sơ eKYC  —  phiên bản 2, hiệu lực 01/12/2026
+Ban hành: Compliance        Gửi tới: Khối Vận hành, Fraud
+Thay đổi so với v1:
+  Hồ sơ mức rủi ro HIGH (tín hiệu máy ảo/root, hoặc face match vùng xám trên thiết bị mới)
+  phải GỌI ĐIỆN XÁC MINH trước khi quyết định:
+    - gọi số điện thoại đăng ký, hỏi 3 câu xác minh, ghi kết quả vào ô ghi chú
+    - không liên lạc được: gọi lại sau 5 phút, tối đa 2 lần
+    - thời gian dự kiến: 10-20 phút/hồ sơ
+  Không được duyệt hồ sơ HIGH khi chưa có kết quả gọi xác minh.` }
+      ],
+      task: `1. Nguyên nhân gốc là gì? Dẫn chứng từ artifact. Quyết định hay giả định nào ở các giai đoạn trước dẫn tới sự cố?
+2. Việc làm **ngay trong 30 phút** (21:40–22:10) để chặn thiệt hại, an toàn và có kiểm soát.
+3. Sửa dài hạn (kỹ thuật + quy trình) và các mục cho postmortem.`,
+      answer: `**Tóm tắt:** fencing token làm đúng việc của nó: không quyết định nào bị ghi đè trong database. Nhưng **lease cố định 10 phút, không gia hạn** (quyết định ở giai đoạn Thiết kế, dựa trên giả định G1 "p95 duyệt tay 7 phút" ở giai đoạn Phân tích) đã sai từ khi SOP-VH-07 v2 bắt gọi điện xác minh hồ sơ HIGH (p95 thành 21,5 phút). Lease hết hạn khi nhân viên **vẫn đang gọi cho khách**, reaper trả hồ sơ về đầu hàng đợi, người khác nhận sau 7 giây, không thấy ghi chú (ghi chú chỉ nằm trong trình duyệt) và duyệt. Dữ liệu nhất quán nhưng **quy trình** sai: 9 hồ sơ bị duyệt trái với đánh giá của người đang xác minh, đi ngược chính SOP mới.
+
+### Dẫn chứng
+- Task 5520931: vh.an.nt nhận lúc 20:41:05, lease tới 20:51:05. 20:52:00 reaper trả về PENDING. 20:52:07 vh.binh.lq nhận (claimVersion 2): chỉ 7 giây, vì hồ sơ giữ nguyên {{enqueued_at}} cũ nên đứng đầu hàng đợi (đúng như đoạn code ở giai đoạn Phát triển).
+- 20:54:30 Bình duyệt với lý do {{OK_VISUAL_MATCH}}, chỉ 2 phút 23 giây sau khi nhận, không có kết quả gọi xác minh: SOP v2 chỉ tồn tại trên giấy, console không bắt buộc trường này. 20:54:33 CIF 40912377 được tạo. 20:58:12–20:58:31 An gửi REJECTED/FRAUD_SUSPECTED 3 lần, đều 409 CLAIM_LOST; console hiện "Lỗi hệ thống, vui lòng thử lại" nên An không biết hồ sơ đã có người duyệt.
+- HIGH: p50 13,8 phút, p95 21,5 phút (giả định 7 phút; tuần 23–27/11 là 7,4 phút). 54 lượt hết lease trên 131 lượt nhận; 41 ca bị nhận lại khi người đầu vẫn đang làm; 9 ca kết luận ngược. NORMAL bình thường (p95 6,2 phút).
+- SOP-VH-07 v2 hiệu lực 01/12, dự kiến 10–20 phút/hồ sơ HIGH, gửi Vận hành và Fraud, **không gửi squad Onboarding**.
+- Vì sao 11/12 mới lộ: từ 01/12 ca HIGH đã hết lease thường xuyên, nhưng ngày thường hàng đợi vắng, ít người rảnh nên hồ sơ bị trả về thường nằm yên; người đầu gặp "Lỗi hệ thống", bấm **Nhận hồ sơ** lại và hay nhận lại đúng hồ sơ cũ. Nhân viên coi đó là lỗi vặt, không ai mở ticket cho kỹ thuật, và không có alert theo risk (ONB-2231 chưa xong). Tối chiến dịch có 20 người và hàng đợi đông, hồ sơ trả về bị người khác nhận chỉ sau vài giây.
+
+~~~seq
+title: Task 5520931 tối 11/12
+actors: An | onboarding-service | Reaper | Bình | core-banking
+An -> onboarding-service: 20:41:05 nhận hồ sơ (v1, lease 10 phút)
+note An: gọi điện xác minh theo SOP v2
+Reaper -> onboarding-service: 20:52:00 trả hồ sơ về PENDING
+Bình -> onboarding-service: 20:52:07 nhận hồ sơ (v2)
+Bình -> onboarding-service: 20:54:30 APPROVED (v2)
+onboarding-service -> core-banking: 20:54:33 tạo CIF 40912377
+An -> onboarding-service: 20:58:12 REJECTED (v1)
+onboarding-service --> An: 409 CLAIM_LOST
+~~~
+
+### Chuỗi quyết định dẫn tới sự cố
+| Giai đoạn | Quyết định / giả định | Vì sao lúc đó hợp lý |
+|---|---|---|
+| Phân tích | G1: p95 duyệt tay 7 phút, đo khi chưa gọi khách | Số beta thật, 504 hồ sơ |
+| Thiết kế | Lease cố định 10 phút, chưa gia hạn (ONB-2207 để backlog); reaper trả hồ sơ về đầu hàng đợi | 95% hồ sơ xong trong 7 phút |
+| Kiểm thử | Ca kéo dài hết lease được đánh giá "đúng thiết kế" vì 409 chặn ghi đè | Kiểm tra cơ chế dữ liệu, không kiểm tra quy trình |
+| Deploy | ONB-2231 (alert theo risk) bị dời; số gộp 0,4% trông thấp | Đo trước khi có SOP mới |
+| Vận hành | SOP v2 không gửi kỹ thuật | Không ai biết G1 đã hết đúng |
+
+### Trong 30 phút (21:40–22:10)
+1. **Chỉ huy sự cố** (trưởng on-call) và kênh riêng. Trưởng ca báo toàn bộ nhân viên: hồ sơ HIGH đang gọi xác minh thì báo trưởng ca trước khi quyết định, không bấm lại khi gặp lỗi.
+2. **Chặn thiệt hại trước:** truy vấn audit tìm hồ sơ có từ 2 lượt nhận trở lên và có 409 CLAIM_LOST ở người nhận trước (tối nay 41 ca). Với 9 ca kết luận ngược đã có CIF, Fraud và Compliance quyết định trong kênh sự cố: **chặn ghi nợ** tài khoản qua core-banking, chờ duyệt lại bởi người thứ hai. Lệnh chặn hoàn tất 22:05. Sau này mới biết: 3 tài khoản mule nhận 186.500.000đ, trong đó 42.000.000đ đã bị chuyển đi trước 22:05, 144.500.000đ còn lại được giữ để hoàn trả nạn nhân theo quy trình.
+3. **Ngừng tái diễn:** đổi {{onboarding.review.lease}} từ PT10M lên PT30M (sửa giá trị trong repo GitOps để Argo CD không ghi đè lại, sync rồi restart pod, khoảng 5 phút; áp dụng cho các lượt nhận mới). Gia hạn tạm cho ca HIGH đang mở bằng một câu UPDATE có người thứ hai review, ghi vào ticket sự cố. Trade-off: hồ sơ của người đóng trình duyệt sẽ kẹt tối đa 30 phút; trưởng ca theo dõi tay trong tối nay.
+4. **Theo dõi:** lease hết hạn HIGH và 409 CLAIM_LOST về 0.
+**Không làm:** không tắt reaper (hồ sơ của người hết ca sẽ kẹt vô thời hạn); không bỏ fencing để "cho người cũ ghi được" (sẽ ghi đè quyết định đã tạo CIF).
+
+### Sửa dài hạn
+- **Gia hạn lease bằng heartbeat:** console gọi {{POST /internal/review/tasks/ID/heartbeat}} mỗi 60 giây khi tab đang mở; lease trượt 5 phút, tối đa 60 phút kể từ lúc nhận thì phải có trưởng ca can thiệp. Heartbeat cũng có fencing:
+~~~sql
+UPDATE review_task
+   SET lease_until = now() + interval '5 minutes'
+ WHERE id = :id AND assignee = :officer AND claim_version = :ver
+   AND status = 'IN_REVIEW' AND lease_until > now()
+   AND claimed_at > now() - interval '60 minutes';
+~~~
+- **Trạng thái ON_HOLD có lý do** ("đang gọi xác minh"): reaper không thu hồi; trưởng ca thấy danh sách ON_HOLD và tuổi từng ca.
+- **Ghi chú tự lưu lên server** mỗi 15 giây, gắn với hồ sơ chứ không gắn với lượt nhận; người nhận sau thấy toàn bộ lịch sử: ai đã nhận, đã ghi gì, vì sao hết lease.
+- **Reaper:** hồ sơ HIGH hết lease mà người cũ vẫn online thì trả lại cho chính người đó; chuyển người khác thì hiện banner "hồ sơ từng được X xử lý lúc...".
+- **Four-eyes cho HIGH:** duyệt hồ sơ HIGH cần người thứ hai xác nhận rồi mới tạo CIF.
+- **Đưa SOP vào hệ thống:** console bắt buộc nhập kết quả gọi xác minh trước khi được bấm duyệt hồ sơ HIGH; quy trình nằm trên giấy thì lúc đông việc sẽ bị bỏ qua.
+- **Console:** 409 CLAIM_LOST hiển thị rõ "Hồ sơ đã chuyển cho người khác lúc 20:52 và đã được duyệt lúc 20:54" kèm nút báo trưởng ca; không bao giờ gộp mọi lỗi thành "Lỗi hệ thống".
+- **Alert:** lease hết hạn > 2%/giờ theo risk; bất kỳ ca "nhận lại khi người đầu còn heartbeat" > 0; p95 xử lý HIGH vượt giả định đang ghi trong design doc (sau SOP v2 là 10–20 phút, nên alert ở 25 phút); ngưỡng đổi khi giả định đổi.
+- **Quy trình:** mọi thay đổi SOP chạm luồng duyệt phải gửi squad Onboarding (thêm vào checklist ban hành SOP của Compliance); trang "Giả định" của design doc có người sở hữu và metric cho từng giả định.
+- **Test:** diễn tập có ca gọi điện 15–25 phút; test tích hợp cho heartbeat, ON_HOLD và four-eyes.
+
+### Postmortem (không đổ lỗi)
+Timeline (20:41 nhận hồ sơ → 21:40 phát hiện → 22:05 chặn ghi nợ → 22:10 ổn định); impact (41 ca bị nhận lại, 9 ca kết luận ngược, 3 tài khoản mule, 42 triệu đồng của nạn nhân bị chuyển đi); 5 Whys dẫn tới "giả định không có người sở hữu và alert, thay đổi quy trình không đi qua kỹ thuật"; điều làm tốt (fencing chặn ghi đè, audit đủ chi tiết để truy ra 41 ca trong 20 phút); action item có người phụ trách và hạn.
+
+> Senior tip: đây là kiểu sự cố mà unit test và load test không bắt được: hệ thống chạy đúng đặc tả, nhưng đặc tả dựa trên một con số về **hành vi con người** đã thay đổi. Khi kể trong phỏng vấn, nhấn vào việc bạn truy được chuỗi G1 → lease 10 phút → SOP v2 và sửa cả quy trình, chứ không chỉ tăng lease từ 10 lên 30 phút.`,
+      pitfalls: ['Tắt reaper hoặc bỏ fencing để người cũ ghi được quyết định', 'Chỉ tăng lease mà không có heartbeat và trạng thái ON_HOLD', 'Không chặn ngay các tài khoản bị duyệt trái kết luận', 'Postmortem dừng ở "nhân viên thao tác sai"']
+    }
+  ],
+  interview: {
+    story: `### Kể lại theo STAR (khoảng 2 phút)
+- **Situation:** KiteBank ra mắt mở tài khoản thanh toán hoàn toàn online bằng CCCD gắn chip, mục tiêu 50.000 hồ sơ/ngày ngày cao điểm; đội duyệt tay 30 người; ảnh khuôn mặt và dữ liệu chip là dữ liệu nhạy cảm.
+- **Task:** tôi chịu trách nhiệm kỹ thuật cho onboarding-service và hàng đợi duyệt tay: xác thực chip ở server, pipeline chịu được đỉnh 300 hồ sơ/phút, lưu ảnh an toàn, và không để đội duyệt thành nút thắt.
+- **Action:** tính ngược từ năng lực đội duyệt (4.200 hồ sơ/ngày nên duyệt tay phải ≤ 8,4%), kéo tỷ lệ từ 12% ở beta xuống 7,6% bằng kiểm tra chất lượng ảnh trên app và so AML theo họ tên + ngày sinh lấy từ chip; xác thực SOD với chuỗi chứng thư về CSCA; pipeline bất đồng bộ Kafka 24 partition (khoảng 576 hồ sơ/phút); S3 SSE-KMS + Bucket Key, key không chứa dữ liệu cá nhân, gói liveness tự xoá sau 30 ngày; hàng đợi PostgreSQL SKIP LOCKED + lease + fencing token; sửa retry storm (74 xuống 27 rps) trước go-live; mở dần 5 → 25 → 50 → 100% với kill switch danh sách chờ.
+- **Result:** go-live đúng ngày 16/11; tối chiến dịch 9.600 hồ sơ trong 2 giờ, vendor đỉnh 18 rps, không 429. Sự cố hàng đợi (lease hết khi nhân viên đang gọi xác minh) phát hiện 21:40, chặn ghi nợ 9 tài khoản lúc 22:05, giữ lại 144,5 triệu đồng của nạn nhân; sau đó thêm heartbeat, ON_HOLD, four-eyes cho hồ sơ HIGH; từ khi triển khai (22/12) không còn ca nào bị người khác nhận lại khi người đầu vẫn đang xử lý.
+- **Bài học:** mọi tham số dựa trên hành vi con người (lease, SLA) phải có người sở hữu và alert, và thay đổi quy trình nghiệp vụ cũng cần được "review" như thay đổi code.`,
+    questions: [
+      { q: 'Vì sao không dùng luôn dữ liệu chip mà app đọc được, phải xác thực lại ở server? Passive authentication có chống được chip giả không?', a: `App chạy trên thiết bị của khách, nên mọi thứ app gửi lên đều có thể bị sửa: chỉ cần một bản app chỉnh sửa là gửi được JSON với họ tên và ảnh bất kỳ. Vì vậy server nhận dữ liệu thô của chip gồm các data group và SOD, kiểm tra chữ ký trên SOD bằng chứng thư Document Signer, kiểm tra chứng thư đó chuỗi về CSCA trong trust store, rồi tự tính hash từng data group để so với SOD. Passive authentication chỉ chứng minh dữ liệu **không bị sửa**, không chứng minh chip **không bị sao chép** sang chip khác. Muốn chống clone phải có chip authentication hoặc active authentication khi thẻ hỗ trợ, kết hợp liveness và face match với ảnh DG2 trong chip.` },
+      { q: 'Vì sao bạn chọn PostgreSQL với SKIP LOCKED cho hàng đợi duyệt tay thay vì Redis hoặc SQS?', a: `Tải rất nhỏ, chỉ vài nghìn lượt nhận mỗi ngày, nên hiệu năng không phải tiêu chí chính. Tiêu chí chính là tính nhất quán: nhận hồ sơ, ghi audit, đổi trạng thái hồ sơ và ghi outbox để tạo CIF phải nằm trong **cùng một transaction**. Với Redis hoặc SQS, tôi phải điều phối hai hệ thống và xử lý trường hợp một bên thành công một bên lỗi. Câu UPDATE với subquery FOR UPDATE SKIP LOCKED cho 30 người nhận cùng lúc mà không ai chờ khoá của ai; claim_version làm fencing token để người mất lease không ghi đè được. Nếu tải tăng lên hàng trăm nghìn lượt mỗi giờ, hoặc nhiều hệ thống cần cùng tiêu thụ hàng đợi, tôi mới cân nhắc tách ra.` },
+      { q: 'Bạn bảo vệ ảnh CCCD và ảnh khuôn mặt như thế nào?', a: `Năm lớp. Một: app upload thẳng lên S3 bằng presigned URL 15 phút, key không chứa số CCCD hay dữ liệu cá nhân, và không bao giờ log URL vì nó là bearer credential. Hai: SSE-KMS với customer managed key riêng, bật S3 Bucket Key; key policy chỉ cho role của các service cần thiết giải mã, dev không có quyền decrypt trên production. Ba: nhân viên xem ảnh qua URL ngắn hạn do BFF cấp, mỗi lượt xem ghi audit. Bốn: lifecycle theo loại dữ liệu: gói liveness xoá sau 30 ngày, ảnh CCCD và dữ liệu chip giữ theo yêu cầu lưu hồ sơ nhận biết khách hàng, job xoá chạy theo sự kiện đóng tài khoản. Năm: bucket policy từ chối request không qua TLS, chặn public access. Tất cả được DPO và Security review trước go-live.` },
+      { q: 'Làm sao bạn biết 50.000 hồ sơ/ngày cần những gì?', a: `Tôi tính từng tài nguyên, kể cả con người. Đội duyệt: 30 người × 7 giờ × 60 phút / 3 phút mỗi hồ sơ được khoảng 4.200 hồ sơ, nên tỷ lệ duyệt tay phải ≤ 8,4%, trong khi beta là 12%; đó là nút thắt thật, nên tôi tập trung giảm duyệt tay. Vendor: đỉnh 300 hồ sơ/phút là 5 hồ sơ/s × 2,4 lượt, khoảng 12 rps so với giới hạn 60. Worker: mỗi hồ sơ khoảng 2,5 s, 24 consumer thread xử lý khoảng 576 hồ sơ/phút. Lưu trữ: 3,2 MB × 50.000 khoảng 160 GB/ngày, nên phải chốt thời hạn lưu từng loại. Mỗi con số có giả định và metric đi kèm, và bài học của tôi là giả định nào cũng cần alert khi nó sai.` },
+      { q: 'Fencing token đã hoạt động đúng, vậy vì sao vẫn có sự cố? Bạn sửa gì?', a: `Fencing bảo đảm **dữ liệu**: người mất lease không ghi đè được quyết định. Nhưng nó không bảo đảm **quy trình**: lease 10 phút dựa trên p95 duyệt 7 phút ở beta, rồi Compliance thêm SOP gọi điện xác minh hồ sơ HIGH làm p95 thành 21,5 phút. Lease hết khi nhân viên vẫn đang gọi, người khác nhận lại sau 7 giây, không thấy ghi chú và duyệt; 9 hồ sơ bị duyệt trái kết luận. Trước mắt tôi chặn ghi nợ 9 tài khoản và tăng lease lên 30 phút. Dài hạn: heartbeat gia hạn lease có fencing, trạng thái ON_HOLD khi đang gọi xác minh, ghi chú tự lưu lên server, four-eyes cho hồ sơ HIGH, alert theo mức rủi ro, và SOP chạm luồng duyệt phải gửi cho squad kỹ thuật.` },
+      { q: 'Nếu làm lại, bạn sẽ làm gì khác?', a: `Hai điều. Một: với mọi tham số dựa trên hành vi con người, tôi sẽ làm alert **trước** go-live và không cho dời, vì đó là cách duy nhất biết giả định đã sai; số gộp 0,4% lease hết hạn đã che mất đuôi phân phối của hồ sơ HIGH. Hai: tôi sẽ coi heartbeat và trạng thái ON_HOLD là phần bắt buộc của MVP, vì hàng đợi có con người luôn có những ca dài bất thường. Ngoài ra, tôi sẽ đề xuất một kênh cố định để Compliance và Vận hành báo thay đổi quy trình cho squad, giống như change request cho code.` }
+    ]
+  },
+  tags: ['ekyc', 'onboarding', 'nfc', 'biometrics', 'data-protection', 's3', 'kms', 'review-queue', 'skip-locked', 'lease', 'fencing-token', 'retry-storm', 'incident']
+}
+
 );
