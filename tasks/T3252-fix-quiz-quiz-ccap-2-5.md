@@ -56,14 +56,10 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Sửa 24 id trong `js/data/quiz-ccap-2.js` (không bỏ qua id nào): qz-ccap-300, qz-ccap-301, qz-ccap-303, qz-ccap-305, qz-ccap-306, qz-ccap-308, qz-ccap-309, qz-ccap-311, qz-ccap-312, qz-ccap-314, qz-ccap-315, qz-ccap-316, qz-ccap-317, qz-ccap-319, qz-ccap-320, qz-ccap-321, qz-ccap-322, qz-ccap-323, qz-ccap-325, qz-ccap-326, qz-ccap-327, qz-ccap-328, qz-ccap-329, qz-ccap-331, qz-ccap-332.
+Đã sửa 25 id trong `js/data/quiz-ccap-2.js` (không bỏ qua id nào): qz-ccap-300, 301, 303, 305, 306, 308, 309, 311, 312, 314, 315, 316, 317, 319, 320, 321, 322, 323, 325, 326, 327, 328, 329, 331, 332.
 
-Các thay đổi:
-- q, options, explain viết lại tiếng Việt có dấu đầy đủ (giữ nguyên các thuật ngữ kỹ thuật kèm giải thích lần đầu xuất hiện cho dev ~4 năm chưa làm quen nhiều công nghệ).
-- Viết lại phương án SAI cho dài tương đương với phương án đúng (chênh lệch ≤ ~20%), cụ thể, có bẫy; phương án đúng giữ nguyên `answer`, ý nghĩa và `level` không đổi.
-- `explain` viết lại ≥ 300 ký tự: giải thích vì sao đáp án đúng và vì sao từng phương án sai, nhắc phương án bằng nội dung (không nhắc chữ cái A/B/C/D), kèm "Mẹo phỏng vấn".
-- Không thêm field, không dùng backtick / `${` / `{{` lồng nhau trong template literal.
-- Không sửa file khác, không sửa id ngoài danh sách.
+- Viết lại các phương án SAI cho dài tương đương phương án đúng (chênh lệch ≤ 20%), cụ thể, có bẫy, bỏ phần giải thích nhét trong ngoặc; giữ nguyên `answer`, ý nghĩa phương án đúng, `q`, `level`, `topic`.
+- Cập nhật `explain` khớp với phương án mới, giải thích vì sao đáp án đúng và vì sao từng phương án sai là sai, không nhắc chữ cái.
+- `node --check js/data/quiz-ccap-2.js` OK; `node scripts/build-light-index.js` OK; `node scripts/check-owned.js tasks/T3252-fix-quiz-quiz-ccap-2-5.md` → `check-owned: OK (js/data/quiz-ccap-2.js)`.
+- Lưu ý: lúc chạy `node scripts/validate.js` còn lỗi ở `js/data/sdlc.js` (file của task khác đang sửa dở, không thuộc phạm vi T3252).
 
-Nghiệm thu: `node --check js/data/quiz-ccap-2.js` OK; `node scripts/qtool.js check js/data/quiz-ccap-2.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.` Không commit.
-Reviewed-by: kilo (T3252R)
