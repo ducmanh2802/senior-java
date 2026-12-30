@@ -56,5 +56,6 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-- Khôi phục file từ HEAD do lỗi cú pháp backtick; build-light-index + validate OK (chỉ còn warning q-frontend.js không thuộc task).
-Reviewed-by: kilo (T3251R)
+Đã sửa 25 id (viết lại các phương án sai dài tương đương phương án đúng, giữ nguyên answer/nghĩa, cập nhật explain khớp phương án mới): qz-ccap-262, 263, 264, 265, 267, 269, 271, 272, 274, 275, 277, 278, 280, 281, 283, 284, 286, 287, 289, 290, 292, 293, 295, 296, 298. Không có id nào báo nhầm bị bỏ qua.
+- Kiểm tra: node --check OK; node scripts/check-owned.js tasks/T3251-fix-quiz-quiz-ccap-2-4.md → check-owned: OK; file quiz-ccap-2.js không có lỗi/cảnh báo trong validate; đã chạy build-light-index.
+- Lưu ý: `node scripts/validate.js` toàn repo hiện còn báo lỗi ở `js/data/sdlc.js` (sdlc-014, ký tự lạ) do agent khác đang sửa; không thuộc file task này.
