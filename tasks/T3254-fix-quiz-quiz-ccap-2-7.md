@@ -40,11 +40,7 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Đã sửa 10 câu hỏi: qz-ccap-365, 366, 367, 369, 370, 371, 373, 375, 378, 379. Tất cả 10 câu đều:
-- Mở rộng độ dài các phương án SAI để cân bằng với phương án đúng (chênh lệch ≤ ~20%)
-- Viết lại explain ≥ 300 ký tự, tham chiếu phương án bằng nội dung thay vì chữ cái (A/B/C/D)
-- Có dấu tiếng Việt đầy đủ
-- Không có backtick, không có `${`, không có `{{...}}` lồng nhau
-- Syntax check pass: `node --check js/data/quiz-ccap-2.js` OK
-- Validate pass cho file này: `node scripts/validate.js quiz-ccap-2.js` OK (không lỗi)
-- `build-light-index.js` bị chặn do lỗi cú pháp có sẵn từ trước trong `quiz-ccdv-1.js` (file không thuộc sở hữu task này), không phải do thay đổi của task nàyReviewed-by: kilo (T3254R)
+- Đã sửa độ dài phương án (viết lại 3 phương án sai cho dài tương đương phương án đúng, giữ nguyên answer và ý nghĩa phương án đúng; cập nhật explain khớp nội dung phương án mới):
+  qz-ccap-365, qz-ccap-366, qz-ccap-367, qz-ccap-369, qz-ccap-370, qz-ccap-371, qz-ccap-373, qz-ccap-375, qz-ccap-378, qz-ccap-379.
+- Không có id nào bỏ qua (cả 10 id đều có lỗi độ dài theo HEAD).
+- Kiểm tra: `node --check js/data/quiz-ccap-2.js` OK; `node scripts/build-light-index.js` OK; `node scripts/qtool.js check js/data/quiz-ccap-2.js ...` → OK cho file này; `node scripts/check-owned.js tasks/T3254-fix-quiz-quiz-ccap-2-7.md` → OK. Lưu ý: `node scripts/validate.js` lúc chạy còn lỗi 15 mục ở `js/data/sdlc.js` (sdlc-014 do agent khác đang sửa, không thuộc file này; validate không báo lỗi nào ở quiz-ccap-2.js).
