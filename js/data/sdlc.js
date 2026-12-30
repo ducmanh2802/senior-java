@@ -12190,4 +12190,428 @@ Xác minh: test red, audit 100% 2 tuần, không có request hợp lệ bị ch�
   tags: ['ai-coding-assistant', 'lead', 'engineering-metrics', 'security', 'compliance', 'pilot', 'rollout', 'secret-management', 'data-governance', 'ci', 'review', 'incident']
 }
 
+,
+{
+  id: 'sdlc-014',
+  title: 'Ví mua trước trả sau (BNPL) cho sàn thương mại điện tử',
+  level: 'senior',
+  domain: 'Thương mại điện tử',
+  context: `Bạn là **Senior Java Developer** trong squad Payments của một sàn thương mại điện tử (~12 triệu khách hàng hoạt động, ~40.000 đơn/ngày).
+Squad gồm: 1 PO, 1 BA, 5 dev backend (Java 21, Spring Boot 3.3, PostgreSQL 16, Kafka 3.7), 2 QA, 1 SRE. Sprint 2 tuần; môi trường DEV → STG → PERF → PROD trên **EKS**, deploy Argo CD + Argo Rollouts.
+
+Hệ thống liên quan:
+- {{bnpl-service}} (squad bạn sở hữu): tạo kế hoạch trả góp, duyệt hạn mức qua đối tác tài chính, kỳ hạn, hoàn tiền, huỷ đơn, đối soát.
+- {{order-service}}: tạo đơn, gọi bnpl-service để giữ hạn mức; phát sự kiện {{ORDER_PLACED}}, {{ORDER_CANCELLED}}, {{ORDER_REFUNDED}}.
+- {{partner-finance}}: API HTTP của đối tác tài chính, p99 ~1.2s, timeout 5s, rate limit 50 rps, đôi khi trả 5xx.
+- {{payment-service}}: thu tiền trả góp; phát {{PAYMENT_SUCCESS}}, {{PAYMENT_FAILED}}.
+
+> Đi lần lượt từng giai đoạn. Ở mỗi giai đoạn: đọc tình huống + artifact, tự làm phần "Việc của bạn", rồi mới mở đáp án mẫu hoặc nhờ AI chấm.`,
+  stages: [
+    {
+      key: 'requirement',
+      title: 'Nhận requirement',
+      role: 'PO gửi ticket, bạn cùng BA làm rõ',
+      story: `Marketing muốn ra mắt **BNPL trả góp 0% chia 3 kỳ** cho đơn từ 500.000đ, đối tác tài chính duyệt hạn mức. PO đưa ticket must-have với deadline ra mắt trước chiến dịch tháng sau. Buổi refinement kéo dài 50 phút.`,
+      artifacts: [
+        { name: 'BNPL-3101.txt', lang: 'text', content: `BNPL-3101  [Story]  Mua trước trả sau 0% chia 3 kỳ
+Priority: Highest       Reporter: PO Payments       Sprint: 2026-S46
+Labels: bnpl, payments, must-have
+
+Mô tả:
+  Khách chọn trả góp 0% chia 3 kỳ cho đơn >= 500.000đ.
+  Đối tác tài chính duyệt hạn mức cho khách.
+  Hoàn tiền / huỷ đơn phải xử lý đúng.
+
+Acceptance criteria:
+  - Khách đủ điều kiện được trả góp
+  - Không mất tiền khi huỷ đơn` }
+      ],
+      task: `1. Liệt kê ít nhất 8 câu hỏi làm rõ (nghiệp vụ, vòng đời, phi chức năng, vận hành).
+2. Viết acceptance criteria Given/When/Then cho ít nhất 5 tình huống, trong đó có huỷ đơn và hoàn tiền.`,
+      answer: `**Tóm tắt:** "trả góp 0% chia 3 kỳ" chưa phải requirement. Phải định nghĩa ai được duyệt, duyệt lúc nào, hạn mức là gì, kỳ hạn đầu tiên khi nào, huỷ/hoàn tiền xử lý thế nào, và tải bao nhiêu.
+
+### Câu hỏi làm rõ
+| Nhóm | Câu hỏi | Vì sao quan trọng |
+|---|---|---|
+| Duyệt | Duyệt hạn mức lúc **đặt đơn** hay lúc **thanh toán kỳ 1**? | Duyệt lúc đặt đơn → giữ hạn mức sớm, phải có luồng huỷ giữ |
+| Hạn mức | Hạn mức theo **khách** hay theo **đơn**? Nhiều đơn trả góp cùng lúc? | Quyết định khoá chính bảng hạn mức và race condition |
+| Kỳ hạn | Kỳ 1 thanh toán ngay khi đặt đơn hay sau 30 ngày? | Ảnh hưởng lịch thu tiền và nhắc nợ |
+| Huỷ | Huỷ đơn trước khi giao: có trả hạn mức và tiền kỳ 1 không? | Cần luồng huỷ giữ hạn mức |
+| Hoàn | Hoàn tiền một phần (trả 1 trong 3 sản phẩm): tính thế nào? | Bẫy kinh điển, dễ tính sai |
+| Lỗi | Đối tác timeout / 5xx: xử lý thế nào, có retry không? | Tránh tạo đơn trả góp mà không có hạn mức |
+| Tải | Bao nhiêu đơn trả góp cùng lúc lúc ra mắt? | Định cỡ partner API (rate limit 50 rps) |
+| Vận hành | Ai xử lý khi khách không trả kỳ 2? Có nhắc nợ, có chặn mua tiếp? | Ảnh hưởng luồng nhắc nợ và khoá hạn mức |
+
+### Acceptance criteria mẫu
+- **AC1 – Duyệt thành công:** Given khách đủ điều kiện, When đặt đơn trả góp, Then hạn mức được giữ, đơn tạo thành công.
+- **AC2 – Vượt hạn mức:** Given khách đã dùng hết hạn mức, When đặt đơn mới, Then bị từ chối, không gọi partner.
+- **AC3 – Huỷ đơn:** Given đơn chưa giao, When huỷ, Then hạn mức được trả, tiền kỳ 1 hoàn.
+- **AC4 – Hoàn một phần:** Given đơn 3 sản phẩm, When hoàn 1 sản phẩm, Then tính lại số kỳ và số tiền từng kỳ.
+- **AC5 – Đối tác timeout:** Given partner timeout, Then đơn chuyển trạng thái PENDING_APPROVAL, không báo thành công.
+
+### Pitfall thực tế
+- Coi BNPL như thanh toán thường, quên rằng có nhiều kỳ và đối tác bên ngoài.
+- Không viết AC cho "hoàn một phần" → bug tính tiền sai.
+
+> Senior tip: vẽ state machine của một đơn BNPL (PENDING_APPROVAL → APPROVED → ACTIVE → COMPLETED / CANCELLED / REFUNDED) ngay trong buổi refinement.`,
+      pitfalls: ['Không định nghĩa vòng đời kỳ hạn', 'Không xử lý hoàn một phần', 'Bỏ qua timeout đối tác']
+    },
+    {
+      key: 'analysis',
+      title: 'Phân tích & ước lượng',
+      role: 'Bạn định cỡ hệ thống, chia việc, nêu rủi ro',
+      story: `SRE gửi số liệu: pilot dự kiến 2.000 đơn BNPL/ngày, peak 50 đơn/phút lúc ra mắt. Đối tác rate limit 50 rps. Bạn cần chia việc vừa 2 sprint và nêu rủi ro.`,
+      artifacts: [
+        { name: 'traffic-bnpl.txt', lang: 'text', content: `bnpl-service  pilot 2026
+  đơn BNPL/ngày   : ~2.000
+  peak            : 50 đơn/phút (ra mắt)
+  partner API     : p99 1.2s, timeout 5s, rate limit 50 rps
+  tỉ lệ 5xx       : 1.2%` }
+      ],
+      task: `1. Chia BNPL-3101 thành các story/task nhỏ (≤ 3 ngày), có thứ tự phụ thuộc.
+2. Nêu 3 rủi ro kỹ thuật lớn nhất và cách giảm.
+3. Có nên gọi partner đồng bộ trong luồng đặt đơn không? Vì sao?`,
+      answer: `**Tóm tắt:** chia theo lát cắt: duyệt hạn mức → giữ hạn mức → kỳ hạn → hoàn/huỷ → đối soát. Rủi ro lớn nhất là partner timeout, rate limit và hoàn một phần. Gọi partner đồng bộ là chấp nhận được ở pilot nhưng phải có timeout ngắn và fallback.
+
+### Chia việc
+1. **Bảng hạn mức + cấu hình** (Flyway): 1 ngày.
+2. **API duyệt hạn mức qua partner** (client HTTP, retry, circuit breaker): 3 ngày.
+3. **Giữ hạn mức nguyên tử** (UPDATE có điều kiện): 2 ngày.
+4. **Tạo kế hoạch kỳ hạn** (3 kỳ, lịch thanh toán): 2 ngày.
+5. **Luồng huỷ đơn + hoàn tiền** (bao gồm hoàn một phần): 3 ngày.
+6. **Đối soát với partner** (job định kỳ): 2 ngày.
+7. **Test tích hợp + load test**: 2 ngày.
+
+### Rủi ro
+| Rủi ro | Cách giảm |
+|---|---|
+| Partner timeout làm treo request | Timeout 3s, circuit breaker, trạng thái PENDING_APPROVAL |
+| Vượt rate limit 50 rps | Bulkhead, queue, retry có backoff |
+| Hoàn một phần tính sai | Test case đầy đủ, đối soát số tiền |
+
+### Đồng bộ hay bất đồng bộ
+Gọi partner **đồng bộ** trong luồng đặt đơn vì khách cần biết ngay kết quả duyệt. Nhưng timeout phải ngắn (3s) và có fallback PENDING_APPROVAL để không treo request.
+
+> Senior tip: cam kết pilot với số lượng giới hạn (2.000 đơn/ngày) để giảm rủi ro; mở rộng sau khi ổn định.
+
+### Bài học phân tích
+Chia việc theo lát cắt có thể demo được, và nói thẳng với PO rủi ro lớn nhất là partner timeout và rate limit, không phải code CRUD.
+
+> Senior tip: cam kết pilot với số lượng giới hạn (2.000 đơn/ngày) để giảm rủi ro; mở rộng sau khi ổn định.`,
+      pitfalls: ['Ước lượng mà chưa có số liệu partner', 'Không nêu rủi ro rate limit']
+    },
+    {
+      key: 'design',
+      title: 'Thiết kế kỹ thuật',
+      role: 'Bạn review design doc',
+      story: `Dev mid viết bản thiết kế đầu tiên cho luồng duyệt hạn mức. Tech lead nhờ bạn review. Bản thiết kế "chạy đúng khi test bằng tay".`,
+      artifacts: [
+        { name: 'design-bnpl.md', lang: 'text', content: `Luồng POST /api/v1/bnpl/orders  (@Transactional toàn bộ)
+  1. partnerClient.checkEligibility(customerId)   // HTTP, timeout 5s
+  2. if (!eligible) throw
+  3. usageRepo.findByCustomer(customerId)         // SELECT
+  4. if (used + amount > limit) throw
+  5. usageRepo.save(used + amount)                // UPDATE
+  6. orderRepo.save(order, status=APPROVED)
+  7. kafkaTemplate.send("bnpl-events", event)
+
+  today() = LocalDate.now()
+  Bảng bnpl_usage(customer_id, used_amount)  -- chưa có unique key` }
+      ],
+      task: `Liệt kê mọi vấn đề (ít nhất 5), sắp theo mức nghiêm trọng, và đề xuất thiết kế đã sửa.`,
+      answer: `**Tóm tắt:** bản nháp đúng khi một người bấm, sai khi có đồng thời, timeout partner hoặc retry. Thiết kế đúng tách transaction ngắn, gọi partner ngoài transaction, idempotency và outbox.
+
+### Vấn đề
+1. **Race condition:** đọc rồi ghi hạn mức → vượt hạn mức khi đồng thời.
+2. **Gọi HTTP trong transaction:** giữ connection lâu, cạn pool.
+3. **Timeout partner không có trạng thái:** partner timeout → rollback, nhưng partner có thể đã duyệt.
+4. **Không idempotent:** retry → tạo 2 đơn.
+5. **Thiếu unique key:** 2 dòng cho cùng khách.
+6. **Kafka trong transaction:** DB rollback nhưng event đã gửi.
+
+### Thiết kế đã sửa
+- **tx1:** giữ hạn mức nguyên tử (UPDATE có điều kiện).
+- **Gọi partner ngoài transaction**, timeout 3s.
+- **tx2:** thành công → APPROVED; timeout → PENDING_APPROVAL (không hoàn); thất bại rõ → FAILED + hoàn hạn mức.
+- Idempotency key từ client; Kafka qua outbox.
+
+> Senior tip: trong design review, viết kịch bản 2 dòng thời gian cho thấy số tiền sai cụ thể.
+
+### Bài học thiết kế
+Thiết kế đúng phải tách transaction ngắn, gọi hệ thống ngoài ngoài transaction, và có trạng thái PENDING cho timeout. Điều này áp dụng cho mọi tích hợp với hệ thống ngoài.
+
+> Senior tip: trong design review, viết kịch bản 2 dòng thời gian cho thấy số tiền sai cụ thể.`,
+      pitfalls: ['Gọi HTTP trong transaction', 'Không có trạng thái PENDING_APPROVAL']
+    },
+    {
+      key: 'dev',
+      title: 'Phát triển',
+      role: 'Bạn code phần duyệt hạn mức + unit test',
+      story: `Thiết kế đã chốt. Bạn nhận story duyệt hạn mức. Team quy ước Spring Data JPA, Testcontainers PostgreSQL.`,
+      artifacts: [
+        { name: 'BnplUsageRepository.java', lang: 'java', content: `public interface BnplUsageRepository extends JpaRepository<BnplUsage, Long> {
+  @Modifying
+  @Query(value = "UPDATE bnpl_usage SET used_amount = used_amount + :amt WHERE customer_id = :cid AND used_amount + :amt <= :lim", nativeQuery = true)
+  int tryReserve(@Param("cid") long customerId, @Param("amt") BigDecimal amount, @Param("lim") BigDecimal limit);
+
+  @Modifying
+  @Query(value = "UPDATE bnpl_usage SET used_amount = used_amount - :amt WHERE customer_id = :cid", nativeQuery = true)
+  int release(@Param("cid") long customerId, @Param("amt") BigDecimal amount);
+}` }
+      ],
+      task: `1. Viết BnplService.reserve và release.
+2. Liệt kê test (tên + kiểm tra), trong đó có test đồng thời.`,
+      answer: `**Tóm tắt:** service mỏng, tính đúng nằm ở UPDATE có điều kiện; điều quan trọng là transaction ngắn và test chứng minh tính đúng khi đồng thời.
+
+~~~java
+@Service
+@RequiredArgsConstructor
+public class BnplService {
+  private final BnplUsageRepository usage;
+  private final PartnerClient partner;
+  private final BnplConfigService config;
+
+  @Transactional
+  public LocalDate reserve(long customerId, BigDecimal amount) {
+    int updated = usage.tryReserve(customerId, amount, config.limitOf(customerId));
+    if (updated == 0) throw new LimitExceededException(customerId, amount);
+    return LocalDate.now();
+  }
+
+  @Transactional
+  public void release(long customerId, BigDecimal amount) {
+    usage.release(customerId, amount);
+  }
+}
+~~~
+
+### Test
+| Test | Kiểm tra |
+|---|---|
+| reserve_withinLimit_ok | dùng 500k + 500k = 1M → OK |
+| reserve_overLimit_throws | 1.5M + 500k → exception |
+| concurrentReserve_neverExceeds | 20 thread × 500k, hạn mức 5M → đúng 10 thành công |
+
+> Senior tip: viết test đồng thời trước, chạy với bản check-then-act để thấy fail, rồi sửa.
+
+### Bài học phát triển
+Service mỏng, tính đúng nằm ở DB. Test đồng thời trên DB thật là cách duy nhất chứng minh tính đúng khi có concurrency.
+
+> Senior tip: viết test đồng thời trước, chạy với bản check-then-act để thấy fail, rồi sửa.`,
+      pitfalls: ['Quên test đồng thời', 'Dùng H2 thay vì PostgreSQL thật']
+    },
+    {
+      key: 'review',
+      title: 'Code review & CI',
+      role: 'Bạn review PR',
+      story: `Đồng đội mở PR cho luồng huỷ đơn. CI báo đỏ: coverage 58%, 1 security hotspot.`,
+      artifacts: [
+        { name: 'PR-902.diff', lang: 'java', content: `+    public void cancel(Long orderId) {
++        log.info("cancel order {} customer {} amount {}", orderId, order.getCustomerId(), order.getAmount());
++        bnplService.release(order.getCustomerId(), order.getAmount());
++        orderRepo.markCancelled(orderId);
++        kafkaTemplate.send("bnpl-events", event);
++    }` }
+      ],
+      task: `Viết comment review (blocker/nit) và nói cần làm gì để CI xanh.`,
+      answer: `**Tóm tắt:** PR có blocker bảo mật (log PII) và thiếu idempotency. CI đỏ là đúng.
+
+### Comment review
+1. **[Blocker] Log PII:** số khách và số tiền ghi thẳng. Log chỉ orderId.
+2. **[Blocker] Không idempotent:** huỷ 2 lần → release 2 lần. Cần check trạng thái trước.
+3. **[Major] Kafka trong transaction:** dùng outbox.
+4. **[Nit] markCancelled có thể fail sau release:** gộp vào cùng transaction.
+
+### CI xanh
+- Thêm test cho các nhánh còn thiếu.
+- Sửa log, đánh dấu hotspot reviewed.
+
+> Senior tip: comment kèm kịch bản thất bại cụ thể.
+
+### Bài học review
+Review blocker nên kèm kịch bản thất bại cụ thể và gợi ý sửa. Review kiểu 'code này không ổn' chỉ tạo tranh cãi; review kèm kịch bản thì người viết tự thấy.
+
+### Checklist review
+- Kiểm tra idempotency cho mọi thao tác trạng thái.
+- Kiểm tra log PII và secrets.
+- Kiểm tra transaction boundary: không gọi HTTP trong transaction.
+- Kiểm tra outbox cho event.
+
+> Senior tip: comment kèm kịch bản thất bại cụ thể.
+
+Thêm phần kiểm tra bảo mật và hiệu năng trong review: log PII, transaction boundary, outbox, idempotency. Đây là các lỗi lặp lại nhiều nhất.
+
+> Senior tip: comment kèm kịch bản thất bại cụ thể.
+
+Review là nơi ngăn bug vào production. Mỗi comment blocker nên kèm kịch bản và gợi ý sửa cụ thể.
+
+> Senior tip: comment kèm kịch bản thất bại cụ thể.`,
+      pitfalls: ['Tắt kiểm tra để CI xanh', 'Bỏ qua idempotency']
+    },
+    {
+      key: 'test',
+      title: 'Kiểm thử',
+      role: 'Bạn cùng QA lập kế hoạch test',
+      story: `Code merge, deploy SIT. QA hỏi test ngoài happy path. DevOps chạy load test k6.`,
+      artifacts: [
+        { name: 'k6-bnpl.txt', lang: 'text', content: `scenario: bnpl-launch
+  p(95)=2.1s  p(99)=5.8s
+  http_req_failed: 4.2%
+  - 503 hikari timeout: 3.5%
+  - 422 LIMIT_EXCEEDED: 0.7%` }
+      ],
+      task: `1. Lập danh sách test case (≥ 10).
+2. Đọc k6: nguyên nhân gốc và cách kiểm chứng trước khi tăng pool.`,
+      answer: `**Tóm tắt:** test phải bao biên tiền, biên thời gian, đồng thời, idempotency, lỗi partner. Load test cho thấy connection bị giữ lâu → transaction bao quanh HTTP.
+
+### Test case
+| # | Loại | Case |
+|---|---|---|
+| 1 | Biên | Đơn đúng 500.000đ → OK |
+| 2 | Biên | 499.999đ → không cho trả góp |
+| 3 | Biên | Hạn mức còn 1 đồng → từ chối |
+| 4 | Đồng thời | 2 khách cùng đặt → đúng 1 thành công |
+| 5 | Idempotency | Gửi lại cùng key → cùng kết quả |
+| 6 | Lỗi partner | Timeout → PENDING_APPROVAL |
+| 7 | Lỗi partner | 5xx → retry, sau đó FAILED |
+| 8 | Huỷ | Huỷ trước giao → hoàn hạn mức + tiền |
+| 9 | Hoàn một phần | Hoàn 1/3 sản phẩm → tính lại kỳ |
+| 10 | Hoàn toàn | Hoàn toàn bộ → huỷ kế hoạch |
+| 11 | Rate limit | Vượt 50 rps → queue, không mất request |
+| 12 | Hồi quy | Thanh toán thường không bị ảnh hưởng |
+
+### Đọc k6
+- Pool 10/10, idle in transaction → HTTP trong transaction.
+- Sửa: đưa partner ra ngoài transaction, tắt OSIV, timeout 3s. Chạy lại k6 trước khi tăng pool.
+
+> Senior tip: tăng pool là thuốc giảm đau; tìm ai giữ connection trước.
+
+### Bài học kiểm thử
+Luôn test với tỉ lệ lỗi của hệ thống phụ thuộc ở mức xấu nhất từng ghi nhận, không phải mức trung bình.
+
+> Senior tip: tăng pool là thuốc giảm đau; tìm ai giữ connection trước.`,
+      pitfalls: ['Tăng pool mà không tìm nguyên nhân', 'Bỏ test hoàn một phần']
+    },
+    {
+      key: 'deploy',
+      title: 'Deploy lên production',
+      role: 'Bạn viết kế hoạch release',
+      story: `Sau UAT, PO duyệt. Release trước chiến dịch. Thay đổi gồm migration, code mới, cấu hình partner, job đối soát.`,
+      artifacts: [
+        { name: 'rollout-bnpl.txt', lang: 'text', content: `$ kubectl argo rollouts get rollout bnpl-service
+Status: Paused (canary 10%, 15m)
+error rate 5xx: stable 0.10%  canary 0.12%
+p95: stable 380ms  canary 410ms
+PENDING_APPROVAL/min: canary 2` }
+      ],
+      task: `1. Viết kế hoạch release: migration, code, flag, canary, tiêu chí dừng.
+2. Với số liệu canary: tiếp tục hay dừng?
+3. Rollback không bị migration chặn thế nào?`,
+      answer: `**Tóm tắt:** tách release expand → flag shadow → canary có tiêu chí dừng định lượng → rollback bằng số.
+
+### Kế hoạch
+1. **T-1 ngày:** migration expand (bảng mới, cột nullable).
+2. **Release:** image mới, flag bnpl.enforce=false (shadow mode) 1 ngày.
+3. **Bật flag** theo % khách: 1% → 10% → 50% → 100%.
+4. **Canary:** 10% → 25% → 50% → 100%, mỗi bước 15 phút.
+
+### Tiêu chí dừng
+| Chỉ số | Ngưỡng |
+|---|---|
+| 5xx canary | > 0.5% hoặc > 2× stable |
+| p95 | > stable + 30 ms |
+| PENDING_APPROVAL | > 5% đơn |
+| Đối soát | lệch bất kỳ |
+
+### Số liệu hiện tại
+5xx 0.12% vs 0.10%, p95 +30ms (sát ngưỡng) → tiếp tục nhưng theo dõi p95.
+
+### Rollback
+Migration chỉ thêm → image cũ vẫn chạy. Rollback = đổi image + tắt flag.
+
+> Senior tip: viết runbook rollback trước khi deploy và tập trên UAT.
+
+### Bài học release
+Viết runbook rollback trước khi deploy (lệnh cụ thể, ai bấm, mất bao lâu) và tập rollback trên UAT.
+
+### Checklist release
+- Migration chỉ thêm, không phá code cũ.
+- Feature flag cho thay đổi rủi ro.
+- Canary có tiêu chí dừng định lượng.
+- Runbook rollback đã tập.
+
+> Senior tip: viết runbook rollback trước khi deploy và tập trên UAT.
+
+Thêm kiểm tra migration expand, feature flag, canary tiêu chí dừng và runbook rollback đã tập trên UAT.
+
+> Senior tip: viết runbook rollback trước khi deploy và tập trên UAT.`,
+      pitfalls: ['Không có tiêu chí dừng định lượng', 'Migration phá rollback']
+    },
+    {
+      key: 'bugfix',
+      title: 'Sự cố production & fix bug',
+      role: 'Bạn trực on-call',
+      story: `Ngày ra mắt, 10:30. Tổng đài nhận phản ánh: "đặt đơn trả góp báo thành công nhưng partner không duyệt, tiền bị giữ". Bạn là on-call.`,
+      artifacts: [
+        { name: 'logs-bnpl.txt', lang: 'text', content: `2026-12-10T10:28:03.118+07:00 INFO  bnpl-service: reserve customer=9921 amount=1500000
+2026-12-10T10:28:03.120+07:00 INFO  partner: eligibility 200 OK customer=9921 (took 1.8s)
+2026-12-10T10:28:08.121+07:00 WARN  partner: createPlan timeout after 5000ms
+2026-12-10T10:28:08.125+07:00 INFO  bnpl-service: status=PENDING_APPROVAL order=7712
+2026-12-10T10:28:09.000+07:00 INFO  order-service: ORDER_PLACED order=7712 (status APPROVED upstream)
+2026-12-10T10:30:00.000+07:00 INFO  reconcile-job: partner inquiry 404 NOT_FOUND plan=7712` }
+      ],
+      task: `1. Nguyên nhân gốc là gì? Dẫn chứng.
+2. Việc làm ngay trong 30 phút.
+3. Sửa dài hạn và postmortem.`,
+      answer: `**Tóm tắt:** partner createPlan timeout nhưng order-service đã báo APPROVED cho khách → khách nghĩ đã thành công trong khi partner chưa tạo kế hoạch. Job đối soát phát hiện 404 nhưng không xử lý.
+
+### Nguyên nhân gốc
+- 10:28:03 reserve OK, partner eligibility OK.
+- 10:28:08 createPlan timeout → status PENDING_APPROVAL.
+- 10:28:09 order-service báo ORDER_PLACED/APPROVED cho khách → sai trạng thái.
+- 10:30:00 job đối soát: 404 → không có kế hoạch ở partner, nhưng không tự động huỷ/hoàn.
+
+### Trong 30 phút
+1. Thông báo sự cố, chỉ định người chỉ huy.
+2. Chạy đối soát: với các đơn PENDING_APPROVAL quá 5 phút, inquiry partner; 404 → huỷ đơn + hoàn hạn mức + thông báo khách.
+3. Tạm dừng BNPL (feature flag) để không tạo thêm đơn sai.
+
+### Sửa dài hạn
+- Đồng bộ trạng thái: order-service chỉ báo APPROVED khi bnpl-service trả APPROVED.
+- Job đối soát: retry + backoff, alert khi 404.
+- Circuit breaker cho partner; khi mở → từ chối sớm.
+- Test tải với partner timeout 5%.
+
+### Postmortem
+Timeline, impact, 5 Whys, action item có người + hạn.
+
+> Senior tip: khi kể sự cố, nhấn vào quyết định khó: "không báo thành công cho khách khi partner chưa xác nhận".
+
+### Bài học sự cố
+Khi hệ thống ngoài có timeout, trạng thái 'không chắc chắn' là nguồn bug chính. Phải có luồng đối soát tự động, alert theo tuổi của trạng thái chưa chốt.
+
+> Senior tip: khi kể sự cố, nhấn vào quyết định khó: "không báo thành công cho khách khi partner chưa xác nhận".`,
+      pitfalls: ['Báo thành công khi partner chưa xác nhận', 'Job đối soát không xử lý 404']
+    }
+  ],
+  interview: {
+    story: `### Kể lại theo STAR
+- **Situation:** sàn 12 triệu khách, ra mắt BNPL trả góp 0% chia 3 kỳ trước chiến dịch; đối tác tài chính rate limit 50 rps, timeout 5s.
+- **Task:** tôi chịu trách nhiệm kỹ thuật phần duyệt hạn mức: đúng tuyệt đối khi đồng thời, không làm chậm quá NFR, xử lý partner timeout.
+- **Action:** làm rõ 8 câu hỏi nghiệp vụ; thiết kế UPDATE có điều kiện nguyên tử; gọi partner ngoài transaction với timeout 3s và trạng thái PENDING_APPROVAL; idempotency key; outbox; release expand → shadow → flag → canary.
+- **Result:** pilot 2.000 đơn/ngày ổn định, 0 trường hợp vượt hạn mức; sự cố ra mắt xử lý trong 20 phút; sau đó thêm circuit breaker + đồng bộ trạng thái.
+- **Bài học:** trạng thái "không chắc chắn" với hệ thống ngoài là nguồn bug chính; phải có luồng đối soát và alert.`,
+    questions: [
+      { q: 'Vì sao bạn gọi partner đồng bộ thay vì bất đồng bộ?', a: `Khách cần biết ngay kết quả duyệt để quyết định đặt đơn. Đồng bộ với timeout 3s và fallback PENDING_APPROVAL cho trải nghiệm tốt hơn là chờ notification. Nếu partner quá chậm (p99 > 3s), chuyển sang bất đồng bộ: đặt đơn trước, duyệt sau, thông báo qua notification.` },
+      { q: 'Nếu partner trả timeout, bạn làm gì?', a: `Không báo thành công. Đánh trạng thái PENDING_APPROVAL, giữ hạn mức, và job đối soát inquiry partner theo idempotency key: partner không có → huỷ đơn + hoàn hạn mức + thông báo khách; partner có → chốt APPROVED. Bài học từ sự cố là order-service phải đợi trạng thái APPROVED thực sự trước khi báo khách.` },
+      { q: 'Làm sao bạn chứng minh không vượt hạn mức khi đồng thời?', a: `Test tích hợp trên PostgreSQL thật: 20 thread × 500k, hạn mức 5M, CountDownLatch bắt đầu cùng lúc, lặp 50 lần; kỳ vọng đúng 10 thành công và used = 5M. Chạy với bản check-then-act cũ để thấy fail. Trên production có job đối soát used_amount với tổng đơn APPROVED mỗi đêm.` },
+      { q: 'Bạn release thay đổi rủi ro thế nào?', a: `Migration expand trước 1 ngày. Code mới sau feature flag: 1 ngày shadow mode chỉ đếm. Bật flag theo % khách. Canary Argo Rollouts 10 → 25 → 50 → 100% với analysis tự động. Tiêu chí dừng: 5xx, p95, tỉ lệ PENDING_APPROVAL, đối soát. Rollback = đổi image + tắt flag.` },
+      { q: 'Nếu làm lại, bạn làm gì khác?', a: `Hai điều. Một: đồng bộ trạng thái giữa bnpl-service và order-service ngay từ đầu, không để order-service tự suy APPROVED. Hai: thống nhất với partner một API inquiry theo lô và rate limit riêng cho đối soát ngay từ giai đoạn phân tích. Ba: test tải với partner timeout 5% thay vì 1%.
+
+> Senior tip: khi kể sự cố, nhấn vào quyết định khó.` }
+    ]
+  },
+  tags: ['bnpl', 'payments', 'concurrency', 'idempotency', 'canary', 'incident', 'partner-integration']
+}
+
 );
