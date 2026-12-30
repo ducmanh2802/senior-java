@@ -3371,6 +3371,323 @@ Sản phẩm web Java/Spring Boot + Playwright, 12 dev, 3 QA. Baseline tháng 0:
     { type: 'article', title: 'TestCoverage (Martin Fowler bliki - dùng thước đo đúng)', url: 'https://martinfowler.com/bliki/TestCoverage.html' },
     { type: 'book', title: 'Accelerate (Forsgren, Humble, Kim) - đo năng lực delivery', url: 'https://itrevolution.com/product/accelerate/' },
   ]
+},
+{
+  id: 'autotest-046',
+  topic: 'autotest',
+  level: 'senior',
+  q: 'Hệ thống có nhiều vai trò (buyer, seller, admin). Bạn quản lý nhiều storageState trong Playwright thế nào cho an toàn khi chạy song song: tạo state ở đâu, nạp theo vai trò ra sao, xử lý state hết hạn, và tránh ghi đè file giữa các worker?',
+  a: `**Tóm tắt:** Mỗi vai trò có một file state riêng (ví dụ auth/buyer.json, auth/seller.json, auth/admin.json), được tạo một lần bởi **setup** (project/bước chạy trước toàn bộ test) bằng đúng luồng đăng nhập UI hoặc seed session; mỗi test tạo **BrowserContext** (ngữ cảnh trình duyệt cô lập: cookie, localStorage riêng) mới và nạp đúng file của vai trò cần. Test cần hai vai trò thì mở **hai context riêng**, không dùng chung cookie. File state chỉ đọc trong lúc test chạy, không ghi đè từ worker; hết hạn thì tạo lại. Đây là **thông tin xác thực** nên phải xử lý như mật khẩu: không commit, không upload artifact, dùng tài khoản test, thời hạn ngắn.
+
+### storageState chứa gì và vì sao tái dùng được
+- {{storageState}} là ảnh chụp trạng thái đăng nhập dưới dạng file JSON, gồm **cookie** (kể cả cookie HttpOnly – cookie mà JavaScript trang không đọc được nhưng trình duyệt vẫn gửi kèm request) và **localStorage** theo từng origin (origin là bộ ba giao thức + tên miền + cổng, ví dụ https://shop.test:443). Bản Playwright mới có tuỳ chọn thêm IndexedDB.
+- Điều quan trọng: storageState **không lưu sessionStorage** (vùng lưu tạm của tab, mất khi đóng tab). App nào giữ token trong sessionStorage thì nạp file vẫn chưa đăng nhập → phải seed session qua API hoặc dùng addInitScript để ghi token trước khi trang chạy. Cần xem app lưu gì trước khi thiết kế.
+- Vì sao cần: đăng nhập UI mất 3–8 giây (SSO/CAPTCHA còn lâu hơn và dễ lỗi), lặp ở mọi test làm suite chậm và flaky (lúc pass lúc fail). State lưu "phiên đã đăng nhập" để test nghiệp vụ bắt đầu ngay. Phần cơ bản của storageState đã có ở {{autotest-033}}; câu này đi sâu nhiều vai trò, vòng đời và an toàn khi song song.
+
+### Nhiều vai trò: một file mỗi vai trò, một context mỗi phiên
+~~~java
+// Ánh xạ vai trò -> file state chỉ đọc. Không nhận role tuỳ ý từ input người dùng.
+enum Role { BUYER, SELLER, ADMIN }
+
+Path statePath(Role role) {
+  return Paths.get("build", "auth", role.name().toLowerCase() + ".json");
+}
+
+// Mỗi lần gọi mở một context mới, nạp đúng vai trò; nhiều vai trò = nhiều context
+BrowserContext as(Browser browser, Role role) {
+  return browser.newContext(new Browser.NewContextOptions()
+      .setStorageStatePath(statePath(role))); // nạp cookie + localStorage
+}
+
+@Test
+void sellerSeesBuyerOrder() {
+  try (BrowserContext buyerCtx = as(browser, Role.BUYER);
+       BrowserContext sellerCtx = as(browser, Role.SELLER)) {
+    Page buyer = buyerCtx.newPage();
+    Page seller = sellerCtx.newPage();
+    buyer.navigate("https://shop.test/orders/new");
+    // ... buyer đặt đơn ...
+    seller.navigate("https://shop.test/seller/orders");
+    assertThat(seller.getByTestId("order-row").first()).isVisible();
+  }
+}
+~~~
+Hai context tách biệt cookie và localStorage hoàn toàn, nên buyer và seller chạy "cùng lúc" mà không giẫm phiên nhau. Đừng tạo một context rồi thêm cookie của vai trò khác vào: mọi tab trong cùng context dùng chung một phiên, rất dễ lẫn quyền.
+
+### Tạo state ở đâu: một lần trước suite, không phải @BeforeEach
+- Với Playwright Test (Node/TypeScript) dùng **setup project**: khai báo trong playwright.config, project test khai báo phụ thuộc setup project; setup chạy một lần trên CI rồi các worker chỉ đọc file. Với Playwright Java + JUnit 5, Playwright Java không có file cấu hình test runner kiểu Node, nên làm **global setup tương đương**: một task Maven/Gradle chạy trước phase test (ví dụ mvn exec:java chạy class AuthSetup), hoặc một class smoke chạy đầu tiên mà các test khác không phụ thuộc kết quả của nó. CI gọi bước setup-auth rồi mới chạy test.
+- Chỉ sinh state bằng UI cho **vài tài khoản đại diện** (buyer thường, seller có shop, admin), không login UI cho hàng trăm test. Nếu backend có endpoint test-only cấp session (chỉ bật ở dev/staging), seed qua API nhanh và ổn định hơn; nhưng vẫn giữ 1–2 test login UI thật để phủ luồng xác thực.
+- Ghi file **nguyên tử**: ghi ra auth.json.tmp rồi rename thành auth.json, để worker không bao giờ đọc phải file đang ghi dở. Không cho worker ghi lại file chung.
+
+### Hết hạn, đổi quyền, tránh ghi đè giữa worker
+- **Token hết hạn**: access token thường sống 15–30 phút, refresh token vài ngày; suite CI 30–60 phút có thể chết giữa chừng với lỗi 401 (Unauthorized). Cách xử lý: tạo lại state ở đầu mỗi job CI (không commit file, không cache qua ngày); nếu suite dài hơn TTL thì chia lại hoặc có bước refresh; trong test phát hiện bị đẩy về /login hoặc nhận 401 thì fail rõ ràng kèm thông báo "state hết hạn" thay vì timeout mơ hồ.
+- **Đổi vai trò/quyền giữa test**: một test admin hạ quyền seller sẽ làm state seller cũ sai. Cô lập tài khoản theo run id (ví dụ seller+run123@example.test) hoặc tạo state theo run; dữ liệu test dùng namespace riêng ({{autotest-047}}).
+- **Worker ghi đè**: Playwright không tự ghi ngược ra file khi context đóng; chỉ đoạn code gọi {{storageState(path)}} mới ghi. Đặt đoạn ghi đó duy nhất ở setup, không ở test. Nếu nhiều job CI dùng chung volume, đặt tên file theo run id. Thư mục build/auth là output build, thêm vào .gitignore.
+
+### Bảo mật: file state là credential
+Ai có file này là chiếm được phiên đăng nhập. Vì vậy: chỉ dùng tài khoản test trên môi trường test, không dùng tài khoản người thật/production; không in nội dung file ra log; không đính kèm vào artifact và nên cấu hình trace/screenshot không ghi header Authorization hoặc cookie nhạy cảm; giới hạn quyền đọc trên CI; xoá state sau job nếu runner dùng chung. Với tài khoản test nên có TTL session ngắn và mật khẩu sinh ngẫu nhiên theo run.
+
+### Lỗi hay gặp
+- Một file auth.json dùng cho mọi vai trò → test admin pass nhưng thực ra chạy bằng quyền buyer, hoặc khi đổi quyền thì fail hàng loạt.
+- Nạp state nhưng app lưu token ở sessionStorage → vẫn bị chuyển về trang login.
+- Lệch origin: state lưu cho https://shop.test nhưng test chạy http://localhost:3000 → localStorage không khớp, cookie không được gửi theo domain.
+- Login trong @BeforeEach rồi ghi đè file → nhiều worker ghi cùng lúc, file JSON hỏng; hoặc tốn thời gian như không dùng storageState.
+- Dùng state cũ nhiều ngày, token hết hạn → đỏ hàng loạt; không có cơ chế tạo lại.
+- Một test đổi mật khẩu/đăng xuất tài khoản dùng chung làm vô hiệu phiên của các test khác đang chạy song song.
+
+### Ví dụ đời thực
+Sàn thương mại điện tử có 3 vai trò, 180 test Playwright Java chạy 4 worker. Ban đầu mọi test dùng chung một auth.json của tài khoản admin kiêm buyer; một test seller đổi trạng thái đơn làm 6 test buyer fail ngẫu nhiên. Nhóm chuyển sang 3 file state buyer/seller/admin, sinh bởi bước setup chạy trước suite; mỗi test mở context theo vai trò, test hai vai trò mở hai context. Access token có TTL 30 phút, suite chạy 42 phút nên 18 test cuối job fail 401; họ thêm bước tạo lại state đầu job, test phát hiện chuyển hướng về /login thì báo rõ nguyên nhân, và rút suite xuống 26 phút nhờ bỏ login lặp. Kết quả: setup mỗi test từ 5 giây còn 0,2 giây, flaky từ 6,5% xuống 0,4%, không còn test chạy nhầm quyền. Một lần CI vô tình upload auth.json làm artifact, team thêm .gitignore và chặn upload thư mục auth. Cũng từ đây họ phát hiện bug thật: sau khi admin hạ quyền seller, phiên cũ vẫn gọi được API seller vì backend chỉ đọc role trong JWT (token xác thực) mà không kiểm tra lại quyền trong DB.
+
+### Trả lời mẫu khi phỏng vấn
+"Mỗi vai trò tôi lưu một file storageState riêng, ví dụ buyer.json, seller.json, admin.json, được tạo một lần ở setup project hoặc bước global setup trước khi test chạy, không phải login UI trong từng test. Mỗi test tạo BrowserContext mới và nạp đúng file của vai trò cần; test cần hai vai trò thì mở hai context riêng để cookie và localStorage không trộn nhau. File chỉ đọc trong lúc test, ghi nguyên tử bằng file tạm rồi rename để worker không đọc phải file dở. Tôi coi file này là credential: chỉ tài khoản test, không commit, không upload artifact, xoá sau job. Về hết hạn, tôi tạo lại state đầu mỗi job CI và có kiểm tra phát hiện chuyển hướng về trang login để báo lỗi rõ ràng; suite dài hơn TTL token thì phải refresh hoặc rút ngắn. Cũng cần kiểm tra app lưu token ở cookie, localStorage hay sessionStorage, vì storageState không lưu sessionStorage. Cuối cùng tôi vẫn giữ vài smoke test login UI thật để phủ luồng xác thực."
+
+> Senior tip: Đừng biến "đăng nhập" thành việc của mọi test. Hãy xem storageState như một **fixture hạ tầng có vòng đời** (sinh – kiểm tra hạn – xoá), và luôn giữ một ít test đi qua login UI thật để không mù luồng xác thực.`,
+  follow: [
+    'Khi app lưu token trong sessionStorage hoặc dùng SSO nhiều tên miền con, bạn seed phiên đăng nhập thay cho storageState thế nào?',
+    'Bạn tổ chức setup project/global setup trong Playwright Java + JUnit 5 ra sao để vừa nhanh vừa không phụ thuộc thứ tự?',
+    'Làm sao đảm bảo trace và screenshot trên CI không làm lộ cookie hoặc token?'
+  ],
+  refs: [
+    { type: 'doc', title: 'Authentication (Playwright Java)', url: 'https://playwright.dev/java/docs/auth' },
+    { type: 'doc', title: 'BrowserContext API (Playwright Java)', url: 'https://playwright.dev/java/docs/api/class-browsercontext' }
+  ]
+},
+{
+  id: 'autotest-047',
+  topic: 'autotest',
+  level: 'mid',
+  q: 'Giải thích từ gốc cách viết test chạy song song mà không giẫm dữ liệu của nhau: run id là gì, seed qua API hay qua DB, cleanup ra sao, và làm sao chứng minh test độc lập thứ tự? (Liên hệ {{autotest-009}}.)',
+  a: `**Tóm tắt:** Test chạy song song an toàn khi **mỗi test tự tạo dữ liệu riêng** mang một **run id** (mã duy nhất cho lần chạy, ví dụ 2026-12-30T10-15-a1b2c3) và mã worker, không dựa vào bản ghi cố định hay kết quả của test khác. **Seed** (tạo dữ liệu ban đầu) nên qua **API test-only** hoặc **trực tiếp DB** tuỳ tầng; cleanup xoá theo run id/worker hoặc để job dọn định kỳ. **Test độc lập thứ tự** nghĩa là chạy một mình, chạy đảo thứ tự, chạy lặp lại đều cho cùng kết quả; cách chứng minh là chạy ngẫu nhiên thứ tự và chạy song song nhiều lần. {{autotest-009}} nói chiến lược tổng quát; câu này giải thích cơ chế run id, seed và cleanup cụ thể.
+
+### Vì sao chạy song song gây "giẫm dữ liệu"
+Khi 4 worker (tiến trình chạy test song song) cùng chạy trên một staging (môi trường giống production để test), mọi thứ dùng chung – một database, một tài khoản, một mã sản phẩm – đều có thể bị worker khác thay đổi giữa hai bước của test. Ví dụ test A tạo đơn cho user "test1", test B xoá đơn của "test1" → A thấy 0 đơn và fail. Đây là **race condition** (tranh chấp): hai luồng đọc/ghi cùng dữ liệu, kết quả phụ thuộc thời điểm. Triệu chứng đặc trưng: chạy một mình luôn pass, chạy song song fail ngẫu nhiên, chạy lại pass.
+
+### Run id: "địa chỉ" của lần chạy
+- **runId** sinh một lần ở đầu pipeline CI (ví dụ UUID hoặc thời điểm + mã commit ngắn), truyền cho mọi worker qua biến môi trường {{TEST_RUN_ID}}.
+- Trong code test: {{String runId = System.getenv().getOrDefault("TEST_RUN_ID", "local-" + UUID.randomUUID());}}. Thêm **worker id** (chỉ số worker/thread, ví dụ parallelIndex của Playwright Test hoặc tên thread trong JUnit) để hai test trong cùng worker vẫn có thể tách nhau bằng UUID nếu cần.
+- Mọi dữ liệu tạo ra mang tiền tố runId + worker: email qa.buyer.runId.worker@example.test, tên sản phẩm gắn runId, mã đơn. Mỗi lần chạy là một "không gian tên" riêng, nên hai pipeline chạy đồng thời trên cùng staging cũng không đụng nhau.
+
+### Seed qua API hay qua DB
+| Cách | Hoạt động | Ưu điểm | Nhược điểm | Khi nào dùng |
+|---|---|---|---|---|
+| API test-only | Gọi endpoint tạo user/đơn như ứng dụng thật | Nhanh hơn UI; đi qua validation nghiệp vụ nên dữ liệu hợp lệ | Cần endpoint hoặc quyền đặc biệt; phụ thuộc API thay đổi | Mặc định cho test E2E UI và test API |
+| DB trực tiếp (JDBC/SQL) | Insert bản ghi vào bảng | Rất nhanh; tạo được trạng thái khó như đơn 30 ngày tuổi | Bỏ qua validation; dễ vỡ khi schema đổi; phải hiểu khoá ngoại, ràng buộc | Integration test backend; ca biên cần dựng trạng thái đặc biệt |
+| Qua UI | Click như người dùng thật | Giống thực tế | Chậm, dễ vỡ khi giao diện đổi | Chỉ luồng đang test chính |
+
+Ví dụ seed DB ngắn cho integration test Spring Boot:
+~~~java
+// runId duy nhất cho cả lần chạy; worker/thread tránh trùng giữa các luồng
+String runId = System.getenv().getOrDefault("TEST_RUN_ID", "local");
+String key = runId + "-" + Thread.currentThread().getId();
+String email = "buyer." + key + "@example.test";
+jdbc.update("INSERT INTO customer(id, email) VALUES (?, ?)", key, email);
+// Test chỉ dùng đúng customer này; không dùng SELECT ... LIMIT 1 lấy bản ghi bất kỳ
+~~~
+Luôn tham số hoá câu SQL bằng dấu hỏi thay vì nối chuỗi, vừa tránh lỗi dấu nháy vừa tránh SQL injection (chèn mã độc vào câu lệnh). Khi xoá cũng xoá theo đúng id/key đã tạo.
+
+### Cleanup: ba lớp phòng thủ
+1. **Teardown trong test** ({{@AfterEach}} hoặc khối finally): xoá dữ liệu đã tạo theo id lưu lại. Khối finally vẫn chạy khi test fail giữa chừng, nhưng không chạy nếu tiến trình bị kill.
+2. **Job dọn định kỳ** chạy hằng đêm: xoá email/tên bắt đầu bằng tiền tố qa. hoặc runId cũ hơn 24 giờ. Chỉ chạy trên môi trường test và luôn lọc theo tiền tố để không xoá dữ liệu người khác.
+3. **Môi trường cô lập**: database/schema/container riêng cho từng PR (Testcontainers cho integration, ephemeral environment cho E2E) – mạnh nhất, tốn tài nguyên hơn.
+
+Cleanup phải **idempotent** (gọi lại nhiều lần không lỗi, không xoá quá phạm vi).
+
+### Chứng minh test độc lập thứ tự
+- Chạy **ngẫu nhiên thứ tự**: JUnit 5 dùng {{@TestMethodOrder(MethodOrderer.Random.class)}} hoặc chạy riêng từng test; Playwright chạy từng test bằng {{--grep}}.
+- Chạy **song song nhiều lần**: {{--workers=4}} hoặc JUnit parallel, lặp 5–10 lần; lỗi chỉ xuất hiện khi song song là dấu hiệu dùng chung dữ liệu.
+- Soát dấu hiệu xấu trong code: biến static dùng chung, dữ liệu khởi tạo một lần ở {{@BeforeAll}} rồi test sửa, test B phụ thuộc test A tạo dữ liệu trước ("chạy một mình fail, chạy cả lớp pass"), đọc bản ghi "mới nhất" thay vì theo id.
+- Mẹo: mỗi test tự setup dữ liệu trong chính nó hoặc qua factory; nếu một luồng cần nhiều bước phụ thuộc nhau thì gộp thành một test có nhiều assert, đừng để hai test nối nhau bằng dữ liệu.
+
+### Lỗi hay gặp
+- Chỉ dùng UUID cho email nhưng tên shop, mã SKU vẫn cố định → va chạm ở bảng khác.
+- Seed xong rồi test đọc bằng cách lấy bản ghi mới nhất → worker khác chen vào giữa.
+- Cleanup xoá theo email nhưng cascade xoá luôn dữ liệu dùng chung khác.
+- Mỗi worker tự sinh runId riêng → job dọn không gom được theo run; nên truyền cùng runId từ pipeline.
+- Quên rằng seed DB bỏ qua validation → test xanh với dữ liệu mà API thật không bao giờ tạo ra được.
+
+### Ví dụ đời thực
+Team fintech có 220 test API chạy 6 worker trên staging dùng chung. Trước đây test dùng 5 tài khoản cố định; khi bật song song, tỉ lệ fail 14%, hầu hết ở bước "kiểm tra số dư" vì các test cùng trừ tiền một ví. Nhóm sửa: pipeline sinh TEST_RUN_ID, mỗi test gọi API test-only tạo ví mới với mã qa-runId-worker-uuid và nạp 1.000.000 đồng qua endpoint seed (chỉ bật ở môi trường test), test dùng đúng id trả về; teardown đóng ví, job nightly xoá ví có tiền tố qa. cũ hơn 24 giờ. Kèm theo chạy ngẫu nhiên thứ tự mỗi tuần một lần và chạy 6 worker. Kết quả: fail do dữ liệu từ 14% xuống 0,3%, thời gian suite từ 28 phút còn 9 phút, và phát hiện 2 test vốn phụ thuộc thứ tự (chạy một mình đỏ) bị bỏ sót trước đây. Bài học: seed qua API chậm hơn insert DB khoảng 8 lần (40ms so với 5ms mỗi ví) nhưng đi qua validation nên test không xanh giả.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi chạy song song, nguyên tắc là mỗi test sở hữu dữ liệu của riêng nó. Tôi sinh một run id duy nhất ở đầu pipeline, truyền xuống mọi worker, rồi gắn run id và worker id vào email, tên, mã đơn của dữ liệu test. Nhờ vậy hai worker, thậm chí hai pipeline chạy cùng lúc trên staging, cũng không đụng nhau. Về seed, mặc định tôi tạo dữ liệu qua API test-only vì nó đi qua validation thật và nhanh hơn UI; với integration test backend hoặc ca cần trạng thái đặc biệt như đơn 30 ngày tuổi thì tôi seed thẳng DB bằng JDBC hoặc Testcontainers, nhưng phải hiểu ràng buộc và chấp nhận bỏ qua validation. Cleanup tôi làm ba lớp: teardown theo id trong finally, job định kỳ xoá theo tiền tố cũ hơn 24 giờ, và mạnh nhất là môi trường riêng cho từng PR. Để chứng minh test độc lập thứ tự, tôi chạy ngẫu nhiên thứ tự và chạy song song nhiều lần; test nào chạy một mình fail hoặc đỏ khi song song là còn dùng chung dữ liệu. Tôi cũng tránh đọc bản ghi mới nhất hoặc dùng tài khoản cố định."
+
+> Senior tip: Một test "chạy một mình xanh, chạy cả suite đỏ" hầu như luôn là lỗi dữ liệu dùng chung, không phải flaky ngẫu nhiên. Hãy coi run id + worker id là quy ước bắt buộc khi review test, ngay cả khi hiện tại chưa chạy song song.`,
+  follow: [
+    'Test cần dữ liệu "đơn hàng đã quá 30 ngày" thì seed DB trực tiếp cần chú ý gì để không tạo trạng thái không hợp lệ?',
+    'Bạn xử lý cleanup thế nào khi CI bị huỷ giữa chừng nên teardown không chạy?',
+    'Làm sao phát hiện test còn phụ thuộc thứ tự trong một suite JUnit 5 có hàng trăm test?'
+  ]
+},
+{
+  id: 'autotest-048',
+  topic: 'autotest',
+  level: 'senior',
+  q: 'Suite E2E có 120 test chạy 6 shard trên CI. Làm sao chia shard theo thời lượng lịch sử thay vì chia đều số test, xử lý khi thời lượng lệch/drift, và triển khai quarantine + tự động phát hiện flaky?',
+  a: `**Tóm tắt:** Chia đều số test (mỗi shard 20 test) thường **lệch tải** vì test nhanh chậm khác nhau. Cách tốt: lưu thời lượng trung bình gần đây của từng test, dùng thuật toán **LPT** (Longest Processing Time first – xếp test dài nhất vào shard đang nhẹ nhất) để cân bằng tổng thời gian, và giữ phân bổ **ổn định** theo test id để giảm drift (trôi lệch theo thời gian) khi dữ liệu nhiễu. Cập nhật thời lượng định kỳ từ kết quả CI. **Flaky** (test chập chờn: lúc pass lúc fail dù code không đổi) phát hiện bằng chạy lại test đỏ và phân tích lịch sử, tự đưa vào **quarantine** (danh sách cách ly: vẫn chạy ở job riêng, không chặn merge, có ticket và hạn sửa). Ổn định lại thì thả về suite chính.
+
+### Vì sao chia đều số test không cân
+Ví dụ 120 test chia 6 shard → mỗi shard 20 test. Nhưng nếu 12 test chậm (mỗi test 90 giây) rơi cùng một shard, shard đó lâu hơn hẳn. Thời gian pipeline là **shard chậm nhất**, không phải trung bình, nên mục tiêu là tối thiểu hoá shard nặng nhất. (Nền tảng giảm thời gian suite ở {{autotest-019}}, CI ở {{autotest-014}}, flaky ở {{autotest-018}}.)
+
+### Thu thập thời lượng
+- Mỗi test runner xuất kết quả JUnit XML kèm thời gian từng test (Playwright có reporter junit/json; Maven Surefire ghi thuộc tính time trong XML). Có thể ghi thêm qua listener của JUnit 5 nếu cần định dạng riêng.
+- Pipeline đẩy kết quả về kho lưu (artifact, database, hoặc file JSON trong CI cache): mỗi test id → trung bình hoặc trung vị của nhiều lần chạy gần nhất (ví dụ 10 lần, bỏ lần fail vì lỗi hạ tầng). Không dùng một lần chạy duy nhất vì nhiễu mạng, máy CI.
+- Ghi cả **setup/teardown** (mở browser, tạo context) nếu chi phí đó tính theo test; hoặc tính một lần theo shard nếu tạo chung.
+
+### Thuật toán cân bằng shard: LPT
+1. Sắp xếp test giảm dần theo thời lượng lịch sử.
+2. Duyệt từng test, gán vào shard đang có tổng thời lượng nhỏ nhất.
+3. Ghi kết quả thành file danh sách shard cho pipeline đọc; mỗi shard chạy đúng danh sách test của mình.
+
+~~~java
+// LPT: test dài nhất vào shard đang nhẹ nhất; durationMs lấy từ lịch sử CI
+List<List<String>> balance(Map<String, Long> durationMs, int k) {
+  var tests = new ArrayList<>(durationMs.entrySet());
+  tests.sort((a, b) -> Long.compare(b.getValue(), a.getValue())); // giảm dần
+  long[] loads = new long[k];
+  var shards = new ArrayList<List<String>>();
+  for (int i = 0; i < k; i++) shards.add(new ArrayList<>());
+  for (var t : tests) {
+    int least = 0;
+    for (int i = 1; i < k; i++) if (loads[i] < loads[least]) least = i;
+    shards.get(least).add(t.getKey());
+    loads[least] += t.getValue();
+  }
+  return shards; // tổng thời lượng các shard xấp xỉ nhau
+}
+~~~
+Độ phức tạp O(n log n + n·k), với vài trăm test chạy trong vài mili giây. Chọn số shard k theo số runner CI và ngân sách thời gian (ví dụ 6 shard × 8 phút). LPT là thuật toán gần đúng (heuristic), không phải tối ưu tuyệt đối, nhưng đủ tốt và đơn giản.
+
+### Phân bổ ổn định và xử lý drift
+- **Drift** là thời lượng test thay đổi giữa các lần nên phân bổ nhảy loạn mỗi run, khó so sánh và làm test đổi shard liên tục. Cách giảm: dùng trung bình nhiều lần, cố định phần ngẫu nhiên bằng seed, ghi phân bổ ra file để review, chỉ tính lại khi shard chậm nhất vượt ngưỡng so với trung vị (ví dụ > 1,15 lần) hoặc khi có test mới/đổi cấu trúc.
+- Test mới chưa có lịch sử: gán thời lượng mặc định (ví dụ 30 giây) rồi cập nhật sau lần chạy đầu; đừng để 0 vì sẽ dồn test mới vào một shard.
+- Tránh gom mọi test chậm vào cùng shard (LPT tự trải đều). Nếu test cùng file/class có setup chung tốn kém, cân nhắc giữ nguyên nhóm theo file để không mất cache/khởi động.
+- Hash test id cho phân bổ ổn định nhưng không cân bằng khi thời lượng lệch; LPT cân bằng nhưng có thể xê dịch. Thực dụng: dùng LPT + làm mịn theo thời gian (chỉ đổi khi lợi ích rõ) hoặc cố định shard rồi cân bằng dần.
+
+### Ví dụ YAML gọi shard trên CI
+~~~yaml
+# Minh hoạ cấu trúc: mỗi job trong ma trận đọc file shard tương ứng
+jobs:
+  e2e:
+    strategy:
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - run: node scripts/assign-shards.js --shards 6 --out build/shards
+      - run: mvn test -Dtest.shard.file=build/shards/shard-1.txt
+~~~
+(Thực tế mỗi job dùng đúng chỉ số shard của nó; đoạn trên chỉ minh hoạ. Bước assign-shards nên chạy một lần ở job chuẩn bị hoặc lưu cache để các job dùng chung.)
+
+### Tự động phát hiện flaky và quarantine
+- **Định nghĩa flaky**: cùng commit, cùng code, test fail lần đầu rồi pass khi chạy lại, hoặc pass/fail xen kẽ qua nhiều lần chạy. Lỗi hạ tầng rõ ràng (runner chết, mất mạng) nên phân loại riêng nếu có thể.
+- **Phát hiện**: (1) CI tự rerun test fail tối đa một lần và ghi rõ "pass on retry" (không ẩn kết quả); (2) nightly chạy lặp các test nhạy cảm 3–5 lần trên cùng commit; (3) phân tích lịch sử: test có tỉ lệ fail cao (ví dụ trên 2% trong 20 lần gần nhất) mà không có bug sản phẩm tương ứng.
+- **Quarantine**: gắn tag riêng (Playwright tag quarantine, JUnit {{@Tag("quarantine")}}), chạy ở job không bắt buộc (non-blocking), tự mở ticket giao owner, đặt hạn (ví dụ 10 ngày). Test vẫn chạy để có dữ liệu nhưng không chặn merge của người khác. Khi pass ổn định 10–20 lần liên tiếp và đã sửa gốc thì thả về suite chính. Không "quarantine" bằng cách xoá test vì sẽ mất phủ.
+- **Cảnh giác retry**: retry chỉ dùng cho nhiễu hạ tầng và mọi lần rerun-pass phải được log, thống kê theo test; nếu không flaky rate thấp giả tạo và bug thật (đặc biệt race condition) bị che.
+
+### Bảng lựa chọn chiến lược chia
+| Cách chia | Cân bằng | Ổn định | Chi phí | Khi dùng |
+|---|---|---|---|---|
+| Chia đều số test | Kém khi thời lượng lệch | Cao | Rất thấp | Suite đồng đều, test nhanh |
+| Hash test id | Kém | Rất cao | Thấp | Cần shard cố định, ít quan tâm thời gian |
+| LPT theo lịch sử | Tốt | Trung bình | Thấp (cần lưu lịch sử) | Mặc định cho suite E2E lớn |
+| Theo file/class | Trung bình | Cao | Thấp | Test có setup chung theo module |
+
+### Lỗi hay gặp
+- Đo thời lượng một lần rồi cố định mãi → drift khi ứng dụng đổi, shard lệch dần.
+- Quên tính thời gian setup browser/context vào thời lượng test.
+- Quarantine không có owner/hạn → test nằm trong danh sách cả năm, phủ bị mất.
+- Tự động thả test khỏi quarantine sau một lần pass → quay lại đỏ, mất niềm tin.
+- Các shard dùng chung staging DB không cô lập dữ liệu → lỗi do va chạm chứ không phải test thật (xem {{autotest-047}}).
+
+### Ví dụ đời thực
+Team có 140 test Playwright chạy 6 shard chia đều 24 test/job; thời lượng trung bình mỗi shard 32 phút, shard chậm nhất 41 phút còn nhanh nhất 19 phút nên pipeline kéo dài 41 phút. Họ thu thập thời lượng từ JUnit XML của 10 lần chạy gần nhất rồi dùng LPT: shard chậm nhất còn 24 phút, pipeline còn 25 phút (giới hạn bởi shard chậm nhất). Tám test mới chưa có lịch sử được gán mặc định 30 giây nên không dồn vào một shard. Đồng thời họ ghi nhận "fail rồi pass on retry" và cho nightly chạy lặp 3 lần: sau 2 tuần phát hiện 9 test flaky (flaky rate 4,2%). Bảy test được sửa gốc (chờ theo điều kiện, dữ liệu riêng), 2 test treo vào quarantine có ticket; trong đó một test hoá ra bắt được bug race thật ở giỏ hàng nên được giữ lại và sửa sản phẩm. Sau 6 tuần flaky rate còn 0,5%, không còn job bị chặn merge vì test lạ. Họ đặt ngưỡng cảnh báo: shard chậm nhất vượt 1,2 lần trung vị thì pipeline tự tính lại phân bổ.
+
+### Trả lời mẫu khi phỏng vấn
+"Chia đều số test không cân bằng vì thời gian chạy mỗi test rất khác nhau; thứ quyết định thời gian pipeline là shard chậm nhất. Tôi thu thập thời lượng từng test từ báo cáo JUnit XML của nhiều lần chạy gần nhất, lấy trung bình để giảm nhiễu, rồi dùng thuật toán LPT: xếp test dài nhất trước, gán lần lượt vào shard đang nhẹ nhất. Cách này đơn giản, chạy nhanh và cân bằng tốt cho vài trăm test. Test mới chưa có lịch sử thì gán thời lượng mặc định, không để 0. Tôi lưu phân bổ và chỉ tính lại khi shard chậm nhất lệch quá ngưỡng so với trung vị để tránh drift. Về flaky, tôi ghi nhận mọi lần fail rồi pass khi chạy lại, đồng thời nightly lặp test nhạy cảm nhiều lần; test có tỉ lệ fail cao mà không phải bug sản phẩm được gắn tag quarantine, chạy ở job riêng không chặn merge, có ticket, owner và hạn sửa, ổn định lại mới thả về. Retry chỉ dùng cho nhiễu hạ tầng và luôn được log để không che lỗi thật."
+
+> Senior tip: Sharding và flaky là hai bài toán đi cùng nhau: một test flaky bị retry có thể làm shard "trông" chậm hoặc nhanh bất thường, làm dữ liệu thời lượng nhiễu. Hãy tách số liệu thời lượng của test ổn định khỏi test retry, và đặt SLO (cam kết mức dịch vụ nội bộ) cho cả thời gian pipeline lẫn flaky rate.`,
+  follow: [
+    'Nếu không có kho lưu thời lượng tập trung, bạn bắt đầu thu thập và dùng LPT ở mức tối giản thế nào?',
+    'Bạn phân biệt test flaky do code test với lỗi hạ tầng CI để quyết định có quarantine hay không?',
+    'Tiêu chí và quy trình nào để tự động thả test khỏi quarantine an toàn?'
+  ],
+  refs: [
+    { type: 'doc', title: 'Using a matrix for your jobs (GitHub Actions)', url: 'https://docs.github.com/en/actions/using-jobs/using-a-matrix-for-your-jobs' },
+    { type: 'doc', title: 'Playwright test runners (Java)', url: 'https://playwright.dev/java/docs/test-runners' }
+  ]
+},
+{
+  id: 'autotest-049',
+  topic: 'autotest',
+  level: 'lead',
+  q: '(Lead) Ở quy mô nhiều team, bạn chọn loại contract testing nào cho từng ranh giới: UI với API, service với service qua REST, và service với service qua Kafka/event? So sánh schema-based (OpenAPI/JSON Schema/Avro) với consumer-driven (Pact/Spring Cloud Contract), chi phí vận hành và cách quản trị để contract không thành gánh nặng.',
+  a: `**Tóm tắt:** Contract (hợp đồng) là thoả thuận về dữ liệu và hành vi ở ranh giới giữa hai bên. Có hai họ chính: **schema-based** (mô tả cấu trúc bằng OpenAPI/JSON Schema/Avro rồi kiểm tra request/response có đúng schema) và **consumer-driven** (Pact/Spring Cloud Contract: bên gọi ghi lại điều nó thực sự gửi và mong nhận, bên cung cấp verify trong pipeline của mình). Chọn theo ranh giới: **UI với API** thường dùng OpenAPI + kiểm tra schema, giữ vài contract cho luồng tiền; **service với service REST** dùng consumer-driven khi nhiều bên gọi hoặc deploy độc lập; **Kafka/event** dùng schema registry + chính sách tương thích. Ở vai trò lead, điều quan trọng không chỉ là chọn công cụ mà là **quy trình**: ai sở hữu contract, ai phê duyệt thay đổi, chạy ở đâu, fail thì chặn gì, chi phí bảo trì bao nhiêu.
+
+### Giải thích các khái niệm từ đầu
+- **Consumer** là bên gọi/đọc dữ liệu (ví dụ giao diện, service A); **Provider** là bên cung cấp (service B). Contract mô tả hai bên phải khớp nhau ở đâu.
+- **Schema** là mô tả cấu trúc dữ liệu: tên trường, kiểu, trường bắt buộc, định dạng. **OpenAPI** mô tả REST API (đường dẫn, method, schema request/response); **JSON Schema** mô tả dữ liệu JSON; **Avro** mô tả bản ghi trong Kafka, kèm quy tắc tương thích khi thêm/xoá/đổi trường.
+- **Consumer-driven contract (CDC)**: Consumer viết test với Provider giả lập, công cụ sinh ra file contract (ví dụ Pact JSON); file được đẩy lên contract broker (kho trung gian như Pact Broker). Pipeline Provider tải contract về, chạy lại request thật của Consumer và kiểm tra response thật khớp mong đợi, rồi báo kết quả lên broker. Nhờ đó biết phiên bản Consumer nào tương thích phiên bản Provider nào.
+- **Spring Cloud Contract**: viết contract bằng Groovy/YAML, công cụ sinh stub cho Consumer và test cho Provider (hoặc dùng base class contract test với Rest Assured).
+- **Pact**: contract sinh tự động từ test của Consumer, hỗ trợ nhiều ngôn ngữ, có broker; bản thương mại PactFlow bổ sung quản trị cho tổ chức lớn.
+
+### Chọn cái nào theo ranh giới
+| Ranh giới | Rủi ro chính | Khuyến nghị | Vì sao |
+|---|---|---|---|
+| UI với API | Giao diện đọc sai tên/kiểu trường; API đổi phá UI | OpenAPI + validate schema trong CI của UI; thêm vài contract cho luồng quan trọng | Nhiều team giao diện, UI test E2E đắt; schema bắt lỗi tên/kiểu nhanh, CDC cho mọi màn hình quá nặng |
+| Service với service REST | Provider đổi response phá Consumer | CDC (Pact/Spring Cloud Contract) khi nhiều Consumer hoặc deploy độc lập; OpenAPI diff + schema khi đội nhỏ, ít Consumer | CDC chỉ kiểm tra trường Consumer thực dùng, cho phép Provider thêm trường mới; có kiểm tra can-I-deploy |
+| Service với Kafka/event | Event đổi schema làm hỏng Consumer chạy bất đồng bộ, lỗi âm thầm | Schema registry (Avro/Protobuf/JSON Schema) + chính sách tương thích | Consumer không gọi Provider trực tiếp, quan hệ nhiều-nhiều; cần hợp đồng tập trung và quản lý phiên bản topic |
+| Service với DB nội bộ | Đổi cột/query làm hỏng service | Không phải contract giữa service; dùng migration test (Flyway/Liquibase) + Testcontainers | Database thuộc một service, không phải ranh giới giữa hai bên độc lập |
+
+Giải thích **can-I-deploy**: trước khi deploy phiên bản mới của một service, CI hỏi broker: phiên bản đang chạy ở production của các service khác có tương thích với phiên bản này không? Nếu không thì chặn deploy hoặc bắt deploy theo đúng thứ tự.
+
+### Khi nào chọn schema-based, khi nào CDC
+- **Chọn schema-based** khi cấu trúc dữ liệu quan trọng hơn hành vi cụ thể, nhiều bên nhưng ít thay đổi, muốn kiểm tra nhanh trong CI mà không phải vận hành broker, hoặc event đã có schema registry. Chi phí thấp, nhưng yếu điểm: schema đúng không có nghĩa Consumer hiểu đúng (ví dụ trường nullable, enum thêm giá trị mới, đơn vị tiền tệ, xử lý lỗi).
+- **Chọn CDC** khi service deploy độc lập, có nhiều Consumer, cần biết thay đổi nào phá Consumer nào và kiểm soát thứ tự deploy, hoặc hành vi cụ thể (status code, header, lỗi) quan trọng. Chi phí: phải viết test Consumer đúng, vận hành broker, contract dễ quá chặt nếu so khớp giá trị cứng, và thành gánh nặng nếu bên nào cũng "quan tâm" mọi trường.
+- **Nguyên tắc vàng**: chỉ contract những trường Consumer thực sự dùng; dùng matcher theo kiểu (string, number, biểu thức ngày) thay vì giá trị cố định; cho phép Provider thêm trường mới (chấp nhận rộng khi đọc, gửi chặt khi viết); đánh version API rõ ràng; contract test không thay thế E2E cho luồng kinh doanh.
+
+### Luồng CDC điển hình
+~~~seq
+title: Consumer-driven contract với Pact
+actors: Consumer CI | Broker | Provider CI
+Consumer CI -> Broker: đẩy contract mới
+Provider CI -> Broker: tải contract cần verify
+Provider CI -> Provider CI: chạy request thật, so response
+Provider CI --> Broker: báo kết quả verify
+Consumer CI -> Broker: can-I-deploy trước khi deploy
+Broker --> Consumer CI: tương thích hay không
+~~~
+
+### Quản trị để không thành gánh nặng (góc lead)
+1. **Ai sở hữu gì**: Consumer sở hữu contract vì họ biết mình dùng gì; Provider sở hữu việc verify và phải chạy trong pipeline trước khi merge. Không dồn hết cho một team QA giữ contract của mọi bên.
+2. **Chặn ở PR**: PR của Provider chạy verify toàn bộ contract đang dùng; fail thì không merge, báo rõ Consumer nào bị ảnh hưởng và trường nào. Tránh "contract trôi": Provider đã đổi, Consumer chỉ biết khi chạy thật trên staging.
+3. **Giới hạn phạm vi**: chỉ CDC cho 5–10 cặp quan trọng, phần còn lại dùng OpenAPI diff hoặc schema; đừng tạo contract cho mọi endpoint nội bộ. Đo tỉ lệ contract fail do thay đổi thật so với fail do bảo trì để điều chỉnh.
+4. **Vị trí trong pipeline**: contract chạy trong pipeline service (giây đến vài phút), E2E chỉ giữ luồng kinh doanh critical chạy nightly (liên hệ {{autotest-021}}). Bổ sung kiểm tra API diff (so OpenAPI mới với cũ) để bắt thay đổi phá vỡ sớm.
+5. **Thay đổi phá vỡ**: thoả thuận trước với Consumer, thêm trường theo hướng tương thích, deprecate có giai đoạn, chạy song song v1/v2 khi cần; event dùng chính sách tương thích backward (phiên bản mới đọc được dữ liệu cũ) hoặc forward (phiên bản cũ đọc được dữ liệu mới) đã chọn.
+6. **Chi phí vận hành**: broker/registry cần người vận hành, sao lưu, phân quyền. Nếu team nhỏ (dưới 3 service, ít Consumer) thì OpenAPI + test tích hợp là đủ, chưa cần dựng Pact. Tránh chọn công cụ hào nhoáng không có người duy trì.
+
+### Lỗi hay gặp
+- Contract quá chặt (so khớp toàn bộ JSON hoặc giá trị cứng) → Provider thêm trường hợp lệ cũng fail, team tắt contract test.
+- Contract không cập nhật khi Consumer đổi cách dùng → pass giả, production mới lỗi.
+- Chỉ kiểm tra happy path → bỏ sót lỗi 4xx/5xx, timeout, null; nên có vài contract cho lỗi quan trọng.
+- Dùng CDC cho quá nhiều màn hình UI → nặng bảo trì; UI nên dựa vào schema + component test.
+- Kafka không có schema registry, mỗi team tự viết JSON → Consumer vỡ khi thêm/xoá trường mà không ai biết.
+- Quên rằng contract test không kiểm tra logic nghiệp vụ đầu-cuối; vẫn cần E2E cho luồng tiền.
+
+### Ví dụ đời thực
+Công ty thương mại điện tử 60 dev, 18 service, 5 team. Trước đây có 400 test E2E chạy nightly 2 giờ, 30% đỏ do môi trường; mỗi lần payment đổi API mất 1–2 ngày mới phát hiện. Lead chọn chiến lược theo ranh giới: (1) UI với API: mỗi team giao diện có test kiểm tra schema OpenAPI của các endpoint chính trong CI, bắt lỗi tên trường/kiểu; chỉ 2 luồng thanh toán có E2E thật. (2) Tám cặp service REST quan trọng (order với payment, order với inventory, ...) dùng Pact + broker; pipeline Provider verify 45 contract trong 6 phút, chặn PR nếu phá Consumer. (3) Mười hai topic Kafka dùng Avro + schema registry với chế độ BACKWARD; CI kiểm tra tương thích trước khi merge. (4) E2E còn 35 luồng critical chạy nightly 18 phút. Kết quả sau 4 tháng: thay đổi phá vỡ bị chặn ở PR 14 lần (phát hiện trung bình 4 phút thay vì 1–2 ngày), E2E đỏ do môi trường giảm từ 30% xuống 5%, thời gian nightly từ 2 giờ còn 18 phút. Bài học: tháng đầu dùng matcher giá trị cứng gây 40% contract fail vô ích; chuyển sang matcher theo kiểu và chỉ contract trường thực dùng; bỏ CDC cho 2 module giao diện vì bảo trì tốn hơn giá trị.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chọn loại contract theo ranh giới và chi phí vận hành. Với giao diện gọi API, tôi dùng OpenAPI để kiểm tra tên trường, kiểu dữ liệu trong CI của giao diện, vì giao diện đổi nhanh và nhiều màn hình, làm consumer-driven đầy đủ sẽ rất nặng bảo trì; chỉ giữ vài E2E cho luồng quan trọng. Với service gọi service qua REST, nếu có nhiều Consumer hoặc deploy độc lập, tôi dùng consumer-driven như Pact hoặc Spring Cloud Contract: Consumer sinh contract, Provider verify trong pipeline và chặn PR nếu phá contract, kèm can-I-deploy trước khi phát hành. Contract chỉ khai báo trường Consumer thực dùng và dùng matcher theo kiểu, không so khớp giá trị cứng, để Provider còn thêm trường mới. Với Kafka, tôi dùng schema registry với Avro hoặc Protobuf và chính sách tương thích backward, vì event có nhiều Consumer đọc bất đồng bộ. Điều quan trọng nhất ở vai trò lead là quy trình và phạm vi: Consumer sở hữu contract, Provider phải verify, giới hạn CDC cho các cặp quan trọng, còn lại dùng schema và test tích hợp; contract không thay thế E2E mà giúp giảm số E2E phải chạy."
+
+> Senior tip: Ở quy mô lớn, contract testing chỉ bền khi **phạm vi nhỏ, sở hữu rõ, thất bại nhanh**. Đừng đo thành công bằng số contract mà bằng số thay đổi phá vỡ bị chặn ở PR và thời gian phát hiện lỗi tích hợp giảm đi bao nhiêu.`,
+  follow: [
+    'Bạn xử lý thế nào khi một Provider có 20 Consumer nhưng mỗi Consumer chỉ dùng vài trường khác nhau?',
+    'Khi chưa có schema registry cho Kafka, bạn đặt lộ trình đưa nó vào mà không làm nghẽn các team đang chạy?',
+    'Bạn đo ROI của contract testing thế nào để bảo vệ quyết định đầu tư trước ban lãnh đạo?'
+  ],
+  refs: [
+    { type: 'doc', title: 'Pact documentation', url: 'https://docs.pact.io/' },
+    { type: 'doc', title: 'Spring Cloud Contract', url: 'https://spring.io/projects/spring-cloud-contract' }
+  ]
 }
 
 );
