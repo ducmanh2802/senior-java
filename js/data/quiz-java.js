@@ -3762,4 +3762,127 @@ Với 20.000 request I/O-bound, virtual thread giúp xử lý nhiều request bl
 
 > Senior tip: virtual thread không phải "thêm thread OS"; hãy nhìn bottleneck thật (DB pool, external API, CPU) trước khi tăng số thread.`
 },
+{
+  id: 'qz-collections-021', topic: 'collections', level: 'senior',
+  q: 'Duyệt HashMap bằng for-each và put thêm một entry mới trong vòng lặp, rồi tiếp tục duyệt. Điều gì xảy ra?',
+  options: ['In ra value rồi kết thúc', 'Ném ConcurrentModificationException', 'Vòng lặp chạy vô hạn', 'In ra null'],
+  answer: 1,
+  explain: `**Tóm tắt:** HashMap iterator là fail-fast.
+
+### Vì sao đúng
+- Iterator theo dõi modCount; sửa cấu trúc trong khi duyệt mà không dùng iterator.remove() ném ConcurrentModificationException.
+
+> Senior tip: Khi vừa duyệt vừa sửa, dùng iterator.remove().`
+},
+{
+  id: 'qz-collections-022', topic: 'collections', level: 'mid',
+  q: 'List.of(1,2,3) trả về gì?',
+  options: ['ArrayList', 'List bất biến', 'LinkedList', 'CopyOnWriteArrayList'],
+  answer: 1,
+  explain: `**Tóm tắt:** List.of tạo list bất biến.
+
+### Vì sao đúng
+- add/remove/set ném UnsupportedOperationException; null phần tử ném NPE.
+
+> Senior tip: Dùng List.of cho hằng số; cần mutable thì new ArrayList<>(List.of(...)).`
+},
+{
+  id: 'qz-collections-023', topic: 'collections', level: 'senior',
+  q: 'ConcurrentHashMap.computeIfAbsent đặc điểm gì?',
+  options: ['Chỉ chạy mapping function khi key chưa có giá trị', 'Mapping function luôn chạy dù key đã có', 'Chặn toàn bộ map', 'Không thread-safe'],
+  answer: 0,
+  explain: `**Tóm tắt:** computeIfAbsent chỉ gọi mapping function khi key chưa có giá trị; CHM thread-safe và chỉ khóa theo bin, không toàn bộ map.
+
+### Vì sao đúng
+- Nếu key đã có (value không null), phương thức trả về giá trị hiện tại mà không gọi mapping function; nếu key chưa có, nó tính một lần và lưu nếu kết quả khác null.
+- B sai: mapping function không chạy khi key đã có. C sai: chỉ khóa theo bin (bucket), không toàn map. D sai: CHM là thread-safe.
+
+> Senior tip: Mapping function phải thuần và ngắn, không sửa map lồng nhau; nếu trả null thì key không được lưu.`
+},
+{
+  id: 'qz-collections-024', topic: 'collections', level: 'senior', multi: true,
+  q: 'Chọn 3 phát biểu đúng về ConcurrentHashMap (Chọn 3).',
+  options: ['Không cho phép null', 'size luôn chính xác', 'get không cần lock', 'iterator weakly consistent'],
+  answer: [0, 2, 3],
+  explain: `**Tóm tắt:** A, C và D đúng.
+
+### Vì sao đúng
+- A: cấm null key/value. C: get không cần lock. D: iterator là weakly consistent, không fail-fast.
+- B sai: size() là ước lượng.
+
+> Senior tip: Dùng mappingCount() cho số lượng lớn.`
+},
+{
+  id: 'qz-collections-025', topic: 'collections', level: 'mid',
+  q: 'TreeMap ordering dựa trên gì?',
+  options: ['Thứ tự chèn', 'Natural ordering hoặc Comparator', 'Hash code', 'Ngẫu nhiên'],
+  answer: 1,
+  explain: `**Tóm tắt:** TreeMap sắp xếp theo natural ordering hoặc Comparator.
+
+### Vì sao đúng
+- Red-Black tree; key phải Comparable hoặc có Comparator; O(log n).
+
+> Senior tip: Dùng TreeMap khi cần range query.`
+},
+{
+  id: 'qz-collections-026', topic: 'collections', level: 'senior',
+  q: 'PriorityQueue mặc định là min hay max heap?',
+  options: ['Max', 'Min', 'Theo thứ tự chèn', 'Hash code'],
+  answer: 1,
+  explain: `**Tóm tắt:** PriorityQueue mặc định là min-heap.
+
+### Vì sao đúng
+- poll() trả phần tử nhỏ nhất; iterate không đảm bảo thứ tự đầy đủ.
+
+> Senior tip: PriorityQueue không thread-safe; dùng PriorityBlockingQueue cho đa luồng.`
+},
+{
+  id: 'qz-collections-027', topic: 'collections', level: 'senior',
+  q: 'HashMap resize khi nào?',
+  options: ['size > capacity × 0.75', 'size > capacity', 'Không resize', 'size == capacity / 2'],
+  answer: 0,
+  explain: `**Tóm tắt:** Khi size vượt load factor 0.75, HashMap tạo mảng mới gấp đôi và rehash.
+
+### Vì sao đúng
+- Load factor mặc định 0.75; rehash chi phí O(n), amortized O(1) mỗi put.
+
+> Senior tip: Nếu biết trước số lượng, khởi tạo new HashMap<>((int) (expectedSize / 0.75f) + 1) để hạn chế resize.`
+},
+{
+  id: 'qz-collections-028', topic: 'collections', level: 'senior',
+  q: 'Key mutable trong HashMap gây vấn đề gì?',
+  options: ['Không vấn đề', 'get không tìm thấy entry', 'Tự rehash', 'Ném ConcurrentModificationException'],
+  answer: 1,
+  explain: `**Tóm tắt:** Key mutable làm hashCode thay đổi sau khi put → get không tìm thấy entry.
+
+### Vì sao đúng
+- HashMap đặt entry theo hashCode lúc put; đổi field dùng trong hashCode/equals khiến bucket cũ không khớp.
+
+> Senior tip: Dùng immutable key (record).`
+},
+{
+  id: 'qz-collections-029', topic: 'collections', level: 'mid',
+  q: 'LinkedList thực sự tốt hơn ArrayList khi nào?',
+  options: ['Random access theo index', 'Chèn/xóa ở đầu danh sách lớn', 'Duyệt tuần tự lớn', 'Bộ nhớ nhỏ hơn'],
+  answer: 1,
+  explain: `**Tóm tắt:** LinkedList tốt cho chèn/xóa ở đầu.
+
+### Vì sao đúng
+- LinkedList chèn/xóa đầu O(1); ArrayList chèn đầu O(n) vì dịch chuyển mảng.
+
+> Senior tip: Trong thực tế ArrayList thường nhanh hơn nhờ cache locality; đo trước khi chọn.`
+},
+{
+  id: 'qz-collections-030', topic: 'collections', level: 'senior',
+  q: 'HashMap treeify xảy ra khi nào?',
+  options: ['Một bucket có >= 8 phần tử và capacity >= 64', 'size > load factor', 'key là String', 'Có null key'],
+  answer: 0,
+  explain: `**Tóm tắt:** Khi bucket >= 8 node và capacity >= 64, bucket chuyển sang red-black tree.
+
+### Vì sao đúng
+- Java 8+: treeify khi length >= 8 và table capacity >= 64; nếu capacity < 64 thì resize thay vì treeify.
+
+> Senior tip: Treeify bảo vệ chống HashDoS; dùng key hashCode phân bố tốt.`
+}
+
 );
