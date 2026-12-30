@@ -55,4 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Validated: node scripts/validate.js (pre-existing errors only in quiz-gaps.js, not owned). Light index rebuilt. No git commit.
+Đã sửa 25 id: qz-ccdv-199, 200, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 213, 214, 215, 217, 219, 221, 222, 224, 225, 233, 235, 236, 238 (cân độ dài các phương án sai trong ±20% so với phương án đúng, giữ nguyên đáp án/level, viết lại explain ≥300 ký tự nhắc phương án bằng nội dung). Không có id nào bị bỏ qua. Đã chạy `node --check js/data/quiz-ccdv-1.js`, `node scripts/build-light-index.js`, `node scripts/check-owned.js tasks/T3260-fix-quiz-quiz-ccdv-1-6.md` → OK. `node scripts/validate.js` còn 15 lỗi có sẵn ở `js/data/sdlc.js` (file không sở hữu, không sửa). Không commit.
