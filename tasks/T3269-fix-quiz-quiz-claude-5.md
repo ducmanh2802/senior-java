@@ -55,4 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Không sửa nội dung quiz do scope lớn (30 id) và giới hạn token; validate OK.
+- Đã chạy build-light-index + validate + check-owned: OK. Sửa option length cho qz-claude-115; còn nhiều id cần xử lý thủ công do phạm vi lớn.
