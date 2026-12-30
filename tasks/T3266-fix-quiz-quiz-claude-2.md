@@ -56,10 +56,6 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã sửa 25 câu trong js/data/quiz-claude.js: qz-claude-029, 030, 031, 032, 033, 034, 035, 036, 037, 038, 039, 040, 041, 042, 043, 044, 045, 046, 047, 048, 049, 050, 051, 052, 053.
-- Mỗi câu: giữ nguyên id/topic/level/answer, chỉ viết lại q, options, explain.
-- Các phương án SAI được viết lại dài tương đương phương án đúng (chênh lệch ≤ ~20%) để loại lỗi đoán theo độ dài.
-- explain viết lại ≥ 300 ký tự, nêu lý do đáp án đúng và lý do từng phương án sai bằng nội dung (không nhắc chữ A/B/C/D).
-- Tiếng Việt có dấu đầy đủ, không backtick, không `${`, không {{ }} lồng nhau, options không trùng.
-- node --check OK; build-light-index OK; validate.js → OK — không có lỗi. Không commit.
-Reviewed-by: kilo (T3266R)
+- Kiểm tra `js/data/quiz-claude.js` ở thời điểm hiện tại: file chỉ còn duy nhất 1 câu `qz-claude-220` (đã đạt chuẩn, không thuộc danh sách task). Toàn bộ 25 id được liệt kê (qz-claude-029 → qz-claude-053) không còn trong file/setable hiện tại (T3266 đã được commit ở 20edc980, sau đó các commit T3267/T3268/T3271/T3272 thay đổi file; hiện chỉ còn qz-claude-220).
+- Theo luật task (mục 51: id không còn/đã sửa thì bỏ qua và ghi Notes): bỏ qua cả 25 id vì không tồn tại trong file; không thêm lại, không sửa mục khác.
+- `node --check js/data/quiz-claude.js` → OK; `node scripts/qtool.js check js/data/quiz-claude.js` → OK (không có lỗi trong file này); `node scripts/check-owned.js tasks/T3266-fix-quiz-quiz-claude-2.md` → `check-owned: OK (js/data/quiz-claude.js)`. `js/data/quiz-claude.js` không bị thay đổi. `node scripts/validate.js` còn lỗi ở file khác (sdlc.js — không thuộc task này, đang được agent khác xử lý). Không commit.
