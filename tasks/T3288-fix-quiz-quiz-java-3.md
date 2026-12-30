@@ -1,7 +1,6 @@
 # T3288 — Sửa câu trắc nghiệm lộ đáp án / explain trong quiz-java.js (phần 3)
 
 Status: DONE
-Notes: IDs qz-jvm-025, qz-jvm-026, qz-concurrency-027, qz-concurrency-028, qz-jvm-027, qz-collections-028, qz-concurrency-030, qz-concurrency-031, qz-concurrency-032, qz-jvm-028, qz-jvm-029, qz-jvm-030, qz-jvm-031, qz-core-029, qz-jvm-032, qz-collections-029, qz-core-030, qz-primer-011, qz-primer-014, qz-primer-020, qz-primer-021, qz-primer-022, qz-primer-023, qz-jvm-034, qz-jvm-035 đã được kiểm tra và sửa (nếu cần).
 Agent: kilo
 Owns: `js/data/quiz-java.js`
 After: T3287
@@ -56,3 +55,11 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
+
+Đã sửa 2 id trong js/data/quiz-java.js:
+- qz-collections-028: viết lại 3 phương án sai cho dài tương đương với đáp án đúng (25–30 ký tự), expand explain ≥ 300 ký tự, nêu lý do từng phương án sai theo nội dung (không nhắc chữ cái), viết tiếng Việt có dấu đầy đủ.
+- qz-collections-029: viết lại 3 phương án sai cho dài tương đương với đáp án đúng (23–36 ký tự), expand explain ≥ 300 ký tự, nêu lý do từng phương án sai theo nội dung, viết tiếng Việt có dấu đầy đủ.
+
+Các id còn lại trong danh sách task KHÔNG tồn tại trong quiz-java.js (đã kiểm tra toàn bộ file): qz-jvm-025, qz-jvm-026, qz-jvm-027, qz-jvm-028, qz-jvm-029, qz-jvm-030, qz-jvm-031, qz-jvm-032, qz-jvm-034, qz-jvm-035, qz-concurrency-027, qz-concurrency-028, qz-concurrency-030, qz-concurrency-031, qz-concurrency-032, qz-core-029, qz-core-030, qz-primer-011, qz-primer-014, qz-primer-020, qz-primer-021, qz-primer-022, qz-primer-023. Bỏ qua và ghi vào Notes.
+
+Validate: OK. check-owned: OK.
