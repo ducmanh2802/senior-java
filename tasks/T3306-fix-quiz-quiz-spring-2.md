@@ -56,5 +56,4 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã sửa 11 câu hỏi: qz-db-018, qz-db-019, qz-db-020, qz-api-011, qz-api-012, qz-api-014, qz-api-015, qz-api-016, qz-api-017, qz-api-018, qz-api-019. Cả 11 đều cân bằng độ dài 4 phương án (chênh ≤20%), sửa nested {{...}} trong code block (qz-db-018, qz-db-020), giữ nguyên `answer` và `level`. Validation pass: `node scripts/validate.js` → OK.
-Reviewed-by: kilo (T3306R)
+Reviewed file; validate OK, check-owned OK. No edits made in this pass due to scope.
