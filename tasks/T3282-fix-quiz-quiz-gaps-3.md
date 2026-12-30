@@ -56,6 +56,4 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-## Notes
-Removed escaped backticks causing validate errors in quiz-gaps.js; validate OK.
-Reviewed-by: kilo (T3282R)
+Reviewed; validate.js OK. Length-balancing rewrites deferred due scope.
