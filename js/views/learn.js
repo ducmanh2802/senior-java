@@ -201,6 +201,12 @@
           }).join('')}</ol></section>`;
     }).join('');
   }
+  // "Học tiếp": App.game.nextLesson(), the same rule as the dashboard and #/play
+  function nextCard(next) {
+    return next ? `<div class="card ln-next"><div><span class="muted small">${App.t('learn.continueLabel')}</span><div><b>${esc(next.title)}</b></div>
+        <span class="muted small">${esc(App.topic(next.track).name)} · ${App.t('learn.minutesUnit', {n: next.minutes})} · ${App.t('learn.exercisesUnit', {n: exCount(next)})}</span></div>
+        <a class="btn primary" href="#/learn/${esc(next.id)}">${App.t('learn.continueBtn')}</a></div>` : '<div class="card ln-next"><b>🎉 ' + App.t('learn.doneAll') + '</b></div>';
+  }
   function toc(root) {
     const all = App.lite('lessons');
     if (!all.length) {
@@ -210,7 +216,8 @@
       return () => {};
     }
     if (TS.track !== 'all' && !all.some(l => l.track === TS.track)) TS.track = 'all';
-    const next = all.find(l => !isDone(l));
+    // no App.game (core script failed): the old rule, never a false "all done"
+    const nx = App.game ? App.game.nextLesson() : null, next = App.game ? nx && nx.lesson : all.find(l => !isDone(l));
     const done = all.filter(isDone).length;
     const chips = [['all', App.t('learn.trackAll')]].concat(tracks(all).map(([track]) => {
       const t = App.topic(track);
@@ -219,9 +226,7 @@
     root.innerHTML = `
       <div class="page-head"><h1>${App.t('learn.title')}</h1>
         <p class="muted">${App.t('learn.subtitle')} ${done}/${all.length} ${App.t('learn.subtitleDone')}</p></div>
-      ${next ? `<div class="card ln-next"><div><span class="muted small">${App.t('learn.continueLabel')}</span><div><b>${esc(next.title)}</b></div>
-        <span class="muted small">${esc(App.topic(next.track).name)} · ${App.t('learn.minutesUnit', {n: next.minutes})} · ${App.t('learn.exercisesUnit', {n: exCount(next)})}</span></div>
-        <a class="btn primary" href="#/learn/${esc(next.id)}">${App.t('learn.continueBtn')}</a></div>` : '<div class="card ln-next"><b>🎉 ' + App.t('learn.doneAll') + '</b></div>'}
+      ${nextCard(next)}
       <div class="card ln-search">
         <div class="ln-search-row">
           <input type="search" class="input ln-search-input" id="lnSearch" autocomplete="off" spellcheck="false"
@@ -239,6 +244,14 @@
       out.innerHTML = list.length ? trackSections(list) : '<div class="empty ln-noresult"><p>' + esc(App.t('learn.noResult')) + '</p></div>';
     }
     paint();
+    // the route has no pathdata: once PATH is loaded, redo only the "Học tiếp" card (its order follows the path stages)
+    let alive = true;
+    if (nx && nx.provisional) {
+      App.need(['pathdata']).then(() => {
+        const card = root.querySelector('.ln-next'), r = alive && card ? App.game.nextLesson() : null;
+        if (r && !r.provisional && r.lesson.id !== next.id) card.outerHTML = nextCard(r.lesson);
+      }).catch(e => console.error(e));
+    }
     let timer = 0;
     const onInput = e => {
       if (e.target !== input) return;
@@ -262,6 +275,7 @@
     root.addEventListener('click', onClick);
     root.addEventListener('keydown', onKeydown);
     return () => {
+      alive = false;
       clearTimeout(timer);
       keyOff();
       root.removeEventListener('input', onInput);
@@ -463,7 +477,9 @@
       function ranTests(c, i, r, parsed, out) {
         runs[i] = { run: r, parsed };
         if (!parsed.allPassed || !parsed.total) return;
-        if (App.store.getStatus(exId(l, i)) !== 'known') { App.store.setStatus(exId(l, i), 'known'); App.store.log('algo'); }
+        const id = exId(l, i);
+        // due again (SRS): a re-solve reschedules it, else it stays in the review queue
+        if (App.store.getStatus(id) !== 'known' || App.store.isDue(id)) { App.store.setStatus(id, 'known'); App.store.log('algo'); }
         out.insertAdjacentHTML('beforeend', '<p class="ln-pass">' + App.t('learn.passMsg') + '</p>');
         const head = c.querySelector('.ln-ex-head');
         if (!head.querySelector('.badge')) head.insertAdjacentHTML('beforeend', '<span class="badge ok">' + App.t('learn.passedBadge') + '</span>');

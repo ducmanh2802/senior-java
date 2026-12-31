@@ -21,6 +21,7 @@
 }
 .view-roadmap .rm-due-chip b { color: var(--accent); font-size: 1.05rem; }
 .view-roadmap .rm-due-none { color: var(--muted); }
+.view-roadmap .rm-due-lesson { margin: -4px 0 12px; font-weight: 600; }
 .view-roadmap .rm-hint { margin: 12px 0 0; font-size: .88rem; line-height: 1.55; }
 .view-roadmap .rm-stats { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
 .view-roadmap .rm-stat { padding: 12px; }

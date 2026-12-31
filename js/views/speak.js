@@ -20,7 +20,7 @@
       'speak.filter.level': 'Trình độ',
       'speak.filter.all': 'Tất cả',
       'speak.stat.today': 'Câu đã luyện hôm nay',
-      'speak.stat.streak': 'Chuỗi ngày',
+      'speak.stat.streak': 'Chuỗi đạt mục tiêu',
       'speak.stat.known': 'Đã thuộc',
       'speak.progress': 'Câu {i}/{n}',
       'speak.listen': 'Nghe',
@@ -101,7 +101,7 @@
       'speak.filter.level': 'Level',
       'speak.filter.all': 'All',
       'speak.stat.today': 'Practised today',
-      'speak.stat.streak': 'Day streak',
+      'speak.stat.streak': 'Goal streak',
       'speak.stat.known': 'Marked known',
       'speak.progress': 'Item {i}/{n}',
       'speak.listen': 'Listen',
@@ -315,7 +315,7 @@
         const drills = (window.DRILLS || []).filter(d => d && d.id);
         return {
           today: (App.store.day().review || 0),
-          streak: App.store.streak(),
+          streak: App.game ? App.game.streak() : App.store.streak(),
           known: drills.filter(d => App.store.getStatus(d.id) === 'known').length,
           total: drills.length,
         };

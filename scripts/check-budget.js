@@ -14,7 +14,8 @@ const M = require(path.join(ROOT, 'js', 'core', 'data-manifest.js'));
 
 // Budgets in bytes (uncompressed). Eager = parser-blocking shell (core + views + css + tiny data); ~810 KB
 // when this script was added (was ~8.5 MB when index.html loaded every data file).
-const BUDGET_EAGER = 410 * 1024;    // views lazy since 2026-11-04 (was 1000 KB with all 21 views + css eager)
+// 410 → 420 KB 2026-12-31: js/core/game.js (gamified learning, docs/superpowers/plans/2026-12-31-game-learning.md)
+const BUDGET_EAGER = 420 * 1024;    // views lazy since 2026-11-04 (was 1000 KB with all 21 views + css eager)
 // Routes that must stay light (no question bank): data awaited before render. Other routes are reported only,
 // since they legitimately need the bank (which grows with content) — the win there is the parallel, non-blocking load.
 // quiz/exam: 1500 → 1800 KB when the pool passed 630 questions (quiz-gaps.js, 2026-10-30).

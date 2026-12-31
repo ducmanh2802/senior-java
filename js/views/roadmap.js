@@ -18,11 +18,12 @@
       'rm.dueQuestions': 'câu hỏi đến hạn ôn',
       'rm.dueAlgo': 'bài thuật toán đến hạn giải lại',
       'rm.dueNone': 'Không có gì đến hạn — hôm nay có thể học chủ đề mới.',
+      'rm.dueLessons': '{n} bài học đến hạn → Trận tối',
       'rm.reviewQuestions': 'Ôn câu hỏi',
       'rm.reviewAlgo': 'Giải lại bài',
       'rm.dueHint': '<b>Lặp lại ngắt quãng:</b> chấm <i>Chưa biết</i> thì câu quay lại <b>ngày mai</b>;\n      <i>Cần ôn</i> thì sau <b>2+ ngày</b>; <i>Đã thuộc</i> thì giãn dần <b>3 → 8 → 20+ ngày</b>.\n      Nhờ vậy câu chưa vững được lặp lại liên tục cho tới khi bạn nhớ lâu dài — đừng ngại chấm thẳng "Chưa biết".',
       'rm.stReviewed': 'Câu đã ôn', 'rm.stKnown': 'Đã thuộc', 'rm.stQuiz': 'Trắc nghiệm', 'rm.stMock': 'Phỏng vấn thử', 'rm.stAlgo': 'Bài thuật toán', 'rm.stMinutes': 'Phút học',
-      'rm.streakLbl': 'ngày học liên tiếp',
+      'rm.streakLbl': 'ngày đạt mục tiêu liên tiếp',
       'rm.noCurrentWeek': 'Chưa có dữ liệu tuần hiện tại.',
       'rm.weekHeading': 'Tuần {n}',
       'rm.algoGoal': 'Mục tiêu thuật toán:',
@@ -71,11 +72,12 @@
       'rm.dueQuestions': 'questions due for review',
       'rm.dueAlgo': 'algorithm problems due for another solve',
       'rm.dueNone': 'Nothing is due — you can learn a new topic today.',
+      'rm.dueLessons': 'Lessons due: {n} → Evening run',
       'rm.reviewQuestions': 'Review questions',
       'rm.reviewAlgo': 'Re-solve problems',
       'rm.dueHint': '<b>Spaced repetition:</b> rate an item <i>Don\'t know</i> and it comes back <b>tomorrow</b>;\n      <i>Review</i> returns after <b>2+ days</b>; <i>Known</i> stretches to <b>3 → 8 → 20+ days</b>.\n      Weak items keep coming back until they stick — don\'t hesitate to rate "Don\'t know".',
       'rm.stReviewed': 'Reviewed', 'rm.stKnown': 'Known', 'rm.stQuiz': 'Quizzes', 'rm.stMock': 'Mock sessions', 'rm.stAlgo': 'Algorithm problems', 'rm.stMinutes': 'Study minutes',
-      'rm.streakLbl': 'days in a row',
+      'rm.streakLbl': 'goal days in a row',
       'rm.noCurrentWeek': 'No data for the current week yet.',
       'rm.weekHeading': 'Week {n}',
       'rm.algoGoal': 'Algorithm goal:',
@@ -296,10 +298,12 @@
       `<span class="rm-due-chip"><b>${q.length}</b> ${esc(tr('dueQuestions'))}</span>`,
       `<span class="rm-due-chip"><b>${a.length}</b> ${esc(tr('dueAlgo'))}</span>`,
     ];
-    if (!due.length) {
+    const lessons = App.dueItems({ kinds: ['lesson'] }).length;   // reviewed in #/play
+    if (!due.length && !lessons) {
       chips.push(`<span class="rm-due-chip rm-due-none">${esc(tr('dueNone'))}</span>`);
     }
     return `<div class="rm-due">${chips.join('')}</div>
+      ${lessons ? `<p class="rm-due-lesson"><a href="#/play">${esc(tr('dueLessons', { n: lessons }))}</a></p>` : ''}
       <div class="row">
         <a class="btn primary" href="#/flash/due">${esc(tr('reviewQuestions'))}</a>
         <a class="btn" href="#/algo">${esc(tr('reviewAlgo'))}</a>
@@ -309,7 +313,7 @@
 
   function dayStatsHtml() {
     const d = App.store.day();
-    const streak = App.store.streak();
+    const streak = App.game ? App.game.streak() : App.store.streak();
     const rows = [
       [tr('stReviewed'), d.review || 0], [tr('stKnown'), d.known || 0], [tr('stQuiz'), d.quiz || 0],
       [tr('stMock'), d.mock || 0], [tr('stAlgo'), d.algo || 0], [tr('stMinutes'), d.minutes || 0],

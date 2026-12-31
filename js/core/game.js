@@ -1,4 +1,4 @@
-// App.game: spec 5.1 of docs/superpowers/specs/2026-12-31-game-learning-design.md. Eager, <= 8 KB, no UI strings.
+// App.game: spec 5.1 of docs/superpowers/specs/2026-12-31-game-learning-design.md. Eager, <= 12 KB, no UI strings.
 (function () {
   'use strict';
   const A = window.App;
@@ -133,10 +133,25 @@
   function markSeen(ids) { const s = seen(), a = (ids || []).filter(id => !s.includes(id)); if (a.length) put(s.concat(a)); }
   function firstRun() { seen(); const r = fresh; fresh = null; return r; }
 
+  // first lesson with no progress entry (never finished; review/unknown ones are due reviews, not new):
+  // pinned track (PATH order, then order) → #/assess plan order → PATH stages → index order. Not provisional once PATH is loaded.
+  function nextLesson(o) {
+    const d = A.store.data, p = d.progress, P = Array.isArray(window.PATH) ? window.PATH : null, L = A.lite('lessons') || [], by = {};
+    L.forEach(l => { by[l.id] = l; });
+    const path = P ? P.slice().sort((a, b) => (a.order || 0) - (b.order || 0)).flatMap(s => s.lessons || []) : [];
+    const W = obj(d.assess) && obj(d.assess.plan) && Array.isArray(d.assess.plan.weeks) ? d.assess.plan.weeks : [];
+    const plan = W.flatMap(w => (obj(w) && Array.isArray(w.items) ? w.items : [])).filter(it => obj(it) && it.k === 'lesson').map(it => it.id);
+    const t = (o && o.track) || (d.prefs || {}).playTrack, mine = L.filter(l => l.track === t).sort((a, b) => a.order - b.order);
+    const first = ids => ids.map(id => by[id]).find(l => l && !p[l.id]);
+    const l = (t && first(path.filter(id => (by[id] || {}).track === t).concat(mine.map(x => x.id))))
+      || first(plan) || first(path) || first(L.map(x => x.id));
+    return l ? { lesson: l, provisional: !P } : null;
+  }
+
   const G = {
     GAME_START: START, XP, OUTSIDE_CAP: OUT, BACKFILL_CAP: BACK, GOALS, _now: () => Date.now(),
     dayXp, xp, xpToday: () => dayXp(today()), level, award, checkGoal, goal, setGoal, isGoalDay, streak, freezes,
-    maybeApplyFreeze, setStatus, noteAlgo, badges, newBadges, markSeen, firstRun, stars, setStars, chunk,
+    maybeApplyFreeze, setStatus, noteAlgo, badges, newBadges, markSeen, firstRun, stars, setStars, chunk, nextLesson,
   };
   A.game = G;
 

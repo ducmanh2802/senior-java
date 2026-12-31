@@ -4,7 +4,7 @@
 
 **Goal:** Thêm lõi game (XP, cấp, mục tiêu ngày, chuỗi ngày + thẻ đóng băng, huy hiệu, sao), chế độ "Trận tối" trên điện thoại, "Màn code" có sao/boss/bản đồ trên máy tính, và khung "màn chơi thật" để kilo viết dần.
 
-**Architecture:** Lõi `js/core/game.js` (eager, ≤ 8 KB) chỉ suy ra từ `store.data.daily`/`progress`/`game.stars`; view mới `play` (`#/play`, `#/play/map`) đọc lõi qua `App.game`; learn/bugs/clean/dashboard/roadmap/account/speak chỉ gọi API lõi. Đồng bộ dùng luật merge sẵn có cho `daily`, thêm luật cho `game.stars` và `daily.note`.
+**Architecture:** Lõi `js/core/game.js` (eager, ≤ 12 KB) chỉ suy ra từ `store.data.daily`/`progress`/`game.stars`; view mới `play` (`#/play`, `#/play/map`) đọc lõi qua `App.game`; learn/bugs/clean/dashboard/roadmap/account/speak chỉ gọi API lõi. Đồng bộ dùng luật merge sẵn có cho `daily`, thêm luật cho `game.stars` và `daily.note`.
 
 **Tech Stack:** HTML/CSS/JS thuần ES2020, classic `<script>`, không build, chạy được qua `file://`. Test logic bằng Node (`scripts/browser-shim.js`, `vm`).
 
@@ -13,8 +13,8 @@
 ## Global Constraints
 
 - AGENTS.md §2: không framework, không ES modules, không `fetch()` file local; chạy được trên `file://` (đồng bộ tắt).
-- Không thêm byte nào vào `js/data/index-light.js`. Budget: eager ≤ 410 KB, `play` ≤ 800 KB, `play/map` ≤ 1200 KB, `learn` ≤ 1024 KB (`node scripts/check-budget.js`).
-- `game.js` ≤ 8 KB, không chứa chuỗi hiển thị (chuỗi nằm trong view, `App.i18n.add` vi + en).
+- Không thêm byte nào vào `js/data/index-light.js`. Budget: eager ≤ 420 KB, `play` ≤ 800 KB, `play/map` ≤ 1200 KB, `learn` ≤ 1024 KB (`node scripts/check-budget.js`).
+- `game.js` ≤ 12 KB, không chứa chuỗi hiển thị (chuỗi nằm trong view, `App.i18n.add` vi + en).
 - `daily[day]` chỉ chứa số. Bộ đếm mới: `xp`, `goal`, `freeze`, `gr`, `gk`, `ga`, `play`, `qclean`.
 - AI chỉ chạy khi người dùng bấm nút; không ảnh hưởng XP.
 - CSS mỗi view bắt đầu bằng `.view-play` (…), chỉ dùng biến màu; chạy 360px, sáng/tối; có `<kbd>` cho phím tắt; nút có text hoặc `aria-label`.
@@ -113,7 +113,7 @@
 
 - [ ] **Step 1: Test** (test-game.js, giả `App.lite` trả 4 dòng hai track, `window.PATH` một chặng): track ghim → bài chưa học đầu tiên của track đó; không ghim, có PATH → bài đầu tiên chưa học của chặng; không PATH → theo thứ tự lite, `provisional === true`; mọi bài đã có progress → `null`.
 - [ ] **Step 2:** FAIL → **Step 3:** cài đặt → **Step 4:** PASS.
-- [ ] **Step 5:** Dashboard: đầu thẻ Hôm nay = thanh `xpToday()/goal()` + 🔥 `streak()` + `Lv level().level`; dòng đầu "Trận tối" (trạng thái đọc `localStorage['sjp.play.session']` của hôm nay: chưa chơi / đang dở / xong; kèm số bài học đến hạn), link `#/play`; bỏ `GOAL_MIN`; `missionDone` đổi thành "Đạt mục tiêu hôm nay! 🔥 Chuỗi {n} ngày" (vi) / "Daily goal reached! 🔥 {n}-day streak" (en), hiện khi `daily[today].goal === 1`; "bài tiếp theo" dùng `nextLesson()` (nếu `provisional` thì `App.need(['pathdata'])` rồi render lại; dashboard đã nạp pathdata). Thẻ chào lần đầu từ `firstRun()`.
+- [ ] **Step 5:** Dashboard: đầu thẻ Hôm nay = thanh `xpToday()/goal()` + 🔥 `streak()` + `Lv level().level`; dòng đầu "Trận tối" (trạng thái đọc `localStorage['sjp.play.session']` của hôm nay: chưa chơi / đang dở / xong; kèm số bài học đến hạn), link `#/play`; dòng này chỉ hiện khi `play` có trong `DATA_MANIFEST.views` (Task 5), để P1 chạy độc lập không có nút "Bắt đầu" trỏ vào route chưa có; bỏ `GOAL_MIN`; `missionDone` đổi thành "Đạt mục tiêu hôm nay! 🔥 Chuỗi {n} ngày" (vi) / "Daily goal reached! 🔥 {n}-day streak" (en), hiện khi `daily[today].goal === 1`; "bài tiếp theo" dùng `nextLesson()` (nếu `provisional` thì `App.need(['pathdata'])` rồi render lại; dashboard đã nạp pathdata). Thẻ chào lần đầu từ `firstRun()`.
 - [ ] **Step 6:** learn.js TOC "Học tiếp" dùng `nextLesson()`, sau render `App.need(['pathdata'])` rồi cập nhật nút.
 - [ ] **Step 7: Kiểm tra** — validate OK, check-budget OK (dashboard tổng ≤ 1500 KB, learn ≤ 1024 KB); trình duyệt 360px + desktop, sáng/tối.
 - [ ] **Step 8:** Commit.

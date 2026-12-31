@@ -29,14 +29,21 @@
       'dash.tier0': 'Khởi động', 'dash.tier1': 'Đang tăng tốc', 'dash.tier2': 'Vững Middle',
       'dash.tier3': 'Sẵn sàng Senior', 'dash.tier4': 'Offer-ready 🏆',
       'dash.nextTier': 'Thuộc thêm {n} câu để lên “{tier}”',
-      'dash.streak': 'ngày liên tục',
+      'dash.streak': 'ngày đạt mục tiêu liên tục',
       'dash.streakZero': 'Bắt đầu chuỗi hôm nay',
+      'dash.freezeNote': 'Đã dùng {n} thẻ đóng băng — chuỗi được giữ',
+      'dash.freezeClose': 'Đóng thông báo',
       'dash.minutes': 'phút hôm nay',
       'dash.goal': 'mục tiêu {n}',
       'dash.known': 'câu đã thuộc',
       'dash.knownToday': '+{n} hôm nay',
       'dash.missionTitle': 'Nhiệm vụ hôm nay',
-      'dash.missionDone': 'Hoàn thành nhiệm vụ hôm nay! Chuỗi của bạn được giữ 🔥',
+      'dash.missionDone': 'Đạt mục tiêu hôm nay! 🔥 Chuỗi {n} ngày',
+      'dash.xpToday': '{x}/{g} XP hôm nay', 'dash.xpAria': 'XP hôm nay: {x} trên mục tiêu {g}', 'dash.level': 'Lv {n}', 'dash.streakDays': 'Chuỗi {n} ngày',
+      'dash.xpHint': '+{n} XP', 'dash.xpHintTitle': 'XP ước tính; học ngoài Trận tối được tối đa {cap} XP mỗi ngày',
+      'dash.play': 'Trận tối', 'dash.playNew': 'Chưa chơi hôm nay', 'dash.playPart': 'Đang dở phần {n}/3', 'dash.playDone': 'Đã xong hôm nay',
+      'dash.playDue': '{n} bài học đến hạn',
+      'dash.welcome': 'Bạn đang ở cấp {n} với {x} XP từ quá trình học trước', 'dash.stTodayMin': 'hôm nay {n} phút',
       'dash.missionProgress': '{done}/{total} · ≈ {m} phút',
       'dash.changePlan': 'Đổi',
       'dash.changePlanAria': 'Đổi kế hoạch hôm nay',
@@ -172,14 +179,21 @@
       'dash.tier0': 'Warming up', 'dash.tier1': 'Picking up speed', 'dash.tier2': 'Solid mid-level',
       'dash.tier3': 'Senior-ready', 'dash.tier4': 'Offer-ready 🏆',
       'dash.nextTier': 'Learn {n} more questions to reach “{tier}”',
-      'dash.streak': 'day streak',
+      'dash.streak': 'day goal streak',
       'dash.streakZero': 'Start your streak today',
+      'dash.freezeNote': 'Streak freeze used ({n}) — your streak is safe',
+      'dash.freezeClose': 'Dismiss',
       'dash.minutes': 'minutes today',
       'dash.goal': 'goal {n}',
       'dash.known': 'questions known',
       'dash.knownToday': '+{n} today',
       'dash.missionTitle': 'Today’s mission',
-      'dash.missionDone': 'Mission complete! Your streak is safe 🔥',
+      'dash.missionDone': 'Daily goal reached! 🔥 {n}-day streak',
+      'dash.xpToday': '{x}/{g} XP today', 'dash.xpAria': 'XP today: {x} of {g}', 'dash.level': 'Lv {n}', 'dash.streakDays': '{n}-day streak',
+      'dash.xpHint': '+{n} XP', 'dash.xpHintTitle': 'Estimated XP; study outside the Evening run earns up to {cap} XP a day',
+      'dash.play': 'Evening run', 'dash.playNew': 'Not played today', 'dash.playPart': 'In progress: part {n}/3', 'dash.playDone': 'Done today',
+      'dash.playDue': '{n} lessons due',
+      'dash.welcome': 'You are at level {n} with {x} XP from your past study', 'dash.stTodayMin': 'today {n} min',
       'dash.missionProgress': '{done}/{total} · ≈ {m} min',
       'dash.changePlan': 'Shuffle',
       'dash.changePlanAria': 'Change today’s plan',
@@ -294,7 +308,6 @@
 
   const tr = (key, vars) => App.t('dash.' + key, vars);
   const DAY = 86400000;
-  const GOAL_MIN = 60;
   const TIERS = [0, 10, 30, 55, 80];   // readiness % thresholds for tier0..tier4
   const pct = (a, b) => (b > 0 ? Math.round((a / b) * 100) : 0);
   const dayNumber = () => Math.floor(App.startOfDay(Date.now()) / DAY);
@@ -338,14 +351,10 @@
   }
 
   // ---------- today's plan (persisted once per day) ----------
+  // one rule for the dashboard, #/learn and #/play (App.game.nextLesson); pathdata is in this route, so never provisional here
   function nextLesson() {
-    const lessons = App.lite('lessons'), byId = {}, order = [], seen = {};
-    lessons.forEach(l => { byId[l.id] = l; });
-    const path = Array.isArray(window.PATH) ? window.PATH.slice().sort((a, b) => (a.order || 0) - (b.order || 0)) : [];
-    path.forEach(st => (st.lessons || []).forEach(id => { if (!seen[id]) { seen[id] = 1; order.push(id); } }));
-    lessons.forEach(l => { if (!seen[l.id]) { seen[l.id] = 1; order.push(l.id); } });
-    for (const id of order) { const l = byId[id]; if (l && App.store.getStatus(l.id) !== 'known') return l; }
-    return null;
+    const r = App.game ? App.game.nextLesson() : null;
+    return r ? r.lesson : null;
   }
   function pickAlgo() {
     const algos = App.lite('algos');
@@ -920,10 +929,49 @@
     return n ? '<p class="db-today-more small"><a href="#/bank/new">🆕 ' + App.esc(tr('newQs', { n })) + ' →</a></p>' : '';
   }
 
+  // ---------- game (App.game, spec 5.2 of docs/superpowers/specs/2026-12-31-game-learning-design.md) ----------
+  const todayDaily = () => (App.store.data.daily || {})[App.dayKey(Date.now())] || {};
+  // head of the Hôm nay card: XP today / daily goal, streak, level
+  function xpHeadHtml() {
+    const G = App.game;
+    if (!G) return '';
+    const x = G.xpToday(), g = G.goal(), n = G.streak();
+    return '<div class="db-xp">' +
+      '<div class="progress db-xp-bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + g + '" aria-valuenow="' + Math.min(x, g) + '" aria-label="' + App.esc(tr('xpAria', { x, g })) + '">' +
+        '<i class="accent" style="width:' + Math.min(100, pct(x, g)) + '%"></i></div>' +
+      '<span class="db-xp-n small">' + App.esc(tr('xpToday', { x, g })) + '</span>' +
+      '<span class="db-xp-st small" title="' + App.esc(tr('streakDays', { n })) + '">🔥 ' + n + ' · ' + App.esc(tr('level', { n: G.level().level })) + '</span>' +
+    '</div>';
+  }
+  // first row: today's Trận tối, from the session #/play keeps in localStorage ({day, part}; part 4 = done).
+  // Only once the play view ships (DATA_MANIFEST.views): before that #/play falls back to this page, a dead "Bắt đầu".
+  const PLAY_KEY = 'sjp.play.session';
+  const playOn = () => ((window.DATA_MANIFEST || {}).views || []).indexOf('play') >= 0;
+  function playRow() {
+    let ses = null;
+    try { ses = JSON.parse(lsGet(PLAY_KEY)); } catch (e) { ses = null; }
+    const part = ses && ses.day === App.dayKey(Date.now()) ? Number(ses.part) || 0 : 0;
+    const due = App.dueItems({ kinds: ['lesson'] }).length;
+    const state = part >= 4 ? tr('playDone') : part > 0 ? tr('playPart', { n: part }) : tr('playNew');
+    return { key: 'play', icon: '🌙', title: tr('play'), sub: state + (due ? ' · ' + tr('playDue', { n: due }) : ''), href: '#/play', minutes: 30, done: part >= 4 };
+  }
+  // "+XP" hint of a task: outside-game XP it usually earns (game.js dayXp: self-grade 1, +2 more when known; quiz 10;
+  // mock / AI interview / system design 15; algorithm 10 + known; a lesson: known + each exercise like an algorithm)
+  const XP_BY_ROUTE = { flash: 20, bank: 10, jobs: 10, quiz: 10, mock: 15, interview: 15, sd: 15, algo: 13, speak: 2 };
+  function rowXp(r) {
+    const m = /^#\/([a-z]+)\/?([^/?]*)/.exec(r.href || '');
+    if (!m) return 0;
+    if (m[1] !== 'learn') return XP_BY_ROUTE[m[1]] || 0;
+    const id = decodeURIComponent(m[2]), l = id && App.lite('lessons').find(x => x.id === id);
+    return l ? 3 + 13 * (l.exercises ? l.exercises.length : l.ex || 0) : 0;
+  }
+
   function todayHtml(pomo, menuOpen) {
     const src = currentSource();
     const d = todayData(src);
-    const rows = d.rows;
+    const rows = (playOn() ? [playRow()] : []).concat(d.rows);
+    const G = App.game, td = todayDaily();
+    let room = G ? Math.max(0, G.OUTSIDE_CAP - (G.xpToday() - Math.max(0, +td.xp || 0))) : 0;   // left of the shared outside cap
     const done = rows.filter(r => r.done).length;
     const open = rows.filter(r => !r.done);
     const mins = open.reduce((s, r) => s + (r.minutes || 0), 0);
@@ -938,19 +986,22 @@
     const meta = d.week ? tr('weekMeta', { done: d.week.done, total: d.week.total, m: mins })
       : tr('todayMeta', { done, total: rows.length, m: mins });
 
-    const list = rows.length ? '<ol class="db-tasks">' + rows.map(r => {
+    const list = (rows.length ? '<ol class="db-tasks">' + rows.map(r => {
       const isNext = first && r.key === first.key;
       const attr = r.tick === 'focus' ? 'data-focus-done' : 'data-plan-done';
+      const xp = r.tick && !r.done ? Math.min(rowXp(r), room) : 0;   // Trận tối (no tick): in-game XP, not estimated
+      room -= xp;   // one cap for all rows: the open tasks, in order, share what is left
       return '<li class="db-task' + (r.done ? ' is-done' : '') + (isNext ? ' is-next' : '') + '">' +
-        '<label class="db-check"><input type="checkbox" ' + attr + '="' + App.esc(r.key) + '"' + (r.done ? ' checked' : '') +
-          ' aria-label="' + App.esc(tr('doneAria', { title: r.title })) + '"><span aria-hidden="true">' + App.esc(r.icon) + '</span></label>' +
+        '<label class="db-check"><input type="checkbox" ' + (r.tick ? attr + '="' + App.esc(r.key) + '"' : 'disabled') + (r.done ? ' checked' : '') +
+          ' aria-label="' + App.esc(r.tick ? tr('doneAria', { title: r.title }) : r.title + ': ' + r.sub) + '"><span aria-hidden="true">' + App.esc(r.icon) + '</span></label>' +
         '<a class="db-task-body" href="' + App.esc(r.href) + '"><b>' + App.esc(r.title) + '</b>' +
           (r.sub ? '<span class="db-dim small"' + (r.lang ? ' lang="' + App.esc(r.lang) + '"' : '') + '>' + App.esc(r.sub) + '</span>' : '') + '</a>' +
+        (xp ? '<span class="db-xp-hint" title="' + App.esc(tr('xpHintTitle', { cap: G.OUTSIDE_CAP })) + '">' + App.esc(tr('xpHint', { n: xp })) + '</span>' : '') +
         (r.minutes ? '<span class="badge">' + tr('duration', { n: r.minutes }) + '</span>' : '') +
       '</li>';
-    }).join('') + '</ol>'
+    }).join('') + '</ol>' : '') + (d.rows.length ? ''
       : '<div class="db-today-empty"><p class="db-dim">' + tr('emptyPlan') + ' ' + tr('emptyHint') + '</p>' +
-        '<div class="row"><a class="btn sm" href="#/assess">' + App.esc(App.t('assess.card.cta')) + '</a><a class="btn sm" href="#/path">' + tr('openPath') + '</a></div></div>';
+        '<div class="row"><a class="btn sm" href="#/assess">' + App.esc(App.t('assess.card.cta')) + '</a><a class="btn sm" href="#/path">' + tr('openPath') + '</a></div></div>');
 
     const cta = first
       ? '<a class="btn primary lg db-today-start" data-today-start href="' + App.esc(first.href) + '">' + tr('start') + ' <kbd>N</kbd></a>'
@@ -979,6 +1030,7 @@
     }
 
     return '<section class="card db-today" aria-labelledby="db-today-h">' +
+      xpHeadHtml() +
       '<div class="db-today-top">' +
         '<div class="db-today-txt">' +
           '<p class="db-hello">' + hello + ' 👋' + (countdown ? ' · <span class="db-countdown">' + countdown + '</span>' : '') + '</p>' +
@@ -991,7 +1043,7 @@
       '</div>' +
       '<div class="progress db-today-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + p + '"><i class="accent" style="width:' + p + '%"></i></div>' +
       list +
-      (rows.length && !open.length && !d.week ? '<p class="db-celebrate">' + tr('missionDone') + '</p>' : '') +
+      (G && td.goal === 1 ? '<p class="db-celebrate">' + App.esc(tr('missionDone', { n: G.streak() })) + '</p>' : '') +
       (d.more ? '<p class="db-today-more small"><a href="' + App.esc(d.more.href) + '">' + App.esc(d.more.label) + ' →</a></p>' : '') +
       reviewLine() +
       newLine() +
@@ -1045,7 +1097,7 @@
 
   // ---------- compact stats row ----------
   function statsHtml(st) {
-    const streak = App.store.streak();
+    const streak = App.game ? App.game.streak() : App.store.streak();
     const today = App.store.day() || {};
     let week = 0;
     for (let i = 0; i < 7; i++) week += (App.store.day(App.dayKey(Date.now() - i * DAY)) || {}).minutes || 0;
@@ -1061,8 +1113,41 @@
       cell('✅', st.known + '<small>/' + st.total + '</small>', tr('known'),
         tr('tier' + tier) + (today.known ? ' · <em class="db-up">' + tr('knownToday', { n: today.known }) + '</em>' : '')) +
       cell('🔁', String(due), tr('stDue'), '', '#/review') +
-      cell('⏱️', String(week), tr('stWeek'), tr('stToday', { n: today.minutes || 0, g: GOAL_MIN })) +
+      cell('⏱️', String(week), tr('stWeek'), tr('stTodayMin', { n: today.minutes || 0 })) +
     '</section>';
+  }
+
+  // ---------- streak freeze used (App.game, auto on open or after the first sync): note once per frozen day ----------
+  const FREEZE_KEY = 'sjp.game.freezeNote';   // last frozen day already announced on this device
+  let freezeN = 0;   // cards announced but not dismissed yet: kept across a same-route re-render (sync, language)
+  function freezeCheck() {   // true when a frozen day was announced now
+    if (!App.game) return false;
+    App.game.maybeApplyFreeze();
+    const D = App.store.data.daily || {}, last = lsGet(FREEZE_KEY) || '';
+    const days = [1, 2].map(i => App.dayKey(Date.now() - i * DAY))
+      .filter(k => k > last && (D[k] || {}).freeze === 1 && !App.game.isGoalDay(k));   // goal day: card refunded
+    if (!days.length) return false;
+    lsSet(FREEZE_KEY, days[0]);
+    freezeN += days.length;
+    return true;
+  }
+  function freezeHtml(n) {
+    return '<p class="db-freeze" role="status"><span aria-hidden="true">🧊</span><span class="db-freeze-txt">' + App.esc(tr('freezeNote', { n })) + '</span>' +
+      '<button type="button" class="btn ghost sm" data-freeze-close aria-label="' + App.esc(tr('freezeClose')) + '">✕</button></p>';
+  }
+
+  // ---------- first visit after the game launch: level and XP derived from past study (App.game.firstRun, once per device) ----------
+  let welcome = null;   // {level, xp}: kept across a same-route re-render until dismissed or the page is left
+  function welcomeCheck() {   // true when the welcome appeared now
+    if (!App.game || welcome) return false;
+    const r = App.game.firstRun();
+    if (!r || !(r.xp > 0)) return false;
+    welcome = r;
+    return true;
+  }
+  function welcomeHtml(w) {
+    return '<p class="db-welcome" role="status"><span aria-hidden="true">🎮</span><span class="db-freeze-txt">' + App.esc(tr('welcome', { n: w.level, x: w.xp })) + '</span>' +
+      '<button type="button" class="btn ghost sm" data-welcome-close aria-label="' + App.esc(tr('freezeClose')) + '">✕</button></p>';
   }
 
   // ---------- shortcuts: 8 most useful sections (labels reuse the nav i18n keys) ----------
@@ -1085,6 +1170,9 @@
     render(root) {
       quotePick = Math.random();
       invalidateMemo();
+      const hash = location.hash;
+      try { freezeCheck(); } catch (e) { console.error(e); }
+      try { welcomeCheck(); } catch (e) { console.error(e); }
       const pomo = { left: POMO, id: null, running: false };
       let editing = false, editingCareer = false, menuOpen = false;
       const getDetails = (id) => {
@@ -1109,7 +1197,7 @@
           };
           const fresh = isNewUser();
           const focus = focusModeOn() && !fresh;
-          body = (fresh ? onboardHtml() : todayHtml(pomo, menuOpen)) +
+          body = (freezeN ? freezeHtml(freezeN) : '') + (welcome ? welcomeHtml(welcome) : '') + (fresh ? onboardHtml() : todayHtml(pomo, menuOpen)) +
             (focus ? '' :
               (fresh ? '' : statsHtml(stats())) +
               shortcutsHtml() +
@@ -1215,6 +1303,8 @@
       };
       const onClick = e => {
         const t = e.target;
+        if (t.closest('[data-freeze-close]')) { freezeN = 0; const n = root.querySelector('.db-freeze'); if (n) n.remove(); return; }
+        if (t.closest('[data-welcome-close]')) { welcome = null; const n = root.querySelector('.db-welcome'); if (n) n.remove(); return; }
         if (t.closest('[data-plan-change]')) { ensurePlan(true); refreshToday(); return; }
         if (t.closest('[data-pomo-toggle]')) {
           if (pomo.running) stopPomo();
@@ -1263,7 +1353,18 @@
       root.addEventListener('submit', onSubmit);
       root.addEventListener('change', onChange);
       root.addEventListener('click', onClick);
+      // signed in: game.js applies a freeze (and gives the first-run welcome) only after the first sync of the page ('idle'), i.e. after this render
+      const offSync = App.sync && App.sync.onStatus ? App.sync.onStatus(s => {
+        if (s.status !== 'idle') return;
+        try { if (welcomeCheck() && !root.querySelector('.db-welcome')) root.insertAdjacentHTML('afterbegin', welcomeHtml(welcome)); } catch (e) { console.error(e); }
+        try { if (!freezeCheck()) return; } catch (e) { console.error(e); return; }
+        const old = root.querySelector('.db-freeze');
+        if (old) old.remove();
+        root.insertAdjacentHTML('afterbegin', freezeHtml(freezeN));
+      }) : null;
       return () => {
+        if (offSync) offSync();
+        if (location.hash !== hash) { freezeN = 0; welcome = null; }   // left the page: the notes were seen
         stopPomo();
         root.classList.remove('db-focused');
         root.removeEventListener('submit', onSubmit);

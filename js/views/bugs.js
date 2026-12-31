@@ -219,7 +219,8 @@
       function ranTests(r, parsed, target) {
         lastRun = { run: r, parsed };
         if (parsed.allPassed && parsed.total) {
-          if (!solved(b)) { App.store.setStatus(b.id, 'known'); App.store.log('algo'); }
+          // due again (SRS): a re-solve reschedules it, else it stays in the review queue
+          if (!solved(b) || App.store.isDue(b.id)) { App.store.setStatus(b.id, 'known'); App.store.log('algo'); }
           target.insertAdjacentHTML('beforeend', `<p class="bg-pass">${esc(t('bugs.pass'))}</p>`);
           root.querySelector('.bg-solved').innerHTML = `<span class="badge ok">${esc(t('bugs.solvedBadge'))}</span>`;
         }

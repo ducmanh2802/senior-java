@@ -424,6 +424,63 @@ test('chapters: stages cut into 5–8 lessons', () => {
   assert.deepStrictEqual(G.chunk(ids(9)).flat(), ids(9));         // order kept
 });
 
+// nextLesson: App.lite('lessons') faked with 4 rows of two tracks, window.PATH with one stage
+function withLessons(path, fn) {
+  const realLite = App.lite, saved = window.PATH, d = App.store.data, assess = d.assess;
+  const rows = [['a', 1], ['a', 2], ['b', 1], ['b', 2]].map(([t, n]) => ({ id: 'lesson-' + t + '-00' + n, track: t, order: n, title: t + n }));
+  App.lite = k => (k === 'lessons' ? rows : realLite(k));
+  window.PATH = path;
+  try { fn(id => { d.progress[id] = { s: 'review', t: 1 }; }); } finally { App.lite = realLite; window.PATH = saved; d.assess = assess; }
+}
+const next = o => { const r = G.nextLesson(o); return r && r.lesson.id; };
+const STAGE = [{ id: 'path-01', order: 1, lessons: ['lesson-x-404', 'lesson-b-002', 'lesson-a-002'] }];   // unknown id skipped
+
+test('nextLesson: PATH stage first, then index order; any progress entry = learned', () => withLessons(STAGE, learn => {
+  assert.deepStrictEqual(G.nextLesson(), { lesson: App.lite('lessons')[3], provisional: false });
+  learn('lesson-b-002');                                           // 'review' still counts as learned
+  assert.strictEqual(next(), 'lesson-a-002');
+  learn('lesson-a-002');                                           // stage done: index order
+  assert.strictEqual(next(), 'lesson-a-001');
+  learn('lesson-a-001'); learn('lesson-b-001');
+  assert.strictEqual(G.nextLesson(), null);
+}));
+
+test('nextLesson: PATH stages by their order field, not array order', () => withLessons(
+  [{ id: 'path-02', order: 2, lessons: ['lesson-a-001'] }, { id: 'path-01', order: 1, lessons: ['lesson-b-001'] }], learn => {
+    assert.strictEqual(next(), 'lesson-b-001');
+    learn('lesson-b-001');
+    assert.strictEqual(next(), 'lesson-a-001');
+  }));
+
+test('nextLesson: pinned track (opts.track over prefs.playTrack), PATH order then order', () => withLessons(STAGE, learn => {
+  App.store.data.prefs.playTrack = 'b';
+  assert.strictEqual(next(), 'lesson-b-002');
+  learn('lesson-b-002');
+  assert.strictEqual(next(), 'lesson-b-001');
+  assert.strictEqual(next({ track: 'a' }), 'lesson-a-002');
+  learn('lesson-b-001');                                           // pinned track done: the usual order
+  assert.strictEqual(next(), 'lesson-a-002');
+}));
+
+test('nextLesson: #/assess plan order before PATH', () => withLessons(STAGE, learn => {
+  App.store.data.assess = { plan: { weeks: [{ n: 1, items: [{ k: 'quiz', id: 'core' }, { k: 'lesson', id: 'lesson-b-001' }] },
+    { n: 2, items: [{ k: 'lesson', id: 'lesson-a-001' }] }] } };
+  assert.strictEqual(next(), 'lesson-b-001');
+  learn('lesson-b-001');
+  assert.strictEqual(next(), 'lesson-a-001');
+  learn('lesson-a-001');                                           // plan done: PATH stage
+  assert.strictEqual(next(), 'lesson-b-002');
+}));
+
+test('nextLesson: without PATH (pathdata not loaded) index order, provisional', () => withLessons(undefined, learn => {
+  assert.deepStrictEqual(G.nextLesson(), { lesson: App.lite('lessons')[0], provisional: true });
+  App.store.data.prefs.playTrack = 'b';
+  assert.strictEqual(next(), 'lesson-b-001');
+  delete App.store.data.prefs.playTrack;
+  ['a-001', 'a-002', 'b-001', 'b-002'].forEach(s => learn('lesson-' + s));
+  assert.strictEqual(G.nextLesson(), null);
+}));
+
 Date.now = realNow;
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

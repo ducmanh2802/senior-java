@@ -15,7 +15,7 @@
       'acc.kindGrade': 'Chấm câu trả lời', 'acc.kindReview': 'Review code', 'acc.kindRun': 'Chạy code', 'acc.kindInterview': 'Phỏng vấn AI',
       'acc.errUnknown': 'lỗi không xác định',
       'acc.statKnown': 'Đã thuộc', 'acc.statReview': 'Cần ôn', 'acc.statUnknown': 'Chưa biết', 'acc.statUnseen': 'Chưa học',
-      'acc.statDue': 'Đến hạn ôn', 'acc.streakDays': '{n} ngày', 'acc.streakLbl': 'Chuỗi học liên tục',
+      'acc.statDue': 'Đến hạn ôn', 'acc.streakDays': '{n} ngày', 'acc.streakLbl': 'Chuỗi ngày đạt mục tiêu',
       'acc.notConfiguredTitle': 'Chưa bật tài khoản trên máy chủ này',
       'acc.notConfiguredBody': 'Bản deploy hiện tại chưa cấu hình đăng nhập. Mọi tính năng ôn tập vẫn dùng được bình thường — tiến độ được lưu <b>trong trình duyệt này</b>, không gửi lên máy chủ.',
       'acc.offL1': 'Không cần đăng nhập: ngân hàng câu hỏi, flashcard, trắc nghiệm, thuật toán và phỏng vấn thử đều hoạt động.',
@@ -145,7 +145,7 @@
       'acc.kindGrade': 'Answer grading', 'acc.kindReview': 'Code review', 'acc.kindRun': 'Code run', 'acc.kindInterview': 'AI interview',
       'acc.errUnknown': 'unknown error',
       'acc.statKnown': 'Known', 'acc.statReview': 'Review', 'acc.statUnknown': 'Don\'t know', 'acc.statUnseen': 'Not studied',
-      'acc.statDue': 'Due for review', 'acc.streakDays': '{n} days', 'acc.streakLbl': 'Study streak',
+      'acc.statDue': 'Due for review', 'acc.streakDays': '{n} days', 'acc.streakLbl': 'Daily goal streak',
       'acc.notConfiguredTitle': 'Accounts are not enabled on this server',
       'acc.notConfiguredBody': 'This deployment has no sign-in configured. All study features work as usual — progress is saved <b>in this browser</b> and never sent to a server.',
       'acc.offL1': 'No sign-in needed: question bank, flashcards, quizzes, algorithms and mock interviews all work.',
@@ -358,7 +358,7 @@
   function localStatsHtml() {
     const s = App.stats();
     const due = App.dueItems().length;
-    const streak = App.store.streak();
+    const streak = App.game ? App.game.streak() : App.store.streak();
     return '<div class="grid acc-stats">' +
       statCard(s.known, tr('statKnown'), 'ok') +
       statCard(s.review, tr('statReview'), 'warn') +
