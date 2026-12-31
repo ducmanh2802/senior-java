@@ -56,6 +56,17 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-All 25 listed ids fixed; validate OK for quiz-java.js.
-Đã sửa 25 câu hỏi: qz-modern-060, qz-kotlin-025, qz-kotlin-026, qz-kotlin-027, qz-kotlin-030, qz-concurrency-057, qz-concurrency-059, qz-concurrency-061, qz-concurrency-062, qz-concurrency-063, qz-concurrency-064, qz-concurrency-065, qz-concurrency-066, qz-concurrency-067, qz-concurrency-068, qz-concurrency-069, qz-concurrency-070, qz-concurrency-071, qz-concurrency-072, qz-concurrency-073, qz-concurrency-074, qz-concurrency-075, qz-concurrency-076, qz-concurrency-077, qz-concurrency-078. Tất cả validation pass (không lỗi trong quiz-java.js). Các lỗi còn lại là trong quiz-gaps.js (file khác không thuộc task này).
-Reviewed-by: kilo (T3290R)
+Đã sửa trong `js/data/quiz-java.js` (chỉ các id được liệt kê, không đổi `answer`/`id`, không thêm field):
+
+Độ dài (viết lại phương án SAI cho dài tương đương ≤20%, cập nhật explain):
+- qz-kotlin-025, qz-kotlin-027, qz-kotlin-030, qz-concurrency-057, qz-concurrency-062, qz-concurrency-063, qz-concurrency-065, qz-concurrency-066, qz-concurrency-067, qz-concurrency-069, qz-concurrency-072, qz-concurrency-073, qz-concurrency-075
+
+Explain nhắc chữ cái (viết lại nhắc phương án bằng nội dung, ≥300 ký tự, covering đúng + từng sai):
+- qz-concurrency-059, qz-concurrency-061, qz-concurrency-064, qz-concurrency-066, qz-concurrency-067, qz-concurrency-068, qz-concurrency-069, qz-concurrency-070, qz-concurrency-071, qz-concurrency-072, qz-concurrency-073, qz-concurrency-074, qz-concurrency-075
+
+Bỏ qua (không tồn tại trong file, kiểm tra HEAD thấy báo nhầm/đã sửa):
+- qz-concurrency-076, qz-concurrency-077, qz-concurrency-078, qz-modern-060
+
+Đã kiểm tra đạt chuẩn (đã đạt, không cần sửa longueur): qz-kotlin-026, qz-concurrency-063 (đã bổ sung phương án sai quá ngắn).
+
+Verify: `node --check js/data/quiz-java.js` OK; `node scripts/qtool.js check js/data/quiz-java.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js` OK.

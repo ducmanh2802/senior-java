@@ -55,4 +55,8 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Đã sửa 11 câu hỏi: qz-db-026, qz-db-027, qz-db-028, qz-db-029, qz-jpa-903, qz-jpa-904, qz-jpa-905, qz-jpa-909, qz-jpa-911, qz-jpa-912, qz-jpa-913. Các lỗi đã khắc phục: (1) cân bằng độ dài options (±20%), (2) explain tham chiếu nội dung phương án thay vì chữ cái, (3) mở rộng explain ≥300 ký tự giải thích tại sao đúng và từng phương án sai tại sao sai, (4) thêm dấu tiếng Việt đầy đủ, (5) sửa {{...}} lồng nhau bằng code block ~~~java. Validation `node scripts/validate.js` pass cho quiz-spring.js.Reviewed-by: kilo (T3307R)
+
+Đã sửa đủ 25 id (không bỏ qua id nào):
+- Độ dài phương án + cập nhật explain (không đổi `answer`, không đổi nghĩa phương án đúng, explain nhắc phương án bằng nội dung): qz-db-026, qz-db-027, qz-db-028, qz-db-029, qz-jpa-903, qz-jpa-904, qz-jpa-905, qz-jpa-909, qz-jpa-911, qz-jpa-912, qz-jpa-913, qz-jpa-916, qz-jpa-917, qz-jpa-919, qz-jpa-920, qz-spring-911, qz-spring-912, qz-spring-907, qz-spring-910, qz-api-029, qz-api-030, qz-api-031, qz-api-033, qz-api-034.
+- qz-api-026: bỏ ngoặc nhọn bên trong inline code `{{…}}` ở 4 phương án (dùng id ví dụ `/orders/123`), nghĩa phương án và explain giữ nguyên.
+- Đã chạy `node --check js/data/quiz-spring.js`, `node scripts/build-light-index.js`, `node scripts/validate.js` (OK — không có lỗi.), `node scripts/check-owned.js tasks/T3307-fix-quiz-quiz-spring-3.md` (OK).
