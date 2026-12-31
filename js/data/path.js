@@ -212,34 +212,61 @@ window.PATH = [
     reads: [{ title: 'Refactoring.Guru: Design Patterns', url: 'https://refactoring.guru/design-patterns', source: 'Refactoring.Guru' }, { title: 'Strategy pattern', url: 'https://refactoring.guru/design-patterns/strategy', source: 'Refactoring.Guru' }, { title: 'Tell Don\'t Ask', url: 'https://martinfowler.com/bliki/TellDontAsk.html', source: 'Martin Fowler' }]
   },
   {
-    id: 'path-23', order: 23, phase: 'Senior', title: 'AI Engineering: RAG, Agent, Prompt Caching', weeks: '48–49',
-    goal: 'Gọi LLM API an toàn, RAG từ gốc, agent loop, tool design, MCP, prompt caching, structured output.',
-    lessons: ['lesson-ai-001', 'lesson-ai-002', 'lesson-ai-003', 'lesson-ai-004', 'lesson-ai-005', 'lesson-ai-006', 'lesson-claude-001', 'lesson-claude-002', 'lesson-claude-003'],
+    id: 'path-23', order: 23, phase: 'Senior', title: 'AI Engineering: nền tảng LLM, prompt và workflow', weeks: '48–49',
+    goal: 'Gọi LLM API an toàn, prompt engineering có hệ thống, workflow patterns và chọn prompt/RAG/fine-tune.',
+    lessons: ['lesson-ai-001', 'lesson-ai-006', 'lesson-ai-027', 'lesson-ai-028', 'lesson-ai-029', 'lesson-ai-030', 'lesson-claude-002', 'lesson-claude-003'],
     questions: ['ai-001', 'ai-005', 'ai-008', 'claude-001', 'claude-002', 'claude-004', 'claude-006'],
     quizTopics: ['ai', 'claude'], requires: ['path-22'],
     videos: [{ url: 'https://www.youtube.com/watch?v=D7_ipDqhtwk', title: 'How We Build Effective Agents: Barry Zhang, Anthropic', channel: 'AI Engineer', note: 'Barry Zhang (Anthropic): xây agent hiệu quả.' }, { url: 'https://www.youtube.com/watch?v=LP5OCa20Zpg', title: 'Tips for building AI agents', channel: 'Anthropic', note: 'Đội Anthropic: tool design, đánh giá, lỗi thường gặp.' }, { url: 'https://www.youtube.com/watch?v=u57EnkQaUTY', title: 'What is Prompt Caching?', channel: 'IBM Technology', note: 'Prompt caching giảm latency, chi phí.' }],
     reads: [{ title: 'Building effective agents', url: 'https://www.anthropic.com/engineering/building-effective-agents', source: 'Anthropic' }, { title: 'Tool use with Claude', url: 'https://docs.anthropic.com/en/docs/agents-and-tools/tool-use/overview', source: 'Anthropic Docs' }, { title: 'Prompt caching', url: 'https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching', source: 'Anthropic Docs' }]
   },
   {
-    id: 'path-24', order: 24, phase: 'Senior', title: 'AI Engineering nâng cao: RAG Spring Boot, Evaluation, Streaming', weeks: '50–51',
-    goal: 'RAG project Spring Boot, chunking, embedding, pgvector, HNSW, evaluation, streaming SSE, human-in-the-loop.',
-    lessons: ['lesson-ai-007', 'lesson-ai-008', 'lesson-ai-009', 'lesson-ai-010', 'lesson-ai-011', 'lesson-ai-012', 'lesson-ai-013', 'lesson-ai-014', 'lesson-ai-015', 'lesson-ai-016', 'lesson-ai-017', 'lesson-ai-018', 'lesson-ai-019', 'lesson-ai-020', 'lesson-ai-021', 'lesson-ai-022', 'lesson-ai-023', 'lesson-ai-024', 'lesson-claude-004', 'lesson-claude-005', 'lesson-claude-006', 'lesson-claude-007', 'lesson-claude-008', 'lesson-claude-009', 'lesson-claude-010', 'lesson-claude-011', 'lesson-claude-012', 'lesson-claude-013', 'lesson-claude-014', 'lesson-claude-015', 'lesson-claude-016', 'lesson-claude-017', 'lesson-claude-018', 'lesson-claude-019', 'lesson-claude-020'],
+    id: 'path-24', order: 24, phase: 'Senior', title: 'AI Engineering: RAG từ gốc', weeks: '50–51',
+    goal: 'RAG từ gốc: chunking, embedding, cosine, top-k, re-ranking, trích nguồn và đánh giá.',
+    lessons: ['lesson-ai-003', 'lesson-ai-005', 'lesson-ai-009', 'lesson-ai-014', 'lesson-ai-019', 'lesson-ai-020'],
     questions: ['ai-002', 'ai-003', 'ai-004', 'ai-006', 'ai-007', 'ai-009', 'ai-010', 'claude-003'],
     quizTopics: ['ai', 'claude'], requires: ['path-23'],
-    videos: [{ url: 'https://www.youtube.com/watch?v=D7_ipDqhtwk', title: 'How We Build Effective Agents', channel: 'AI Engineer', note: 'Xây agent hiệu quả.' }],
-    reads: [{ title: 'Building effective agents', url: 'https://www.anthropic.com/engineering/building-effective-agents', source: 'Anthropic' }]
+    videos: [{ url: 'https://www.youtube.com/watch?v=D7_ipDqhtwk', title: 'How We Build Effective Agents', channel: 'AI Engineer', note: 'Xây agent hiệu quả.' }, { url: 'https://www.youtube.com/watch?v=LP5OCa20Zpg', title: 'Tips for building AI agents', channel: 'Anthropic', note: 'Đội Anthropic: tool design, đánh giá, lỗi thường gặp.' }],
+    reads: [{ title: 'Building effective agents', url: 'https://www.anthropic.com/engineering/building-effective-agents', source: 'Anthropic' }, { title: 'Tool use with Claude', url: 'https://docs.anthropic.com/en/docs/agents-and-tools/tool-use/overview', source: 'Anthropic Docs' }]
   },
   {
-    id: 'path-25', order: 25, phase: 'Senior', title: 'Nghiệp vụ ngân hàng: Double-entry, Đối soát, Idempotency', weeks: '52–53',
+    id: 'path-30', order: 30, phase: 'Senior', title: 'AI Engineering: Agent, tool và MCP', weeks: '52–53',
+    goal: 'Agent loop, thiết kế tool an toàn, memory và MCP-style tool server.',
+    lessons: ['lesson-ai-007', 'lesson-ai-008', 'lesson-ai-011', 'lesson-ai-012', 'lesson-claude-001', 'lesson-claude-004', 'lesson-claude-005'],
+    questions: ['ai-011', 'ai-012', 'ai-013', 'ai-014', 'ai-015', 'claude-007', 'claude-008', 'claude-009'],
+    quizTopics: ['ai', 'claude'], requires: ['path-24'],
+    videos: [{ url: 'https://www.youtube.com/watch?v=D7_ipDqhtwk', title: 'How We Build Effective Agents: Barry Zhang, Anthropic', channel: 'AI Engineer', note: 'Barry Zhang (Anthropic): xây agent hiệu quả.' }, { url: 'https://www.youtube.com/watch?v=LP5OCa20Zpg', title: 'Tips for building AI agents', channel: 'Anthropic', note: 'Đội Anthropic: tool design, đánh giá, lỗi thường gặp.' }],
+    reads: [{ title: 'Building effective agents', url: 'https://www.anthropic.com/engineering/building-effective-agents', source: 'Anthropic' }, { title: 'Tool use with Claude', url: 'https://docs.anthropic.com/en/docs/agents-and-tools/tool-use/overview', source: 'Anthropic Docs' }]
+  },
+  {
+    id: 'path-31', order: 31, phase: 'Senior', title: 'AI Engineering: Spring AI và dự án RAG', weeks: '54–55',
+    goal: 'Spring AI, LangChain4j và dự án RAG Spring Boot end-to-end.',
+    lessons: ['lesson-ai-015', 'lesson-ai-016', 'lesson-ai-017', 'lesson-ai-018', 'lesson-ai-031', 'lesson-ai-032'],
+    questions: ['ai-016', 'ai-017', 'ai-018', 'ai-019', 'ai-020', 'claude-011', 'claude-012', 'claude-013'],
+    quizTopics: ['ai', 'claude'], requires: ['path-30'],
+    videos: [{ url: 'https://www.youtube.com/watch?v=D7_ipDqhtwk', title: 'How We Build Effective Agents', channel: 'AI Engineer', note: 'Xây agent hiệu quả.' }, { url: 'https://www.youtube.com/watch?v=LP5OCa20Zpg', title: 'Tips for building AI agents', channel: 'Anthropic', note: 'Đội Anthropic: tool design, đánh giá, lỗi thường gặp.' }],
+    reads: [{ title: 'Spring AI Reference', url: 'https://docs.spring.io/spring-ai/reference/', source: 'Spring Docs' }, { title: 'LangChain4j Docs', url: 'https://docs.langchain4j.dev/', source: 'LangChain4j' }]
+  },
+  {
+    id: 'path-32', order: 32, phase: 'Senior', title: 'AI Engineering: production, bảo mật và observability', weeks: '56–57',
+    goal: 'Production guardrails, OWASP LLM, observability/LLMOps và AI coding assistant.',
+    lessons: ['lesson-ai-010', 'lesson-ai-013', 'lesson-ai-021', 'lesson-ai-022', 'lesson-ai-025', 'lesson-ai-026', 'lesson-ai-033', 'lesson-ai-034', 'lesson-claude-010'],
+    questions: ['ai-021', 'ai-022', 'ai-023', 'ai-024', 'ai-025', 'ai-026', 'claude-010', 'claude-014'],
+    quizTopics: ['ai', 'claude'], requires: ['path-31'],
+    videos: [{ url: 'https://www.youtube.com/watch?v=D7_ipDqhtwk', title: 'How We Build Effective Agents', channel: 'AI Engineer', note: 'Xây agent hiệu quả.' }, { url: 'https://www.youtube.com/watch?v=LP5OCa20Zpg', title: 'Tips for building AI agents', channel: 'Anthropic', note: 'Đội Anthropic: tool design, đánh giá, lỗi thường gặp.' }],
+    reads: [{ title: 'OWASP Top 10 for LLM Applications', url: 'https://genai.owasp.org/llm-top-10/', source: 'OWASP' }, { title: 'Building effective agents', url: 'https://www.anthropic.com/engineering/building-effective-agents', source: 'Anthropic' }]
+  },
+  {
+    id: 'path-25', order: 33, phase: 'Senior', title: 'Nghiệp vụ ngân hàng: Double-entry, Đối soát, Idempotency', weeks: '58–59',
     goal: 'Nắm nghiệp vụ ngân hàng cốt lõi: sổ cái kép, đối soát, idempotency, hạn mức, xử lý batch EOD.',
     lessons: ['lesson-banking-001', 'lesson-banking-002', 'lesson-banking-003', 'lesson-banking-004', 'lesson-banking-005', 'lesson-banking-006', 'lesson-banking-007', 'lesson-banking-008', 'lesson-banking-009', 'lesson-banking-010', 'lesson-banking-011', 'lesson-banking-012', 'lesson-banking-013', 'lesson-banking-014', 'lesson-banking-015', 'lesson-banking-016', 'lesson-banking-017', 'lesson-banking-018', 'lesson-banking-019', 'lesson-banking-020'],
     questions: ['banking-003', 'banking-004', 'banking-005', 'ai-026', 'ai-030', 'scenario-093', 'scenario-095', 'scenario-103'],
-    quizTopics: ['banking', 'ai'], requires: ['path-24'],
+    quizTopics: ['banking', 'ai'], requires: ['path-32'],
     videos: [{ url: 'https://www.youtube.com/watch?v=J2IcD9FZvZU', title: 'Designing Idempotent API Endpoints for Payments at Stripe', channel: 'Arpit Bhayani', note: 'API thanh toán idempotent theo Stripe.' }, { url: 'https://www.youtube.com/watch?v=AfkWaDALUsM', title: 'Banking Ledger: System Design Interview with a senior FAANG Engineer', channel: 'interviewing.io', note: 'Mock phỏng vấn thiết kế sổ cái ngân hàng.' }, { url: 'https://www.youtube.com/watch?v=olfaBgJrUBI', title: 'Design a Payment System - System Design Interview', channel: 'Code with Lucian', note: 'Thiết kế hệ thống thanh toán: luồng tiền, PSP, đối soát.' }],
     reads: [{ title: 'Designing robust and predictable APIs with idempotency', url: 'https://stripe.com/blog/idempotency', source: 'Stripe Engineering' }, { title: 'Patterns for Accounting', url: 'https://martinfowler.com/eaaDev/AccountingNarrative.html', source: 'Martin Fowler' }, { title: 'Technical Debt', url: 'https://martinfowler.com/bliki/TechnicalDebt.html', source: 'Martin Fowler' }]
   },
   {
-    id: 'path-26', order: 26, phase: 'Senior', title: 'Nghiệp vụ ngân hàng nâng cao: Stripe, Multi-currency, FX, Card', weeks: '54–56',
+    id: 'path-26', order: 34, phase: 'Senior', title: 'Nghiệp vụ ngân hàng nâng cao: Stripe, Multi-currency, FX, Card', weeks: '60–62',
     goal: 'Stripe Connect, nhiều tiền tệ, FX revaluation, đối soát thẻ, order book, matching engine, period close.',
     lessons: ['lesson-banking-021', 'lesson-banking-022', 'lesson-banking-023', 'lesson-banking-024', 'lesson-banking-025', 'lesson-banking-026', 'lesson-banking-027', 'lesson-banking-028', 'lesson-banking-029', 'lesson-banking-030', 'lesson-banking-031', 'lesson-banking-032', 'lesson-banking-033', 'lesson-banking-034', 'lesson-banking-035', 'lesson-banking-036', 'lesson-banking-037', 'lesson-banking-038', 'lesson-banking-039', 'lesson-banking-040', 'lesson-banking-041', 'lesson-banking-042', 'lesson-banking-043', 'lesson-banking-044'],
     questions: ['banking-006', 'banking-007', 'banking-008', 'banking-009', 'banking-010', 'banking-011'],
@@ -248,7 +275,7 @@ window.PATH = [
     reads: [{ title: 'Designing robust and predictable APIs with idempotency', url: 'https://stripe.com/blog/idempotency', source: 'Stripe Engineering' }]
   },
   {
-    id: 'path-27', order: 27, phase: 'Senior', title: 'Automation Test với Playwright (tuỳ chọn)', weeks: '57–58',
+    id: 'path-27', order: 35, phase: 'Senior', title: 'Automation Test với Playwright (tuỳ chọn)', weeks: '63–64',
     goal: 'Nắm nền tảng automation test: kim tự tháp test, locator/wait, Page Object Model, API automation, mock mạng, chạy song song/sharding, flaky test, visual/contract test.',
     lessons: ['lesson-autotest-001', 'lesson-autotest-002', 'lesson-autotest-003', 'lesson-autotest-004', 'lesson-autotest-005', 'lesson-autotest-006', 'lesson-autotest-007', 'lesson-autotest-008', 'lesson-autotest-009', 'lesson-autotest-010', 'lesson-autotest-011', 'lesson-autotest-012', 'lesson-autotest-013', 'lesson-autotest-014', 'lesson-autotest-015'],
     questions: ['autotest-001', 'autotest-002', 'autotest-004', 'autotest-016', 'autotest-026', 'autotest-032', 'autotest-040', 'autotest-045'],
@@ -257,16 +284,16 @@ window.PATH = [
     reads: [{ title: 'Playwright for Java: Getting started', url: 'https://playwright.dev/java/docs/intro', source: 'Playwright Docs' }, { title: 'Playwright for Java: Page object models', url: 'https://playwright.dev/java/docs/pom', source: 'Playwright Docs' }, { title: 'Eradicating Non-Determinism in Tests', url: 'https://martinfowler.com/articles/nonDeterminism.html', source: 'Martin Fowler' }]
   },
   {
-    id: 'path-28', order: 28, phase: 'Senior', title: 'Frontend cho Java Dev: TypeScript, Next.js, Deploy', weeks: '59–60',
+    id: 'path-28', order: 36, phase: 'Senior', title: 'Frontend cho Java Dev: TypeScript, Next.js, Deploy', weeks: '65–66',
     goal: 'Hiểu TypeScript, Next.js App Router, gọi API Spring Boot, auth, deploy Vercel để làm full-stack.',
     lessons: ['lesson-frontend-001', 'lesson-frontend-002', 'lesson-frontend-003', 'lesson-frontend-004', 'lesson-frontend-005', 'lesson-frontend-006'],
     questions: ['api-009', 'api-010', 'spring-014', 'spring-015', 'security-012', 'security-013', 'devops-001', 'devops-002'],
     quizTopics: ['frontend'], requires: ['path-27'],
-    videos: [],
-    reads: []
+    videos: [{ url: 'https://www.youtube.com/watch?v=D7_ipDqhtwk', title: 'How We Build Effective Agents', channel: 'AI Engineer', note: 'Xây agent hiệu quả.' }, { url: 'https://www.youtube.com/watch?v=LP5OCa20Zpg', title: 'Tips for building AI agents', channel: 'Anthropic', note: 'Đội Anthropic: tool design, đánh giá, lỗi thường gặp.' }],
+    reads: [{ title: 'Building effective agents', url: 'https://www.anthropic.com/engineering/building-effective-agents', source: 'Anthropic' }, { title: 'Tool use with Claude', url: 'https://docs.anthropic.com/en/docs/agents-and-tools/tool-use/overview', source: 'Anthropic Docs' }]
   },
   {
-    id: 'path-29', order: 29, phase: 'Senior', title: 'PostgreSQL vận hành cho backend dev', weeks: '61–62',
+    id: 'path-29', order: 37, phase: 'Senior', title: 'PostgreSQL vận hành cho backend dev', weeks: '67–68',
     goal: 'Tự chẩn đoán và xử lý các sự cố PostgreSQL mà backend Senior hay gặp: bloat và VACUUM, wraparound, PITR sau lệnh xoá nhầm, replication lag và failover, lock queue khi migration, pool cạn và PgBouncer. Thực hành bằng Debug lab {{lab-sql-080}}–{{lab-sql-085}} ở mục #/labs, mỗi lab là một sự cố trong danh sách trên.',
     lessons: ['lesson-db-032', 'lesson-db-034', 'lesson-db-035'],
     questions: ['db-012', 'db-054', 'sql-055', 'sql-067', 'db-019', 'db-035', 'db-016', 'db-049'],

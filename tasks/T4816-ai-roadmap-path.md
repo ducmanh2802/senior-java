@@ -1,6 +1,6 @@
 # T4816 — Lộ trình AI cho dev đầy đủ trong window.PATH (path.js)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/path.js`
 After: T4815
@@ -24,3 +24,12 @@ Ràng buộc:
 Nghiệm thu: `node --check js/data/path.js`; `node scripts/check-path-media.js` không lỗi; `node scripts/validate.js` → `OK — không có lỗi.` (không có lesson lặp trong PATH, requires hợp lệ); `node scripts/check-owned.js tasks/T4816-ai-roadmap-path.md` → `check-owned: OK`. KHÔNG commit. Xong: `Status: DONE`, Notes ghi bảng chặng → bài.
 
 ## Notes
+
+Bảng chặng → bài:
+- path-23 (Nền tảng LLM & prompt): lesson-ai-001, 006, 027, 028, 029, 030, claude-002, 003
+- path-24 (RAG từ gốc): lesson-ai-003, 005, 009, 014, 019, 020
+- path-30 (Agent, tool & MCP): lesson-ai-007, 008, 011, 012, 023, 024, claude-001, 004, 005
+- path-31 (Spring AI & dự án RAG): lesson-ai-015, 016, 017, 018, 031, 032
+- path-32 (Production, bảo mật & observability): lesson-ai-010, 013, 021, 022, 025, 026, 033, 034, claude-010
+- path-25..29: order/weeks dời +6 (requires path-24 → path-32).
+Reviewed-by: opencode (T4816R)
