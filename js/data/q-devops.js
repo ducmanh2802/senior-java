@@ -29025,4 +29025,319 @@ Tôi không dùng SLO HTTP để đo async/batch. Tôi đo lag theo partition v�
   ],
   tags: ['Kafka', 'consumer lag', 'SLO', 'SLI', 'burn rate', 'batch', 'reconciliation', 'alerting']
 },
+{
+  id: 'devops-314',
+  topic: 'devops',
+  level: 'senior',
+  q: `Service thanh toán 6 replica trên Kubernetes. Pipeline CI/CD chỉ chạy {{kubectl apply}} (hoặc để Argo CD tự sync) rồi báo "deploy thành công"; ba ngày sau khi điều tra sự cố bạn mới biết production vẫn chạy image cũ vì Pod mới không bao giờ Ready. Bạn thiết kế bước xác minh rollout, cảnh báo và kiểm tra image thực sự chạy trong Pod thế nào để không có "deploy xanh giả", kể cả khi deploy bằng tag bị node dùng image cũ trong cache?`,
+  a: `**Tóm tắt:** {{kubectl apply}} trả về thành công chỉ có nghĩa API server đã nhận manifest mới, hoàn toàn không có nghĩa Pod mới chạy được hay đã thay thế bản cũ. Rollout chỉ "xong" khi controller đã xử lý spec mới nhất, mọi replica dùng template mới đều Ready và giữ ổn định; nếu Pod mới không Ready, Deployment giữ Pod cũ để tránh downtime, sau {{progressDeadlineSeconds}} chỉ báo condition Progressing=False chứ không tự rollback. Vì vậy pipeline phải chờ rollout status, kiểm tra observedGeneration, số replica available/updated, kiểm tra digest image thực chạy trong Pod, gọi smoke test qua Service và có cảnh báo riêng cho rollout kẹt — nếu không, "deploy xanh giả" sẽ im lặng tới khi có sự cố.
+
+### Hiểu nhanh
+- **Manifest** là file YAML mô tả trạng thái mong muốn (image, số replica, probe...), giống đơn đặt hàng. Apply manifest là giao đơn, chưa phải hàng đã lên kệ.
+- **Deployment / ReplicaSet**: Deployment giữ lịch sử mong muốn; mỗi phiên bản Pod template tạo một ReplicaSet để quản lý các Pod của phiên bản đó. Giống quản lý ca: đổi quy trình thì mở tổ mới, tổ cũ vẫn làm cho tới khi tổ mới đủ người và bàn giao xong.
+- **Rollout** là quá trình thay dần Pod cũ bằng Pod mới theo {{maxSurge}} (cho phép tạo thêm tối đa bao nhiêu Pod) và {{maxUnavailable}} (cho phép thiếu tối đa bao nhiêu Pod so với mong muốn).
+- **Ready / readinessProbe**: Kubernetes coi Pod sẵn sàng nhận traffic khi readinessProbe đạt liên tục. Pod ở trạng thái Running chưa chắc đã Ready; Running chỉ nghĩa container đang chạy, Ready mới là đã vào danh sách nhận request.
+- **observedGeneration / generation**: mỗi lần bạn sửa spec, {{generation}} tăng lên; {{observedGeneration}} là lần sửa mới nhất mà Deployment controller đã xử lý. Hai số lệch nhau nghĩa là controller chưa xử lý xong spec mới.
+- **progressDeadlineSeconds**: thời gian tối đa Deployment được phép "không tiến triển" (mặc định 600 giây). Quá hạn, controller đặt condition {{Progressing=False}} với lý do {{ProgressDeadlineExceeded}}, nhưng **không** tự rollback; Pod cũ vẫn tiếp tục phục vụ.
+- **Image digest**: hash nội dung image (dạng {{sha256:...}}) không đổi khi nội dung không đổi. Tag như {{v1.4.2}} có thể bị build đè lên; digest thì không. Deploy theo digest là cách duy nhất bảo đảm đúng byte code đã test.
+- **imagePullPolicy**: quy tắc node có kéo image mới hay dùng bản đã cache. Với tag không phải {{latest}}, mặc định là {{IfNotPresent}}: nếu node đã có tag đó (dù nội dung đã bị đẩy đè), node không kéo lại.
+- **kubectl rollout status / rollout undo**: lệnh chờ rollout xong (trả mã lỗi khác 0 nếu timeout hoặc kẹt) / quay về ReplicaSet revision trước đó.
+- **GitOps / Argo CD**: công cụ đồng bộ cluster theo Git. Trạng thái {{Synced}} chỉ nói manifest trên cluster khớp với Git; {{Healthy}} mới là workload thực sự khỏe. Synced không đồng nghĩa Healthy.
+- **minReadySeconds**: Pod phải Ready liên tục chừng này giây mới được tính available; dùng để chặn kiểu "Ready chớp nhoáng rồi chết".
+
+### Vì sao pipeline xanh mà production vẫn bản cũ
+Kịch bản điển hình của "deploy xanh giả" gồm 5 bước:
+1. Pipeline chạy {{kubectl apply}} (hoặc Argo CD sync). API server nhận manifest, {{generation}} tăng; lệnh trả về 0 ngay. Nếu pipeline chỉ dừng ở đây thì nó đã báo xanh từ giây thứ nhất.
+2. Deployment tạo ReplicaSet mới. Vì {{maxUnavailable=0}}, controller không được giảm Pod cũ khi chưa có Pod mới thay thế; nó tạo thêm 1 Pod mới ({{maxSurge=1}}).
+3. Pod mới chạy nhưng readinessProbe thất bại mãi: thiếu khóa ConfigMap, thiếu Secret, migration DB chưa xong, sai port, hoặc app crash. Pod ở Running/NotReady hoặc CrashLoopBackOff.
+4. Controller không dám giảm Pod cũ, nên 6 Pod cũ vẫn phục vụ traffic như không có chuyện gì. Monitoring theo 5xx và latency vẫn xanh vì service vẫn đang chạy bản cũ.
+5. Khoảng 10 phút sau, Deployment ghi condition {{Progressing=False}} (ProgressDeadlineExceeded). Không ai thấy nếu không có alert; đến khi cần bản mới vá lỗi mới phát hiện "prod chưa hề chạy bản mới".
+
+Điểm cốt lõi: Deployment giữ Pod cũ là **hành vi tốt** để bảo vệ uptime, nhưng nó biến lỗi deploy thành thất bại **im lặng**: hệ thống chạy tốt với phiên bản sai. Vì vậy phải đo đúng câu hỏi "bản mới có thực sự phục vụ không", không chỉ đo "service có trả 200 không".
+
+### Deploy bằng tag có thể "không đổi gì"
+Một cái bẫy thứ hai: deploy tag có thể đổi được, ví dụ {{image: payment:v1.4.2}}.
+- Nếu pipeline build lại và đẩy cùng tag {{v1.4.2}} lên registry, manifest không đổi chuỗi image nên Pod template **không đổi** → Deployment không tạo rollout mới nào cả.
+- Ngay cả khi template có đổi chỗ khác, node đã cache {{v1.4.2}} từ lần trước và {{imagePullPolicy: IfNotPresent}} nên vẫn dùng image cũ trong cache.
+- Cách đúng: pipeline build xong lấy digest {{registry/payment@sha256:...}}, ghi digest đó vào manifest/values, deploy bằng digest. Digest mới khi nội dung đổi nên rollout chắc chắn xảy ra; node có cache thì đó chính là đúng image đã test, không phải bản khác.
+
+### Thiết kế bước xác minh trong pipeline
+1. **Deploy bằng digest** và ghi lại digest mong đợi (từ registry, không tự tính lại bằng tay).
+2. **Chờ rollout**: {{kubectl rollout status deployment/payment --timeout=12m}}; nếu exit code khác 0 thì job đỏ. Với Argo CD, đừng chỉ nhìn Synced: chờ sync operation xong và health của Application đạt, đồng thời kiểm tra sync revision đúng commit/image mong đợi.
+3. **Kiểm tra status của Deployment** (lặp tới khi đạt hoặc timeout): {{observedGeneration == generation}}; {{updatedReplicas == desired}}; {{availableReplicas == desired}}; {{unavailableReplicas == 0}}; {{replicas == desired}} (không còn Pod cũ); condition {{Progressing}} không phải False/Unknown. Dùng {{minReadySeconds}} (ví dụ 15–30 giây) để Pod phải ổn định trước khi tính available.
+4. **Kiểm tra digest thực trong Pod**: lấy {{containerStatuses[].imageID}} của mọi Pod Ready thuộc Deployment, so digest với digest đã build. Nếu lệch → fail ngay. Cách này bắt được cả image cache lẫn deploy nhầm image.
+5. **Smoke test qua Service/Ingress**: gọi vài request thật (không phải chỉ /health), kiểm tra endpoint version trả build SHA, kết quả nghiệp vụ cơ bản, và xác nhận request đi qua LB tới bản mới. Pod Ready nhưng Service/Ingress/config chưa đúng vẫn là deploy lỗi.
+6. **Cửa sổ ổn định sau rollout**: theo dõi thêm 3–5 phút restart count, readiness, 5xx, latency; nếu Pod vừa Ready rồi restart liên tục thì pipeline đã báo xanh quá sớm.
+7. **Khóa deploy và alert rollout kẹt**: chỉ một deploy chạy tại một thời điểm (khóa/lease hoặc GitOps một nguồn); deploy chồng nhau làm generation đổi liên tục và khó biết bản nào đang lên. Alert trực tiếp trên condition {{Progressing=False}}, thời gian rollout vượt ngưỡng, hoặc {{availableReplicas < desired}} — đừng chỉ alert 5xx vì lúc Pod mới fail thì 5xx vẫn thấp (bản cũ đang gánh).
+
+| Lớp kiểm tra | Trả lời câu hỏi gì | Bắt được lỗi | Không bắt được |
+|---|---|---|---|
+| apply/sync trả 0 | API nhận manifest chưa | cú pháp, RBAC, admission reject | Pod có chạy được không |
+| rollout status | Controller hội tụ trong timeout chưa | Pod không Ready, progress deadline | image có thể vẫn là tag cũ nếu deploy tag |
+| status + digest | Đúng số replica, đúng digest đang phục vụ | Pod cũ còn sót, image cache, deploy nhầm | app Ready nhưng logic sai |
+| smoke qua LB | Request thật tới bản mới chưa | routing, version, cấu hình sai | lỗi hiếm; lỗi chậm 30 phút sau |
+| cửa sổ ổn định + alert | Ổn định thật không | restart loop muộn, rollback chưa xong | lỗi chỉ lộ ở tải cao giờ sau |
+
+~~~seq
+title: Kiểm chứng deploy thay vì tin kubectl apply
+actors: Pipeline | K8s API | Deployment | Pod mới | LB
+Pipeline -> K8s API: apply manifest bằng digest
+K8s API --> Pipeline: nhận spec, generation tăng
+K8s API -> Deployment: tạo ReplicaSet mới
+Deployment -> Pod mới: tạo Pod, giữ Pod cũ vì maxUnavailable=0
+Pod mới -> Pod mới: chạy nhưng readinessProbe thất bại
+Pipeline -> K8s API: rollout status, chờ tối đa 12 phút
+K8s API --> Pipeline: ProgressDeadlineExceeded, exit mã lỗi
+Pipeline -> K8s API: đọc status và imageID của Pod mới
+Pipeline -> LB: gọi smoke test, so build SHA trả về
+LB --> Pipeline: vẫn trả bản cũ hoặc lỗi, pipeline đỏ
+~~~
+
+Đoạn Java dưới đây tóm gọn phép kiểm tra status; pipeline thật đọc các field này từ JSON của Deployment và bổ sung phép so digest.
+
+~~~java
+/** Kiểm tra trạng thái Deployment đã thực sự hội tụ về bản mới chưa. */
+public class RolloutGate {
+    record Status(long generation, long observedGeneration, int desired,
+                  int replicas, int updatedReplicas, int availableReplicas,
+                  int unavailableReplicas, boolean progressing) {}
+
+    static boolean rolloutVerified(Status s) {
+        // Controller chưa xử lý spec mới nhất thì mọi số liệu phía dưới đều cũ
+        if (s.observedGeneration() != s.generation()) return false;
+        // Progressing=False (ProgressDeadlineExceeded) hoặc Unknown (bị pause) đều chưa xong
+        if (!s.progressing()) return false;
+        // Không còn Pod cũ; mọi replica mong muốn đã dùng template mới
+        if (s.replicas() != s.desired() || s.updatedReplicas() != s.desired()) return false;
+        // Mọi Pod đều available và không còn unavailable
+        if (s.availableReplicas() != s.desired() || s.unavailableReplicas() != 0) return false;
+        return s.desired() > 0; // tránh coi việc scale về 0 là thành công
+    }
+}
+~~~
+
+### Ví dụ đời thực
+Service thanh toán 6 replica, deploy {{v1.4.2}} lúc 23:10. Pipeline chỉ chạy {{kubectl apply}} rồi kết thúc xanh lúc 23:10:12. Thực tế bản {{v1.4.2}} cần một khóa ConfigMap mới nhưng quên thêm; Pod mới CrashLoopBackOff. Vì {{maxUnavailable=0}}, 6 Pod {{v1.4.1}} vẫn chạy và phục vụ bình thường; lúc 23:20 Deployment chuyển {{Progressing=False}} (ProgressDeadlineExceeded) nhưng không có alert nào gắn với condition này. Ba ngày sau, khi cần bản {{v1.4.2}} để vá lỗi, on-call mới phát hiện production chưa từng chạy bản mới và mất thêm 2 giờ tìm hiểu. Sau đó team: deploy bằng digest, thêm rollout status + kiểm tra digest + smoke test /version vào pipeline, bật cảnh báo Progressing=False và thêm {{minReadySeconds: 20}}. Kết quả 6 tháng sau: 0 lần deploy xanh giả, thời gian phát hiện rollout kẹt từ 3 ngày còn dưới 2 phút; một lần Pod mới thiếu Secret đã bị chặn ngay ở bước chờ rollout, bản cũ tiếp tục chạy đến khi fix.
+
+### Lỗi hay gặp
+1. **Chỉ chạy apply/sync rồi báo thành công**: bỏ qua toàn bộ vòng đời Pod. Sửa: bắt buộc chờ rollout status và kiểm tra status.
+2. **Deploy bằng tag mutable**: đẩy đè tag làm template không đổi hoặc node dùng cache cũ. Sửa: build lấy digest, deploy bằng digest, kiểm tra imageID.
+3. **Chỉ nhìn Pod Running**: Running nhưng chưa Ready vẫn không nhận traffic. Sửa: kiểm tra availableReplicas/updatedReplicas và condition.
+4. **Nhầm Synced với Healthy ở GitOps**: manifest khớp Git nhưng Deployment kẹt vẫn để Argo báo Synced. Sửa: chờ health/operation, alert condition kẹt; hiểu health của custom resource có thể chưa được đánh giá.
+5. **Timeout rollout quá ngắn hoặc bỏ qua exit code**: job kết thúc trước khi biết kết quả. Sửa: timeout đủ lớn (và lớn hơn progressDeadlineSeconds), fail job khi rollout status lỗi.
+6. **Không kiểm tra ngoài Service/Ingress**: Pod Ready nhưng routing/Ingress/version endpoint sai. Sửa: smoke test thật qua LB và so build SHA.
+7. **Chỉ alert 5xx**: khi bản mới chưa Ready, bản cũ vẫn gánh nên 5xx thấp, không có tín hiệu. Sửa: alert trên Progressing=False, rollout age, availableReplicas < desired.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không coi lệnh apply trả về 0 là deploy xong. Với tôi rollout có ba lớp cần kiểm chứng: API đã nhận manifest chưa, controller đã hội tụ chưa, và request thật đã được phục vụ bởi đúng image chưa. Trong pipeline tôi deploy bằng digest, chờ kubectl rollout status với timeout, kiểm tra observedGeneration khớp generation, updatedReplicas và availableReplicas bằng số mong muốn, unavailableReplicas bằng 0, và condition Progressing không bị ProgressDeadlineExceeded. Tiếp đó tôi so imageID trong containerStatuses của mọi Pod Ready với digest đã build, gọi smoke test qua Service và kiểm tra endpoint version trả đúng build SHA. Tôi cũng chờ thêm vài phút với minReadySeconds và theo dõi restart, readiness, 5xx trước khi báo thành công. Điểm quan trọng là khi Pod mới không Ready, Deployment giữ Pod cũ để tránh downtime nên hệ thống vẫn xanh dù bản mới chưa từng lên; vì vậy tôi phải alert trực tiếp trên condition Progressing=False hoặc thời gian rollout vượt ngưỡng, chứ không chỉ alert 5xx. Với Argo CD, Synced chỉ là manifest khớp Git, còn Healthy mới là workload khỏe. Cuối cùng tôi khóa để chỉ một deploy chạy tại một thời điểm.
+
+> Senior tip: Khi nghi ngờ "deploy xong mà không thấy gì đổi", đừng đọc log CI trước: hãy so imageID thực trong Pod với digest đã build và xem condition Progressing/ProgressDeadlineExceeded của Deployment. Hai chỗ đó trả lời nhanh hơn mọi dashboard.
+`,
+  follow: [
+    'Làm sao phân biệt rollout kẹt do readinessProbe sai, do thiếu tài nguyên node, hay do lỗi cấu hình khi deployment không tiến triển?',
+    'Vì sao deploy theo digest an toàn hơn tag, và làm sao kiểm tra imageID của Pod mà không cấp quá nhiều quyền kubectl cho CI?',
+    'Khi rollout kẹt, khi nào nên tự động kubectl rollout undo, khi nào nên giữ Pod cũ và fix-forward vì có migration DB?'
+  ],
+  tags: ['Kubernetes', 'Deployment', 'rollout', 'readinessProbe', 'progressDeadlineSeconds', 'image digest', 'Argo CD', 'CI/CD']
+},
+{
+  id: 'devops-315',
+  topic: 'devops',
+  level: 'senior',
+  q: `Service thanh toán chỉ có 20 request/giây nên canary 5% chỉ khoảng 1 request/giây. Bạn đặt cửa sổ phân tích 10 phút và luật "error rate > 1% thì tự rollback, còn lại tự promote". Kết quả: có lần bug ảnh hưởng khoảng 0,9% request lọt qua vì cửa sổ 10 phút chỉ có 5–6 lỗi; có lần một timeout của đối tác làm canary bị rollback oan. Bạn thiết kế quy tắc quyết định canary cho lưu lượng thấp thế nào: đủ mẫu, metric tách baseline, xử lý "no data", tín hiệu cứng và trạng thái HOLD?`,
+  a: `**Tóm tắt:** Canary chỉ có ý nghĩa khi mẫu đủ lớn và đo đúng đối tượng. Ở 20 RPS, canary 5% là 1 RPS, 10 phút chỉ có khoảng 600 request; một lỗi đã là 0,17%, và ngay cả khi tỉ lệ lỗi nền là 0,2% thì vẫn có khoảng 30% cửa sổ có 0 lỗi. Vì vậy luật "rate > 1% thì rollback, còn lại promote" vừa bỏ sót bug (bug 0,9% vẫn có khoảng 70% cửa sổ chỉ ra ≤ 6 lỗi, không "vượt 1%") vừa rollback oan khi mẫu số nhỏ. Thiết kế đúng: tách metric canary/baseline, kiểm tra tỉ lệ traffic thực, yêu cầu số mẫu tối thiểu và bằng chứng thống kê, thêm tín hiệu cứng (crash, restart, exception mới, readiness), và dùng 3 trạng thái PROMOTE / ROLLBACK / HOLD — tuyệt đối không tự promote khi 0/0 hoặc thiếu mẫu.
+
+### Hiểu nhanh
+- **Canary** là đưa một phần nhỏ traffic sang phiên bản mới để so với phiên bản cũ (baseline) trước khi mở rộng. Giống cho 5% khách dùng thử món mới rồi hỏi lỗi trước khi bán toàn quán.
+- **RPS** là request/giây. 20 RPS nghĩa là trung bình mỗi giây 20 request.
+- **Error rate (tỉ lệ lỗi)** là số request lỗi chia tổng request trong cùng cửa sổ thời gian, cùng định nghĩa. Một lỗi trên 600 request là 0,17%; 6 lỗi trên 600 là 1%.
+- **Biến động ngẫu nhiên / khoảng tin cậy**: khi tỉ lệ lỗi nhỏ, số lỗi quan sát trong N request dao động ngẫu nhiên. Khoảng tin cậy là khoảng mà tỉ lệ lỗi thật có khả năng nằm trong đó; mẫu càng nhỏ khoảng càng rộng. Ví dụ với xác suất lỗi thật 0,2% trên 600 request, kỳ vọng là 1,2 lỗi và có khoảng 30% khả năng không thấy lỗi nào.
+- **Phân phối Poisson**: công thức xấp xỉ cho số lần lỗi hiếm trong một khoảng thời gian; dùng để hiểu vì sao 0 hay 5–6 lỗi không nói lên nhiều khi mẫu nhỏ.
+- **p99**: 99% request nhanh hơn ngưỡng này; với 600 request, p99 gần như là vài request chậm nhất nên một timeout đơn lẻ làm nó nhảy mạnh.
+- **No data / 0/0**: query không trả dữ liệu hoặc tử số/mẫu số đều bằng 0. 0/0 **không phải** 0% lỗi; rất nhiều dashboard và analysis mặc định biến 0/0 thành "đạt".
+- **Success rate nghiệp vụ**: tỉ lệ giao dịch thành công thực sự (đã trừ lỗi nghiệp vụ hợp lệ như thẻ hết tiền). Sparse hơn error rate kỹ thuật nên càng dễ nhiễu.
+- **Tín hiệu cứng (hard signal)**: bằng chứng không phụ thuộc thống kê — Pod canary CrashLoop/OOM, readiness fail, exception mới trong code mới (ví dụ NPE), hoặc lỗi 100% ở một endpoint.
+- **HOLD / inconclusive**: chưa đủ bằng chứng để promote hay rollback; giữ nguyên tỉ lệ canary, kéo dài cửa sổ hoặc báo người, không tự chuyển 100%.
+- **Kiểm định tuần tự (sequential test)**: xem dữ liệu dần dần và dừng khi đủ bằng chứng thay vì chờ đủ 10 phút cố định; phải thiết kế để kiểm soát tỉ lệ báo động giả.
+
+### Toán đơn giản: vì sao 600 request không đủ
+Lấy trên 20 RPS, canary 5% = 1 RPS, cửa sổ 10 phút:
+
+| Đại lượng | Giá trị | Ý nghĩa |
+|---|---|---|
+| Request tới canary | 600 | 1 lỗi = 0,17%; 6 lỗi = 1% |
+| Lỗi kỳ vọng nền 0,2% | 1,2 | khoảng 30% cửa sổ có 0 lỗi dù hệ thống bình thường |
+| Bug thật 0,9% | 5,4 lỗi kỳ vọng | luật >1% cần ≥ 7 lỗi; khoảng 70% cửa sổ có ≤ 6 lỗi nên không rollback |
+| Bug thật 1% | 6 lỗi kỳ vọng | khoảng 61% cửa sổ có ≤ 6 lỗi, tức vẫn bị bỏ sót |
+| Muốn phân biệt 0,2% với 1% | xấp xỉ 1.100–1.200 request mỗi nhánh | ở 1 RPS cần khoảng 20 phút; ở 25% (5 RPS) cần khoảng 4 phút |
+| p99 với 600 request | request chậm thứ ~6 | một timeout của đối tác đủ làm p99 vọt, lần sau lại bình thường |
+
+Với mẫu số vài chục request, 1 lỗi có thể là 2–3% và kích hoạt rollback; với mẫu 600, 1 lỗi chỉ 0,17%. Cùng một tỉ lệ thật nhưng kết luận trái ngược — đó là lý do phải có **số mẫu tối thiểu** và **ngưỡng có số lỗi tối thiểu**, hoặc dùng khoảng tin cậy/kiểm định tuần tự thay vì so một con số điểm.
+
+### Tách đúng metric và kiểm tra traffic thực
+- Query riêng canary và baseline bằng label phiên bản/ReplicaSet/{{pod-template-hash}} (bounded cardinality), cùng cửa sổ, cùng định nghĩa lỗi; không lấy tổng service rồi trừ cảm giác. Nếu metric lỗi thiếu label phiên bản, {{0}} có thể là "không có dữ liệu" chứ không phải "không lỗi".
+- Mẫu số phải là request **của canary**. Nếu dashboard dùng tổng request của cả service làm mẫu số, 5% lỗi của canary bị pha loãng.
+- Trước khi phân tích, kiểm tra tỉ lệ traffic thực tế: canary có nhận đúng khoảng 5% ± 1 điểm không. Nếu không, dữ liệu không đại diện: client dùng HTTP keep-alive/gRPC bám một Pod cũ, sticky session, DNS cache hoặc ingress chia không đều khiến canary gần như 0 request. Lúc đó **HOLD/điều tra**, không promote vì "không thấy lỗi".
+- Loại lỗi nghiệp vụ (thẻ hết tiền, sai OTP) khỏi error rate kỹ thuật; theo dõi success rate nghiệp vụ riêng vì nó thường ít mẫu hơn nhiều.
+- So canary với baseline **cùng lúc** (control), không so với hôm qua; traffic mix đổi theo giờ làm tỉ lệ lỗi nền đổi.
+- Xử lý no data tường minh: query rỗng, mẫu số 0, hoặc chỉ có 1–2 request đều là INCONCLUSIVE, không phải PASS. Kiểm thử nhánh này trong pipeline (đổi tên label để chắc chắn nó không promote bừa).
+
+### Quyết định ba trạng thái và tín hiệu cứng
+- **ROLLBACK**: tín hiệu cứng (CrashLoop/OOM/restart, readiness, exception mới trong code mới, lỗi 100% một endpoint) hoặc đã đủ mẫu và tỉ lệ lỗi vượt ngưỡng (hay vượt baseline cùng lúc) có ý nghĩa thống kê. Tín hiệu cứng không cần đợi đủ 1.200 request.
+- **PROMOTE**: chỉ khi đủ mẫu tối thiểu, traffic share đúng, các guardrail ổn định, và lỗi không vượt ngưỡng, không cao hơn baseline có ý nghĩa thống kê (hoặc khoảng tin cậy cho phép kết luận như vậy).
+- **HOLD**: chưa đủ mẫu, no data, traffic share lệch, hoặc kết quả lúc đạt lúc không. HOLD không phải thất bại; nó kéo dài cửa sổ, bật thêm traffic thử nghiệm, hoặc chuyển người quyết định; quá hạn mà vẫn chưa kết luận thì giữ bản cũ và báo, đừng tự promote mù.
+
+~~~java
+/** Khung quyết định tối thiểu cho canary lưu lượng thấp. */
+public class CanaryGate {
+    static final long MIN_REQUESTS = 1_200;      // ví dụ: đủ cho khác biệt khoảng 0,8 điểm % ở mức lỗi thấp
+    static final double MAX_ERROR_RATE = 0.01;   // ngưỡng 1%
+
+    enum Decision { PROMOTE, ROLLBACK, HOLD }
+
+    static Decision decide(long requests, long errors, boolean hardSignal) {
+        if (hardSignal) return Decision.ROLLBACK;          // crash, OOM, exception mới: không cần đủ mẫu
+        if (requests == 0) return Decision.HOLD;           // 0/0 không phải 0% lỗi
+        double errorRate = (double) errors / requests;
+        if (requests < MIN_REQUESTS) return Decision.HOLD; // thiếu mẫu: không tự promote
+        // Đủ mẫu và tỉ lệ vượt ngưỡng (với ngưỡng 1% và mẫu 1.200 thì cần từ 13 lỗi)
+        if (errorRate > MAX_ERROR_RATE) return Decision.ROLLBACK;
+        return Decision.PROMOTE;
+    }
+}
+~~~
+Khung này chỉ minh hoạ luật tối thiểu; production nên dùng khoảng tin cậy (Wilson/Clopper-Pearson) hoặc kiểm định tuần tự và đưa cả traffic share vào điều kiện.
+
+### Khi thiếu mẫu: tăng mẫu an toàn thay vì hạ chuẩn
+- **Kéo dài cửa sổ** (30–60 phút) và chạy ở giờ cao điểm; 20 RPS cả ngày mới đủ nhanh hơn.
+- **Tăng tỉ lệ canary sớm** (10–25%) nếu blast radius chấp nhận được, kèm phê duyệt; 25% cho 5 RPS, 1.200 request chỉ khoảng 4 phút.
+- **Traffic thử nghiệm có kiểm soát**: tài khoản test/sandbox, header đánh dấu test, gọi đúng bản canary qua routing; không dùng thẻ/khách thật và không tạo giao dịch thật khó hoàn. Synthetic phải đi qua đường thật (Ingress → Service → Pod canary) để test cả cấu hình/routing.
+- **Kiểm định tuần tự** để dừng sớm khi tín hiệu rõ, thay vì cố định 10 phút; nhớ tính đến việc xem nhiều lần làm tăng nguy cơ báo động giả.
+- **Ưu tiên tín hiệu cứng/leading**: exception mới, restart, log lỗi theo mẫu, readiness; chúng phát hiện lỗi nhanh hơn chờ tỉ lệ lỗi đủ mẫu. Với lỗi nghiệp vụ hiếm, bổ sung đối soát/kiểm tra bất biến (số tiền, trạng thái giao dịch) thay vì chỉ dựa error rate.
+
+### Ví dụ đời thực
+Service thanh toán 20 RPS, canary 5% (1 RPS), cửa sổ 10 phút = 600 request, tỉ lệ lỗi nền 0,2%. Bug mới lỗi với một dải BIN thẻ hiếm khoảng 0,9% request; cửa sổ đó có 6 lỗi = đúng 1,0% nên luật "> 1%" không rollback và canary được promote. Lên 100% xong, trong 2 giờ sau có khoảng 1.300 giao dịch lỗi (0,9% của khoảng 144.000 request) mới lộ. Lần khác, canary mới nhận 40 request đầu tiên, một timeout của đối tác làm 1/40 = 2,5% > 1% → rollback oan, mất 25 phút điều tra. Team sửa: thêm 20 RPS synthetic có header test và tài khoản test đi qua Service (canary nhận khoảng 5% theo tỉ lệ chia traffic), chạy bước 5% tối thiểu 30 phút hoặc nâng 20% ở giờ thấp điểm, kiểm tra traffic share 5% ± 1, thêm tín hiệu cứng NPE/restart, đủ 1.200 mẫu mới được promote, trạng thái HOLD khi no data. Kết quả: bug 0,9% (cao hơn baseline 0,2% có ý nghĩa thống kê) bị bắt sau 18 phút (khoảng 2.200 request, 20 lỗi) và tự rollback; 3 tháng sau có 0 rollback oan (trước đó 4 lần), 2 lần HOLD do no data được người xử lý thay vì promote bừa.
+
+### Lỗi hay gặp
+1. **Luật tỉ lệ trên mẫu nhỏ**: 1 lỗi/40 request = 2,5% gây rollback oan; 6/600 = 1% không vượt ngưỡng nên lọt bug. Sửa: mẫu tối thiểu + số lỗi tối thiểu + khoảng tin cậy/kiểm định tuần tự.
+2. **Coi 0/0 hoặc query rỗng là 0% lỗi**: label sai, canary không nhận traffic, metric chưa có dữ liệu → auto promote. Sửa: trạng thái HOLD/inconclusive và kiểm tra traffic share.
+3. **Dùng tổng service làm mẫu số**: tỉ lệ canary bị pha loãng 20 lần. Sửa: query theo phiên bản/ReplicaSet; xác nhận mẫu số là request canary.
+4. **Chỉ dựa error rate, bỏ tín hiệu cứng**: Pod CrashLoop nhưng chưa đủ mẫu vẫn chờ. Sửa: rollback ngay khi CrashLoop/OOM/exception mới/readiness fail.
+5. **Không kiểm tra traffic thực**: canary 5% cấu hình nhưng thực nhận 0,2% do keep-alive/gRPC/routing; dữ liệu không đại diện. Sửa: so share thực, dùng L7 routing hoặc synthetic khi cần.
+6. **Đặt cửa sổ quá ngắn cho p99**: p99 của 600 request phụ thuộc vài request cuối, lúc xanh lúc đỏ. Sửa: đủ mẫu cho percentile hoặc dùng ngưỡng chặt với minimum request + so baseline.
+7. **Chỉ so với hôm qua**: traffic mix đổi, giờ cao điểm khác. Sửa: so canary với baseline cùng thời điểm.
+
+### Trả lời mẫu khi phỏng vấn
+Với lưu lượng thấp, tôi không tin một ngưỡng tỉ lệ trên mẫu nhỏ. Ở 20 RPS, canary 5% là 1 RPS, 10 phút chỉ 600 request; nếu tỉ lệ lỗi nền 0,2% thì kỳ vọng chỉ 1,2 lỗi và 30% khả năng thấy 0 lỗi, còn bug 1% cũng có khoảng 60% cửa sổ chỉ ra 6 lỗi trở xuống. Tôi tách query canary và baseline theo label phiên bản, kiểm tra traffic share thực, loại lỗi nghiệp vụ, so hai bên cùng thời điểm và yêu cầu đủ mẫu, ví dụ hơn một nghìn request mỗi nhánh cho khác biệt 0,2% so với 1%, kèm kiểm định tuần tự hoặc khoảng tin cậy. Nếu thiếu mẫu, 0/0 hoặc query rỗng thì tôi trả HOLD, không promote. Tôi cũng có tín hiệu cứng để rollback sớm: CrashLoop, OOM, restart, readiness fail, exception mới. Để đủ mẫu an toàn, tôi kéo dài cửa sổ, chạy giờ cao điểm, nâng tỉ lệ sớm có phê duyệt hoặc dùng synthetic traffic qua đúng đường thật với tài khoản test. Quyết định luôn là PROMOTE, ROLLBACK hoặc HOLD, và tôi kiểm thử nhánh no data.
+
+> Senior tip: Canary ở low-traffic hay "xanh" vì không đủ mẫu để thấy lỗi, không phải vì code tốt. Trước khi tin một canary xanh, hãy hỏi: mẫu số là bao nhiêu, traffic share thực có đúng không, và có tín hiệu cứng nào không; nếu không, hãy kéo dài hoặc bơm traffic thử nghiệm thay vì kết luận.
+`,
+  follow: [
+    'Làm sao kiểm tra traffic share thực của canary khi client giữ kết nối HTTP keep-alive hoặc gRPC, và cần sửa routing ở tầng nào?',
+    'Khi service có cả lỗi nghiệp vụ (thẻ hết tiền) lẫn lỗi kỹ thuật, bạn định nghĩa error rate và success rate thế nào cho canary?',
+    'Làm sao dùng kiểm định tuần tự cho canary mà không làm tăng tỉ lệ rollback oan do xem dữ liệu nhiều lần?'
+  ],
+  tags: ['Kubernetes', 'canary', 'SLO', 'low traffic', 'sample size', 'auto rollback', 'Prometheus', 'Argo Rollouts']
+},
+{
+  id: 'devops-316',
+  topic: 'devops',
+  level: 'lead',
+  q: `Nửa đêm on-call chụp heap dump (ảnh chụp toàn bộ bộ nhớ JVM) của Pod Java để điều tra OOM rồi upload lên ticket cho vendor phân tích. Hôm sau bảo mật phát hiện file chứa plaintext DB password và API key đối tác, và staging đang dùng chung API key production. Ngoài việc không commit secret vào Git, bạn phải thiết kế gì để secret không rò rỉ lúc chạy (env, JVM args, Actuator, log, heap/crash dump, APM), cô lập secret giữa các môi trường, và xử lý thế nào khi secret đã lộ?`,
+  a: `**Tóm tắt:** Không commit secret vào Git mới chỉ chặn một cửa; khi app chạy, secret vẫn nằm trong bộ nhớ, biến môi trường, tham số JVM, log, heap dump, Actuator và báo cáo lỗi/APM. Thiết kế đúng gồm ba lớp: giảm số nơi secret xuất hiện (mount file + configtree thay vì env/{{-D}}); kiểm soát đường đọc và ghi (management port riêng, không expose env/configprops/heapdump, log đã che, dump được phân loại là tài liệu mật); cô lập mạnh giữa môi trường và service (dev/staging không bao giờ dùng key production, IAM tối thiểu, audit). Khi đã lộ, mặc định coi như bị chiếm: cách ly file, xoay và revoke mọi credential liên quan, điều tra audit rồi mới khắc phục nguyên nhân — xóa file không cứu được secret đã bị copy.
+
+### Hiểu nhanh
+- **Secret**: dữ liệu dùng để xác thực hoặc ký (mật khẩu DB, API key, token, khóa JWT), khác với cấu hình thường như URL hay timeout. Ví dụ mật khẩu két sắt khác với giờ mở cửa.
+- **Kubernetes Secret**: tài nguyên lưu secret dưới dạng **base64**, không phải mã hóa; ai có RBAC đọc Secret trong namespace hoặc vào được container là đọc được. Mã hóa at-rest của etcd (nếu bật, tốt nhất bằng KMS) chỉ bảo vệ file dữ liệu của cluster, không bảo vệ lúc app đang dùng.
+- **Heap dump**: file chụp toàn bộ object trong bộ nhớ JVM (ví dụ 2–4 GB) để tìm memory leak/OOM. Vì mọi thứ đang sống đều nằm trong đó, secret đã đọc từ file/env vào bộ nhớ cũng nằm trong đó.
+- **Env var**: biến môi trường. Trên Linux tiến trình cùng UID (hoặc root/được cấp quyền) đọc được qua {{/proc/<pid>/environ}}; biến còn được kế thừa cho tiến trình con, và {{System.getenv()}} đưa giá trị vào heap.
+- **JVM args / system property**: truyền bằng {{-Dten=giaTri}} khi khởi động JVM. Giá trị lộ trong {{ps}}, {{/proc/<pid>/cmdline}}, {{jcmd <pid> VM.system_properties}}, {{jinfo -sysprops}}; vì vậy không bao giờ truyền secret kiểu này.
+- **Actuator**: bộ endpoint vận hành của Spring Boot (health, env, configprops, heapdump, logfile, threaddump...). Nếu expose bằng {{management.endpoints.web.exposure.include=*}} hoặc management port ra ngoài, người khác có thể tải cấu hình, heap hoặc log của bạn. Actuator có che giá trị theo mẫu tên khóa (password, secret, key, token, credential...) nhưng không che khóa đặt tên lạ, không che secret nhúng trong URL/connection string, và không che gì trong heapdump/logfile.
+- **configtree**: tính năng Spring Boot đọc mỗi file trong một thư mục thành một property ({{spring.config.import=configtree:/etc/secrets/}}). Nó cho phép app nhận secret qua file mount mà không cần biến môi trường hay shell.
+- **APM / crash report**: hệ thống theo dõi lỗi và hiệu năng bên thứ ba (Datadog, Sentry...). Chúng có thể thu header/body request, log, biến môi trường và stack trace, nên có thể vô tình mang secret ra ngoài.
+- **Blast radius (bán kính thiệt hại)**: nếu một secret lộ thì bao nhiêu môi trường, hệ thống, khách hàng bị ảnh hưởng. Dùng chung key production cho staging biến sự cố "chỉ môi trường test" thành "toàn bộ production".
+- **Rotation / revoke**: rotation là cấp secret mới thay secret cũ theo kế hoạch; revoke là vô hiệu hóa secret cũ ngay. Khi secret lộ, phải làm cả hai cho mọi nơi đang dùng.
+- **Honey token / secret scanning**: chuỗi mồi đặt ở nơi không nên có secret và công cụ quét log/artifact/Git để phát hiện secret bị đưa ra ngoài. Giống đặt chuông báo động ở ngăn không ai được mở.
+
+### Secret rò qua những đường nào
+| Đường rò | Cơ chế/lỗi thường gặp | Phòng ngừa chính |
+|---|---|---|
+| Env var | {{/proc/<pid>/environ}}, tiến trình con, APM/crash thu env; {{System.getenv()}} vào heap; ai vào được container là đọc | Hạn chế dùng env cho secret; chuyển sang file mount/configtree khi có thể; không copy sang tiến trình con |
+| JVM args/-D | {{ps}}, {{/proc/<pid>/cmdline}}, {{jcmd VM.system_properties}} | Không truyền secret bằng {{-D}} hay tham số khởi động |
+| Actuator | Expose {{env}}, {{configprops}}, {{heapdump}}, {{logfile}} do include=* hoặc management port public | Management port riêng không qua Ingress; exposure chỉ health/info/metrics; khóa/che hoặc tắt các endpoint còn lại |
+| Log | In DSN/config/header/body; {{toString()}} tự sinh của object cấu hình; HTTP client bật DEBUG; exception chứa token trong URL | Không log header Authorization/Cookie/body; tự viết {{toString()}} che secret; tắt DEBUG HTTP ở prod; quét log để phát hiện |
+| Heap dump, core dump, hs_err | Toàn bộ bộ nhớ, secret là String không xóa được; file lưu ở PVC/shared volume hoặc upload lên ticket/S3 | Coi dump là tài liệu mật; lưu mã hóa, RBAC hẹp, retention ngắn, phê duyệt khi tải ra; hạn chế {{HeapDumpOnOutOfMemoryError}} ghi vào nơi chia sẻ |
+| APM/Sentry/báo cáo lỗi | Gửi header, body, log, env, stack trace sang bên thứ ba | Cấu hình scrub/mask ở SDK; không gửi header nhạy cảm; giới hạn nội dung |
+| Trả lỗi cho client | Bật include-message/stacktrace làm lộ DSN, SQL, cấu hình | Để mặc định che ở prod; message lỗi thân thiện, log chi tiết ở server |
+| Quyền vận hành | {{kubectl exec}}, ephemeral debug container, đọc Secret, snapshot/backup node | RBAC tối thiểu, non-root, audit access, không dùng chung cluster/namespace cho dev và prod |
+
+### Vì sao heap dump chứa mật khẩu
+- Lúc khởi động, app đọc mật khẩu DB từ file/Secret thành một {{String}}, rồi đưa cho HikariCP/driver. {{String}} trong Java là **bất biến**: không có cách zero hóa giá trị đang nằm trong heap; reference còn trong config bean, connection pool, driver. GC xóa khi không còn ai tham chiếu, nhưng dump vẫn có thể chứa object chưa được thu gom.
+- Các token/header gần đây của request cũng nằm trong heap (JWT, Authorization, API key). Vậy heap dump thực chất là bản sao toàn bộ bí mật đang lưu trong RAM.
+- Có thể giữ secret trong {{char[]}} và zero hóa mảng sau khi dùng, nhưng nhiều thư viện (JDBC, HTTP client, Jackson) lại nhận {{String}}; không thể nói đã bảo vệ tuyệt đối. Mục tiêu thực tế là giảm thời gian sống, giảm số bản sao, không để nó thoát ra file/log, và xoay khi có sự cố.
+- {{-XX:+HeapDumpOnOutOfMemoryError}} tự chụp khi OOM có thể sinh file trong thư mục làm việc rồi nằm đó; nếu PVC/volume chia sẻ cho nhiều người hoặc backup kéo đi thì secret lan rộng. Hãy kiểm tra {{-XX:HeapDumpPath}}, quyền thư mục, retention.
+- Trong container, bảo vệ RAM gần như dựa vào quyền truy cập: ai có quyền {{pods/exec}}, đọc Secret, chạy ephemeral container, {{kubectl cp}}, đọc volume/backup đều thấy được. Bảo mật phải nằm ở RBAC, audit và phân tách môi trường.
+
+### Thiết kế đường đi của secret từ kho đến JVM
+1. **Lưu trữ tách biệt**: dùng Vault/AWS Secrets Manager (hoặc tương đương) với đường dẫn riêng cho từng môi trường và từng service; production secret chỉ cấp cho identity production (service account/IRSA tối thiểu). Không dùng chung key giữa dev/staging/prod; dev dùng key sandbox hoặc dữ liệu giả. Bật audit log của kho secret, xoay định kỳ và ưu tiên credential ngắn hạn (dynamic DB credential có TTL).
+2. **Phân phát bằng file, không phải env nếu được**: Secret được sinh qua External Secrets Operator/CSI driver, mount dạng volume (tmpfs trong bộ nhớ node), {{defaultMode: 0400}}; app đọc bằng {{spring.config.import=configtree:/etc/secrets/}} hoặc đọc file khi cần. Không đưa secret vào ARG/Dockerfile/Helm values/Git, không truyền bằng {{-D}} hay command line. Nếu thư viện bắt buộc env, chấp nhận rủi ro và giảm bằng cách không log env, không chạy tiến trình con.
+3. **Thu hẹp bề mặt Actuator**: đặt management trên port riêng ({{management.server.port}}) và không mở port đó qua Service/Ingress; exposure chỉ gồm {{health}}, {{info}}, {{prometheus}} cần thiết; tắt hoặc bảo vệ {{env}}, {{configprops}}, {{heapdump}}, {{logfile}}, {{threaddump}}. Không tin vào cơ chế che theo tên khóa. Ở prod tắt stack trace/message chi tiết trong response lỗi ({{server.error.include-message}}, {{include-stacktrace}}).
+4. **Log và telemetry đã che từ nguồn**: không log object cấu hình bằng {{toString()}} mặc định; tạo lớp cấu hình tự viết {{toString()}} che secret. Không log header Authorization/Cookie, body chứa key; không bật DEBUG cho HTTP client ở prod. Cấu hình scrubbing cho APM/Sentry. Bật secret scanning cho log/artifact/CI để phát hiện sớm (cả secret mồi/honey token).
+5. **Kiểm soát dump và vận hành**: chạy non-root, read-only rootfs; RBAC không cho dev đọc Secret prod hoặc exec bừa; audit {{pods/exec}}, đọc Secret, tải log/dump. Khi cần dump production: dùng namespace/khu vực hạn chế, mã hóa file, lưu có thời hạn, yêu cầu phê duyệt, xóa sau khi xong; không upload lên ticket/S3 công khai; tránh gửi bản thô cho vendor nếu có thể tái hiện trên dữ liệu đã ẩn danh. Với OOM, ưu tiên đọc GC log/metrics/thread dump/summary trước khi lấy heap dump.
+6. **Giảm giá trị của secret bị lộ**: secret ngắn hạn, rotation thường xuyên, tách key theo đối tác và dịch vụ, revoke dễ dàng; xóa secret cũ, không lưu secret ở plaintext trên laptop/CI/chat.
+
+~~~java
+import java.util.Arrays;
+
+/** Giữ secret ở char[] để có thể xóa sau khi dùng và không lộ khi in/log. */
+public final class SecretValue {
+    private final char[] value;
+
+    public SecretValue(char[] value) { this.value = value.clone(); }
+
+    // Chuyển sang String chỉ tại nơi thư viện bắt buộc; String đó vẫn nằm trong heap tới khi GC
+    public String use() { return new String(value); }
+
+    // Gọi sau khi dùng xong; tốt hơn để secret sống mãi trong config bean
+    public void destroy() { Arrays.fill(value, '\\0'); }
+
+    // Không bao giờ trả giá trị thật trong log/exception message
+    @Override public String toString() { return "SecretValue[***]"; }
+}
+~~~
+Đoạn này chỉ giảm thời gian sống và tránh lộ khi log; nó không chống được heap dump đã chụp trong lúc secret còn dùng, nên vẫn phải kiểm soát dump và xoay secret.
+
+### Khi secret đã lộ: xử lý
+1. **Coi như đã bị chiếm** ngay cả khi chưa thấy dấu hiệu lạ; không xử lý bằng cách chỉ xóa file hay xóa ticket.
+2. **Cách ly và bảo toàn**: gỡ file khỏi nơi công khai (ticket, chat, S3 public), thu hồi quyền chia sẻ; kiểm tra log truy cập để biết ai đã tải, từ khi nào. Giữ bản mã hóa riêng cho điều tra nếu cần.
+3. **Revoke và xoay**: thu hồi API key với đối tác, vô hiệu hóa token/session, đổi mật khẩu DB theo quy trình hai pha (tạo credential mới, chuyển app, rồi khóa credential cũ). Nếu key production bị dùng chung cho staging, phải thu hồi cả ở staging và đổi trên production, quét mọi nơi còn copy (laptop, CI, Helm, wiki, repo khác).
+4. **Điều tra**: xem audit log của kho secret, log kết nối DB, lịch sử sử dụng API key ở đối tác, cloud audit log trong khoảng thời gian từ lúc lộ; xem có truy cập lạ hay không, dù vẫn xoay bất kể kết quả.
+5. **Thông báo và ghi nhận**: theo quy trình bảo mật/pháp lý/SLA, báo product/khách/đối tác nếu cần, viết postmortem không đổ lỗi, ghi rõ thời gian phát hiện → chứa → xoay.
+6. **Chống tái diễn**: tách dev khỏi secret prod, khóa {{HeapDumpOnOutOfMemoryError}} khỏi đường chia sẻ, tắt/tách endpoint Actuator, thêm secret scanning, cấu hình scrub log/APM, diệt cả secret cũ trong image/log/backup cũ, tập huấn luyện quy trình dump trên môi trường giả.
+
+### Ví dụ đời thực
+Service thanh toán production OOM lúc 02:10. On-call exec vào Pod, chạy {{jcmd 1 GC.heap_dump /tmp/heap.hprof}} ra file 2,6 GB rồi copy ra, upload lên ticket Jira gửi vendor. 08:30 hôm sau, secret scanner của bảo mật quét file tải từ ticket và phát hiện: 1 mật khẩu DB production, 2 API key đối tác live, và khoảng 40 Bearer token/JWT của request gần đó. Tệ hơn, staging dùng chung một trong hai API key production vì lúc onboarding copy từ Vault path prod sang; trước đó 4 kỹ sư đã tải các dump khác. Team tuyên bố sự cố 09:10: revoke 2 API key với đối tác lúc 09:25, xoay mật khẩu DB theo dual-user xong 09:55, vô hiệu hóa JWT/session liên quan; audit cho thấy chưa có truy cập bất thường nhưng vẫn xoay vì giả định đã bị lộ. Cùng ngày: khóa quyền tải ticket/upload dump lên kho mã hóa có phê duyệt, tắt endpoint heapdump/env/configprops, đặt {{HeapDumpPath}} vào volume cục bộ có quyền 0700 của user app, cấu hình scrub cho APM, xóa key production khỏi staging và tạo key sandbox riêng. Ba tháng sau: 0 secret dùng chung dev/prod, 2 lần scanner bắt secret trong log nháp trước khi merge; thời gian từ phát hiện lộ đến revoke dưới 20 phút trong bài diễn tập.
+
+### Lỗi hay gặp
+1. **Chỉ chặn Git, quên runtime**: env, JVM args, log, heap dump, Actuator vẫn lộ secret; Git sạch không có nghĩa secret an toàn.
+2. **Expose Actuator quá rộng**: bật {{management.endpoints.web.exposure.include=*}} hoặc management port ra ngoài, ai cũng tải được env/configprops/heapdump/logfile. Sửa: port riêng, exposure tối thiểu, tắt/khóa endpoint nhạy cảm.
+3. **Tin sanitize của Actuator**: nó che theo mẫu tên khóa, không che tên lạ hay secret nhúng trong URL; không thay thế được việc không expose.
+4. **Dùng chung secret prod cho dev/staging**: một dump môi trường test làm lộ production; dev cần key sandbox riêng và dữ liệu giả.
+5. **Xử lý dump/log như file thường**: upload lên ticket/S3 công khai, để quyền rộng, PVC dùng chung, không retention; khi OOM lại tự ghi dump vào đường chia sẻ.
+6. **Log object cấu hình/header/body hoặc bật DEBUG HTTP ở prod**: exception, log tập trung, APM đều nhận secret; cần che/scrub từ nguồn.
+7. **Khi lộ chỉ xóa file hoặc chỉ đổi mật khẩu DB**: quên revoke API key, JWT/session, key dùng chung ở môi trường khác; phải revoke và xoay toàn bộ credential liên quan.
+8. **Tuyên bố secret được xóa khỏi bộ nhớ**: Java String bất biến, thư viện nhận String; chỉ giảm thời gian sống, không thể bảo đảm zero hóa tuyệt đối.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi coi secret không chỉ phải tránh Git mà còn phải kiểm soát toàn bộ vòng đời lúc chạy. Tôi giảm số nơi secret xuất hiện bằng cách lấy từ Vault/AWS Secrets Manager qua file mount và đọc bằng Spring configtree thay vì env hay tham số -D; không truyền secret qua command line, không đưa vào image, không log cấu hình, header hay body nhạy cảm. Tôi tách management port khỏi Ingress, chỉ mở health/info/metrics, tắt env, configprops, heapdump và logfile, không tin vào việc Actuator tự che. Với heap dump hay log, tôi coi đó là tài liệu mật: lưu mã hóa, RBAC hẹp, thời hạn ngắn, phê duyệt khi tải ra và không upload lên ticket công khai; OOM nên đọc GC log, metrics, thread dump trước. Về môi trường, mỗi môi trường và service có secret riêng, dev/staging không bao giờ dùng key production, IAM tối thiểu và audit đầy đủ. Nếu secret đã lộ, tôi giả định bị chiếm: cách ly file, revoke API key và token, xoay mật khẩu DB theo hai pha, kiểm tra audit log rồi mới sửa nguyên nhân; xóa file không cứu được bí mật đã bị copy.
+
+> Senior tip: Nếu ai đó hỏi "secret của anh an toàn chưa", hãy hỏi ngược: ai đọc được Secret hoặc exec vào Pod này, app có thể ghi nó ra log/dump/APM ở đâu, management port mở thế nào, dev/staging có dùng chung key prod không, và nếu key lộ thì thu hồi trong bao lâu. Trả lời được bốn câu đó mới thực sự kiểm soát được secret.
+`,
+  follow: [
+    'Vì sao heap dump chứa mật khẩu dù app không log secret, và có cách nào xóa secret khỏi RAM JVM để giảm rủi ro không?',
+    'Bạn triển khai rotation và revoke đồng thời cho DB password và API key đối tác mà không downtime thế nào, khi nhiều Pod và staging đang dùng chung?',
+    'Làm sao cấu hình Actuator, APM và logging để vẫn debug được sự cố production mà không làm lộ secret, và kiểm thử điều đó ra sao?'
+  ],
+  tags: ['secret', 'Kubernetes', 'heap dump', 'JVM', 'Actuator', 'Spring Boot', 'APM', 'rotation', 'multi-environment', 'security']
+},
 );
