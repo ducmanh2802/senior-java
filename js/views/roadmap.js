@@ -72,7 +72,7 @@
       'rm.dueQuestions': 'questions due for review',
       'rm.dueAlgo': 'algorithm problems due for another solve',
       'rm.dueNone': 'Nothing is due — you can learn a new topic today.',
-      'rm.dueLessons': 'Lessons due: {n} → Evening run',
+      'rm.dueLessons': 'Lessons due: {n} → Night run',
       'rm.reviewQuestions': 'Review questions',
       'rm.reviewAlgo': 'Re-solve problems',
       'rm.dueHint': '<b>Spaced repetition:</b> rate an item <i>Don\'t know</i> and it comes back <b>tomorrow</b>;\n      <i>Review</i> returns after <b>2+ days</b>; <i>Known</i> stretches to <b>3 → 8 → 20+ days</b>.\n      Weak items keep coming back until they stick — don\'t hesitate to rate "Don\'t know".',

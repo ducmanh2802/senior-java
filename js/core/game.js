@@ -4,7 +4,7 @@
   const A = window.App;
   if (!A || !A.store || A.game) return;
 
-  const START = '2027-01-01', OUT = 60, BACK = 150, GOALS = [50, 100, 150, 200];
+  const START = '2026-12-31', OUT = 60, BACK = 150, GOALS = [50, 100, 150, 200];
   const XP = { card: 2, cardQ: 5, reviewQ: 5, newLesson: 20, boss: 20, star: 15, chapterBoss: 40, chapterBossStar: 10, goal: 20, noHeart: 15 };
   const IDS = 'first-play streak-3 streak-7 streak-30 lessons-10 lessons-50 lessons-100 clean-queue stars3-10 boss-1 chapter-1 track-1'.split(' ');
   const LOAD = Date.now(), SEEN = 'sjp.game.seen', { max, min, round, floor } = Math;

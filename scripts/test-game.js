@@ -43,7 +43,7 @@ function goalDays(from, to) { for (let i = from; i <= to; i++) daily()[key(i)] =
 console.log('App.game');
 
 test('constants match the spec', () => {
-  assert.strictEqual(G.GAME_START, '2027-01-01');
+  assert.strictEqual(G.GAME_START, '2026-12-31');
   assert.strictEqual(G.OUTSIDE_CAP, 60);
   assert.strictEqual(G.BACKFILL_CAP, 150);
   assert.deepStrictEqual(G.XP, { card: 2, cardQ: 5, reviewQ: 5, newLesson: 20, boss: 20, star: 15, chapterBoss: 40, chapterBossStar: 10, goal: 20, noHeart: 15 });
@@ -77,11 +77,11 @@ test('outside xp: derived, game-caused counters excluded, capped at 60', () => {
 });
 
 test('backfill keeps streak', () => {
-  const start = new Date(2027, 0, 1, 12).getTime();
+  const start = new Date(2026, 11, 31, 12).getTime();
   G._now = () => start;                                           // launch day, nothing done yet
   for (let i = -5; i <= -1; i++) daily()[key(i, start)] = { minutes: 12 };
   assert.strictEqual(G.streak(), 5);
-  assert.strictEqual(G.isGoalDay('2026-12-31'), true);
+  assert.strictEqual(G.isGoalDay('2026-12-30'), true);
   daily()['2026-12-20'] = { review: 200 };
   assert.strictEqual(G.dayXp('2026-12-20'), 150);
   daily()['2026-12-21'] = { minutes: 9 };
@@ -134,13 +134,13 @@ test('setGoal keeps only 50/100/150/200', () => {
 });
 
 test('nothing is written before GAME_START', () => {
-  G._now = () => new Date(2026, 11, 31, 12).getTime();
+  G._now = () => new Date(2026, 11, 30, 12).getTime();
   G.award(300);
-  assert.strictEqual(daily()['2026-12-31'], undefined);           // no xp, no goal: pre-launch days are derived
+  assert.strictEqual(daily()['2026-12-30'], undefined);           // no xp, no goal: pre-launch days are derived
   assert.strictEqual(G.checkGoal(), false);
-  for (let i = 2; i <= 9; i++) daily()[App.dayKey(new Date(2026, 11, 31 - i, 12).getTime())] = { review: 3 };
+  for (let i = 2; i <= 9; i++) daily()[App.dayKey(new Date(2026, 11, 30 - i, 12).getTime())] = { review: 3 };
   assert.strictEqual(G.maybeApplyFreeze(), 0);
-  assert.strictEqual(daily()['2026-12-30'], undefined);
+  assert.strictEqual(daily()['2026-12-29'], undefined);
 });
 
 test('streak counts goal and freeze days, from yesterday when today is not done yet', () => {

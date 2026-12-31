@@ -35,7 +35,9 @@ const BUDGET_ROUTE_DATA = { quiz: 800 * 1024, exam: 800 * 1024, algo: 2048 * 102
   mock: 800 * 1024, legal: 800 * 1024, 'legal/about': 800 * 1024, interview: 1200 * 1024, 'jobs/prep': 500 * 1024,
   projects: 2560 * 1024, path: 1200 * 1024,   // 1024 → 1200 KB (2026-12-17): index-light grows with every question; real fix = split index-light (PLAN-v5 TP-05)
   // #/review (today's SRS queue): light index only; question text loads per topic for the rows on screen
-  review: 800 * 1024 };
+  review: 800 * 1024,
+  // #/play (Trận tối, 2026-12-31): light index only; pathdata and a track's lesson file load after the first render
+  play: 800 * 1024 };
 // Landing page: eager shell + awaited data, total. The dashboard renders from the generated light index
 // (js/data/index-light.js, ~100 KB) instead of the ~6 MB of questions/lessons/algos it used to await.
 const BUDGET_ROUTE_TOTAL = { dashboard: 1500 * 1024 };   // 1200 → 700 KB when views went lazy (2026-11-04)

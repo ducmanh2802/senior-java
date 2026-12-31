@@ -116,12 +116,15 @@
       pricing: [],                                            // #/pricing bảng giá + thanh toán payOS (docs/PAYMENTS.md)
       upwork: ['upwork', 'index'],                            // related chips: tiêu đề chương/case + id câu hỏi ngân hàng
       review: ['index'],                                      // #/review: today's SRS queue (light index only)
+      // #/play (Trận tối): home from the light index; the view loads pathdata after the first render (next lesson) and a
+      // track's l:<file> when a part needs it. #/play/map: plan Task 11 (docs/superpowers/plans/2026-12-31-game-learning.md)
+      play: ['index'],
       invest: [],                                            // #/invest (admin-only): the VIEW awaits App.need(['invest']) only AFTER the admin check
     },
     // Views are lazy too: route 'x' loads css/views/x.css + js/views/x.js on first visit (App.loadView).
     // index.html loads NO view file. Adding a view: add its name here (scripts/check-budget.js checks the files).
     views: ['dashboard', 'roadmap', 'bank', 'flash', 'quiz', 'exam', 'algo', 'mock', 'companies', 'labs', 'account',
-      'legal', 'interview', 'learn', 'path', 'assess', 'speak', 'news', 'sd', 'projects', 'career', 'aws', 'freelance', 'upwork', 'sdlc', 'jobs', 'bugs', 'toeic', 'toeiclr', 'ckad', 'pricing', 'invest', 'review', 'clean', 'plan', 'sim'],
+      'legal', 'interview', 'learn', 'path', 'assess', 'speak', 'news', 'sd', 'projects', 'career', 'aws', 'freelance', 'upwork', 'sdlc', 'jobs', 'bugs', 'toeic', 'toeiclr', 'ckad', 'pricing', 'invest', 'review', 'clean', 'plan', 'sim', 'play'],
 
     // views prefetched at idle after the first render (nav targets most used first); the rest load on click
     prefetchViews: ['bank', 'flash', 'learn', 'quiz', 'roadmap', 'path', 'algo', 'mock'],

@@ -1,0 +1,292 @@
+#!/usr/bin/env node
+/*
+ * Unit tests for the pure helpers of the Trận tối view (js/views/play.js → App.play): today's session from
+ * localStorage, game quiz items (shuffle + answer remap, quizKeepOrder), the .ics reminder, part 1 (Ôn nhanh): the
+ * review queue, the grade of a lesson and its 2 rotating check questions; part 2 (Màn mới theo thẻ): lesson body →
+ * cards, check questions → cards, the play order, the combo multiplier; part 3 (Boss): the question, the self-grade,
+ * the "Tóm tắt:" reference and the "Liên hệ phỏng vấn" fallback. No browser, no network.
+ *   node scripts/test-play.js
+ */
+'use strict';
+
+const assert = require('assert');
+const path = require('path');
+const App = require('./browser-shim.js');
+require(path.join(__dirname, '..', 'js', 'views', 'play.js'));   // top level only registers the view + App.play
+
+let failed = 0, passed = 0;
+function test(name, fn) {
+  try { fn(); passed++; console.log('  ✔ ' + name); }
+  catch (e) { failed++; console.log('  ✘ ' + name + '\n    ' + (e && e.message)); }
+}
+
+const P = App.play;
+if (!P) { console.log('  ✘ App.play is missing (js/views/play.js)'); process.exit(1); }
+
+console.log('App.play');
+
+test('session: same day keeps its part and part state', () => {
+  const raw = JSON.stringify({ day: '2026-12-31', part: 2, review: { done: ['lesson-a-001'] }, lesson: { id: 'lesson-a-002' }, boss: {}, xp: 35 });
+  const s = P.sessionFrom(raw, '2026-12-31');
+  assert.strictEqual(s.day, '2026-12-31');
+  assert.strictEqual(s.part, 2);
+  assert.deepStrictEqual(s.review, { done: ['lesson-a-001'] });
+  assert.strictEqual(s.lesson.id, 'lesson-a-002');
+  assert.strictEqual(s.xp, 35);
+});
+
+test('session: another day starts fresh (day rollover)', () => {
+  const s = P.sessionFrom(JSON.stringify({ day: '2026-12-30', part: 4, lesson: { id: 'x' }, xp: 120 }), '2026-12-31');
+  assert.deepStrictEqual(s, { day: '2026-12-31', part: 0, review: {}, lesson: {}, boss: {}, xp: 0 });
+});
+
+test('session: missing, unreadable or odd data gives a valid session', () => {
+  const fresh = { day: '2026-12-31', part: 0, review: {}, lesson: {}, boss: {}, xp: 0 };
+  assert.deepStrictEqual(P.sessionFrom(null, '2026-12-31'), fresh);
+  assert.deepStrictEqual(P.sessionFrom('{not json', '2026-12-31'), fresh);
+  assert.deepStrictEqual(P.sessionFrom('[1,2]', '2026-12-31'), fresh);
+  const odd = P.sessionFrom({ day: '2026-12-31', part: 9, review: [1], lesson: 'x', boss: null, xp: -5 }, '2026-12-31');
+  assert.deepStrictEqual(odd, fresh);                                 // part out of 0..4, wrong container types
+  assert.strictEqual(P.sessionFrom({ day: '2026-12-31', part: '3' }, '2026-12-31').part, 3);
+});
+
+test('quizItem: shuffled options keep the right answer', () => {
+  const q = { q: 'Which collection keeps insertion order?', options: ['HashMap', 'LinkedHashMap', 'HashSet', 'PriorityQueue'], answer: 1, explain: 'x' };
+  let moved = false;
+  for (let i = 0; i < 60; i++) {
+    const it = P.quizItem(q);
+    assert.strictEqual(it.options[it.answer], 'LinkedHashMap');
+    assert.deepStrictEqual(it.options.slice().sort(), q.options.slice().sort());
+    assert.strictEqual(it.q, q.q);
+    assert.strictEqual(it.explain, 'x');
+    if (it.options.join() !== q.options.join()) moved = true;
+  }
+  assert.ok(moved, 'options never shuffled in 60 tries');
+  assert.deepStrictEqual(q.options, ['HashMap', 'LinkedHashMap', 'HashSet', 'PriorityQueue']);   // input untouched
+});
+
+test('quizItem: quizKeepOrder questions keep the authored order', () => {
+  const q = { q: 'Pick the true statements', options: ['Only A', 'Only B', 'Cả A và B', 'None'], answer: 2, explain: 'Phương án C đúng' };
+  assert.ok(App.quizKeepOrder(q));
+  for (let i = 0; i < 20; i++) {
+    const it = P.quizItem(q);
+    assert.deepStrictEqual(it.options, q.options);
+    assert.strictEqual(it.answer, 2);
+  }
+});
+
+test('ics: daily event with alarm, URL only when given', () => {
+  const now = new Date(2026, 11, 31, 9, 30).getTime();
+  const a = P.ics({ time: '21:15', now, url: 'https://example.test/#/play', title: 'Trận tối, mỗi ngày', desc: 'line1\nline2; ok' });
+  const lines = a.split('\r\n');
+  assert.ok(a.endsWith('\r\n') && !/[^\r]\n/.test(a), 'CRLF line ends only');
+  ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'RRULE:FREQ=DAILY', 'DTSTART:20261231T211500', 'BEGIN:VALARM', 'TRIGGER:PT0S',
+    'END:VALARM', 'END:VEVENT', 'END:VCALENDAR', 'URL:https://example.test/#/play'].forEach(l => assert.ok(lines.includes(l), 'missing ' + l));
+  assert.ok(lines.includes('SUMMARY:Trận tối\\, mỗi ngày'));            // TEXT escaping (RFC 5545 3.3.11)
+  assert.ok(lines.includes('DESCRIPTION:line1\\nline2\\; ok'));
+  assert.ok(/^DTSTAMP:\d{8}T\d{6}Z$/m.test(a.replace(/\r/g, '')));
+  const b = P.ics({ time: 'bad', now, url: '', title: 'x', desc: 'y' });
+  assert.ok(!/^URL:/m.test(b.replace(/\r/g, '')), 'no URL on file://');
+  assert.ok(b.split('\r\n').includes('DTSTART:20261231T200000'), 'bad time falls back to 20:00');
+});
+
+test('ics: long lines fold at 75 octets', () => {
+  const desc = 'Đến giờ Trận tối: ôn nhanh, học một bài mới, đánh boss phỏng vấn (khoảng 30 phút). '.repeat(3);
+  const a = P.ics({ time: '20:00', now: Date.now(), url: '', title: 'x', desc });
+  a.split('\r\n').forEach(l => assert.ok(Buffer.byteLength(l, 'utf8') <= 75, 'line over 75 octets: ' + l));
+  const unfolded = a.replace(/\r\n /g, '');
+  assert.ok(unfolded.includes('DESCRIPTION:' + desc.replace(/,/g, '\\,')));
+});
+
+// ---------- part 1: Ôn nhanh (plan Task 6) ----------
+const D = App.DAY, T0 = Date.UTC(2026, 11, 31);
+const due = (id, track, daysLate) => ({ id, track, kind: 'lesson', due: T0 - daysLate * D });
+
+test('pickReview: at most 4 lessons from at most 3 tracks, most overdue first', () => {
+  const list = [due('lesson-a-001', 'a', 1), due('lesson-b-001', 'b', 9), due('lesson-c-001', 'c', 3),
+    due('lesson-d-001', 'd', 7), due('lesson-a-002', 'a', 5), due('lesson-b-002', 'b', 2)];
+  const got = P.pickReview(list);
+  assert.deepStrictEqual(got.map(x => x.id), ['lesson-b-001', 'lesson-d-001', 'lesson-a-002', 'lesson-b-002']);
+  assert.ok(new Set(got.map(x => x.track)).size <= 3);
+  assert.strictEqual(list[0].id, 'lesson-a-001', 'input untouched');
+});
+
+test('pickReview: limits, ties keep input order, empty queue', () => {
+  const list = [due('lesson-a-001', 'a', 2), due('lesson-b-001', 'b', 2), due('lesson-c-001', 'c', 2), due('lesson-a-002', 'a', 2)];
+  assert.deepStrictEqual(P.pickReview(list).map(x => x.id), ['lesson-a-001', 'lesson-b-001', 'lesson-c-001', 'lesson-a-002']);
+  assert.deepStrictEqual(P.pickReview(list, 2).map(x => x.id), ['lesson-a-001', 'lesson-b-001']);
+  assert.deepStrictEqual(P.pickReview(list, 4, 1).map(x => x.id), ['lesson-a-001', 'lesson-a-002']);
+  assert.deepStrictEqual(P.pickReview([]), []);
+  assert.deepStrictEqual(P.pickReview(null), []);
+});
+
+test('gradeReview: 2/2 known, 1/2 review, 0/2 unknown', () => {
+  assert.strictEqual(P.gradeReview(2), 'known');
+  assert.strictEqual(P.gradeReview(1), 'review');
+  assert.strictEqual(P.gradeReview(0), 'unknown');
+  assert.strictEqual(P.gradeReview(1, 1), 'known');                  // a lesson with a single check question
+  assert.strictEqual(P.gradeReview(0, 1), 'unknown');
+});
+
+test('pickChecks: 2 of the lesson check questions, rotating with progress n', () => {
+  assert.deepStrictEqual(P.pickChecks(2, 1), [0, 1]);
+  assert.deepStrictEqual(P.pickChecks(2, 5), [0, 1]);
+  assert.deepStrictEqual(P.pickChecks(4, 0), [0, 1]);
+  assert.deepStrictEqual(P.pickChecks(4, 1), [2, 3]);
+  assert.deepStrictEqual(P.pickChecks(4, 2), [0, 1]);
+  const seen = new Set();
+  [1, 2, 3].forEach(n => {
+    const p = P.pickChecks(3, n);
+    assert.strictEqual(p.length, 2);
+    assert.notStrictEqual(p[0], p[1]);
+    p.forEach(i => { assert.ok(i >= 0 && i < 3); seen.add(i); });
+  });
+  assert.strictEqual(seen.size, 3, '3 reviews in a row cover all 3 questions');
+  assert.notDeepStrictEqual(P.pickChecks(3, 1), P.pickChecks(3, 2));
+  assert.deepStrictEqual(P.pickChecks(1, 3), [0]);
+  assert.deepStrictEqual(P.pickChecks(0, 3), []);
+  assert.deepStrictEqual(P.pickChecks(4, undefined), [0, 1]);
+});
+
+// ---------- part 2: Màn mới theo thẻ (plan Task 7) ----------
+const SECTIONS = '### Transaction là gì\nMột {{@Transactional}} mở transaction khi vào method.\n\n' +
+  '### Propagation\nREQUIRED dùng lại transaction đang có.\n\n### Liên hệ phỏng vấn\nKể lỗi self-invocation.';
+const MORE = '\n\n### 📚 Tìm hiểu sâu hơn\n- 📘 [Spring transactions](https://docs.spring.io/spring-framework/reference/data-access/transaction.html)';
+
+test('splitCards: intro + 3 sections → 4 cards in the authored order, the intro has heading ""', () => {
+  const cards = P.splitCards('Mở đầu: vì sao cần transaction.\n\n' + SECTIONS);
+  assert.deepStrictEqual(cards.map(c => c.heading), ['', 'Transaction là gì', 'Propagation', 'Liên hệ phỏng vấn']);
+  assert.strictEqual(cards[0].md, 'Mở đầu: vì sao cần transaction.');
+  assert.strictEqual(cards[2].md, 'REQUIRED dùng lại transaction đang có.');
+  assert.ok(cards.every(c => !c.extra));
+});
+
+test('splitCards: no intro → 3 cards; a blank intro is no card', () => {
+  assert.strictEqual(P.splitCards(SECTIONS).length, 3);
+  assert.deepStrictEqual(P.splitCards('\n  \n' + SECTIONS).map(c => c.heading), ['Transaction là gì', 'Propagation', 'Liên hệ phỏng vấn']);
+  assert.deepStrictEqual(P.splitCards(''), []);
+  assert.deepStrictEqual(P.splitCards(null), []);
+});
+
+test('splitCards: a heading with no text under it is no card', () => {
+  const cards = P.splitCards('### Cơ chế từng bước\n\n### Cơ chế từng bước\nBước 1.\n\n### Liên hệ phỏng vấn\n  ');
+  assert.deepStrictEqual(cards, [{ heading: 'Cơ chế từng bước', md: 'Bước 1.' }]);
+});
+
+test('splitCards: "### 📚 Tìm hiểu sâu hơn" onwards is one extra card at the end', () => {
+  const cards = P.splitCards('Mở đầu.\n\n' + SECTIONS + MORE + '\n### Không phải mục của tác giả\n- x');
+  assert.strictEqual(cards.length, 5);
+  const last = cards[4];
+  assert.strictEqual(last.extra, true);
+  assert.strictEqual(last.heading, '📚 Tìm hiểu sâu hơn');
+  assert.ok(last.md.startsWith('- 📘 [Spring transactions]') && last.md.includes('### Không phải mục của tác giả'));
+  assert.ok(cards.slice(0, 4).every(c => !c.extra));
+});
+
+test('splitCards: a "### " line inside a ~~~ block stays code', () => {
+  const body = '### Cấu hình\nVí dụ:\n~~~yaml\n### comment trong yaml\nspring:\n  jpa: {}\n~~~\nHết.\n\n### Tiếp\nx';
+  const cards = P.splitCards(body);
+  assert.deepStrictEqual(cards.map(c => c.heading), ['Cấu hình', 'Tiếp']);
+  assert.ok(cards[0].md.includes('### comment trong yaml') && cards[0].md.endsWith('Hết.'));
+});
+
+const CARDS = [
+  { heading: '', md: 'Bài này nói về cơ sở dữ liệu.' },
+  { heading: 'Transaction', md: 'Commit, rollback và ACID.' },
+  { heading: 'Phân vùng dữ liệu', md: 'Chọn partition key đều tay.' },
+  { heading: 'Index', md: 'B-tree giúp tìm nhanh.' },
+];
+const chk = (q, options) => ({ q, options: options || ['A1', 'B2', 'C3', 'D4'], answer: 0, explain: 'x' });
+
+test('assignChecks: accent-insensitive match on words of 4+ letters', () => {
+  const r = P.assignChecks(CARDS, [chk('Khi nào một transaction bị rollback?'), chk('Phan vung theo khoa nao la tot?')]);
+  assert.deepStrictEqual(r, { byCard: { 1: [0], 2: [1] }, tail: [] });
+});
+
+test('assignChecks: no shared word → tail; words under 4 letters do not count', () => {
+  const r = P.assignChecks(CARDS, [chk('SQL và JPA khác gì?', ['ORM', 'DB', 'API', 'JVM']), chk('Index B-tree tìm theo prefix?')]);
+  assert.deepStrictEqual(r, { byCard: { 3: [1] }, tail: [0] });
+});
+
+test('assignChecks: each card takes at most 1 question, best score first, ties to the earlier question', () => {
+  const cards = [{ heading: 'Rollback', md: 'transaction rollback commit' }, { heading: 'Isolation', md: 'isolation level transaction' }];
+  const r = P.assignChecks(cards, [chk('transaction isolation level?'), chk('transaction rollback commit?'), chk('rollback transaction?')]);
+  assert.deepStrictEqual(r, { byCard: { 0: [1], 1: [0] }, tail: [2] });
+  const tie = P.assignChecks(cards.slice(0, 1), [chk('rollback là gì?'), chk('rollback là gì?')]);
+  assert.deepStrictEqual(tie, { byCard: { 0: [0] }, tail: [1] });
+});
+
+test('assignChecks: the extra card never gets a question; same input → same result', () => {
+  const cards = P.splitCards('### Propagation\nREQUIRED, REQUIRES_NEW.' + MORE);
+  const checks = [chk('Đọc thêm spring transactions ở đâu?'), chk('REQUIRES_NEW tạo propagation mới?')];
+  const a = P.assignChecks(cards, checks), b = P.assignChecks(cards, checks);
+  assert.deepStrictEqual(a, { byCard: { 0: [1] }, tail: [0] });
+  assert.deepStrictEqual(a, b);
+  assert.deepStrictEqual(P.assignChecks(cards, []), { byCard: {}, tail: [] });
+});
+
+test('deck: each card then its question, re-read cards, the tail questions, the extra card last', () => {
+  const cards = P.splitCards('Mở đầu.\n\n' + SECTIONS + MORE);
+  const as = { byCard: { 1: [0], 3: [2] }, tail: [1] };
+  assert.deepStrictEqual(P.deck(cards, as), [{ c: 0 }, { c: 1 }, { q: 0 }, { c: 2 }, { c: 3 }, { q: 2 }, { q: 1 }, { c: 4 }]);
+  assert.deepStrictEqual(P.deck(cards, as, [2, 0]).slice(6), [{ c: 2, again: true }, { c: 0, again: true }, { q: 1 }, { c: 4 }]);
+});
+
+test('deck: a 2-check lesson asks 2 questions, a 0-check lesson is cards only (each card still has its recall)', () => {
+  const cards = P.splitCards('Mở đầu.\n\n' + SECTIONS + MORE);
+  const two = P.deck(cards, { byCard: { 1: [0] }, tail: [1] });
+  assert.deepStrictEqual(two.filter(s => s.q != null).map(s => s.q), [0, 1]);
+  assert.deepStrictEqual(two.filter(s => s.c != null).map(s => s.c), [0, 1, 2, 3, 4]);   // every card once, extra last
+  assert.deepStrictEqual(P.deck(cards, P.assignChecks(cards, [])), [{ c: 0 }, { c: 1 }, { c: 2 }, { c: 3 }, { c: 4 }]);
+});
+
+test('comboMult: ×1, ×1.5 from 3 right in a row, ×2 from 5', () => {
+  assert.deepStrictEqual([0, 1, 2, 3, 4, 5, 9].map(P.comboMult), [1, 1, 1, 1.5, 1.5, 2, 2]);
+});
+
+test('levelEnd: new lesson +newLesson once; noHeart only with all hearts and a real status change (A2)', () => {
+  const XP = App.game.XP, end = o => P.levelEnd(Object.assign({ fresh: true, progress: false, status: null, due: false, hearts: 3 }, o), XP);
+  assert.deepStrictEqual(end({}), { known: true, n: XP.newLesson, h: XP.noHeart });
+  assert.deepStrictEqual(end({ hearts: 2 }), { known: true, n: XP.newLesson, h: 0 });
+  assert.deepStrictEqual(end({ hearts: 0 }), { known: true, n: XP.newLesson, h: 0 });
+  // learned elsewhere after the part began (known, not due): nothing changes, nothing paid
+  assert.deepStrictEqual(end({ progress: true, status: 'known' }), { known: false, n: 0, h: 0 });
+  // not new (relearn of a review/unknown or due lesson): marked known again, never +newLesson
+  assert.deepStrictEqual(end({ fresh: false, progress: true, status: 'unknown' }), { known: true, n: 0, h: XP.noHeart });
+  assert.deepStrictEqual(end({ fresh: false, progress: true, status: 'known', due: true, hearts: 1 }), { known: true, n: 0, h: 0 });
+  assert.deepStrictEqual(end({ fresh: true, progress: true, status: 'review' }).n, 0, 'progress since the part began: not new');
+});
+
+test('bossPick: first related question in the bank, a not-known one first', () => {
+  const bank = { 'spring-003': { topic: 'spring' }, 'spring-007': { topic: 'spring' }, 'tx-002': { topic: 'tx' } };
+  const rowOf = id => bank[id], st = { 'spring-003': 'known' }, statusOf = id => st[id] || null;
+  const rel = ['lesson-spring-002', 'bug-004', 'spring-003', 'clean-001', 'spring-007', 'tx-002'];
+  assert.strictEqual(P.bossPick(rel, rowOf, statusOf), 'spring-007');          // lesson/bug skipped, known skipped, clean-001 not in the bank
+  assert.strictEqual(P.bossPick(rel, rowOf, () => 'known'), 'spring-003');     // all known: the first one anyway
+  assert.strictEqual(P.bossPick(['lesson-x-001', 'bug-001', 'nope-001'], rowOf, statusOf), '');
+  assert.strictEqual(P.bossPick(undefined, rowOf, statusOf), '');
+});
+
+test('selfGrade: 4-5 known, 3 review, 1-2 unknown (as mock)', () => {
+  assert.deepStrictEqual([1, 2, 3, 4, 5].map(P.selfGrade), ['unknown', 'unknown', 'review', 'known', 'known']);
+});
+
+test('brief: the "Tóm tắt:" paragraph, after a "seen" note, up to a blank line or heading', () => {
+  const a = '> 🎯 **Đã gặp ở phỏng vấn thật:** X (2025)\n\n**Tóm tắt:** dùng {{@Transactional}} ở tầng service,\nkhông gọi nội bộ.\n\n### Cơ chế\nproxy…';
+  assert.strictEqual(P.brief(a), '**Tóm tắt:** dùng {{@Transactional}} ở tầng service,\nkhông gọi nội bộ.');
+  assert.strictEqual(P.brief('**Summary:** use a pool.\n### Why\nx'), '**Summary:** use a pool.');
+  assert.strictEqual(P.brief('**Tóm tắt:** một dòng'), '**Tóm tắt:** một dòng');
+  assert.strictEqual(P.brief('### Cơ chế\nkhông có tóm tắt'), '');
+  assert.strictEqual(P.brief(undefined), '');
+});
+
+test('interviewPart: the "### Liên hệ phỏng vấn" section(s), never the refs card; "" without one', () => {
+  const body = 'Mở đầu\n### Cơ chế\nproxy\n### Liên hệ phỏng vấn\n- Hỏi: vì sao self-invocation?\n### Liên hệ phỏng vấn (thêm)\n- Hỏi: propagation?\n' +
+    '### 📚 Tìm hiểu sâu hơn\n### Liên hệ phỏng vấn\n- link';
+  assert.strictEqual(P.interviewPart(body), '- Hỏi: vì sao self-invocation?\n\n- Hỏi: propagation?');
+  assert.strictEqual(P.interviewPart('### Cơ chế\nproxy\n### Liên hệ phỏng vấn'), '');   // a heading with nothing under it
+  assert.strictEqual(P.interviewPart(''), '');
+});
+
+console.log('\n' + passed + ' passed, ' + failed + ' failed');
+process.exit(failed ? 1 : 0);

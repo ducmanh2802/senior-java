@@ -39,6 +39,7 @@
                  here hidden so app.js still derives breadcrumb + group for them. -->
             <a href="#/plan" data-route="plan"><span data-i18n="nav.plan">🗓️ Kế hoạch</span><small data-i18n="navd.plan">Test đầu vào, lộ trình, kế hoạch 26 tuần, kế hoạch theo JD: chọn một</small></a>
             <span hidden><a href="#/assess" data-route="assess"><span data-i18n="nav.assess">🎯 Kiểm tra năng lực</span><small data-i18n="navd.assess">Test 20 phút → chọn công ty → lộ trình học riêng</small></a><a href="#/path" data-route="path"><span data-i18n="nav.path">🗺️ Lộ trình học</span><small data-i18n="navd.path">Lộ trình chặng từ nền tảng tới Senior + kế hoạch 26 tuần</small></a><a href="#/roadmap" data-route="roadmap"><span data-i18n="nav.sub.roadmap">📅 Kế hoạch 26 tuần</span><small data-i18n="navd.roadmap">Lịch học theo tuần + nhật ký mỗi ngày</small></a></span>
+            <a href="#/play" data-route="play"><span data-i18n="nav.play">🌙 Trận tối</span><small data-i18n="navd.play">Mỗi tối khoảng 30 phút: ôn nhanh, học bài mới theo thẻ, đánh boss phỏng vấn</small></a>
             <a href="#/learn" data-route="learn"><span data-i18n="nav.learn">📖 Bài học</span><small data-i18n="navd.learn">Bài giảng có ví dụ + bài tập Java tự chấm</small></a>
             <a href="#/bank" data-route="bank"><span data-i18n="nav.bank">📚 Ngân hàng câu hỏi</span><small data-i18n="navd.bank">Câu hỏi phỏng vấn kèm đáp án mẫu chi tiết</small></a>
             <!-- the count pill [data-badge="review"] is filled and shown by js/core/review.js; it stays OUTSIDE the
@@ -117,7 +118,7 @@
        the #navSheet bottom sheet: one nav group, or every group + language / theme / AI settings. -->
   <nav class="tabbar" aria-label="Điều hướng nhanh" data-i18n-aria="nav.tabbar">
     <a class="tab" href="#/" data-route="dashboard"><span class="tab-i" aria-hidden="true">🏠</span><span class="tab-t" data-i18n="tab.home">Tổng quan</span></a>
-    <a class="tab" href="#/review" data-route="review"><span class="tab-i" aria-hidden="true">🔁</span><span class="tab-t" data-i18n="tab.review">Ôn tập</span><span class="nav-badge" data-badge="review" hidden></span></a>
+    <a class="tab" href="#/play" data-route="play"><span class="tab-i" aria-hidden="true">🌙</span><span class="tab-t" data-i18n="tab.play">Trận tối</span><span class="nav-badge" data-badge="review" hidden></span></a>
     <button type="button" class="tab" data-sheet="study" aria-haspopup="dialog" aria-expanded="false" aria-controls="navSheet"><span class="tab-i" aria-hidden="true">📖</span><span class="tab-t" data-i18n="tab.study">Học</span></button>
     <button type="button" class="tab" data-sheet="practice" aria-haspopup="dialog" aria-expanded="false" aria-controls="navSheet"><span class="tab-i" aria-hidden="true">💪</span><span class="tab-t" data-i18n="tab.practice">Luyện</span></button>
     <button type="button" class="tab" data-sheet="all" aria-haspopup="dialog" aria-expanded="false" aria-controls="navSheet"><span class="tab-i" aria-hidden="true">☰</span><span class="tab-t" data-i18n="tab.menu">Menu</span></button>

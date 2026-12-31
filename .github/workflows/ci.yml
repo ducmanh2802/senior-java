@@ -48,6 +48,9 @@ jobs:
       - name: Game core (XP, goal, streak, freeze cards, badges, stars), also across a DST change
         run: node scripts/test-game.js && TZ=America/New_York node scripts/test-game.js
 
+      - name: Trận tối view helpers (session, quiz items, .ics reminder, quick review queue/grade/rotating checks)
+        run: node scripts/test-play.js
+
       - name: Supabase RLS attack tests (PGlite)
         run: node scripts/test-rls.mjs
 
