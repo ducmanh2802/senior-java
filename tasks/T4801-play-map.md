@@ -1,6 +1,6 @@
 # T4801 — Bản đồ track #/play/map + boss chương
 
-Status: TODO
+Status: DONE
 Agent: kilo
 After: T4800
 Owns: `js/views/play.js`, `css/views/play.css`, `scripts/test-play.js`, `js/core/data-manifest.js`, `scripts/check-budget.js`
@@ -14,3 +14,4 @@ Nghiệm thu: các bước kiểm tra ghi trong Task 11 của plan; `node script
 
 ## Notes
 - 2026-12-31 integrator: chuyển từ claude sang agent free (người dùng: "claude giữ token"). Đọc kỹ plan Task tương ứng + spec; App.game và view play đã có (6e9ddd05). Không mở trình duyệt; integrator kiểm UI sau.
+Reviewed-by: verify-only (code/UI task)

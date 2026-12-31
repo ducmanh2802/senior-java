@@ -23,6 +23,12 @@ function test(name, fn) {
 const P = App.play;
 if (!P) { console.log('  ✘ App.play is missing (js/views/play.js)'); process.exit(1); }
 
+// Dữ liệu thật cho các test bản đồ (không cần trình duyệt, không cần mạng)
+App.loadData(['index', 'pathdata', 'related']);
+const PATH = window.PATH, RELATED = window.RELATED, lite = App.lite('lessons');
+const liteBugs = ((window.DATA_INDEX || {}).bugs || []);
+const inPath = new Set(); PATH.forEach(st => (st.lessons || []).forEach(id => inPath.add(id)));
+
 console.log('App.play');
 
 test('session: same day keeps its part and part state', () => {
@@ -286,6 +292,122 @@ test('interviewPart: the "### Liên hệ phỏng vấn" section(s), never the re
   assert.strictEqual(P.interviewPart(body), '- Hỏi: vì sao self-invocation?\n\n- Hỏi: propagation?');
   assert.strictEqual(P.interviewPart('### Cơ chế\nproxy\n### Liên hệ phỏng vấn'), '');   // a heading with nothing under it
   assert.strictEqual(P.interviewPart(''), '');
+});
+
+// ---------- bản đồ track (plan Task 11) ----------
+test('chapters: chặng 45 bài (path-08) → 6 chương, mỗi chương 7–8, tổng 45', () => {
+  const p8 = P.chapters(lite, PATH).filter(c => c.stage === 'path-08');
+  assert.strictEqual(p8.length, 6, 'số chương của path-08: ' + p8.length);
+  assert.strictEqual(p8.reduce((s, c) => s + c.lessons.length, 0), 45, 'tổng bài');
+  assert.ok(p8.every(c => c.lessons.length >= 7 && c.lessons.length <= 8), 'kích thước chương: ' + JSON.stringify(p8.map(c => c.lessons.length)));
+  assert.ok(p8.every(c => c.id.startsWith('path-08-c') && c.title.indexOf('· Chương') >= 0));
+});
+
+test('chapters: chặng 8 bài (path-18) → 1 chương; chặng 6 bài (path-28) → 1 chương', () => {
+  const chs = P.chapters(lite, PATH);
+  const p18 = chs.filter(c => c.stage === 'path-18');
+  const p28 = chs.filter(c => c.stage === 'path-28');
+  assert.strictEqual(p18.length, 1); assert.strictEqual(p18[0].lessons.length, 8);
+  assert.strictEqual(p28.length, 1); assert.strictEqual(p28[0].lessons.length, 6);
+});
+
+test('chapters: bài ngoài lộ trình track collections (11 bài) → 2 chương 5–8, không bao giờ locked', () => {
+  const chs = P.chapters(lite, PATH);
+  const coll = chs.filter(c => c.track === 'collections');
+  assert.strictEqual(coll.length, 2, 'số chương collections ngoài lộ trình: ' + coll.length);
+  assert.strictEqual(coll.reduce((s, c) => s + c.lessons.length, 0), 11, 'tổng bài collections');
+  assert.ok(coll.every(c => c.lessons.length >= 5 && c.lessons.length <= 8 && c.stage === null && c.locked === false));
+  // id deterministik và không trùng
+  const ids = chs.map(c => c.id); assert.strictEqual(new Set(ids).size, ids.length, 'id chương trùng');
+});
+
+test('chapters: cắt đều nhau (14 bài → 7/7; 17 bài → 6/6/5; 9 bài → 1 chương 9 vì không chia 5–8 được)', () => {
+  const c14 = P.cutLessons(['l-1','l-2','l-3','l-4','l-5','l-6','l-7','l-8','l-9','l-10','l-11','l-12','l-13','l-14']);
+  assert.deepStrictEqual(c14.map(g => g.length), [7, 7]);
+  const c17 = P.cutLessons(['l-1','l-2','l-3','l-4','l-5','l-6','l-7','l-8','l-9','l-10','l-11','l-12','l-13','l-14','l-15','l-16','l-17']);
+  assert.deepStrictEqual(c17.map(g => g.length), [6, 6, 5]);
+  const c9 = P.cutLessons(['l-1','l-2','l-3','l-4','l-5','l-6','l-7','l-8','l-9']);
+  assert.deepStrictEqual(c9.map(g => g.length), [9]);
+  const c8 = P.cutLessons(['l-1','l-2','l-3','l-4','l-5','l-6','l-7','l-8']);
+  assert.deepStrictEqual(c8.map(g => g.length), [8]);
+  const c1 = P.cutLessons(['l-1']); assert.deepStrictEqual(c1.map(g => g.length), [1]);
+  assert.deepStrictEqual(P.cutLessons([]), []);
+});
+
+test('pickBoss: bug qua RELATED xếp theo số bài trỏ tới, bỏ bug hub', () => {
+  const REL = { 'lesson-x-1': ['bug-a', 'bug-hub', 'bug-z'], 'lesson-x-2': ['bug-a', 'bug-hub'], 'lesson-x-3': ['bug-hub'] };
+  const liteBugs = [['bug-a', 'Bug A', 'mid', []], ['bug-z', 'Bug Z', 'senior', []], ['bug-hub', 'Hub', 'mid', []]];
+  const ch = { lessons: ['lesson-x-1', 'lesson-x-2', 'lesson-x-3'], track: '' };
+  assert.deepStrictEqual(P.pickBoss(ch, REL, liteBugs, new Set(['bug-hub'])), { kind: 'bug', id: 'bug-a' });   // bug-a 2 phiếu > bug-z 1, hub bỏ
+  assert.deepStrictEqual(P.pickBoss(ch, REL, liteBugs, new Set(['bug-a', 'bug-z', 'bug-hub'])), null);          // hết ứng viên
+});
+
+test('pickBoss: fallback bug có topic trùng track từ lite bug rows', () => {
+  const liteBugs = [['bug-t', 'Bug Track', 'mid', ['spring']], ['bug-x', 'Bug X', 'mid', ['core']], ['bug-h', 'Hub', 'mid', ['spring']]];
+  const ch = { lessons: [], track: 'spring' };
+  assert.deepStrictEqual(P.pickBoss(ch, {}, liteBugs, new Set()), { kind: 'bug', id: 'bug-t' });
+  assert.deepStrictEqual(P.pickBoss(ch, {}, liteBugs, new Set(['bug-t'])), { kind: 'bug', id: 'bug-h' });     // bug-t là hub → lấy bug-h
+  assert.deepStrictEqual(P.pickBoss(ch, {}, liteBugs, new Set(['bug-t', 'bug-h'])), null);                     // hết ứng viên track spring
+});
+
+test('pickBoss: track patterns → kata window.CLEAN', () => {
+  const old = window.CLEAN; window.CLEAN = [{ id: 'clean-001', title: 'Kata X' }];
+  try {
+    assert.deepStrictEqual(P.pickBoss({ lessons: [], track: 'patterns' }, {}, [], new Set()), { kind: 'clean', id: 'clean-001' });
+  } finally { window.CLEAN = old; }
+});
+
+test('pickBoss: chương không có ứng viên → null', () => {
+  assert.deepStrictEqual(P.pickBoss({ lessons: [], track: 'nowhere' }, {}, [], new Set()), null);
+  assert.deepStrictEqual(P.pickBoss(undefined, {}, [], new Set()), null);
+});
+
+test('hubs: bug xuất hiện ở > 5 chặng là hub, đúng 5 không phải', () => {
+  const PATH6 = [ { lessons: ['a'] }, { lessons: ['b'] }, { lessons: ['c'] }, { lessons: ['d'] }, { lessons: ['e'] }, { lessons: ['f'] } ];
+  const REL6 = { a:['bug-h1'], b:['bug-h1'], c:['bug-h1'], d:['bug-h1'], e:['bug-h1'], f:['bug-h1'] };
+  assert.ok(P.hubs(REL6, PATH6).has('bug-h1'), '6 chặng → hub');
+  const REL5 = { a:['bug-h2'], b:['bug-h2'], c:['bug-h2'], d:['bug-h2'], e:['bug-h2'] };
+  assert.ok(!P.hubs(REL5, PATH6).has('bug-h2'), '5 chặng → không hub');
+  assert.deepStrictEqual(P.hubs({}, []), new Set(), 'không có chặng → không hub');
+});
+
+test('hubs (dữ liệu thật): các bug rải khắp (>5 chặng) là hub, đúng 5 không phải', () => {
+  const h = P.hubs(RELATED, PATH);
+  ['bug-017', 'bug-019', 'bug-033', 'bug-080'].forEach(id => assert.ok(h.has(id), id + ' phải là hub'));
+  assert.ok(!h.has('bug-050'), 'bug-050 đúng 5 chặng, không phải hub');
+  assert.ok(!h.has('bug-058'), 'bug-058 đúng 5 chặng, không phải hub');
+});
+
+test('chapterState: done khi mọi bài known, ready nếu có bài chưa known', () => {
+  window.PATH = [{ id: 'stage-1', lessons: ['lesson-a-001', 'lesson-a-002'], requires: [] }];
+  try {
+    const ch = { id: 'stage-1-c1', lessons: ['lesson-a-001', 'lesson-a-002'], stage: 'stage-1', track: '' };
+    assert.strictEqual(P.chapterState(ch, { 'lesson-a-001': { s: 'known' }, 'lesson-a-002': { s: 'known' } }, null), 'done');
+    assert.strictEqual(P.chapterState(ch, { 'lesson-a-001': { s: 'known' }, 'lesson-a-002': { s: 'review' } }, null), 'ready');
+    assert.strictEqual(P.chapterState(ch, {}, null), 'ready');
+  } finally { window.PATH = PATH; }
+});
+
+test('chapterState: locked kế thừa requires chưa xong của chặng cha', () => {
+  window.PATH = [
+    { id: 'stage-1', lessons: ['lesson-a-001'], requires: [] },
+    { id: 'stage-2', lessons: ['lesson-b-001'], requires: ['stage-1'] },
+  ];
+  try {
+    const ch = { id: 'stage-2-c1', lessons: ['lesson-b-001'], stage: 'stage-2', track: '' };
+    assert.strictEqual(P.chapterState(ch, { 'lesson-a-001': { s: 'unknown' }, 'lesson-b-001': { s: 'unknown' } }, null), 'locked');
+    assert.strictEqual(P.chapterState(ch, { 'lesson-a-001': { s: 'known' }, 'lesson-b-001': { s: 'unknown' } }, null), 'ready');
+    assert.strictEqual(P.chapterState(ch, { 'lesson-a-001': { s: 'known' }, 'lesson-b-001': { s: 'known' } }, null), 'done');
+  } finally { window.PATH = PATH; }
+});
+
+test('chapterState: current khi id khớp cur, ready nếu không', () => {
+  window.PATH = [{ id: 'stage-1', lessons: ['lesson-a-001'], requires: [] }];
+  try {
+    const ch = { id: 'stage-1-c1', lessons: ['lesson-a-001'], stage: 'stage-1', track: '' };
+    assert.strictEqual(P.chapterState(ch, {}, 'stage-1-c1'), 'current');
+    assert.strictEqual(P.chapterState(ch, {}, 'other'), 'ready');
+  } finally { window.PATH = PATH; }
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

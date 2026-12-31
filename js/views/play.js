@@ -43,6 +43,11 @@
       'play.soon': 'Phần này đang được hoàn thiện. Tạm thời bạn có thể bỏ qua để sang phần sau.',
       'play.skip': 'Bỏ qua phần này', 'play.partKbd': '<kbd>Enter</kbd> tiếp · <kbd>Esc</kbd> về màn chính',
       'play.mapTitle': 'Bản đồ track', 'play.mapSoon': 'Bản đồ chương, sao và boss của từng track sắp có.', 'play.mapBack': '← Về Trận tối',
+      'play.mapLink': 'Bản đồ chương', 'play.mapDesc': 'Chương = khối bài trên lộ trình (hoặc ngoài lộ trình theo track). ● đã xong / ◐ đang ôn / ○ chưa học. Boss mở khi chương xong ≥ 80%.',
+      'map.done': 'Đã xong', 'map.current': 'Đang học', 'map.ready': 'Sẵn sàng', 'map.locked': 'Khoá (học chương trước)',
+      'map.star': '{n}/{m} sao', 'map.boss': 'Boss: {title}', 'map.bossReady': 'Boss đã mở', 'map.bossWait': 'Boss mở khi xong ≥ 80% chương',
+      'map.noBoss': 'Chưa có boss cho chương này', 'map.learn': 'Mở bài {title}',
+      'mapState.known': 'đã xong', 'mapState.review': 'cần ôn', 'mapState.unknown': 'chưa biết', 'mapState.none': 'chưa đánh giá',
       'play.rv.loading': 'Đang tải bài ôn…', 'play.rv.count': 'Bài {i}/{n}', 'play.rv.q': 'Câu {i}/{n}',
       'play.rv.right': 'Đúng rồi!', 'play.rv.wrong': 'Chưa đúng.', 'play.rv.next': 'Tiếp',
       'play.rv.g.known': 'Nhớ tốt', 'play.rv.g.review': 'Còn mơ hồ', 'play.rv.g.unknown': 'Đã quên', 'play.rv.xp': '+{n} XP',
@@ -115,6 +120,11 @@
       'play.soon': 'This part is still being built. For now you can skip to the next part.',
       'play.skip': 'Skip this part', 'play.partKbd': '<kbd>Enter</kbd> next · <kbd>Esc</kbd> back to the run',
       'play.mapTitle': 'Track map', 'play.mapSoon': 'A map of chapters, stars and bosses for each track is coming soon.', 'play.mapBack': '← Back to the Night run',
+      'play.mapLink': 'Track map', 'play.mapDesc': 'Chapter = block of lessons on the path (or off-path by track). ● done / ◐ reviewing / ○ not started. Boss opens when the chapter is ≥ 80% done.',
+      'map.done': 'Done', 'map.current': 'In progress', 'map.ready': 'Ready', 'map.locked': 'Locked (finish previous chapter)',
+      'map.star': '{n}/{m} stars', 'map.boss': 'Boss: {title}', 'map.bossReady': 'Boss open', 'map.bossWait': 'Boss opens at ≥ 80% of chapter',
+      'map.noBoss': 'No boss for this chapter yet', 'map.learn': 'Open lesson {title}',
+      'mapState.known': 'done', 'mapState.review': 'review', 'mapState.unknown': 'unknown', 'mapState.none': 'not rated',
       'play.rv.loading': 'Loading your reviews…', 'play.rv.count': 'Lesson {i}/{n}', 'play.rv.q': 'Question {i}/{n}',
       'play.rv.right': 'Correct!', 'play.rv.wrong': 'Not quite.', 'play.rv.next': 'Next',
       'play.rv.g.known': 'Remembered', 'play.rv.g.review': 'A bit fuzzy', 'play.rv.g.unknown': 'Forgotten', 'play.rv.xp': '+{n} XP',
@@ -336,8 +346,99 @@
   function interviewPart(body) {
     return splitCards(body).filter(c => !c.extra && /^Liên hệ phỏng vấn/i.test(c.heading)).map(c => c.md).join('\n\n');
   }
+
+  // ---------- bản đồ track (plan Task 11) ----------
+  /** Chia danh sách bài (đã theo thứ tự) thành chương con 5–8 bài, đều nhau; ≤ 8 bài giữ nguyên 1 chương; rỗng → []. */
+  function cutLessons(ids) {
+    const n = ids.length, out = [];
+    if (n === 0) return [];
+    if (n <= 8) return [ids.slice()];
+    let k = Math.ceil(n / 8);
+    while (k > 1 && Math.floor(n / k) < 5) k--;
+    const base = Math.floor(n / k), rem = n % k;
+    let p = 0;
+    for (let i = 0; i < k; i++) { const size = base + (i < rem ? 1 : 0); out.push(ids.slice(p, p + size)); p += size; }
+    return out;
+  }
+  /** Các chương của mọi track: chặng PATH cắt 5–8 theo thứ tự trong chặng; bài ngoài lộ trình gom theo track, cắt 5–8. */
+  function chapters(lite, PATH) {
+    const out = [], byId = Object.create(null), inPath = new Set();
+    (lite || []).forEach(l => { byId[l.id] = l; });
+    (PATH || []).forEach(st => { (st.lessons || []).forEach(id => inPath.add(id)); });
+    (PATH || []).forEach(st => {
+      const lessons = (st.lessons || []).filter(id => byId[id]);
+      cutLessons(lessons).forEach((g, gi) => out.push({
+        id: st.id + '-c' + (gi + 1), title: st.title + ' · Chương ' + (gi + 1), track: '', stage: st.id,
+        lessons: g, locked: false }));
+    });
+    const byTrack = Object.create(null);
+    (lite || []).forEach(l => { if (!inPath.has(l.id)) (byTrack[l.track] || (byTrack[l.track] = [])).push(l.id); });
+    Object.keys(byTrack).forEach(track => {
+      cutLessons(byTrack[track]).forEach((g, gi) => out.push({
+        id: 'map-' + String(track).replace(/[^a-z0-9]/gi, '-') + '-c' + (gi + 1),
+        title: (App.topic(track) || { name: track }).name + ' · Chương ' + (gi + 1), track, stage: null,
+        lessons: g, locked: false }));
+    });
+    return out;
+  }
+  /** Mọi bài của một chặng đã known chưa (dùng cho requires của chặng cha). */
+  function stageDone(stageId, progress) {
+    const st = (window.PATH || []).find(s => s.id === stageId);
+    const prog = progress || {};
+    return !!st && (st.lessons || []).length > 0 && (st.lessons || []).every(id => prog[id] && prog[id].s === 'known');
+  }
+  /** Trạng thái một chương so với progress (id → {s}): done / locked / current / ready. */
+  function chapterState(ch, progress, cur) {
+    const prog = progress || {};
+    const allKnown = ch.lessons.length > 0 && ch.lessons.every(id => prog[id] && prog[id].s === 'known');
+    if (allKnown) return 'done';
+    if (ch.stage) {
+      const st = (window.PATH || []).find(s => s.id === ch.stage);
+      if (st && st.requires && st.requires.some(req => !stageDone(req, prog))) return 'locked';
+    }
+    return ch.id === cur ? 'current' : 'ready';
+  }
+  /** Tiêu đề một bug từ lite bug rows [id,title,level,topics], fallback id. */
+  function bugTitle(id, liteBugs) {
+    const b = (liteBugs || []).find(x => x && x[0] === id);
+    if (b && b[1]) return b[1];
+    return id;
+  }
+  /** Boss của chương (spec 5.3): bug qua RELATED xếp theo số bài trỏ tới (bỏ hub), rồi bug có topic = track,
+   *  rồi kata patterns, rồi null. */
+  function pickBoss(ch, RELATED, liteBugs, hubSet) {
+    const votes = Object.create(null);
+    (ch && ch.lessons || []).forEach(id => {
+      (RELATED && RELATED[id] || []).forEach(x => {
+        if (String(x).indexOf('bug-') === 0 && !hubSet.has(x)) votes[x] = (votes[x] || 0) + 1;
+      });
+    });
+    const ranked = Object.keys(votes).sort((a, b) => votes[b] - votes[a] || (a < b ? -1 : a > b ? 1 : 0));
+    if (ranked.length) return { kind: 'bug', id: ranked[0] };
+    const tr = (ch && ch.track) || '';
+    const cand = (liteBugs || []).find(b => b && Array.isArray(b[3]) && b[3].indexOf(tr) >= 0 && !hubSet.has(b[0]));
+    if (cand) return { kind: 'bug', id: cand[0] };
+    if (tr === 'patterns') {
+      const kata = (window.CLEAN || [])[0];
+      if (kata) return { kind: 'clean', id: kata.id };
+    }
+    return null;
+  }
+  /** Bug "rải khắp": xuất hiện ở > 5 chặng (qua RELATED của bài trong chặng) → bỏ khi chọn boss. */
+  function hubs(RELATED, PATH) {
+    const count = Object.create(null);
+    (PATH || []).forEach(st => {
+      const seen = new Set();
+      (st.lessons || []).forEach(id => {
+        (RELATED && RELATED[id] || []).forEach(x => {
+          if (String(x).indexOf('bug-') === 0 && !seen.has(x)) { seen.add(x); count[x] = (count[x] || 0) + 1; }
+        });
+      });
+    });
+    return new Set(Object.keys(count).filter(b => count[b] > 5));
+  }
   App.play = { sessionFrom, quizItem, ics, pickReview, gradeReview, pickChecks, splitCards, assignChecks, deck, comboMult, levelEnd,
-    bossPick, selfGrade, brief, interviewPart };
+    bossPick, selfGrade, brief, interviewPart, chapters, chapterState, pickBoss, hubs, cutLessons };
 
   // ---------- session + prefs ----------
   const session = () => sessionFrom(lsGet(KEY), App.dayKey(Date.now()));
@@ -439,7 +540,8 @@
         '<div class="pl-actions">' + (ses.part >= 4
           ? '<p class="pl-done">' + esc(t('doneToday')) + '</p>' +
             (more ? '<a class="btn" href="#/learn/' + esc(encodeURIComponent(more.lesson.id)) + '">' + esc(t('more', { title: more.lesson.title })) + '</a>' : '')
-          : '<button type="button" class="btn primary lg pl-start" data-act="start">' + esc(ses.part ? t('resume', { n: ses.part }) : t('start')) + ' <kbd>Enter</kbd></button>') +
+          : '<button type="button" class="btn primary lg pl-start" data-act="start">' + esc(ses.part ? t('resume', { n: ses.part }) : t('start')) + ' <kbd>Enter</kbd></button>' +
+            '<button type="button" class="btn" data-act="map"><span aria-hidden="true">🗺️</span> ' + esc(t('mapLink')) + '</button>') +
           remindHtml(remindTime()) +
         '</div>' +
       '</section>' +
@@ -1056,8 +1158,75 @@
 
   function renderMap() {
     keyFn = null;
-    rootEl.innerHTML = '<div class="page-head"><h1>🗺️ ' + esc(t('mapTitle')) + '</h1></div>' +
-      '<div class="card empty"><p>' + esc(t('mapSoon')) + '</p><p><a class="btn" href="#/play">' + esc(t('mapBack')) + '</a></p></div>';
+    const lite = App.lite('lessons'), PATH = window.PATH || [], RELATED = window.RELATED || {},
+      hubSet = hubs(RELATED, PATH), liteBugs = ((window.DATA_INDEX || {}).bugs || []),
+      list = chapters(lite, PATH), prog = App.store.data.progress || {};
+    const byId = Object.create(null);
+    (lite || []).forEach(l => { byId[l.id] = l; });
+    // chương chưa done/lock đầu tiên = "đang học", còn lại sẵn sàng
+    let curId = null;
+    for (let i = 0; i < list.length && curId == null; i++) {
+      const s = chapterState(list[i], prog, null);
+      if (s !== 'done' && s !== 'locked') curId = list[i].id;
+    }
+    rootEl.innerHTML =
+      '<div class="page-head"><h1><span aria-hidden="true">🗺️</span> ' + esc(t('mapTitle')) + '</h1>' +
+      '<a class="btn" href="#/play">' + esc(t('mapBack')) + '</a></div>' +
+      '<p class="muted small pl-map-desc">' + esc(t('mapDesc')) + '</p>' +
+      '<div class="pl-map-grid" role="list" aria-label="' + esc(t('mapTitle')) + '">' +
+      (list.length ? list.map(ch => chapterHtml(ch, prog, byId, liteBugs, hubSet, RELATED, curId)).join('') :
+        '<p class="pl-note">' + esc(t('noData')) + '</p>') +
+      '</div>';
+    rootEl.querySelectorAll('[data-learn]').forEach(d => {
+      d.addEventListener('click', () => { App.navigate('#/learn/' + encodeURIComponent(d.dataset.learn)); });
+    });
+  }
+  /** Tổng sao của một bài (★ s/m, m = số bài tập × 3). */
+  function lessonStars(id, ex, prog) {
+    let s = 0, m = 0;
+    for (let i = 1; i <= (ex || 0); i++) { const st = App.game.stars(id + '#' + i); if (st) { s += st.s; m += 3; } }
+    return { s, m };
+  }
+  /** HTML một chương trên bản đồ. */
+  function chapterHtml(ch, prog, byId, liteBugs, hubSet, RELATED, curId) {
+    const state = chapterState(ch, prog, curId);
+    const known = ch.lessons.filter(id => prog[id] && prog[id].s === 'known').length;
+    const total = ch.lessons.length;
+    const pct = total ? Math.round(known / total * 100) : 0;
+    let cS = 0, cM = 0;
+    ch.lessons.forEach(id => { const r = lessonStars(id, (byId[id] && byId[id].ex) || 0, prog); cS += r.s; cM += r.m; });
+    const bossReady = pct >= 80;
+    const boss = bossReady ? pickBoss(ch, RELATED, liteBugs, hubSet) : null;
+    const stName = ch.track ? (App.topic(ch.track) || { name: ch.track }).name : '';
+    const head = stName ? esc(stName) + ' · ' : '';
+    const stateLabel = { done: t('map.done'), current: t('map.current'), ready: t('map.ready'), locked: t('map.locked') }[state];
+    const stateCls = { done: 'ok', current: 'accent', ready: 'info', locked: 'bad' }[state] || 'info';
+    const dots = ch.lessons.map(id => {
+      const s = prog[id] && prog[id].s;
+      const lrow = byId[id];
+      const title = lrow ? lrow.title : id;
+      const rs = lessonStars(id, (lrow && lrow.ex) || 0, prog);
+      const starTxt = rs.m ? ' ' + esc(t('map.star', { n: rs.s, m: rs.m })) : '';
+      return '<div class="pl-map-dotcell">' +
+        '<span class="pl-map-dot' + (s ? ' pl-map-dot-' + s : ' pl-map-dot-none') + '" tabindex="0" role="button" aria-label="' +
+        esc(title) + ' — ' + esc(t('mapState.' + (s || 'none'))) + starTxt + '" data-learn="' + esc(id) + '"></span>' +
+        '<span class="pl-map-dotlbl small" title="' + esc(title) + '">' + esc(title) + '</span>' +
+        '</div>';
+    }).join('<span class="pl-map-link" aria-hidden="true">─</span>');
+    const bossHtml = boss
+      ? '<a class="btn pl-map-boss' + (bossReady ? '' : ' pl-map-boss-off') + '" href="' + (boss.kind === 'clean' ? '#/clean/' : '#/bugs/') +
+        esc(encodeURIComponent(boss.id)) + '" aria-label="' + esc(t(bossReady ? 'map.bossReady' : 'map.bossWait', { title: bossTitle(boss.id, liteBugs) })) + '">' +
+        '<span aria-hidden="true">' + (boss.kind === 'clean' ? '♻️' : '👾') + '</span> ' + esc(t('map.boss', { title: bossTitle(boss.id, liteBugs) })) + '</a>'
+      : '<span class="pl-map-boss pl-map-boss-off">' + esc(t('map.noBoss')) + '</span>';
+    return '<div class="pl-map-chapter pl-map-' + state + '" role="listitem" aria-label="' +
+      esc(head + ch.title + ', ' + stateLabel + ', ' + known + '/' + total + ' bài') + '">' +
+      '<div class="pl-map-head"><h3 class="pl-map-title">' + head + esc(ch.title) + '</h3>' +
+      '<span class="badge ' + stateCls + '">' + esc(stateLabel) + '</span>' +
+      '<span class="badge pl-map-star">' + esc(t('map.star', { n: cS, m: cM })) + '</span>' +
+      '<span class="badge pl-map-pct">' + pct + '%</span></div>' +
+      '<div class="pl-map-dots" aria-hidden="true">' + dots + '</div>' +
+      '<div class="pl-map-foot"><span class="pl-map-known">' + known + '/' + total + '</span>' + bossHtml + '</div>' +
+      '</div>';
   }
 
   function downloadIcs() {
@@ -1088,6 +1257,7 @@
     else if (act === 'home') renderHome();
     else if (act === 'next' && cur) cur.next();
     else if (act === 'ics') downloadIcs();
+    else if (act === 'map') App.navigate('#/play/map');
     else if (cur && cur.act) cur.act(act, a);   // a part's own buttons
   }
   function onChange(e) {

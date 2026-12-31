@@ -183,6 +183,8 @@
       const g = m ? 'l:lessons-' + m[1] + '.js' : null;
       if (g && M.groups[g]) return [g, 'index', 'glossary', 'related'];
     }
+    // #/play/map → bản đồ track: light index + pathdata + related (bug/boss liên quan)
+    if (view === 'play' && param === 'map') return ['index', 'pathdata', 'related'];
     return M.routes[view] || [];
   };
   /** Per-file question groups for a list of topic ids: topicGroups(['sql', 'db']) → ['q:q-sql.js', 'q:q-spring-data.js']

@@ -37,7 +37,9 @@ const BUDGET_ROUTE_DATA = { quiz: 800 * 1024, exam: 800 * 1024, algo: 2048 * 102
   // #/review (today's SRS queue): light index only; question text loads per topic for the rows on screen
   review: 800 * 1024,
   // #/play (Trận tối, 2026-12-31): light index only; pathdata and a track's lesson file load after the first render
-  play: 800 * 1024 };
+  play: 800 * 1024,
+  // #/play/map (Bản đồ track, Task 11): light index + pathdata + related (~1150 KB raw, budget 1200 KB)
+  'play/map': 1200 * 1024 };
 // Landing page: eager shell + awaited data, total. The dashboard renders from the generated light index
 // (js/data/index-light.js, ~100 KB) instead of the ~6 MB of questions/lessons/algos it used to await.
 const BUDGET_ROUTE_TOTAL = { dashboard: 1500 * 1024 };   // 1200 → 700 KB when views went lazy (2026-11-04)
