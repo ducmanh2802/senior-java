@@ -14962,6 +14962,289 @@ Cách xử lý phân loại feedback rõ ràng: blocking (logic sai) phải sử
 
 > Senior tip: phân loại feedback blocking/non-blocking giúp review hiệu quả và giữ tôn trọng. Tự động hóa lint/format để giảm noise.`
 }
+,
+// ===================== python (T4727) =====================
+{
+  id: 'qz-python-029',
+  topic: 'python', level: 'senior',
+  q: `Đoạn code sau in ra gì?
+~~~python
+def f(items=[]):
+    items.append(1)
+    return items
+print(f())
+print(f())
+~~~`,
+  options: [
+    '[1]',
+    '[1] rồi [1, 1]',
+    '[]',
+    'Lỗi: mutable default argument'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: [1] rồi [1, 1].**
 
+### Cơ chế
+Giá trị mặc định của tham số được **tính một lần** tại thời điểm định nghĩa hàm, không phải mỗi lần gọi. List rỗng được tạo ra một lần và dùng chung cho mọi lời gọi không truyền tham số. Lần đầu append 1 → [1]; lần sau list đã là [1], append thêm → [1, 1].
+
+### Cách sửa đúng
+~~~python
+def f(items=None):
+    if items is None:
+        items = []
+    items.append(1)
+    return items
+~~~
+
+### Vì sao các phương án khác sai
+- **[1]**: chỉ đúng nếu default được tạo mỗi lần gọi (không phải).
+- **[]**: default không phải rỗng sau lần gọi đầu.
+- **Lỗi**: Python không báo lỗi, đây là bẫy thầm lặng.
+
+> Senior tip: mutable default (list/dict/set) là bẫy kinh điển; lint (flake8 B006) bắt được. Luôn dùng None làm sentinel rồi tạo trong body.`
+},
+{
+  id: 'qz-python-030',
+  topic: 'python', level: 'senior',
+  q: `Trong CPython, hai thread cùng chạy vòng lặp {{while True: counter += 1}} trên biến toàn cục. Kết quả sau cùng có **đảm bảo** counter = tổng số lần tăng của cả hai thread không?`,
+  options: [
+    'Có, vì GIL làm cho bytecode thread-safe',
+    'Không, vì GIL chỉ bảo vệ từng bytecode riêng lẻ, {{counter += 1}} gồm nhiều bytecode (READ, ADD, STORE), nên có thể mất update',
+    'Có, vì GIL đảm bảo toàn bộ hàm Python chạy nguyên tử',
+    'Không, vì Python không có GIL từ bản 3.11'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: không đảm bảo.**
+
+### Cơ chế
+GIL (Global Interpreter Lock) chỉ cho **một thread Python chạy bytecode tại một thời điểm**, nên từng bytecode là nguyên tử. Nhưng {{counter += 1}} biên dịch thành nhiều bytecode: LOAD_GLOBAL, LOAD_CONST, BINARY_ADD, STORE_GLOBAL. GIL có thể được nhả giữa các bytecode (ví dụ khi gọi I/O hoặc khi đạt số bytecode nhất định), nên T1 có thể đọc counter=5, nhả GIL; T2 đọc cùng 5, cộng → 6 rồi ghi; T1 ghi 6 → mất một update.
+
+### Vì sao các phương án khác sai
+- **GIL làm thread-safe toàn bộ**: sai, granularity là bytecode, không phải câu lệnh hay hàm.
+- **Không có GIL từ 3.11**: sai, GIL vẫn có; 3.13 thêm tuỳ chọn free-threaded build nhưng mặc định vẫn có GIL.
+- **Đảm bảo nguyên tử**: sai.
+
+### Cách đúng
+Dùng {{threading.Lock}} hoặc {{queue.Queue}}; với CPU-bound thì dùng multiprocessing / concurrent.futures.ProcessPoolExecutor để vượt GIL.
+
+> Senior tip: với I/O-bound (HTTP, DB), GIL không phải vấn đề vì nó tự nhả khi chờ; CPU-bound mới cần process.`
+},
+{
+  id: 'qz-python-031',
+  topic: 'python', level: 'mid',
+  q: `Đoạn code sau in ra gì?
+~~~python
+async def main():
+    print("a")
+    await asyncio.sleep(0)
+    print("b")
+asyncio.run(main())
+~~~`,
+  options: [
+    'a',
+    'a rồi b trên cùng một dòng',
+    'a\\nb',
+    'Lỗi: asyncio.run không thể gọi từ sync context'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: a rồi b (hai dòng).**
+
+### Cơ chế
+{{asyncio.run(main())}} tạo event loop và chạy coroutine main đến khi hoàn tất. {{print("a")}} chạy đồng bộ ngay. {{await asyncio.sleep(0)}} nhường quyền điều khiển cho event loop (yield point) nhưng không có task nào khác đang chờ, nên main tiếp tục và in {{b}}. sleep(0) là cách ép nhường CPU cho các task khác.
+
+### Vì sao các phương án khác sai
+- **Chỉ a**: main chạy đến hết, không dừng giữa chừng.
+- **a rồi b cùng dòng**: print mặc định thêm newline.
+- **Lỗi sync context**: asyncio.run chính là entry point sync hợp lệ; lỗi chỉ xảy ra nếu gọi asyncio.run bên trong coroutine khác.
+
+> Senior tip: await không chạy song song tự động; nó chỉ là điểm nhường. Để chạy song song cần asyncio.gather / create_task. Quên await thì coroutine không chạy, chỉ tạo object.`
+},
+{
+  id: 'qz-python-032',
+  topic: 'python', level: 'senior',
+  q: `Với Polars, sự khác biệt nào đúng giữa {{df.lazy().filter(...).select(...).collect()}} và {{df.filter(...).select(...)}}?`,
+  options: [
+    'Lazy luôn nhanh hơn vì dùng nhiều thread',
+    'Eager không thể filter theo điều kiện',
+    'Lazy xây dựng query plan và tối ưu (predicate pushdown, projection pruning) trước khi thực thi; eager thực thi ngay từng bước',
+    'Lazy trả về LazyFrame không thể chuyển sang DataFrame'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: lazy tối ưu query plan trước khi thực thi.**
+
+### Cơ chế
+Lazy API không chạy ngay; nó ghi lại kế hoạch (query plan) và khi {{.collect()}} được gọi, optimizer áp dụng:
+- Predicate pushdown: đẩy filter xuống nguồn (ví dụ parquet) để đọc ít dòng hơn.
+- Projection pruning: chỉ đọc các cột cần thiết.
+- Common subexpression elimination.
+
+Eager API thực thi từng bước ngay, phù hợp exploratory; lazy phù hợp pipeline production lớn.
+
+### Vì sao các phương án khác sai
+- **Lazy luôn nhanh hơn**: không phải; dữ liệu nhỏ thì overhead plan không đáng. Thread count không phải lý do chính.
+- **Eager không filter được**: sai, eager có filter đầy đủ.
+- **Không chuyển được**: sai, {{.collect()}} trả DataFrame.
+
+> Senior tip: trong pipeline ETL, dùng lazy + sink_parquet để streaming, tránh load toàn bộ vào RAM. Kiểm tra plan bằng {{.explain()}}.`
+},
+{
+  id: 'qz-python-033',
+  topic: 'python', level: 'mid',
+  multi: true,
+  q: `Khai báo type hint sau gây vấn đề gì? (Chọn 2)
+~~~python
+def get_user(id: int) -> User:
+    ...
+~~~
+trong file cùng package, và {{User}} được định nghĩa ở cuối file.`,
+  options: [
+    'Lỗi cú pháp vì tên User chưa được định nghĩa',
+    'Type hint được đánh giá lúc định nghĩa hàm, nên NameError nếu User chưa define',
+    'Dùng chuỗi forward reference "User" hoặc from __future__ import annotations để hoãn đánh giá',
+    'mypy không kiểm tra được type hint dạng chuỗi'
+  ],
+  answer: [1, 2],
+  explain: `**Đáp án đúng: đánh giá lúc định nghĩa hàm gây NameError · dùng forward reference hoặc __future__ annotations.**
+
+### Cơ chế
+Mặc định, annotation được **đánh giá ngay** khi định nghĩa hàm/class (trừ khi dùng {{from __future__ import annotations}}; Python 3.14+ đánh giá lazy theo mặc định theo PEP 649). Nếu {{User}} chưa được định nghĩa ở trên, Python raise NameError. Hai cách xử lý:
+- Forward reference: {{-> "User"}} (chuỗi), mypy/pyright hiểu được.
+- {{from __future__ import annotations}}: biến mọi annotation thành chuỗi, hoãn đánh giá (PEP 563). Từ Python 3.9+ có thể dùng built-in generics; hoãn đánh giá vẫn cần import đó.
+
+### Vì sao các phương án khác sai
+- **Lỗi cú pháp vì User chưa tồn tại**: sai, đây không phải lỗi cú pháp; Python báo NameError khi định nghĩa hàm (và đó là triệu chứng, không phải giải pháp).
+- **mypy không kiểm tra chuỗi**: sai, mypy hiểu forward reference.
+
+> Senior tip: FastAPI/Pydantic cần resolve annotation (hoặc forward reference) khi xây dựng schema, nên dù dùng {{from __future__ import annotations}} thì chuỗi tham chiếu vẫn phải định nghĩa được trước khi schema/model được tạo; đừng để class còn undefined ở thời điểm đó.`
+},
+// ===================== dataeng (T4727) =====================
+{
+  id: 'qz-dataeng-016',
+  topic: 'dataeng', level: 'senior',
+  q: `Spark AQE (Adaptive Query Execution) bật mặc định từ Spark 3.2. Tính năng nào **không** thuộc AQE?`,
+  options: [
+    'Coalescing small partitions sau shuffle',
+    'Chuyển SortMergeJoin thành BroadcastHashJoin khi một bên nhỏ hơn ngưỡng',
+    'Tối ưu skew join bằng cách chia partition lớn thành nhiều task nhỏ',
+    'Predicate pushdown xuống Parquet reader'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: predicate pushdown không thuộc AQE.**
+
+### Cơ chế
+AQE là tối ưu **tại runtime** dựa trên thống kê thật sau shuffle:
+- Coalesce partitions: gộp partition nhỏ để giảm task overhead.
+- Switch join strategy: nếu một bên < broadcast threshold thì chuyển sang BHJ.
+- Skew join: chia partition skew thành nhiều sub-partition.
+
+Predicate pushdown là tối ưu **compile-time** trong Catalyst, áp dụng cho mọi plan kể cả không bật AQE.
+
+### Vì sao các phương án khác sai
+- Ba tính năng đầu là đúng các capability của AQE.
+
+> Senior tip: AQE cần spark.sql.adaptive.enabled=true và shuffle phải xảy ra; query không có shuffle thì AQE gần như không làm gì. Theo dõi Spark UI tab "SQL" để thấy plan trước/sau adaptive.`
+},
+{
+  id: 'qz-dataeng-017',
+  topic: 'dataeng', level: 'senior',
+  multi: true,
+  q: `Pipeline Kafka Connect CDC từ Postgres (Debezium) vào data lake. Những thay đổi nào là **breaking** cho consumer downstream? (Chọn 2)`,
+  options: [
+    'Thêm cột mới nullable vào bảng nguồn',
+    'Đổi tên cột email thành user_email',
+    'Thêm giá trị mới vào enum status (ACTIVE, BLOCKED)',
+    'Xoá cột legacy_note',
+    'Tăng precision của decimal từ 10,2 lên 12,2'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: đổi tên cột · xoá cột.**
+
+### Cơ chế
+Schema evolution an toàn (backward/forward compatible) là thêm trường optional hoặc mở rộng precision. Breaking là thay đổi làm consumer cũ không đọc được:
+- Đổi tên cột: consumer tìm field cũ → null/missing.
+- Xoá cột: consumer expect field → fail hoặc null tuỳ deserializer.
+
+### Vì sao các phương án khác sai
+- **Thêm cột nullable**: consumer cũ bỏ qua field lạ (nếu schema registry BACKWARD compatible).
+- **Thêm enum value**: với schema registry, thêm symbol thường tương thích backward (schema mới đọc dữ liệu cũ) nhưng không forward: consumer cũ không biết symbol mới có thể lỗi nếu không xử lý default; nên chỉ tính là không breaking khi consumer/schema phía sau xử lý giá trị lạ hoặc đã cập nhật.
+- **Tăng precision**: widening thường an toàn (decimal 10,2 → 12,2).
+
+> Senior tip: dùng Schema Registry với compatibility mode FULL_TRANSITIVE và data contract (protobuf/avro) để bắt breaking change ở CI, trước khi deploy.`
+},
+{
+  id: 'qz-dataeng-018',
+  topic: 'dataeng', level: 'mid',
+  q: `Airflow: cần recompute toàn bộ dữ liệu tháng 1/2025 sau khi sửa logic. DAG có schedule @daily và start_date 2024-01-01. Cách nào **đúng và an toàn**?`,
+  options: [
+    'Sửa start_date về 2025-01-01 rồi trigger DAG',
+    'Dùng airflow dags backfill -s 2025-01-01 -e 2025-01-31',
+    'Xoá toàn bộ DAG runs rồi trigger thủ công từng ngày',
+    'Đặt catchup=True và đợi scheduler tự chạy'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: dùng airflow dags backfill.**
+
+### Cơ chế
+{{backfill}} tạo DAG runs cho khoảng thời gian chỉ định, respects dependency và retry, không ảnh hưởng các run khác. Nó là công cụ chuẩn để recompute lịch sử.
+
+### Vì sao các phương án khác sai
+- **Sửa start_date**: thay đổi metadata, ảnh hưởng toàn bộ lịch sử và có thể tạo gap/duplicate.
+- **Xoá runs rồi trigger thủ công**: mất audit, dễ sai, không scale.
+- **catchup=True + đợi**: catchup chỉ chạy các run còn thiếu từ start_date đến now; không pinpoint tháng cụ thể, và có thể chạy rất nhiều run không mong muốn.
+
+> Senior tip: trước backfill lớn, kiểm tra idempotency của task (g=>$ overwrite partition thay vì append) để tránh duplicate. Dùng --reset-dagruns nếu cần re-run, và theo dõi SLA miss.`
+},
+{
+  id: 'qz-dataeng-019',
+  topic: 'dataeng', level: 'senior',
+  q: `Bảng Iceberg partitioned theo {{day(ts)}}. Sau nhiều upsert/delete, mỗi lần query đều tốn rất lâu và đọc rất nhiều file dù chỉ cần một ngày dữ liệu với filter {{WHERE ts >= '2025-01-01'}}. Nguyên nhân và cách sửa?`,
+  options: [
+    'Iceberg không hỗ trợ partition pruning; cần cluster lại dữ liệu',
+    'Metadata manifest chứa nhiều small file và snapshot cũ; chạy compaction (rewrite_data_files) và expire_snapshots',
+    'Cần đổi partition spec sang month(ts)',
+    'Vấn đề do ORDER BY thiếu, thêm ORDER BY ts',
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: compaction + expire snapshots.**
+
+### Cơ chế
+Iceberg lưu metadata theo snapshot; mỗi upsert/delete tạo snapshot mới và data file nhỏ. Manifest lớn làm planning chậm, và small file làm scan kém hiệu quả. Maintenance chuẩn:
+- {{rewrite_data_files}}: gộp small file, sort theo partition key.
+- {{expire_snapshots}}: xoá snapshot cũ để giảm metadata và cho phép xoá file vật lý.
+- {{rewrite_manifests}} nếu cần.
+
+### Vì sao các phương án khác sai
+- **Iceberg không hỗ trợ pruning**: sai, partition pruning là tính năng cốt lõi.
+- **Đổi sang month**: giảm số partition nhưng không giải quyết small file; và granularity thô hơn.
+- **ORDER BY**: không liên quan pruning.
+
+> Senior tip: lên lịch maintenance (compaction) như một DAG Airflow riêng; theo dõi metadata size và số data file. Với streaming ingest, dùng target file size hợp lý để tránh tạo quá nhiều small file.`
+},
+{
+  id: 'qz-dataeng-020',
+  topic: 'dataeng', level: 'lead',
+  multi: true,
+  q: `Data contract giữa producer và consumer. Những thực hành nào **đúng**? (Chọn 2)`,
+  options: [
+    'Consumer tự suy diễn schema từ sample data và alert khi thay đổi',
+    'Định nghĩa schema (Avro/Protobuf/JSON Schema) trong registry, version hóa, kiểm tra compatibility ở CI',
+    'Producer được tự do thay đổi field mà không thông báo nếu consumer có default',
+    'Data quality check (null rate, uniqueness, freshness) chạy trước khi publish vào serving layer',
+    'Schema chỉ cần document trong wiki'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: schema trong registry + version hóa · data quality check trước serving.**
+
+### Vì sao đúng
+- Contract phải **machine-readable** (schema registry) và được kiểm tra compatibility tự động ở CI; wiki không đủ.
+- Data quality (Great Expectations/dbt tests) chạy ở pipeline trước khi dữ liệu vào serving layer, bắt null/vi phạm uniqueness/freshness.
+
+### Vì sao các phương án khác sai
+- **Consumer tự suy diễn**: phản ứng chậm, dễ miss breaking change.
+- **Producer tự do thay đổi**: phá contract; default chỉ là safety net, không thay thế governance.
+- **Chỉ wiki**: không enforce được.
+
+> Senior tip: tách "data contract" (schema + SLA) và "data quality" (rule theo bảng); alert freshness theo SLA (ví dụ dữ liệu phải cập nhật trong 15 phút) quan trọng không kém schema.`
+}
 );
 
