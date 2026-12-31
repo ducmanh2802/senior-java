@@ -12239,4 +12239,946 @@ Loi hay gap: dung paidAt.isAfter(dueDate) de bo qua truoc va bang han, hoac goi 
   related: ['testing-002', 'testing-047'],
   tags: ['Clock', 'time', 'late fee', 'testing', 'deterministic', 'java-time'],
 },
+{
+  id: 'lesson-testing-035',
+  track: 'testing',
+  order: 35,
+  title: 'Seam cho dependency ẩn: bọc static, new và UUID sau port thay vì mockStatic — test luồng đặt hàng',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Nhận ra các dạng dependency ẩn làm code khó unit test: gọi static ra hệ thống ngoài, {{new}} client ngay trong logic, sinh {{UUID}} hay thời gian tại chỗ',
+    'Biết chính xác Mockito 5 mock được gì (final, static qua {{mockStatic}}, constructor qua {{mockConstruction}}), không mock được gì (private) và cái giá của từng cách',
+    'Tạo seam bằng constructor injection: port + adapter mỏng bọc static, factory cho thứ phải tạo mới, {{Supplier}}/{{Clock}} cho giá trị sinh tại chỗ',
+    'Tránh bẫy {{Mockito.spy}} (partial mock): {{when(...)}} gọi method thật, phải dùng {{doReturn}}',
+  ],
+  body: `**Tóm tắt:** Code khó unit test thường không phải vì thiếu Mockito mà vì dependency bị **giấu** trong method: gọi static tới hệ thống ngoài, {{new}} một client ngay trong logic, sinh {{UUID}} hay thời gian tại chỗ. Mockito 5 mock được cả static ({{mockStatic}}) lẫn constructor ({{mockConstruction}}), nhưng cả hai chỉ có hiệu lực trên thread tạo ra chúng, phải đóng đúng lúc và buộc test vào chi tiết cài đặt. Cách bền là tạo **seam** — chỗ test thay được hành vi mà không sửa logic — bằng constructor injection: port + adapter bọc static, factory cho thứ phải tạo mới, {{Supplier}}/{{Clock}} cho giá trị sinh tại chỗ. Sau đó fake và spy viết tay là đủ.
+
+### Nhắc nhanh: bốn loại test double
+
+| Loại | Mục đích | Ví dụ trong bài |
+|---|---|---|
+| Stub | Trả dữ liệu định trước | {{Supplier}} luôn trả {{ORD-0001}} |
+| Fake | Cài đặt đơn giản nhưng chạy đúng logic | Kho hàng trong {{HashMap}}, không cho giữ quá tồn |
+| Spy (test spy) | Ghi lại lời gọi để kiểm tra sau | Mailer ghi danh sách email đã gửi |
+| Mock | Đặt kỳ vọng tương tác, fail nếu sai | {{verify(mailer).send(...)}} |
+
+Các bài trước đã đi sâu vào từng loại. Bài này trả lời câu hỏi đến **trước** đó: làm sao để có chỗ cắm test double vào. Lưu ý tên gọi: {{Mockito.spy(obj)}} là **partial mock** bọc một object thật, khác với "test spy" viết tay chỉ ghi lại lời gọi.
+
+### Dependency ẩn trông như thế nào
+
+~~~java
+class LegacyOrderService {
+    String placeOrder(String sku, int qty, String email) {
+        if (InventoryClient.available(sku) < qty)          // static: gọi HTTP tới kho thật
+            throw new IllegalStateException("out of stock");
+        String orderId = "ORD-" + UUID.randomUUID();        // ngẫu nhiên: không assert được
+        InventoryClient.reserve(sku, qty, orderId);         // static: tác dụng phụ ở hệ thống ngoài
+        new SmtpMailer("smtp.internal:25")                  // new ngay trong logic: mở kết nối SMTP
+            .send(email, "Order " + orderId + " confirmed");
+        return orderId;
+    }
+}
+~~~
+
+Muốn unit test method này, bạn phải chặn được bốn thứ: hai lời gọi static, một constructor và một giá trị ngẫu nhiên. Không có tham số hay field nào để thay chúng — method không có **seam**. Thuật ngữ này đến từ cuốn "Working Effectively with Legacy Code" của Michael Feathers: seam là chỗ bạn thay đổi được hành vi chương trình mà không phải sửa code tại chính chỗ đó.
+
+### Mockito 5 làm được gì, và cái giá phải trả
+
+Từ Mockito 5, inline mock maker là mặc định, nên những thứ trước đây cần thêm {{mockito-inline}} giờ có sẵn:
+
+| Tình huống | Mockito 5 | Cái giá |
+|---|---|---|
+| Class hoặc method {{final}} | Mock được trực tiếp | Ít; nhưng nên hỏi vì sao collaborator không có interface |
+| Method static | {{mockStatic(InventoryClient.class)}} trong try-with-resources | Chỉ có hiệu lực trên thread tạo ra nó; quên đóng thì rò sang test sau |
+| {{new}} bên trong method | {{mockConstruction(SmtpMailer.class)}} | Cũng thread-local; mọi instance tạo trong scope đều thành mock |
+| Method private | Không mock được | Dấu hiệu nên tách phần đó thành class riêng |
+
+Điểm mấu chốt là **thread-local**: Mockito chỉ chặn lời gọi static và constructor trên thread đã đăng ký mock. Code chạy trên executor, {{CompletableFuture.runAsync}} hay {{@Async}} vẫn gọi method thật. Ngoài ra test bị buộc vào tên lớp static và vị trí gọi {{new}}: đổi cách khởi tạo client là test đỏ dù hành vi nghiệp vụ không đổi.
+
+### Mockito.spy: partial mock và bẫy when
+
+~~~java
+List<String> list = Mockito.spy(new ArrayList<>());
+// when(list.get(0)).thenReturn("x");   // SAI: get(0) thật chạy ngay lúc stub -> IndexOutOfBoundsException
+Mockito.doReturn("x").when(list).get(0); // ĐÚNG: stub mà không gọi method thật
+~~~
+
+Ví dụ trên phỏng theo ví dụ trong tài liệu Mockito (bản gốc dùng {{LinkedList}}). Trên production, method thật bị gọi trong bước stub có thể gửi mail hay ghi DB ngay khi chuẩn bị test. Javadoc của Mockito cũng nói partial mock thường cho thấy độ phức tạp bị dời sang một method khác của cùng object; thay vì spy một nửa service, hãy tách phần muốn thay thành collaborator riêng.
+
+### Tạo seam bằng constructor injection
+
+~~~java
+interface Inventory { int available(String sku); void reserve(String sku, int qty, String orderId); }
+interface Mailer { void send(String to, String body); }
+
+class StaticInventoryAdapter implements Inventory {      // adapter mỏng: chỉ chuyển tiếp
+    public int available(String sku) { return InventoryClient.available(sku); }
+    public void reserve(String sku, int qty, String id) { InventoryClient.reserve(sku, qty, id); }
+}
+
+class OrderService {
+    private final Inventory inventory; private final Mailer mailer; private final Supplier<String> ids;
+    OrderService(Inventory inventory, Mailer mailer, Supplier<String> ids) {
+        this.inventory = inventory; this.mailer = mailer; this.ids = ids;
+    }
+    // placeOrder giữ nguyên logic: InventoryClient thành inventory, new SmtpMailer thành mailer, UUID thành ids.get()
+}
+~~~
+
+Production nối dây: {{new OrderService(new StaticInventoryAdapter(), new SmtpMailerAdapter("smtp.internal:25"), () -> "ORD-" + UUID.randomUUID())}}. Trong Spring Boot, adapter là {{@Component}}, còn bộ sinh mã đơn là một {{@Bean}} (nên đặt interface riêng như {{OrderIdGenerator}} thay vì {{Supplier<String>}} trần để tránh nhập nhằng khi có nhiều Supplier); service nhận tất cả qua constructor. Test thì truyền fake kho, spy mailer và supplier trả {{ORD-0001}}, {{ORD-0002}}… — không mạng, không ngẫu nhiên, không Mockito.
+
+### Thứ tự refactor an toàn khi chưa có test
+
+1. Nếu chưa có test nào, ghi lại hành vi hiện tại bằng characterization test ở mức cao hơn (API hoặc integration) trước khi đụng code.
+2. Tạo port và adapter chỉ chuyển tiếp tới static cũ — không thêm logic, nên rủi ro gần bằng 0.
+3. Thêm constructor nhận port (Feathers gọi kỹ thuật này là **Parameterize Constructor**); giữ tạm constructor cũ không tham số, gọi sang constructor mới với adapter thật để caller cũ không phải sửa.
+4. Viết unit test với fake và spy cho mọi nhánh: thành công, hết hàng, tham số sai.
+5. Khi mọi caller đã dùng DI, xoá constructor cũ. Adapter được kiểm bằng integration test (WireMock, Testcontainers) chứ không phải unit test.
+
+~~~flow
+title: Chọn cách tạo seam cho dependency ẩn
+dir: TB
+start[Dependency ẩn trong method] -> q1{Gọi static ra hệ thống ngoài?}
+q1 -> port[Port và adapter bọc static]: có
+q1 -> q2{Tạo object bằng new mỗi lần gọi?}: không
+q2 -> fac[Inject factory hoặc Function]: có
+q2 -> q3{Giá trị sinh tại chỗ như UUID, now?}: không
+q3 -> sup[Inject Supplier hoặc Clock]: có
+q3 -> keep[Logic thuần, không cần seam]: không
+~~~
+
+### Bẫy production hay gặp
+
+- **Static mock không theo sang thread khác**: test dùng {{mockStatic}} vẫn xanh cho tới khi ai đó chuyển lời gọi vào {{CompletableFuture.runAsync}} hay {{@Async}}; từ đó code trên thread khác gọi method thật và CI bắt đầu gọi ra hệ thống thật.
+- **Quên đóng MockedStatic**: không dùng try-with-resources (hoặc không {{close()}} trong {{@AfterEach}}) thì static mock còn sống trên thread đó và ảnh hưởng test chạy sau; đăng ký {{mockStatic}} lần nữa cho cùng class trên cùng thread còn ném {{MockitoException}} vì đã có static mock đang hoạt động.
+- **Adapter béo**: nhét retry, map lỗi hay cache vào adapter thì phần đó không được unit test. Giữ adapter chỉ chuyển tiếp; logic đặt ở service hoặc class riêng có test.
+- **Mock type không sở hữu**: mock trực tiếp {{RestTemplate}}, {{KafkaTemplate}} hay SDK bên thứ ba chỉ kiểm được bạn gọi đúng chữ ký, không kiểm được hành vi thật (mã lỗi, serialize). Bọc sau port của mình, test adapter bằng WireMock hoặc Testcontainers.
+- **Stub thừa và stub sai tham số**: với JUnit 5, {{MockitoExtension}} mặc định dùng strict stubs: báo {{UnnecessaryStubbingException}} khi stub không được dùng và {{PotentialStubbingProblem}} khi method đã stub bị gọi với tham số khác — hai lỗi này thường lộ ra test đang "xanh nhầm nhánh".
+- **Fake có trạng thái dùng chung**: supplier đếm số thứ tự hay fake kho để ở field static thì test chạy song song giẫm lên nhau; tạo mới trong mỗi test.
+
+### Ví dụ đời thực: static mock rò ra SMTP thật
+
+Order-service của một sàn thương mại điện tử hư cấu có 42 unit test cho {{OrderService}}, viết bằng {{mockStatic(InventoryClient.class)}} và {{mockConstruction(SmtpMailer.class)}}. Để giảm latency, team chuyển việc gửi email sang {{CompletableFuture.runAsync}}; p95 của API đặt hàng giảm từ 480 ms xuống 210 ms. Một tuần sau, CI đỏ chập chờn khoảng 1/15 lần chạy (vài test bất đồng bộ khác trong module quá hạn chờ), và hộp thư staging nhận gần 300 email mỗi ngày từ CI. Điều tra: construction mock là thread-local, nên {{new SmtpMailer(...)}} chạy trên thread của common pool đã tạo client thật. Lỗi xảy ra trong {{runAsync}} chỉ nằm trong future nên test của {{OrderService}} vẫn xanh; còn những kết nối SMTP treo tới 30 giây chiếm thread của common pool và làm test khác quá hạn. Team tạo port {{Inventory}} và {{Mailer}}, tiêm thêm {{Executor}} (test truyền {{Runnable::run}} để chạy đồng bộ) và bộ sinh mã đơn; adapter bọc static cũ. Kết quả: xoá hết {{mockStatic}}/{{mockConstruction}}, bộ unit test của module từ 9 giây xuống 1,2 giây, không còn email nào từ CI và 30 ngày liền không có lần đỏ chập chờn nào.
+
+> Senior tip: khi review PR thấy {{mockStatic}} hay {{mockConstruction}}, hỏi ngay "code này có nhận dependency qua constructor được không?". Chỉ chấp nhận chúng làm bước tạm khi chưa sửa được code gọi (thư viện bên thứ ba, legacy chưa có test), kèm ticket xoá. Một chỉ số rẻ mà hiệu quả: đếm số lần {{mockStatic}} trong repo theo thời gian — con số đó phải giảm dần.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Mockito 5 mặc định dùng inline mock maker nên mock được class final, method static qua mockStatic và constructor qua mockConstruction; private method thì không. Nhưng tôi coi mockStatic là phương án cuối. Thứ nhất, static mock và construction mock là thread-local: code chạy trên executor hay {{@Async}} sẽ gọi method thật. Thứ hai, test bị buộc vào tên lớp static và chỗ gọi new, refactor nhỏ cũng đỏ. Cách tôi làm là tạo seam: định nghĩa port của mình, viết adapter mỏng chỉ chuyển tiếp tới static hay SDK cũ, service nhận port qua constructor; giá trị sinh tại chỗ như UUID hay thời gian thì tiêm Supplier hoặc Clock. Unit test lúc đó chỉ cần fake và spy viết tay, không mạng, không ngẫu nhiên; adapter được kiểm bằng integration test với WireMock hoặc Testcontainers. Với legacy chưa có test, tôi viết characterization test ở mức API trước, rồi thêm constructor nhận port và giữ tạm constructor cũ cho caller cũ. Còn Mockito.spy là partial mock: stub bằng when sẽ gọi method thật nên phải dùng doReturn, và thường đó là dấu hiệu nên tách class."
+
+### Liên hệ phỏng vấn
+
+Interviewer hay hỏi: "Mockito có mock được static, final, private không?", "Code gọi static SDK của bên thứ ba bạn unit test thế nào?", "Seam là gì, bạn tạo seam cho legacy code ra sao?", "{{Mockito.spy}} khác mock thế nào, vì sao {{when}} trên spy nguy hiểm?". Câu trả lời tốt nêu được cái giá của mockStatic (thread-local, buộc vào cài đặt) và đưa ra lộ trình refactor sang port cụ thể. Bài tập dưới đây cho bạn đúng service legacy ở trên: viết adapter, fake, spy và nối chúng qua constructor để test không chạm mạng.`,
+  exercises: [
+    {
+      title: 'Tạo seam cho OrderService: adapter, fake kho, spy mailer và Supplier mã đơn',
+      prompt: `Cho sẵn (KHÔNG cần sửa): {{InventoryClient}} gồm method static gọi kho thật — trong unit test mọi lời gọi ném {{IllegalStateException("network disabled in unit test: ...")}} để mô phỏng việc đi ra mạng; {{SmtpMailer}} mở kết nối ngay trong constructor (cũng ném lỗi trong test); interface {{Inventory}}, {{Mailer}} và adapter production {{SmtpMailerAdapter}}. Hãy hoàn thiện:
+
+1. {{StaticInventoryAdapter}}: adapter production, chỉ chuyển tiếp hai method tới {{InventoryClient}}, không thêm logic.
+2. {{FakeInventory}}: tồn kho trong {{HashMap}}; {{available(sku)}} trả 0 nếu chưa có; {{reserve(sku, qty, orderId)}} ném {{IllegalStateException}} nếu không đủ tồn (không đổi gì), ngược lại giảm tồn và thêm chuỗi {{sku + ":" + qty + ":" + orderId}} vào {{reservations()}}.
+3. {{RecordingMailer}}: mỗi lần {{send(to, body)}} thêm {{to + "|" + body}} vào {{sent()}}.
+4. {{OrderService.placeOrder}}: bỏ hết static, {{new}} và {{UUID}} trong code legacy, dùng {{inventory}}, {{mailer}}, {{ids}} được tiêm qua constructor. Giữ thứ tự: kiểm tra {{qty > 0}} (sai thì {{IllegalArgumentException}}), kiểm tra tồn (thiếu thì {{IllegalStateException("out of stock")}}), rồi mới lấy mã đơn từ {{ids.get()}}, giữ hàng, gửi email {{"Order " + orderId + " confirmed"}} và trả mã đơn.
+
+Nhánh lỗi không được giữ hàng, gửi email hay tiêu mã đơn. Nếu {{inventory.reserve}} ném lỗi (đơn khác vừa giữ hết hàng giữa lúc kiểm tra tồn và lúc giữ), để exception lan ra và không gửi email. Không dùng Mockito.`,
+      starter: `import java.util.*;
+import java.util.function.Supplier;
+
+// ===== Hạ tầng có sẵn: KHÔNG cần sửa =====
+// SDK kho nội bộ: method static gọi HTTP. Trong unit test, chạm vào đây nghĩa là đi ra mạng.
+final class InventoryClient {
+    private InventoryClient() {}
+    static int available(String sku) {
+        throw new IllegalStateException("network disabled in unit test: available " + sku);
+    }
+    static void reserve(String sku, int qty, String orderId) {
+        throw new IllegalStateException("network disabled in unit test: reserve " + sku + " x" + qty + " for " + orderId);
+    }
+}
+
+// Client SMTP mở kết nối ngay trong constructor. KHÔNG cần sửa.
+class SmtpMailer {
+    SmtpMailer(String host) {
+        throw new IllegalStateException("network disabled in unit test: smtp " + host);
+    }
+    void send(String to, String body) { }
+}
+
+interface Inventory {
+    int available(String sku);
+    void reserve(String sku, int qty, String orderId);
+}
+
+interface Mailer {
+    void send(String to, String body);
+}
+
+// Adapter production cho mailer. KHÔNG cần sửa.
+class SmtpMailerAdapter implements Mailer {
+    private final String host;
+    SmtpMailerAdapter(String host) { this.host = host; }
+    public void send(String to, String body) { new SmtpMailer(host).send(to, body); }
+}
+// ===== Hết phần hạ tầng =====
+
+class StaticInventoryAdapter implements Inventory {
+    public int available(String sku) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    public void reserve(String sku, int qty, String orderId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class FakeInventory implements Inventory {
+    private final Map<String, Integer> stock = new HashMap<>();
+    private final List<String> reservations = new ArrayList<>();
+
+    void put(String sku, int qty) { stock.put(sku, qty); }
+
+    public int available(String sku) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public void reserve(String sku, int qty, String orderId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<String> reservations() { return reservations; }
+}
+
+class RecordingMailer implements Mailer {
+    private final List<String> sent = new ArrayList<>();
+
+    public void send(String to, String body) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<String> sent() { return sent; }
+}
+
+class OrderService {
+    private final Inventory inventory;
+    private final Mailer mailer;
+    private final Supplier<String> ids;
+
+    OrderService(Inventory inventory, Mailer mailer, Supplier<String> ids) {
+        this.inventory = inventory;
+        this.mailer = mailer;
+        this.ids = ids;
+    }
+
+    String placeOrder(String sku, int qty, String email) {
+        // TODO: code legacy bên dưới vẫn gọi static, new và UUID; chuyển sang inventory, mailer, ids
+        if (qty <= 0) throw new IllegalArgumentException("qty must be positive");
+        if (InventoryClient.available(sku) < qty) throw new IllegalStateException("out of stock");
+        String orderId = "ORD-" + UUID.randomUUID();
+        InventoryClient.reserve(sku, qty, orderId);
+        new SmtpMailer("smtp.internal:25").send(email, "Order " + orderId + " confirmed");
+        return orderId;
+    }
+}`,
+      tests: `import java.util.*;
+import java.util.function.Supplier;
+
+public class Main {
+    static int passed = 0, total = 0;
+
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+
+    // Chạy r, bắt buộc ném đúng loại exception và message chứa part.
+    static void throwsWith(Class<? extends Throwable> type, String part, Runnable r) {
+        try { r.run(); }
+        catch (Throwable t) {
+            if (type.isInstance(t) && String.valueOf(t.getMessage()).contains(part)) return;
+            throw new AssertionError("mong đợi " + type.getSimpleName() + " chứa '" + part + "' nhưng nhận " + t);
+        }
+        throw new AssertionError("mong đợi " + type.getSimpleName() + " nhưng không ném gì");
+    }
+
+    // Stub mã đơn có đếm: ORD-0001, ORD-0002, ...
+    static final class SeqIds implements Supplier<String> {
+        int calls = 0;
+        public String get() { calls++; return String.format("ORD-%04d", calls); }
+    }
+
+    public static void main(String[] args) {
+        check("fake inventory available and reserve update stock", () -> {
+            FakeInventory inv = new FakeInventory();
+            inv.put("SKU-1", 5);
+            eq(5, inv.available("SKU-1"));
+            eq(0, inv.available("missing"));
+            inv.reserve("SKU-1", 2, "ORD-T1");
+            eq(3, inv.available("SKU-1"));
+            eq(List.of("SKU-1:2:ORD-T1"), inv.reservations());
+        });
+        check("fake inventory refuses to reserve more than stock", () -> {
+            FakeInventory inv = new FakeInventory();
+            inv.put("SKU-2", 1);
+            throwsWith(IllegalStateException.class, "", () -> inv.reserve("SKU-2", 2, "ORD-T2"));
+            eq(1, inv.available("SKU-2"));
+            eq(0, inv.reservations().size());
+        });
+        check("recording mailer keeps every message in order", () -> {
+            RecordingMailer m = new RecordingMailer();
+            m.send("a@example.com", "one");
+            m.send("b@example.com", "two");
+            eq(List.of("a@example.com|one", "b@example.com|two"), m.sent());
+        });
+        check("placeOrder uses injected ports and id supplier", () -> {
+            FakeInventory inv = new FakeInventory();
+            inv.put("SKU-1", 5);
+            RecordingMailer mailer = new RecordingMailer();
+            SeqIds ids = new SeqIds();
+            String id = new OrderService(inv, mailer, ids).placeOrder("SKU-1", 2, "an@example.com");
+            eq("ORD-0001", id);
+            eq(3, inv.available("SKU-1"));
+            eq(List.of("SKU-1:2:ORD-0001"), inv.reservations());
+            eq(List.of("an@example.com|Order ORD-0001 confirmed"), mailer.sent());
+        });
+        check("out of stock means no reserve, no email, no id consumed", () -> {
+            FakeInventory inv = new FakeInventory();
+            inv.put("SKU-3", 1);
+            RecordingMailer mailer = new RecordingMailer();
+            SeqIds ids = new SeqIds();
+            OrderService svc = new OrderService(inv, mailer, ids);
+            throwsWith(IllegalStateException.class, "out of stock", () -> svc.placeOrder("SKU-3", 2, "binh@example.com"));
+            eq(1, inv.available("SKU-3"));
+            eq(0, inv.reservations().size());
+            eq(0, mailer.sent().size());
+            eq(0, ids.calls);
+        });
+        check("non positive qty is rejected before touching any port", () -> {
+            FakeInventory inv = new FakeInventory();
+            inv.put("SKU-5", 5);
+            RecordingMailer mailer = new RecordingMailer();
+            SeqIds ids = new SeqIds();
+            OrderService svc = new OrderService(inv, mailer, ids);
+            throwsWith(IllegalArgumentException.class, "", () -> svc.placeOrder("SKU-5", 0, "e@example.com"));
+            throwsWith(IllegalArgumentException.class, "", () -> svc.placeOrder("SKU-5", -2, "e@example.com"));
+            eq(5, inv.available("SKU-5"));
+            eq(0, inv.reservations().size());
+            eq(0, mailer.sent().size());
+            eq(0, ids.calls);
+        });
+        check("reserve failure after stock check propagates and sends no email", () -> {
+            // Đơn khác giữ hết hàng giữa lúc kiểm tra tồn và lúc giữ hàng.
+            Inventory racy = new Inventory() {
+                public int available(String sku) { return 5; }
+                public void reserve(String sku, int qty, String orderId) {
+                    throw new IllegalStateException("reserved by another order");
+                }
+            };
+            RecordingMailer mailer = new RecordingMailer();
+            OrderService svc = new OrderService(racy, mailer, new SeqIds());
+            throwsWith(IllegalStateException.class, "reserved by another order", () -> svc.placeOrder("SKU-6", 1, "f@example.com"));
+            eq(0, mailer.sent().size());
+        });
+        check("two orders get consecutive ids and can use up the whole stock", () -> {
+            FakeInventory inv = new FakeInventory();
+            inv.put("SKU-4", 7);
+            RecordingMailer mailer = new RecordingMailer();
+            OrderService svc = new OrderService(inv, mailer, new SeqIds());
+            eq("ORD-0001", svc.placeOrder("SKU-4", 3, "c@example.com"));
+            eq("ORD-0002", svc.placeOrder("SKU-4", 4, "d@example.com"));
+            eq(0, inv.available("SKU-4"));
+            eq(List.of("SKU-4:3:ORD-0001", "SKU-4:4:ORD-0002"), inv.reservations());
+            eq(List.of("c@example.com|Order ORD-0001 confirmed", "d@example.com|Order ORD-0002 confirmed"), mailer.sent());
+        });
+        check("static adapter only delegates to InventoryClient", () -> {
+            StaticInventoryAdapter adapter = new StaticInventoryAdapter();
+            throwsWith(IllegalStateException.class, "network disabled in unit test: available SKU-9", () -> adapter.available("SKU-9"));
+            throwsWith(IllegalStateException.class, "network disabled in unit test: reserve SKU-9 x3 for ORD-X", () -> adapter.reserve("SKU-9", 3, "ORD-X"));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.function.Supplier;
+
+// ===== Hạ tầng có sẵn: KHÔNG cần sửa =====
+final class InventoryClient {
+    private InventoryClient() {}
+    static int available(String sku) {
+        throw new IllegalStateException("network disabled in unit test: available " + sku);
+    }
+    static void reserve(String sku, int qty, String orderId) {
+        throw new IllegalStateException("network disabled in unit test: reserve " + sku + " x" + qty + " for " + orderId);
+    }
+}
+
+class SmtpMailer {
+    SmtpMailer(String host) {
+        throw new IllegalStateException("network disabled in unit test: smtp " + host);
+    }
+    void send(String to, String body) { }
+}
+
+interface Inventory {
+    int available(String sku);
+    void reserve(String sku, int qty, String orderId);
+}
+
+interface Mailer {
+    void send(String to, String body);
+}
+
+class SmtpMailerAdapter implements Mailer {
+    private final String host;
+    SmtpMailerAdapter(String host) { this.host = host; }
+    public void send(String to, String body) { new SmtpMailer(host).send(to, body); }
+}
+// ===== Hết phần hạ tầng =====
+
+class StaticInventoryAdapter implements Inventory {
+    public int available(String sku) {
+        return InventoryClient.available(sku);          // chỉ chuyển tiếp, không logic
+    }
+    public void reserve(String sku, int qty, String orderId) {
+        InventoryClient.reserve(sku, qty, orderId);
+    }
+}
+
+class FakeInventory implements Inventory {
+    private final Map<String, Integer> stock = new HashMap<>();
+    private final List<String> reservations = new ArrayList<>();
+
+    void put(String sku, int qty) { stock.put(sku, qty); }
+
+    public int available(String sku) {
+        return stock.getOrDefault(sku, 0);
+    }
+
+    public void reserve(String sku, int qty, String orderId) {
+        int current = available(sku);
+        if (current < qty) throw new IllegalStateException("insufficient stock for " + sku);
+        stock.put(sku, current - qty);                  // ràng buộc giống kho thật: không âm
+        reservations.add(sku + ":" + qty + ":" + orderId);
+    }
+
+    List<String> reservations() { return reservations; }
+}
+
+class RecordingMailer implements Mailer {
+    private final List<String> sent = new ArrayList<>();
+
+    public void send(String to, String body) {
+        sent.add(to + "|" + body);
+    }
+
+    List<String> sent() { return sent; }
+}
+
+class OrderService {
+    private final Inventory inventory;
+    private final Mailer mailer;
+    private final Supplier<String> ids;
+
+    OrderService(Inventory inventory, Mailer mailer, Supplier<String> ids) {
+        this.inventory = inventory;
+        this.mailer = mailer;
+        this.ids = ids;
+    }
+
+    String placeOrder(String sku, int qty, String email) {
+        if (qty <= 0) throw new IllegalArgumentException("qty must be positive");
+        if (inventory.available(sku) < qty) throw new IllegalStateException("out of stock");
+        String orderId = ids.get();                     // chỉ tiêu mã đơn khi chắc chắn đặt được
+        inventory.reserve(sku, qty, orderId);
+        mailer.send(email, "Order " + orderId + " confirmed");
+        return orderId;
+    }
+}`,
+      hints: [
+        '{{StaticInventoryAdapter}} chỉ có một dòng mỗi method: gọi {{InventoryClient.available(sku)}} và {{InventoryClient.reserve(sku, qty, orderId)}}. Test kiểm tra adapter bằng cách thấy đúng lỗi "network disabled" từ SDK.',
+        '{{FakeInventory.available}} dùng {{stock.getOrDefault(sku, 0)}}. {{reserve}} kiểm tra đủ tồn trước, ném {{IllegalStateException}} nếu thiếu, rồi mới {{put}} tồn mới và thêm chuỗi vào {{reservations}}.',
+        'Trong {{placeOrder}}, thay {{InventoryClient}} bằng {{inventory}}, {{new SmtpMailer(...)}} bằng {{mailer}}, {{"ORD-" + UUID.randomUUID()}} bằng {{ids.get()}}. Gọi {{ids.get()}} SAU bước kiểm tra tồn để nhánh hết hàng không tiêu mã đơn.',
+      ],
+      explain: `**Lời giải** tách bốn dependency ẩn thành ba seam:
+
+- **Port + adapter cho static**: {{Inventory}} là interface của mình; {{StaticInventoryAdapter}} chỉ chuyển tiếp tới {{InventoryClient}}. Vì adapter không có logic, không cần unit test; nó được kiểm bằng integration test với kho thật hoặc WireMock. Test trong bài chỉ xác nhận adapter thực sự chuyển tiếp (thấy đúng lỗi "network disabled" của SDK, kèm đúng sku, số lượng và mã đơn đã truyền).
+- **Port cho thứ được tạo mới**: {{Mailer}} thay cho {{new SmtpMailer(...)}}. Nếu mỗi lần gửi cần một client cấu hình khác nhau (theo tenant chẳng hạn), tiêm factory như {{Function<String, Mailer>}} thay vì một instance.
+- **Supplier cho giá trị sinh tại chỗ**: {{ids.get()}} thay cho {{UUID.randomUUID()}}, nên test assert được {{ORD-0001}}. Cùng ý tưởng với {{Clock}} cho thời gian.
+
+{{FakeInventory}} giữ đúng ràng buộc quan trọng của kho thật (không giữ quá tồn), {{RecordingMailer}} là test spy cho tác dụng phụ không nhìn thấy qua state. Test "out of stock" kiểm tra cả ba negative assertion: không giữ hàng, không gửi email, không tiêu mã đơn — mã đơn lấy từ sequence của DB mà bị tiêu ở nhánh lỗi sẽ tạo lỗ hổng số thứ tự khó giải thích với kế toán.
+
+**Lỗi hay gặp:**
+- Gọi {{ids.get()}} trước khi kiểm tra tồn: nhánh hết hàng vẫn tiêu mã đơn.
+- Gửi email trước khi giữ hàng: nếu {{reserve}} thất bại vì đơn khác vừa giữ hết hàng (race giữa bước kiểm tra và bước giữ), khách vẫn nhận email xác nhận cho đơn không tồn tại.
+- So sánh {{<=}} thay vì {{<}} khi kiểm tra tồn (ở service hoặc trong fake): đặt đúng bằng số tồn còn lại bị từ chối oan.
+- Nhét logic (kiểm tra tồn, retry) vào adapter: logic đó thoát khỏi unit test.
+- Fake cho phép tồn âm: test xanh trong khi kho thật từ chối.
+- Vẫn để lại một lời gọi static sót trong service: test sẽ ném "network disabled" — đó chính là tín hiệu mà bộ hạ tầng giả lập muốn bạn thấy.
+
+Với Mockito, bạn có thể đạt cùng kết quả bằng {{mockStatic}} và {{mockConstruction}} mà không refactor, nhưng test sẽ chỉ đúng khi mọi lời gọi chạy trên cùng thread với test và sẽ đỏ khi đổi cách khởi tạo client. Seam qua constructor không có hai giới hạn đó.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Test viết {{List<String> list = Mockito.spy(new ArrayList<>());}} rồi {{when(list.get(0)).thenReturn("x");}}. Điều gì xảy ra?',
+      options: [
+        'Stub thành công, list.get(0) trả "x" như mong đợi',
+        'Ném IndexOutOfBoundsException ngay lúc stub, vì when(...) gọi get(0) thật trên list rỗng',
+        'Mockito báo UnnecessaryStubbingException vì stub chưa được dùng',
+        'Không biên dịch được vì spy không hỗ trợ when',
+      ],
+      answer: 1,
+      explain: `Spy là partial mock bọc object thật: biểu thức {{list.get(0)}} bên trong {{when(...)}} được **thực thi thật** trước khi Mockito kịp ghi stub, nên list rỗng ném {{IndexOutOfBoundsException}}. Cách đúng là {{doReturn("x").when(list).get(0)}}. Phương án "stub thành công" sai vì bỏ qua việc method thật chạy. {{UnnecessaryStubbingException}} chỉ xuất hiện khi stub đã ghi được nhưng không dùng tới (với strict stubs), ở đây stub chưa kịp ghi. Code vẫn biên dịch bình thường vì spy có kiểu {{List<String>}}.`,
+    },
+    {
+      q: 'Test bọc {{mockStatic(InventoryClient.class)}} trong try-with-resources, nhưng service gọi {{InventoryClient.reserve(...)}} bên trong {{CompletableFuture.runAsync(...)}}. Chuyện gì xảy ra?',
+      options: [
+        'Static mock áp dụng cho mọi thread trong JVM nên lời gọi vẫn bị chặn',
+        'Mockito tự chờ future hoàn tất rồi mới đóng static mock',
+        'Không biên dịch được vì Mockito không mock được method static',
+        'Lời gọi trên thread của common pool chạy method thật, vì static mock chỉ có hiệu lực trên thread tạo ra nó',
+      ],
+      answer: 3,
+      explain: `Mockito đăng ký static mock dạng **thread-local**: chỉ lời gọi trên thread của test bị chặn, còn {{runAsync}} chạy trên {{ForkJoinPool.commonPool()}} nên gọi method thật (đi ra mạng). Phương án "mọi thread" sai đúng ở điểm này. Mockito không theo dõi future nào cả; nếu test kết thúc trước, mock bị đóng còn future vẫn chạy. {{mockStatic}} là API bình thường (có từ Mockito 3.4) nên không bao giờ là lỗi biên dịch; từ Mockito 5 nó chạy được ngay vì inline mock maker là mặc định. Cách bền: tiêm port và tiêm {{Executor}} (test truyền {{Runnable::run}}).`,
+    },
+    {
+      q: 'Service gọi method static của một SDK bên thứ ba. Cách nào cho unit test bền nhất khi code tiếp tục thay đổi?',
+      options: [
+        'Định nghĩa port của mình, viết adapter mỏng chuyển tiếp tới SDK, service nhận port qua constructor; adapter được kiểm bằng integration test',
+        'Dùng mockStatic cho SDK trong mọi test của service',
+        'Dùng Mockito.spy lên service rồi stub method private đang gọi SDK',
+        'Bỏ unit test, chỉ dựa vào test end-to-end trên staging',
+      ],
+      answer: 0,
+      explain: `Port + adapter tạo seam: unit test dùng fake/spy của port, không phụ thuộc thread hay tên lớp static; adapter không có logic nên chỉ cần integration test (WireMock, Testcontainers). {{mockStatic}} chạy được nhưng thread-local và buộc test vào chi tiết gọi SDK. Mockito không stub được method private, kể cả trên spy, và partial mock là dấu hiệu nên tách class. Chỉ dựa vào E2E thì phản hồi chậm, khó tái hiện nhánh lỗi và phụ thuộc môi trường staging.`,
+    },
+  ],
+  related: ['testing-003', 'testing-038', 'testing-057', 'testing-097'],
+  tags: ['seam', 'mockStatic', 'mockConstruction', 'Mockito.spy', 'port adapter', 'legacy code', 'test double'],
+},
+{
+  id: 'lesson-testing-036',
+  track: 'testing',
+  order: 36,
+  title: 'Test code phụ thuộc thời gian ở tầng dữ liệu: độ phân giải timestamp, Clock.fixed và phí trễ hạn theo lô',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Nhận ra time dependency có thể nằm trong code, trong fixture và trong dữ liệu đã lưu (DB)',
+    'Hiểu cột timestamp làm tròn giá trị khi ghi (PostgreSQL về micro giây, MySQL {{DATETIME}} không khai báo fsp về giây) và chuẩn hoá {{Instant}} theo quy tắc nghiệp vụ trước khi lưu',
+    'Dùng {{Clock.fixed}} có phần lẻ giây để test lộ lỗi độ phân giải, và một clock tự nhích để chứng minh batch snapshot "now" đúng một lần',
+  ],
+  body: `**Tóm tắt:** Time dependency không chỉ nằm trong code ({{Instant.now()}}). Nó còn nằm trong **fixture** (seed dữ liệu bằng thời gian thật) và trong **dữ liệu đã lưu**: cột timestamp có độ phân giải thấp hơn {{Instant}} và thường **làm tròn** giá trị khi ghi (PostgreSQL về micro giây, MySQL {{DATETIME}} không khai báo fsp về giây). Test phải kiểm soát cả ba: {{Clock.fixed}} cho "now" (nên có phần lẻ giây để lộ lỗi), Instant cố định cho fixture, và chuẩn hoá giá trị theo quy tắc nghiệp vụ **trước khi lưu**. Với phí trễ hạn theo lô, snapshot "now" một lần và làm tròn số ngày lên.
+
+### Ba nơi time dependency ẩn
+
+1. **Trong code**: {{Instant.now()}}, {{LocalDate.now()}} — sửa bằng tiêm {{Clock}}.
+2. **Trong fixture**: test tự tạo dữ liệu bằng {{Instant.now()}}; chạy vào ngày khác hay giờ khác thì dữ liệu và assertion lệch nhau, test flaky.
+3. **Trong dữ liệu đã lưu**: {{Instant}} giữ tới nano giây, còn cột trong database thì không. PostgreSQL {{timestamp}}/{{timestamptz}} lưu tới micro giây; MySQL {{DATETIME}} không khai báo fsp tương đương {{DATETIME(0)}}, chỉ lưu tới giây; Oracle {{TIMESTAMP}} mặc định 6 chữ số lẻ, phải khai báo {{TIMESTAMP(9)}} mới giữ nano. Ghi rồi đọc lại, giá trị đã khác, {{equals}} trả false.
+
+~~~flow
+title: Ba nơi time dependency ẩn trong test
+dir: TB
+code[Code: Instant.now()] -> fix1[Tiêm Clock, test dùng Clock.fixed]
+fixture[Fixture: seed bằng now()] -> fix2[Dùng Instant cố định]
+db[Cột DB làm tròn timestamp] -> fix3[Chuẩn hoá theo nghiệp vụ trước khi lưu]
+fix1 -> det[Kết quả xác định]
+fix2 -> det
+fix3 -> det
+~~~
+
+### Làm tròn hay cắt: chi tiết quyết định đúng sai
+
+Nhiều người nghĩ database "cắt bớt" phần lẻ. Thực tế thường là **làm tròn**:
+
+- **MySQL**: ghi giá trị có phần lẻ vào cột có ít chữ số lẻ hơn thì làm tròn; chỉ cắt khi bật sql_mode {{TIME_TRUNCATE_FRACTIONAL}} (MySQL 8.0). Vậy {{23:59:59.600}} ghi vào {{DATETIME}} trở thành {{00:00:00}} của **ngày hôm sau**.
+- **PostgreSQL**: giá trị có hơn 6 chữ số lẻ được làm tròn về micro giây.
+- **JDK**: từ JDK 9, {{Clock.systemUTC()}} (nguồn của {{Instant.now()}}) đọc đồng hồ hệ thống với độ phân giải mịn hơn mili giây: micro giây hoặc mịn hơn tuỳ hệ điều hành và phiên bản JDK (JDK 17 trên Linux cho tới nano giây). Giá trị production hầu như luôn có phần lẻ, còn fixture viết tay thì hay tròn giây — vì vậy lỗi chỉ hiện trên production.
+
+Hai cách xử lý, thường dùng cùng nhau:
+
+- **Chuẩn hoá trong ứng dụng trước khi lưu** theo quy tắc nghiệp vụ. Nếu nghiệp vụ tính theo giây và bỏ phần lẻ thì {{instant.truncatedTo(ChronoUnit.SECONDS)}}; giá trị trong bộ nhớ và giá trị đọc lại khi đó bằng nhau, và database không còn gì để làm tròn.
+- **Tăng độ chính xác cột** (ví dụ {{DATETIME(6)}}) để database không quyết định thay bạn, rồi vẫn áp quy tắc của nghiệp vụ trong code.
+
+Trong test, đừng {{assertEquals}} một Instant trước và sau khi lưu nếu chưa chuẩn hoá; khi buộc phải so hai giá trị đến từ nguồn khác nhau, so với sai số: {{Duration.between(a, b).abs().compareTo(tolerance) <= 0}}.
+
+### Clock.fixed và snapshot "now"
+
+Trong một lô xử lý nhiều đơn, nếu gọi {{clock.instant()}} trong mỗi vòng lặp thì "now" có thể nhích giữa các đơn (clock thật, hoặc clock có thể advance trong test). Kết quả: cùng một lô cho phí khác nhau tuỳ đơn nằm ở đầu hay cuối danh sách. Hãy snapshot một lần:
+
+~~~java
+Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS); // một lần, cùng quy tắc với dữ liệu đã lưu
+for (Order o : orders) {
+    Instant paid = paidAt.read(o.id());
+    if (paid == null) paid = now;
+    ...
+}
+~~~
+
+{{Clock.fixed}} trả cùng một instant mọi lần gọi, nên nó **không** phát hiện được code quên snapshot. Muốn chứng minh, dùng một {{Clock}} tự viết mà mỗi lần {{instant()}} nhích thêm 1 giây: code gọi clock trong vòng lặp sẽ cho tổng phí khác. Khi chọn {{Clock.fixed}}, nên có phần lẻ giây (ví dụ {{23:59:59.600Z}}) — instant tròn giây không bao giờ lộ lỗi làm tròn. Trong Spring Boot, khai báo {{@Bean Clock clock()}} và inject; unit test truyền thẳng {{Clock.fixed(...)}} vào constructor.
+
+### Phí trễ hạn theo lô: ceiling và tổng
+
+Mỗi đơn có {{dueDate}}; thời điểm thanh toán đọc từ cột {{paid_at}} (chưa có thì dùng "now"). Phí = số ngày quá hạn làm tròn lên × {{dailyRate}}; tổng lô là tổng các phí.
+
+~~~java
+long totalLateFee(List<Order> orders, long dailyRate) {
+    Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);   // snapshot một lần
+    long total = 0;
+    for (Order o : orders) {
+        Instant paid = paidAt.read(o.id());                          // đã chuẩn hoá khi ghi
+        if (paid == null) paid = now;
+        if (paid.isAfter(o.dueDate())) {
+            long seconds = Duration.between(o.dueDate(), paid).getSeconds();
+            total += (seconds + 86_399) / 86_400 * dailyRate;        // ceiling: vượt 1 giây cũng tính 1 ngày
+        }
+    }
+    return total;
+}
+~~~
+
+Ba lỗi thường gặp:
+- {{Duration.between(...).toDays()}}: truncate xuống, quá hạn 1 giây cho 0 ngày phí.
+- Gọi {{clock.instant()}} trong vòng lặp: nếu clock không cố định, "now" nhích giữa các đơn.
+- Không chuẩn hoá: thanh toán trễ 0,6 giây thì {{isAfter}} trả true (đơn bị đếm là trễ) nhưng {{getSeconds()}} bằng 0 nên phí ra 0 — báo cáo "số đơn trễ" và "tổng phí" tự mâu thuẫn.
+
+### Timezone và ngày lịch
+
+- Mốc hết hạn nên lưu bằng {{Instant}} (hoặc {{OffsetDateTime}}) để là thời điểm tuyệt đối. Dùng {{LocalDate}} theo timezone mặc định của JVM sẽ lệch khi server đổi múi giờ.
+- Nếu nghiệp vụ theo ngày lịch (sao kê cuối tháng), dùng {{LocalDate.now(clock)}} với timezone nghiệp vụ cố định, ví dụ {{ZoneId.of("Asia/Ho_Chi_Minh")}}.
+- DST: cộng {{ChronoUnit.DAYS}} trên {{Instant}} là cộng đúng 24 giờ; trên {{ZonedDateTime}} là cộng một ngày lịch (có thể 23 hoặc 25 giờ). Chọn theo yêu cầu nghiệp vụ.
+
+### Bẫy production hay gặp
+
+- **Fixture toàn instant tròn giây**: test xanh mãi vì không bao giờ có phần lẻ để làm tròn. Thêm ít nhất một fixture có phần lẻ ≥ 0,5 giây ngay sát mốc hạn.
+- **So sánh Instant.equals sau database**: giá trị đã bị làm tròn nên {{equals}} trả false, hoặc tệ hơn là bằng nhau ở máy dev (MySQL bản cũ, cột khác) và khác trên production.
+- **Clock có trạng thái dùng chung giữa các test**: test này advance làm test khác lệch. Tạo clock mới mỗi test.
+- **paidAt null xử lý không nhất quán**: một nhánh dùng clock, nhánh khác dùng {{Instant.now()}}. Snapshot "now" một lần cho cả lô.
+- **Lưu {{LocalDateTime}} vào database**: mất offset, đọc lại ở múi giờ khác bị lệch. Ưu tiên {{Instant}}/{{OffsetDateTime}} với cột {{timestamptz}}.
+
+### Ví dụ đời thực: phí trễ hạn oan vì MySQL làm tròn lên
+
+Một ví điện tử hư cấu chạy batch đêm tính phí trễ hạn cho khoảng 10.000 hoá đơn; hạn chót là 23:59:59 ngày đến hạn. Cột {{paid_at}} là {{DATETIME}} không khai báo fsp. Một tháng sau khi ra mắt, CSKH nhận 31 khiếu nại: khách thanh toán lúc 23:59:59 nhưng vẫn bị tính một ngày phí. Điều tra: app ghi {{Instant}} có phần lẻ, ví dụ {{23:59:59.612}}; MySQL làm tròn thành {{00:00:00}} ngày hôm sau, batch đọc lại thấy trễ 1 giây và ceiling ra 1 ngày. Test trên CI vẫn xanh vì mọi fixture đều là instant tròn giây. Sửa: app chuẩn hoá bằng {{truncatedTo(ChronoUnit.SECONDS)}} trước khi ghi (quy tắc nghiệp vụ: thanh toán trong giây 23:59:59 vẫn đúng hạn), thêm test {{Clock.fixed}} tại {{23:59:59.600Z}}, và hoàn phí cho 31 hoá đơn. Ba tháng sau không còn khiếu nại loại này.
+
+> Senior tip: khi review code ghi thời gian xuống DB, hỏi ba câu: cột có bao nhiêu chữ số lẻ, database làm tròn hay cắt, và quy tắc nghiệp vụ là gì. Câu trả lời phải nằm trong code (một chỗ chuẩn hoá duy nhất) chứ không nằm trong cấu hình database mà không ai đọc. Một test với {{Clock.fixed}} tại phần lẻ ≥ 0,5 giây sát mốc hạn là test rẻ nhất bắt được cả lớp lỗi này.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi được hỏi test code phụ thuộc thời gian, tôi tách ba nơi: code, fixture và dữ liệu đã lưu. Trong code, tôi tiêm {{Clock}}, production dùng {{Clock.systemUTC()}}, test dùng {{Clock.fixed}}. Trong fixture, tôi dùng Instant cố định chứ không gọi now(). Phần hay bị bỏ qua là dữ liệu đã lưu: Instant giữ tới nano giây, PostgreSQL chỉ lưu micro giây, MySQL DATETIME không khai báo độ chính xác chỉ lưu giây và mặc định làm tròn, nên 23:59:59.6 có thể thành nửa đêm ngày hôm sau. Vì vậy tôi chuẩn hoá thời điểm theo quy tắc nghiệp vụ ngay trong code trước khi ghi, ví dụ truncate về giây, để giá trị trong bộ nhớ và giá trị đọc lại luôn bằng nhau. Test của tôi luôn có một Clock.fixed có phần lẻ giây sát mốc hạn. Với batch tính phí trễ hạn, tôi snapshot now một lần cho cả lô, làm tròn số ngày lên bằng ceiling của tổng giây chứ không dùng toDays, và để chứng minh snapshot đúng tôi dùng một clock tự nhích mỗi lần gọi."
+
+### Liên hệ phỏng vấn
+
+Interviewer hay hỏi: "Làm sao test code phụ thuộc thời gian?", "Vì sao {{Instant.equals}} sai sau khi đọc từ database?", "Database làm tròn hay cắt phần lẻ giây?", "{{Clock.fixed}} khác {{Clock.offset}} thế nào?", và đưa một batch đang dùng {{toDays()}} để hỏi cách sửa. Câu trả lời tốt là: tiêm Clock, chuẩn hoá thời điểm theo nghiệp vụ trước khi lưu, snapshot now một lần, ceiling tổng giây. Bài tập dưới đây mô phỏng cột MySQL {{DATETIME}} làm tròn giây và batch phí trễ hạn.`,
+  exercises: [
+    {
+      title: 'PaymentRecorder và LateFeeBatch: chuẩn hoá thời điểm trước khi lưu, snapshot now, ceiling ngày',
+      prompt: `Một ví điện tử lưu thời điểm thanh toán vào cột MySQL {{DATETIME}} không khai báo fsp. Cho sẵn (KHÔNG cần sửa) {{DatetimeColumn}} mô phỏng cột này: khi ghi thì **làm tròn** tới giây gần nhất (phần lẻ ≥ 0,5 giây làm tròn lên), và {{record Order(id, dueDate)}}. Quy tắc nghiệp vụ: thời điểm tính theo giây, **bỏ** phần lẻ — thanh toán trong giây 23:59:59 vẫn đúng hạn 23:59:59.
+
+Hoàn thiện:
+
+- {{PaymentRecorder.recordPayment(orderId)}}: lấy "now" từ clock, chuẩn hoá bằng {{truncatedTo(ChronoUnit.SECONDS)}} **trước khi** ghi vào cột, trả về giá trị đã ghi (đọc lại phải bằng giá trị trả về).
+- {{LateFeeBatch.totalLateFee(orders, dailyRate)}}: snapshot "now" **một lần** (đã chuẩn hoá) cho cả lô; đơn chưa có {{paidAt}} trong cột thì dùng "now". Đơn trễ khi thời điểm thanh toán **sau** {{dueDate}}; số ngày = {{(giây chênh lệch + 86_399) / 86_400}}; phí = số ngày × dailyRate.
+- {{LateFeeBatch.countLate(orders)}}: số đơn trễ theo cùng quy tắc.
+
+Test dùng {{Clock.fixed}} có phần lẻ giây và một clock tự nhích 1 giây mỗi lần gọi để kiểm tra snapshot.`,
+      starter: `import java.time.*;
+import java.time.temporal.ChronoUnit;
+
+// KHÔNG cần sửa: mô phỏng cột MySQL DATETIME (fsp 0). Ghi thì làm tròn tới giây gần nhất.
+class DatetimeColumn {
+    private final Map<String, Instant> rows = new HashMap<>();
+
+    void write(String key, Instant value) {
+        Instant floor = value.truncatedTo(ChronoUnit.SECONDS);
+        rows.put(key, value.getNano() >= 500_000_000 ? floor.plusSeconds(1) : floor);
+    }
+
+    Instant read(String key) { return rows.get(key); }
+}
+
+// KHÔNG cần sửa
+record Order(String id, Instant dueDate) {}
+
+class PaymentRecorder {
+    private final Clock clock;
+    private final DatetimeColumn paidAt;
+
+    PaymentRecorder(Clock clock, DatetimeColumn paidAt) {
+        this.clock = clock;
+        this.paidAt = paidAt;
+    }
+
+    Instant recordPayment(String orderId) {
+        Instant now = clock.instant();   // TODO: chuẩn hoá theo quy tắc nghiệp vụ trước khi ghi
+        paidAt.write(orderId, now);
+        return now;
+    }
+}
+
+class LateFeeBatch {
+    private final Clock clock;
+    private final DatetimeColumn paidAt;
+
+    LateFeeBatch(Clock clock, DatetimeColumn paidAt) {
+        this.clock = clock;
+        this.paidAt = paidAt;
+    }
+
+    long totalLateFee(List<Order> orders, long dailyRate) {
+        long total = 0;
+        for (Order o : orders) {
+            Instant paid = paidAt.read(o.id());
+            if (paid == null) paid = clock.instant();                        // TODO: snapshot một lần, đã chuẩn hoá
+            if (paid.isAfter(o.dueDate())) {
+                long days = Duration.between(o.dueDate(), paid).toDays();    // TODO: phải làm tròn lên
+                total += days * dailyRate;
+            }
+        }
+        return total;
+    }
+
+    int countLate(List<Order> orders) {
+        int count = 0;
+        for (Order o : orders) {
+            Instant paid = paidAt.read(o.id());
+            if (paid == null) paid = clock.instant();                        // TODO: chuẩn hoá như totalLateFee
+            if (paid.isAfter(o.dueDate())) count++;
+        }
+        return count;
+    }
+}`,
+      tests: `import java.time.*;
+import java.time.temporal.ChronoUnit;
+import java.util.*;
+
+// Clock tự viết cho test: mỗi lần instant() nhích thêm đúng 1 giây (xác định, không phụ thuộc giờ thật).
+class SteppingClock extends Clock {
+    private Instant next;
+    SteppingClock(Instant start) { this.next = start; }
+    @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+    @Override public Clock withZone(ZoneId zone) { return this; }
+    @Override public Instant instant() {
+        Instant now = next;
+        next = next.plusSeconds(1);
+        return now;
+    }
+}
+
+public class Main {
+    static int passed = 0, total = 0;
+
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+
+    static Clock at(String instant) { return Clock.fixed(Instant.parse(instant), ZoneOffset.UTC); }
+
+    static final Instant DUE = Instant.parse("2026-02-28T23:59:59Z");
+
+    public static void main(String[] args) {
+        check("recordPayment truncates the fraction before writing", () -> {
+            DatetimeColumn col = new DatetimeColumn();
+            Instant saved = new PaymentRecorder(at("2026-02-28T23:59:59.600Z"), col).recordPayment("O1");
+            eq(Instant.parse("2026-02-28T23:59:59Z"), saved);
+            eq(Instant.parse("2026-02-28T23:59:59Z"), col.read("O1"));
+        });
+        check("value read back equals value returned", () -> {
+            DatetimeColumn col = new DatetimeColumn();
+            Instant saved = new PaymentRecorder(at("2026-03-01T10:15:30.123456789Z"), col).recordPayment("O2");
+            eq(Instant.parse("2026-03-01T10:15:30Z"), saved);
+            eq(saved, col.read("O2"));
+        });
+        check("payment inside the last second before due is on time", () -> {
+            DatetimeColumn col = new DatetimeColumn();
+            new PaymentRecorder(at("2026-02-28T23:59:59.600Z"), col).recordPayment("O3");
+            LateFeeBatch batch = new LateFeeBatch(at("2026-03-05T00:00:00Z"), col);
+            List<Order> orders = List.of(new Order("O3", DUE));
+            eq(0L, batch.totalLateFee(orders, 10_000));
+            eq(0, batch.countLate(orders));
+        });
+        check("ceiling gives 1 day for 1s and 24h, 2 days for 24h plus 1s", () -> {
+            DatetimeColumn col = new DatetimeColumn();
+            col.write("A", DUE.plusSeconds(1));
+            col.write("B", DUE.plusSeconds(86_400));
+            col.write("C", DUE.plusSeconds(86_401));
+            col.write("D", DUE);
+            LateFeeBatch batch = new LateFeeBatch(at("2026-03-10T00:00:00Z"), col);
+            List<Order> orders = List.of(new Order("A", DUE), new Order("B", DUE), new Order("C", DUE), new Order("D", DUE));
+            eq(40_000L, batch.totalLateFee(orders, 10_000));
+            eq(3, batch.countLate(orders));
+        });
+        check("unpaid order uses truncated clock time", () -> {
+            DatetimeColumn col = new DatetimeColumn();
+            List<Order> orders = List.of(new Order("U1", DUE));
+            LateFeeBatch onTime = new LateFeeBatch(at("2026-02-28T23:59:59.999Z"), col);
+            eq(0L, onTime.totalLateFee(orders, 10_000));
+            eq(0, onTime.countLate(orders));
+            LateFeeBatch late = new LateFeeBatch(at("2026-03-01T00:00:00.200Z"), col);
+            eq(10_000L, late.totalLateFee(orders, 10_000));
+            eq(1, late.countLate(orders));
+        });
+        check("batch snapshots now once for every unpaid order", () -> {
+            DatetimeColumn col = new DatetimeColumn();
+            List<Order> orders = List.of(new Order("U2", DUE), new Order("U3", DUE));
+            // Snapshot đúng: cả hai đơn trễ đúng 24h = 1 ngày mỗi đơn.
+            // Gọi clock cho từng đơn: đơn sau trễ thêm ít nhất 1 giây = 2 ngày, tổng vượt 20000.
+            LateFeeBatch batch = new LateFeeBatch(new SteppingClock(DUE.plusSeconds(86_400)), col);
+            eq(20_000L, batch.totalLateFee(orders, 10_000));
+        });
+        check("clock zone does not change an Instant based result", () -> {
+            DatetimeColumn col = new DatetimeColumn();
+            Clock tokyo = Clock.fixed(Instant.parse("2026-03-01T00:00:00.200Z"), ZoneId.of("Asia/Tokyo"));
+            List<Order> orders = List.of(new Order("U4", DUE));
+            LateFeeBatch batch = new LateFeeBatch(tokyo, col);
+            eq(10_000L, batch.totalLateFee(orders, 10_000));
+            eq(1, batch.countLate(orders));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.*;
+import java.time.temporal.ChronoUnit;
+
+// KHÔNG cần sửa: mô phỏng cột MySQL DATETIME (fsp 0). Ghi thì làm tròn tới giây gần nhất.
+class DatetimeColumn {
+    private final Map<String, Instant> rows = new HashMap<>();
+
+    void write(String key, Instant value) {
+        Instant floor = value.truncatedTo(ChronoUnit.SECONDS);
+        rows.put(key, value.getNano() >= 500_000_000 ? floor.plusSeconds(1) : floor);
+    }
+
+    Instant read(String key) { return rows.get(key); }
+}
+
+// KHÔNG cần sửa
+record Order(String id, Instant dueDate) {}
+
+// Một chỗ duy nhất giữ quy tắc nghiệp vụ: tính theo giây, bỏ phần lẻ.
+final class BusinessTime {
+    private BusinessTime() {}
+    static Instant normalize(Instant t) { return t.truncatedTo(ChronoUnit.SECONDS); }
+}
+
+class PaymentRecorder {
+    private final Clock clock;
+    private final DatetimeColumn paidAt;
+
+    PaymentRecorder(Clock clock, DatetimeColumn paidAt) {
+        this.clock = clock;
+        this.paidAt = paidAt;
+    }
+
+    Instant recordPayment(String orderId) {
+        Instant now = BusinessTime.normalize(clock.instant());   // chuẩn hoá TRƯỚC khi ghi: DB không còn gì để làm tròn
+        paidAt.write(orderId, now);
+        return now;
+    }
+}
+
+class LateFeeBatch {
+    private final Clock clock;
+    private final DatetimeColumn paidAt;
+
+    LateFeeBatch(Clock clock, DatetimeColumn paidAt) {
+        this.clock = clock;
+        this.paidAt = paidAt;
+    }
+
+    long totalLateFee(List<Order> orders, long dailyRate) {
+        Instant now = BusinessTime.normalize(clock.instant());   // snapshot một lần cho cả lô
+        long total = 0;
+        for (Order o : orders) {
+            Instant paid = paidAtOrNow(o, now);
+            if (paid.isAfter(o.dueDate())) {
+                long seconds = Duration.between(o.dueDate(), paid).getSeconds();
+                total += (seconds + 86_399) / 86_400 * dailyRate;   // ceiling
+            }
+        }
+        return total;
+    }
+
+    int countLate(List<Order> orders) {
+        Instant now = BusinessTime.normalize(clock.instant());
+        int count = 0;
+        for (Order o : orders) {
+            if (paidAtOrNow(o, now).isAfter(o.dueDate())) count++;
+        }
+        return count;
+    }
+
+    private Instant paidAtOrNow(Order o, Instant now) {
+        Instant stored = paidAt.read(o.id());
+        return stored != null ? stored : now;
+    }
+}`,
+      hints: [
+        'Đặt quy tắc nghiệp vụ ở một chỗ: {{t.truncatedTo(ChronoUnit.SECONDS)}}. {{recordPayment}} chuẩn hoá trước khi gọi {{paidAt.write(...)}} rồi trả đúng giá trị đó.',
+        'Trong {{totalLateFee}} và {{countLate}}, lấy {{Instant now = clock.instant()}} (đã chuẩn hoá) MỘT lần trước vòng lặp; đơn chưa có giá trị trong cột thì dùng {{now}}.',
+        'Số ngày làm tròn lên: {{(Duration.between(dueDate, paid).getSeconds() + 86_399) / 86_400}}. {{toDays()}} truncate xuống nên quá hạn 1 giây cho 0 ngày.',
+      ],
+      explain: `**Lời giải** giải quyết ba nguồn sai lệch thời gian trong cùng một luồng:
+
+- **Dữ liệu đã lưu**: {{DatetimeColumn}} làm tròn như MySQL, nên ghi thẳng {{23:59:59.600}} sẽ đọc lại {{00:00:00}} ngày hôm sau. Chuẩn hoá bằng {{truncatedTo(ChronoUnit.SECONDS)}} **trước khi** ghi làm giá trị trong bộ nhớ, giá trị trong cột và giá trị trả về luôn bằng nhau (test "value read back equals value returned").
+- **Code**: clock được tiêm; "now" được snapshot một lần cho cả lô. {{SteppingClock}} trong test nhích 1 giây mỗi lần gọi: code gọi clock cho từng đơn sẽ thấy đơn sau trễ ít nhất 24h + 1s = 2 ngày, nên tổng vượt 20.000 (30.000 nếu chỉ gọi clock trong vòng lặp).
+- **Quy tắc ngày**: ceiling của tổng giây, không dùng {{toDays()}}.
+
+Vì sao không dựa vào cột để làm tròn? Vì quy tắc "thanh toán trong giây 23:59:59 vẫn đúng hạn" là quy tắc nghiệp vụ; database làm tròn theo luật của nó, và luật đó còn đổi theo sql_mode ({{TIME_TRUNCATE_FRACTIONAL}}) hay kiểu cột. Gom quy tắc vào một hàm như {{BusinessTime.normalize}} giúp code ghi và code đọc không lệch nhau.
+
+**Lỗi hay gặp:**
+- Chỉ chuẩn hoá khi ghi mà quên chuẩn hoá "now" trong batch: đơn chưa thanh toán ở {{23:59:59.999}} bị đếm là trễ dù phí ra 0.
+- Chuẩn hoá bằng làm tròn ({{plusMillis(500)}} rồi truncate) thay vì truncate: lặp lại đúng lỗi của database.
+- Fixture toàn instant tròn giây: test như vậy vẫn xanh với code chưa chuẩn hoá, nên luôn có ca phần lẻ ≥ 0,5 giây.
+- Lưu {{LocalDateTime}} thay vì {{Instant}}: thêm lớp lỗi múi giờ chồng lên lỗi độ phân giải.
+
+Trong Spring Boot, khai báo {{@Bean Clock clock()}} trả {{Clock.systemUTC()}} và inject; với PostgreSQL, quy tắc tương tự áp dụng cho micro giây ({{truncatedTo(ChronoUnit.MICROS)}}) nếu nghiệp vụ không có quy tắc thô hơn.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao {{Duration.between(due, paid).toDays()}} sai khi hợp đồng yêu cầu tính phí trễ hạn làm tròn lên theo ngày?',
+      options: [
+        'Vì toDays() làm tròn lên nên tính dư một ngày',
+        'Vì toDays() truncate xuống, nên quá hạn 1 giây cho 0 ngày phí',
+        'Vì toDays() chỉ dùng được với LocalDate',
+        'Vì toDays() ném exception khi khoảng thời gian dưới một ngày',
+      ],
+      answer: 1,
+      explain: `{{toDays()}} trả số ngày 24 giờ **trọn vẹn** và bỏ phần dư, nên quá hạn 1 giây cho 0 ngày, sai hợp đồng "làm tròn lên". Phải dùng ceiling của tổng giây: {{(seconds + 86_399) / 86_400}}. Phương án "làm tròn lên" mô tả ngược hành vi. {{toDays()}} là method của {{Duration}}, không liên quan {{LocalDate}}. Với khoảng dưới một ngày nó trả 0, không ném exception.`,
+    },
+    {
+      q: 'Vì sao batch tính phí nên snapshot {{clock.instant()}} một lần thay vì gọi trong vòng lặp?',
+      options: [
+        'Vì clock.instant() chậm hơn Instant.now() rất nhiều',
+        'Vì Java không cho gọi Clock bên trong vòng lặp',
+        'Vì Clock.fixed ném exception nếu bị gọi nhiều lần',
+        'Vì clock thật (hoặc clock tự nhích trong test) trả "now" khác nhau giữa các đơn, cùng một lô cho phí khác nhau',
+      ],
+      answer: 3,
+      explain: `Với {{Clock.systemUTC()}}, mỗi lần gọi trả thời điểm hiện tại của lúc gọi, nên lần gọi sau thường muộn hơn; đơn ở cuối lô có thể vượt qua mốc ngày mà đơn ở đầu lô chưa vượt, nên cùng một lô cho kết quả không nhất quán. Snapshot một lần trước vòng lặp để mọi đơn dùng cùng mốc. Chi phí gọi clock không phải lý do. Java không cấm gì ở đây. {{Clock.fixed}} trả cùng instant mọi lần gọi và không ném exception — chính vì thế nó không phát hiện được lỗi quên snapshot, phải dùng clock tự nhích.`,
+    },
+    {
+      q: 'Ghi {{Instant}} {{2026-02-28T23:59:59.600Z}} vào cột MySQL {{DATETIME}} không khai báo fsp (session time zone UTC, sql_mode mặc định) rồi đọc lại. Kết quả là gì?',
+      options: [
+        '2026-02-28T23:59:59.600Z, giữ nguyên phần lẻ',
+        '2026-02-28T23:59:59Z, phần lẻ bị cắt bỏ',
+        '2026-03-01T00:00:00Z, phần lẻ được làm tròn lên giây gần nhất',
+        'Lệnh INSERT bị từ chối vì giá trị có phần lẻ',
+      ],
+      answer: 2,
+      explain: `{{DATETIME}} không khai báo fsp là {{DATETIME(0)}}: không lưu phần lẻ. MySQL mặc định **làm tròn** khi ghi giá trị có nhiều chữ số lẻ hơn cột, nên {{.600}} làm tròn lên thành nửa đêm ngày hôm sau; chỉ khi bật sql_mode {{TIME_TRUNCATE_FRACTIONAL}} mới cắt thành {{23:59:59}}. Giữ nguyên phần lẻ cần cột {{DATETIME(3)}} trở lên. Không có lỗi INSERT. Cách phòng: chuẩn hoá thời điểm theo quy tắc nghiệp vụ trong code trước khi ghi.`,
+    },
+  ],
+  related: ['testing-005', 'testing-052', 'testing-084', 'testing-025'],
+  tags: ['Clock', 'time', 'Instant', 'database', 'precision', 'MySQL', 'late fee', 'batch'],
+},
 );

@@ -22255,5 +22255,701 @@ public final class KVStore {
   follow: ['Them eviction policy (LRU, LFU) khi map qua lon.', 'Chay cleanup o thread rieng (scheduled task) thay voi goi thu cong.', 'Ho tro persistence (luu vao disk, tai lai khi khoi dong).']
 }
 );
+(window.ALGOS = window.ALGOS || []).push(
+{
+  id: 'algo-183',
+  title: 'Phân bổ tiền theo tỷ lệ không lệch tổng (Largest Remainder)',
+  difficulty: 'medium',
+  pattern: 'Greedy',
+  tags: ['math', 'greedy', 'sorting', 'money', 'rounding', 'fintech'],
+  prompt: `Ví điện tử hư cấu **PayNest** cần chia một khoản tiền {{total}} (tính bằng **đơn vị nhỏ nhất**: đồng, cent…, kiểu {{long}}) cho {{n}} bên theo trọng số {{weights[i]}}. Ví dụ: chia voucher 100.000đ cho 3 dòng hàng theo giá, chia phí giao dịch cho các merchant theo doanh số, chia điểm thưởng cho thành viên nhóm.
+
+Viết hàm {{long[] allocate(long total, int[] weights)}} trả về mảng {{parts}} (cùng độ dài với {{weights}}) thoả cả ba điều kiện:
+
+1. **Tổng không lệch:** tổng các {{parts[i]}} bằng đúng {{total}}, không thừa không thiếu 1 đồng.
+2. **Lệch mỗi phần nhỏ hơn 1 đơn vị:** gọi W là tổng trọng số, phần chính xác (quota) của bên i là {{total * weights[i] / W}} (số thực). {{parts[i]}} phải là phần nguyên của quota (floor) hoặc floor + 1.
+3. **Phần dư chia xác định** theo phương pháp phần dư lớn nhất (largest remainder, còn gọi là phương pháp Hamilton): mỗi bên trước hết nhận phần floor; R đơn vị còn lại lần lượt trao cho các bên có **phần lẻ** {{(total * weights[i]) mod W}} lớn nhất, mỗi bên tối đa 1 đơn vị; phần lẻ bằng nhau thì bên có **chỉ số nhỏ hơn** được trước.
+
+### Ví dụ
+~~~text
+allocate(100, [1, 1, 1])  -> [34, 33, 33]
+  quota mỗi bên 33,33 -> floor 33, 33, 33 (tổng 99), còn dư 1 đơn vị
+  phần lẻ bằng nhau -> bên chỉ số 0 nhận thêm
+
+allocate(10, [1, 2, 4])   -> [1, 3, 6]
+  W = 7; quota = 1,43 / 2,86 / 5,71 -> floor 1, 2, 5 (tổng 8), dư 2
+  phần lẻ (nhân W): 3, 6, 5 -> trao cho chỉ số 1 (6) và chỉ số 2 (5)
+
+allocate(5, [0, 1, 1])    -> [0, 3, 2]
+  bên trọng số 0 luôn nhận 0
+~~~
+
+### Ràng buộc
+- {{1 <= n <= 10^5}}, {{0 <= weights[i] <= 10^6}}, tổng trọng số {{W > 0}}.
+- {{0 <= total <= 10^12}}, nên tích {{total * weights[i] <= 10^18}} vẫn vừa {{long}} ({{Long.MAX_VALUE}} xấp xỉ 9,22 x 10^18).
+- Không dùng {{double}}: 10^18 vượt xa 2^53, double không biểu diễn chính xác.`,
+  hints: [
+    'Đừng tính bằng {{double}} rồi {{Math.round}} từng phần: làm tròn độc lập khiến tổng lệch (100 chia 3 thành 33 + 33 + 33 = 99). Hãy làm việc hoàn toàn bằng số nguyên.',
+    'Với mỗi bên tính {{q = total * w / W}} (chia nguyên chính là floor vì mọi số không âm) và {{r = total * w % W}} (phần lẻ đã nhân W). Số đơn vị còn thiếu {{R = total - tổng q}} luôn thoả 0 <= R < n.',
+    'Sắp chỉ số theo {{r}} giảm dần, hoà thì chỉ số tăng dần, rồi cộng 1 cho R chỉ số đầu tiên. Tổng các r đúng bằng R * W và mỗi r < W, nên luôn có ít nhất R bên có r > 0: bên trọng số 0 không bao giờ được cộng.'
+  ],
+  solution: `### Ý tưởng
+Gọi W là tổng trọng số. Phần công bằng tuyệt đối của bên i là quota {{total * w[i] / W}}, thường là số lẻ. Không thể trả 33,33 đồng, nên phải làm tròn; cái khó là làm tròn sao cho **tổng không lệch** và **không ai bị thiệt quá 1 đơn vị**.
+
+Phương pháp phần dư lớn nhất làm 3 bước:
+1. Mỗi bên nhận phần nguyên {{q[i] = floor(total * w[i] / W)}}. Vì mỗi bên bị cắt đi một phần lẻ nhỏ hơn 1, tổng các q nhỏ hơn hoặc bằng total.
+2. Còn thiếu {{R = total - tổng q[i]}} đơn vị. Tổng phần bị cắt nhỏ hơn n (n phần, mỗi phần < 1), nên {{0 <= R < n}}.
+3. Trao R đơn vị cho R bên có phần lẻ lớn nhất, tức là những bên "bị thiệt" nhiều nhất khi cắt. Phần lẻ được so sánh bằng số nguyên {{r[i] = total * w[i] mod W}}, không cần phép chia thực.
+
+Phá hoà bằng chỉ số nhỏ hơn để kết quả **xác định**: cùng input luôn ra cùng output. Điều này quan trọng khi hai service (billing và ledger) cùng tính lại một phân bổ để đối soát, hoặc khi retry phải idempotent.
+
+**Vì sao đúng:**
+- Tổng: tổng q cộng R đúng bằng total theo định nghĩa của R.
+- Mỗi phần là q hoặc q + 1, nên lệch so với quota luôn nhỏ hơn 1.
+- Tổng các r[i] = tổng(total * w[i]) - W * tổng q[i] = W * total - W * tổng q = W * R. Vì mỗi r[i] < W nên có ít nhất R chỉ số có r[i] > 0. Do sắp giảm dần, R chỉ số được chọn đều có r > 0: bên trọng số 0 (r = 0) không bao giờ nhận thêm.
+
+~~~java
+class Solution {
+    public long[] allocate(long total, int[] weights) {
+        int n = weights.length;
+        long sumW = 0;
+        for (int w : weights) sumW += w;
+        if (sumW <= 0) throw new IllegalArgumentException("sum of weights must be > 0");
+
+        long[] parts = new long[n];
+        long[] rem = new long[n];
+        long given = 0;
+        for (int i = 0; i < n; i++) {
+            long scaled = total * weights[i];   // <= 1e12 * 1e6 = 1e18, fits in long
+            parts[i] = scaled / sumW;           // floor, all operands are >= 0
+            rem[i] = scaled % sumW;             // fractional part multiplied by sumW
+            given += parts[i];
+        }
+        int r = (int) (total - given);          // 0 <= r < n
+        if (r == 0) return parts;
+
+        Integer[] idx = new Integer[n];
+        for (int i = 0; i < n; i++) idx[i] = i;
+        // larger remainder first; equal remainder -> smaller index first (deterministic)
+        Arrays.sort(idx, (a, b) -> rem[a] != rem[b] ? Long.compare(rem[b], rem[a]) : Integer.compare(a, b));
+        for (int k = 0; k < r; k++) parts[idx[k]]++;
+        return parts;
+    }
+}
+~~~
+
+### Chạy tay allocate(10, [1, 2, 4])
+| i | w | total * w | q = floor(/7) | r = mod 7 | nhận thêm | kết quả |
+|---|---|---|---|---|---|---|
+| 0 | 1 | 10 | 1 | 3 | 0 | 1 |
+| 1 | 2 | 20 | 2 | 6 | 1 | 3 |
+| 2 | 4 | 40 | 5 | 5 | 1 | 6 |
+
+Tổng q = 8, R = 10 - 8 = 2; hai phần lẻ lớn nhất là 6 (chỉ số 1) và 5 (chỉ số 2). Kết quả [1, 3, 6], tổng 10.
+
+### Độ phức tạp
+- Time O(n log n) do sắp xếp; bỏ qua sort khi R = 0. Có thể đạt O(n) trung bình bằng quickselect tìm phần lẻ lớn thứ R, nhưng khi phỏng vấn sort là đủ.
+- Space O(n) cho mảng phần lẻ và mảng chỉ số.
+
+### So sánh các cách làm tròn
+| Cách | Tổng đúng? | Lệch mỗi phần | Vấn đề |
+|---|---|---|---|
+| {{Math.round}} từng phần | Không | tối đa 0,5 | 100 chia 3 ra 99, đối soát lệch |
+| Floor rồi dồn dư vào phần cuối | Có | có thể tới n - 1 | bên cuối gánh hết phần dư |
+| Floor rồi cộng 1 cho R bên đầu mảng | Có | có thể bằng 1 | bên trọng số 0 có thể nhận tiền |
+| Largest remainder | Có | nhỏ hơn 1 | cần sort, phải chốt luật phá hoà |
+
+### Lưu ý khi phỏng vấn
+- Hỏi ngay đơn vị tiền nhỏ nhất: VND không có xu, USD có cent, JPY không có phần thập phân. Luôn tính bằng {{long}} theo minor unit hoặc {{BigDecimal}} với scale cố định, không dùng {{double}}.
+- Nêu rủi ro tràn số của {{total * w}}: chốt ràng buộc, hoặc dùng {{Math.multiplyExact}} (ném {{ArithmeticException}} khi tràn) hay {{BigInteger}} nếu số lớn hơn.
+- Luật phá hoà phải xác định và được ghi vào tài liệu nghiệp vụ, vì mọi service tính lại đều phải ra cùng kết quả.
+- Hoàn tiền (total âm): phân bổ trị tuyệt đối rồi đổi dấu, để lần hoàn đối xứng với lần thu.
+- Biết thêm điểm yếu lý thuyết: phương pháp Hamilton có **Alabama paradox** (tăng total có thể làm một bên nhận ít đi). Phân bổ tiền một lần thì chấp nhận được; nếu cần tính đơn điệu thì cân nhắc các phương pháp chia theo số chia (divisor method) như Webster.
+
+> Senior tip: Ở một hệ thống thanh toán, voucher 100.000đ áp cho đơn có 3 dòng hàng giá bằng nhau bị chia bằng {{Math.round}}: mỗi dòng 33.333đ, tổng 99.999đ. Lệch 1đ mỗi đơn nghe nhỏ, nhưng 2 triệu đơn mỗi tháng tạo 2 triệu dòng lệch trong báo cáo đối soát với kế toán. Chuyển sang largest remainder trên minor unit (33.334 / 33.333 / 33.333) và ghi rõ luật phá hoà theo thứ tự dòng hàng thì số dòng lệch về 0. Khi trả lời, hãy nói rõ ba bất biến: tổng đúng, lệch nhỏ hơn 1 đơn vị, kết quả xác định.`,
+  complexity: 'Time O(n log n), Space O(n)',
+  starter: `class Solution {
+    public long[] allocate(long total, int[] weights) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void run(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eqArr(long[] expected, long[] actual) {
+        if (!Arrays.equals(expected, actual))
+            throw new AssertionError("expected " + Arrays.toString(expected) + " got " + Arrays.toString(actual));
+    }
+    static void check(boolean cond, String msg) { if (!cond) throw new AssertionError(msg); }
+    static long[] alloc(long t, int... w) { return new Solution().allocate(t, w); }
+
+    public static void main(String[] args) {
+        run("100 chia deu 3 ben", () -> eqArr(new long[]{34, 33, 33}, alloc(100, 1, 1, 1)));
+        run("chia het theo trong so", () -> eqArr(new long[]{200, 300, 500}, alloc(1000, 2, 3, 5)));
+        run("phan le lon nhat khong o dau mang", () -> eqArr(new long[]{1, 3, 6}, alloc(10, 1, 2, 4)));
+        run("7 chia theo 5-3-2", () -> eqArr(new long[]{4, 2, 1}, alloc(7, 5, 3, 2)));
+        run("du 4 don vi, hoa theo chi so", () -> eqArr(new long[]{17, 17, 17, 17, 16, 16}, alloc(100, 1, 1, 1, 1, 1, 1)));
+        run("trong so 0 nhan 0", () -> eqArr(new long[]{0, 3, 2}, alloc(5, 0, 1, 1)));
+        run("total bang 0", () -> eqArr(new long[]{0, 0, 0}, alloc(0, 3, 1, 2)));
+        run("mot ben nhan het", () -> eqArr(new long[]{999}, alloc(999, 7)));
+        run("so lon: khong tran long, khong dung double", () ->
+            eqArr(new long[]{499999999999L, 499999500000L, 500000L}, alloc(999999999999L, 1000000, 999999, 1)));
+        run("n = 100000 trong so bang nhau", () -> {
+            int n = 100000;
+            int[] w = new int[n];
+            Arrays.fill(w, 1);
+            long[] p = new Solution().allocate(3L * n + 7, w);
+            long sum = 0;
+            for (long x : p) sum += x;
+            check(sum == 3L * n + 7, "sum " + sum);
+            for (int i = 0; i < n; i++) check(p[i] == (i < 7 ? 4 : 3), "p[" + i + "] = " + p[i]);
+        });
+        run("thuoc tinh ngau nhien: tong, lech < 1, luat phan du", () -> {
+            Random rnd = new Random(42);
+            for (int iter = 0; iter < 300; iter++) {
+                int n = 1 + rnd.nextInt(30);
+                int[] w = new int[n];
+                long sumW = 0;
+                for (int i = 0; i < n; i++) { w[i] = rnd.nextInt(4) == 0 ? 0 : rnd.nextInt(1001); sumW += w[i]; }
+                if (sumW == 0) { w[0] = 1; sumW = 1; }
+                long t = rnd.nextInt(1000001);
+                long[] p = new Solution().allocate(t, w);
+                check(p.length == n, "length");
+                long sum = 0;
+                long[] up = new long[n], rem = new long[n];
+                for (int i = 0; i < n; i++) {
+                    sum += p[i];
+                    long fl = t * w[i] / sumW;
+                    up[i] = p[i] - fl;
+                    rem[i] = t * w[i] % sumW;
+                    check(up[i] == 0 || up[i] == 1, "iter " + iter + ": p[" + i + "] khong phai floor hoac floor+1");
+                    if (w[i] == 0) check(p[i] == 0, "iter " + iter + ": trong so 0 phai nhan 0");
+                }
+                check(sum == t, "iter " + iter + ": tong " + sum + " != " + t);
+                for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) {
+                    if (up[i] == 1 && up[j] == 0)
+                        check(rem[i] > rem[j] || (rem[i] == rem[j] && i < j), "iter " + iter + ": sai luat phan du lon nhat tai " + i + " va " + j);
+                }
+            }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  follow: ['Làm sao đạt O(n) thay vì sort toàn bộ khi n rất lớn? (chỉ cần R chỉ số có phần lẻ lớn nhất)', 'Khi hoàn tiền một phần nhiều lần, làm sao bảo đảm tổng đã hoàn của từng dòng không vượt số đã thu?', 'Alabama paradox là gì và khi nào bạn chọn divisor method (Webster) thay cho largest remainder?']
+},
+{
+  id: 'algo-184',
+  title: 'Top K trending trong cửa sổ thời gian trượt',
+  difficulty: 'hard',
+  pattern: 'Top K Elements',
+  tags: ['sliding-window', 'treeset', 'hashmap', 'deque', 'streaming', 'design'],
+  prompt: `Sàn thương mại điện tử hư cấu **ShopNhanh** muốn hiển thị "Top sản phẩm được xem nhiều nhất trong 5 phút qua", cập nhật liên tục. Thiết kế class:
+
+- {{SlidingWindowTopK(long windowMs)}}: độ dài cửa sổ tính bằng mili giây.
+- {{void record(String item, long tsMs)}}: ghi nhận 1 sự kiện (1 lượt xem) của {{item}} tại thời điểm {{tsMs}}.
+- {{List<String> topK(int k, long nowMs)}}: trả về tối đa {{k}} item có **nhiều sự kiện nhất** trong cửa sổ {{(nowMs - windowMs, nowMs]}}, tức là sự kiện có {{ts > nowMs - windowMs}} và {{ts <= nowMs}}.
+
+Thứ tự kết quả: số sự kiện **giảm dần**; bằng nhau thì item **tăng dần** theo {{String.compareTo}}. Item không còn sự kiện nào trong cửa sổ thì không xuất hiện. Nếu ít hơn k item thì trả tất cả.
+
+Thời gian được **truyền vào như tham số** (không đọc đồng hồ hệ thống, để test xác định) và thời gian của mọi lời gọi, cả {{record}} lẫn {{topK}}, **không giảm**.
+
+### Ví dụ
+~~~text
+w = new SlidingWindowTopK(1000)
+record("a", 0); record("b", 100); record("a", 200)
+record("c", 300); record("b", 400); record("a", 500)
+
+topK(2, 500)   -> [a, b]      a=3, b=2, c=1
+topK(3, 1150)  -> [a, b, c]   cửa sổ (150, 1150]: a@200, c@300, b@400, a@500
+                              -> a=2, b=1, c=1 (b và c hoà, b đứng trước)
+topK(3, 1350)  -> [a, b]      cửa sổ (350, 1350]: b@400, a@500 -> hoà 1-1, a trước b
+topK(3, 1500)  -> []          a@500 hết hạn vì 500 không lớn hơn 1500 - 1000
+~~~
+
+### Ràng buộc
+- {{1 <= windowMs <= 10^9}}, {{0 <= tsMs, nowMs <= 10^12}}, thời gian các lời gọi không giảm.
+- Tối đa 2 x 10^5 lời gọi {{record}} và 2 x 10^5 lời gọi {{topK}}; {{1 <= k <= 100}}.
+- Số item phân biệt trong cửa sổ có thể tới 10^5: không nên đếm lại hay sort lại toàn bộ ở mỗi lần {{topK}}.
+- Đơn luồng.`,
+  hints: [
+    'Sự kiện đến theo thời gian không giảm, nên sự kiện hết hạn luôn nằm ở **đầu** hàng đợi. Giữ một {{ArrayDeque}} các sự kiện; trước mỗi thao tác, lấy ra ở đầu mọi sự kiện có {{ts <= now - windowMs}} và giảm số đếm của item tương ứng.',
+    'Số đếm từng item để trong {{HashMap<String, Node>}}. Để lấy top-k mà không sort lại, giữ thêm một {{TreeSet<Node>}} sắp theo (count giảm dần, item tăng dần): k phần tử đầu của set chính là đáp án.',
+    'Comparator của TreeSet dựa vào count, nên **không được** sửa count khi node đang nằm trong set (set sẽ hỏng, remove không tìm thấy). Luôn làm theo thứ tự: {{remove}}, sửa count, rồi {{add}} lại. Count về 0 thì bỏ node khỏi cả map lẫn set.'
+  ],
+  solution: `### Ý tưởng
+Bài tách thành hai việc độc lập:
+1. **Duy trì số đếm chính xác** của từng item trong cửa sổ trượt.
+2. **Trả top-k theo thứ tự** mà không phải sort lại mọi lần.
+
+**Việc 1: deque FIFO.** Vì thời gian không giảm, sự kiện cũ nhất luôn ở đầu hàng đợi. Mỗi lần có thời điểm mới {{now}}, ta poll ở đầu mọi sự kiện có {{ts <= now - windowMs}} và giảm số đếm. Mỗi sự kiện được thêm 1 lần và lấy ra 1 lần, nên chi phí trượt cửa sổ là amortized O(1) mỗi sự kiện (cộng chi phí cập nhật thứ tự). Gọi evict cả trong {{record}} để deque không phình to khi lâu không ai gọi {{topK}}.
+
+**Việc 2: TreeSet có thứ tự.** {{PriorityQueue}} không hợp vì đổi khoá của một phần tử đòi {{remove(Object)}} O(n). {{TreeSet}} (cây đỏ đen) cho remove/add O(log u), với u là số item phân biệt; duyệt k phần tử đầu tốn O(log u + k).
+
+**Bẫy quan trọng:** {{TreeSet}} định vị phần tử bằng comparator. Nếu tăng {{count}} khi node còn trong set, cây nằm sai vị trí, {{remove}} về sau không tìm thấy node, và kết quả sai một cách âm thầm. Phải remove trước, sửa sau, add lại.
+
+~~~java
+class SlidingWindowTopK {
+    private static final class Node {
+        final String item;
+        int count;
+        Node(String item) { this.item = item; }
+    }
+    private static final class Event {
+        final String item;
+        final long ts;
+        Event(String item, long ts) { this.item = item; this.ts = ts; }
+    }
+
+    private final long windowMs;
+    private final ArrayDeque<Event> events = new ArrayDeque<>();
+    private final Map<String, Node> nodes = new HashMap<>();
+    // count desc, then item asc: the first k nodes are the answer
+    private final TreeSet<Node> ranking = new TreeSet<>((a, b) ->
+            a.count != b.count ? Integer.compare(b.count, a.count) : a.item.compareTo(b.item));
+
+    public SlidingWindowTopK(long windowMs) { this.windowMs = windowMs; }
+
+    public void record(String item, long tsMs) {
+        evict(tsMs);
+        events.addLast(new Event(item, tsMs));
+        Node n = nodes.computeIfAbsent(item, Node::new);
+        ranking.remove(n);          // remove BEFORE changing the sort key
+        n.count++;
+        ranking.add(n);
+    }
+
+    public List<String> topK(int k, long nowMs) {
+        evict(nowMs);
+        List<String> res = new ArrayList<>();
+        for (Node n : ranking) {
+            if (res.size() == k) break;
+            res.add(n.item);
+        }
+        return res;
+    }
+
+    private void evict(long nowMs) {
+        long boundary = nowMs - windowMs;       // events with ts <= boundary are outside the window
+        while (!events.isEmpty() && events.peekFirst().ts <= boundary) {
+            Node n = nodes.get(events.pollFirst().item);
+            ranking.remove(n);
+            if (--n.count == 0) nodes.remove(n.item);
+            else ranking.add(n);
+        }
+    }
+}
+~~~
+
+### Chạy tay ví dụ tại topK(3, 1150)
+| Bước | Deque (item@ts) | Số đếm |
+|---|---|---|
+| sau 6 lần record | a@0 b@100 a@200 c@300 b@400 a@500 | a=3, b=2, c=1 |
+| evict, boundary = 150 | poll a@0, b@100 | a=2, b=1, c=1 |
+| duyệt ranking | (a,2) (b,1) (c,1) | trả [a, b, c] |
+
+### Độ phức tạp
+- {{record}}: O(log u) cộng chi phí evict; mỗi sự kiện bị evict đúng 1 lần, nên tổng chi phí evict trên toàn bộ luồng là O(E log u).
+- {{topK}}: O(log u + k) cộng chi phí evict.
+- Space O(E + u), với E là số sự kiện đang nằm trong cửa sổ, u là số item phân biệt trong cửa sổ.
+
+### Lưu ý khi phỏng vấn
+- Chốt định nghĩa biên cửa sổ trước khi code: (now - w, now] hay [now - w, now]. Sai biên 1 mili giây là lỗi phổ biến nhất của bài này.
+- Nói rõ vì sao không dùng {{PriorityQueue}}: không có thao tác giảm/tăng khoá hiệu quả. Phương án khác là heap với lazy deletion (đẩy bản ghi mới, bỏ qua bản ghi cũ khi pop), nhưng TreeSet gọn hơn khi cần k phần tử đầu.
+- Bộ nhớ: deque giữ **từng sự kiện**. Với 10^5 sự kiện mỗi giây và cửa sổ 5 phút là 3 x 10^7 object, quá nặng. Cách thực tế: gom theo bucket 1 giây (mảng vòng 300 bucket, mỗi bucket là {{Map<String, Integer>}}), chấp nhận sai số ở biên tới 1 bucket.
+- Khi số item phân biệt quá lớn (hàng triệu sản phẩm), dùng thuật toán xấp xỉ heavy hitters như Space-Saving hoặc Count-Min Sketch kết hợp heap kích thước k, đánh đổi độ chính xác lấy bộ nhớ cố định.
+- Nhiều instance: mỗi instance đếm cục bộ rồi gộp định kỳ, hoặc đẩy về stream processor (Kafka Streams, Flink) với windowed count.
+
+> Senior tip: Ở trang chủ một sàn thương mại điện tử, bảng "đang hot" ban đầu chạy {{GROUP BY product_id ORDER BY count DESC LIMIT 10}} trên bảng view_events mỗi 10 giây; khi bảng lên 50 triệu dòng/ngày, query mất 4 giây và làm nghẽn replica. Chuyển sang đếm trong bộ nhớ theo bucket 1 phút trên Redis ({{ZINCRBY}} vào sorted set của từng phút, {{ZUNIONSTORE}} 5 phút gần nhất rồi lấy top 10) đưa độ trễ đọc về dưới 5 ms. Khi phỏng vấn, trình bày bản chính xác (deque + TreeSet) trước, rồi chủ động nói giới hạn bộ nhớ và hướng bucket hoặc xấp xỉ: đó là điểm cộng Senior.`,
+  complexity: 'record O(log u) amortized, topK O(log u + k), Space O(E + u)',
+  starter: `class SlidingWindowTopK {
+    public SlidingWindowTopK(long windowMs) {
+        // TODO
+    }
+
+    public void record(String item, long tsMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public List<String> topK(int k, long nowMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void run(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    // independent oracle: recount every event, sort by count desc then item asc
+    static List<String> brute(List<String> items, List<Long> ts, long window, long now, int k) {
+        Map<String, Integer> cnt = new HashMap<>();
+        for (int i = 0; i < items.size(); i++) {
+            long t = ts.get(i);
+            if (t > now - window && t <= now) cnt.merge(items.get(i), 1, Integer::sum);
+        }
+        List<String> keys = new ArrayList<>(cnt.keySet());
+        keys.sort((a, b) -> !cnt.get(a).equals(cnt.get(b)) ? cnt.get(b) - cnt.get(a) : a.compareTo(b));
+        return new ArrayList<>(keys.subList(0, Math.min(k, keys.size())));
+    }
+
+    public static void main(String[] args) {
+        run("vi du trong de", () -> {
+            SlidingWindowTopK w = new SlidingWindowTopK(1000);
+            w.record("a", 0); w.record("b", 100); w.record("a", 200);
+            w.record("c", 300); w.record("b", 400); w.record("a", 500);
+            eq(List.of("a", "b"), w.topK(2, 500));
+            eq(List.of("a", "b", "c"), w.topK(3, 1150));
+            eq(List.of("a", "b"), w.topK(3, 1350));
+            eq(List.of(), w.topK(3, 1500));
+        });
+        run("rong ngay tu dau", () -> eq(List.of(), new SlidingWindowTopK(100).topK(5, 0)));
+        run("hoa thi xep theo tu dien", () -> {
+            SlidingWindowTopK w = new SlidingWindowTopK(100);
+            w.record("z", 10); w.record("y", 10); w.record("x", 10);
+            eq(List.of("x", "y"), w.topK(2, 10));
+        });
+        run("k lon hon so item", () -> {
+            SlidingWindowTopK w = new SlidingWindowTopK(100);
+            w.record("a", 0); w.record("b", 1); w.record("a", 2);
+            eq(List.of("a", "b"), w.topK(10, 2));
+        });
+        run("bien cua so: ts = now - window da het han", () -> {
+            SlidingWindowTopK w = new SlidingWindowTopK(100);
+            w.record("a", 0);
+            eq(List.of("a"), w.topK(1, 99));
+            eq(List.of(), w.topK(1, 100));
+        });
+        run("so dem giam lam doi thu tu", () -> {
+            SlidingWindowTopK w = new SlidingWindowTopK(10);
+            w.record("a", 0); w.record("a", 1); w.record("b", 8);
+            eq(List.of("a", "b"), w.topK(2, 8));
+            eq(List.of("a", "b"), w.topK(2, 10));
+            eq(List.of("b"), w.topK(2, 11));
+            w.record("c", 11); w.record("c", 11);
+            eq(List.of("c", "b"), w.topK(2, 11));
+        });
+        run("item quay lai sau khi het han dem lai tu 1", () -> {
+            SlidingWindowTopK w = new SlidingWindowTopK(5);
+            w.record("x", 0); w.record("x", 1); w.record("x", 2);
+            eq(List.of(), w.topK(1, 10));
+            w.record("x", 10); w.record("y", 10); w.record("y", 10);
+            eq(List.of("y", "x"), w.topK(2, 10));
+        });
+        run("ngau nhien so voi brute force", () -> {
+            Random rnd = new Random(7);
+            long window = 50;
+            SlidingWindowTopK w = new SlidingWindowTopK(window);
+            List<String> items = new ArrayList<>();
+            List<Long> tss = new ArrayList<>();
+            long clock = 0;
+            for (int i = 0; i < 20000; i++) {
+                clock += rnd.nextInt(5);
+                String it = "p" + rnd.nextInt(12);
+                w.record(it, clock); items.add(it); tss.add(clock);
+                if (i % 37 == 0) {
+                    clock += rnd.nextInt(30);
+                    int k = 1 + rnd.nextInt(5);
+                    List<String> exp = brute(items, tss, window, clock, k);
+                    List<String> got = w.topK(k, clock);
+                    if (!exp.equals(got)) throw new AssertionError("i=" + i + " now=" + clock + " k=" + k + " expected " + exp + " got " + got);
+                }
+            }
+        });
+        run("200000 su kien, 1 item nong", () -> {
+            SlidingWindowTopK w = new SlidingWindowTopK(1000);
+            List<String> items = new ArrayList<>();
+            List<Long> tss = new ArrayList<>();
+            for (int j = 0; j < 200000; j++) {
+                String it = j % 7 == 0 ? "hot" : "i" + (j % 100);
+                w.record(it, j); items.add(it); tss.add((long) j);
+            }
+            List<String> got = w.topK(3, 199999);
+            eq("hot", got.get(0));
+            eq(brute(items, tss, 1000, 199999, 3), got);
+            eq(brute(items, tss, 1000, 200500, 5), w.topK(5, 200500));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  follow: ['Nếu cửa sổ 1 giờ và 10^5 sự kiện mỗi giây, bạn giảm bộ nhớ thế nào và chấp nhận sai số ra sao?', 'Làm sao chạy trên 20 instance mà vẫn ra top-k toàn cục đúng (hoặc gần đúng có kiểm soát)?', 'Space-Saving và Count-Min Sketch khác nhau ở đâu khi tìm heavy hitters?']
+},
+{
+  id: 'algo-185',
+  title: 'Hashed Timing Wheel (bộ hẹn giờ kiểu Netty/Kafka)',
+  difficulty: 'hard',
+  pattern: 'Machine coding',
+  tags: ['timing-wheel', 'scheduler', 'timeout', 'netty', 'kafka', 'design'],
+  prompt: `Gateway hư cấu **TelcoLink** giữ 2 triệu kết nối; mỗi kết nối có idle timeout và mỗi request có deadline. Hầu hết timer bị **huỷ hoặc làm mới** trước khi đến hạn. Dùng heap ({{PriorityQueue}}, {{ScheduledThreadPoolExecutor}}) thì mỗi lần đặt tốn O(log n), còn huỷ tốn O(log n) hoặc tới O(n) ({{PriorityQueue.remove(Object)}} phải tìm tuyến tính). Hãy cài đặt **hashed timing wheel**, cấu trúc mà Netty ({{HashedWheelTimer}}) dùng; Kafka (purgatory) dùng bản nhiều tầng của nó. Wheel là một mảng vòng gồm {{wheelSize}} ô, mỗi ô ứng với 1 tick dài {{tickMs}}, đặt và huỷ timer O(1).
+
+API:
+- {{TimingWheel(long tickMs, int wheelSize, long startMs)}}: đồng hồ của wheel bắt đầu tại {{startMs}}; ranh giới tick thứ j là thời điểm {{startMs + j * tickMs}}.
+- {{void schedule(String taskId, long delayMs)}}: hẹn task hết hạn sau {{delayMs}} kể từ "bây giờ" của wheel (bây giờ = {{startMs}} lúc đầu, sau đó là giá trị lớn nhất từng truyền vào {{advanceTo}}). Nếu {{taskId}} đang chờ thì lịch mới **thay thế** lịch cũ (giống làm mới idle timeout).
+- {{boolean cancel(String taskId)}}: huỷ task; trả {{true}} nếu task đang chờ.
+- {{List<String> advanceTo(long nowMs)}}: đẩy đồng hồ tới {{nowMs}}, xử lý lần lượt từng ranh giới tick đã đi qua (ranh giới nhỏ hơn hoặc bằng nowMs) và trả về các taskId hết hạn theo thứ tự: tick sớm hơn đứng trước, cùng tick thì theo thứ tự schedule. Nếu {{nowMs}} không lớn hơn "bây giờ" thì không làm gì, trả list rỗng.
+- {{int pending()}}: số task đang chờ.
+
+**Quy tắc hết hạn** (để test xác định): task có deadline {{d = bây giờ + delayMs}} hết hạn tại ranh giới tick **đầu tiên** j thoả {{startMs + j * tickMs >= d}} và j lớn hơn tick hiện tại, với tick hiện tại = {{(bây giờ - startMs) / tickMs}} (chia nguyên). Nghĩa là timer **không bao giờ nổ sớm**, có thể nổ muộn tối đa gần 1 tick, và delay 0 nổ ở ranh giới kế tiếp.
+
+Task có deadline xa hơn 1 vòng ({{wheelSize * tickMs}}) vẫn nằm ở ô {{j mod wheelSize}}; ô đó được ghé thăm mỗi vòng một lần, nên task phải "nhớ" mình còn phải đợi thêm bao nhiêu vòng.
+
+### Ví dụ
+~~~text
+tw = new TimingWheel(10, 8, 0)   // tick 10ms, 8 ô -> 1 vòng = 80ms
+tw.schedule("a", 25)    // d=25  -> ranh giới 30 (tick 3, ô 3)
+tw.schedule("b", 0)     // d=0   -> ranh giới 10 (tick 1, ô 1)
+tw.schedule("c", 100)   // d=100 -> tick 10, ô 10 mod 8 = 2, phải đợi qua 1 vòng
+tw.advanceTo(30)   -> [b, a]   // tick 1: b; tick 2: ô 2 có c nhưng chưa tới tick 10; tick 3: a
+tw.advanceTo(99)   -> []
+tw.advanceTo(100)  -> [c]
+tw.advanceTo(105)  -> []       // bây giờ = 105, tick hiện tại = 10
+tw.schedule("d", 10)    // d=115 -> ranh giới 120 (không phải 110: không nổ sớm)
+tw.advanceTo(119)  -> []
+tw.advanceTo(120)  -> [d]
+~~~
+
+### Ràng buộc
+- {{1 <= tickMs <= 10^4}}, {{1 <= wheelSize <= 10^5}}, {{0 <= startMs <= 10^12}}, {{0 <= delayMs <= 10^9}}.
+- Tổng số tick mà các lời gọi {{advanceTo}} đi qua không quá 10^7 (bản cơ bản được phép duyệt từng tick).
+- Tối đa 10^5 task đang chờ cùng lúc; taskId khác null.
+- Đơn luồng (bản thread-safe là câu hỏi mở rộng).`,
+  hints: [
+    'Đổi mọi thứ ra số tick. Tick hiện tại {{cur = (now - startMs) / tickMs}}; tick hết hạn {{t = max(cur + 1, ceil((now + delay - startMs) / tickMs))}}. Ceil với số không âm viết là {{(x + tickMs - 1) / tickMs}}; {{Math.ceilDiv}} chỉ có từ Java 18 nên tránh dùng khi phải chạy Java 17.',
+    'Ô chứa task là {{t % wheelSize}}. Mỗi ô là một {{LinkedHashMap<String, Long>}} (taskId sang tick hết hạn): vừa giữ thứ tự schedule, vừa xoá O(1) khi cancel. Thêm một {{HashMap}} taskId sang tick hết hạn để biết task đang nằm ở ô nào.',
+    'advanceTo: lặp từng tick từ {{cur + 1}} tới {{(nowMs - startMs) / tickMs}}; ở mỗi tick duyệt ô tương ứng, task nào có tick hết hạn nhỏ hơn hoặc bằng tick đang xử lý thì lấy ra, task còn lại (chưa đủ vòng) để nguyên. Cuối cùng cập nhật bây giờ = nowMs, kể cả khi không qua tick nào.'
+  ],
+  solution: `### Ý tưởng
+Timer dựa trên heap sắp mọi timer theo deadline: đặt O(log n), huỷ bằng {{PriorityQueue.remove(Object)}} là O(n). Với {{ScheduledThreadPoolExecutor}}, task bị huỷ mặc định vẫn nằm trong hàng đợi tới khi hết delay, trừ khi bật {{setRemoveOnCancelPolicy(true)}}. Khi có hàng triệu timeout mà phần lớn bị huỷ, chi phí này đáng kể.
+
+Timing wheel đánh đổi **độ chính xác** lấy **tốc độ**: chia thời gian thành các tick, mỗi tick ứng với 1 ô trong mảng vòng. Timer chỉ cần biết tick hết hạn của nó, tính bằng phép chia, rồi bỏ vào ô {{tick % wheelSize}}: O(1). Huỷ: tìm ô qua map rồi xoá: O(1). Đồng hồ tiến từng tick, mỗi tick chỉ xem đúng 1 ô.
+
+Các bước:
+1. Đổi deadline ra **tick hết hạn**: ranh giới đầu tiên không sớm hơn deadline, và luôn lớn hơn tick hiện tại (không thể đặt vào quá khứ).
+2. Ô {{tick % wheelSize}} có thể chứa task của nhiều vòng khác nhau. Khi ghé ô, chỉ lấy task có tick hết hạn nhỏ hơn hoặc bằng tick đang xử lý; Netty làm điều tương tự bằng bộ đếm {{remainingRounds}} giảm dần mỗi lần ghé.
+3. Mỗi ô là {{LinkedHashMap}} nên giữ đúng thứ tự schedule trong cùng tick, đồng thời xoá theo key O(1).
+
+Vì sao task không bao giờ bị bỏ sót: tick hết hạn t lớn hơn tick hiện tại lúc schedule, và advanceTo ghé **mọi** tick liên tiếp, nên lần đầu ô {{t % wheelSize}} được ghé với tick không nhỏ hơn t chính là tick t.
+
+~~~java
+class TimingWheel {
+    private final long tickMs;
+    private final int wheelSize;
+    private final long startMs;
+    private final List<LinkedHashMap<String, Long>> buckets;   // taskId -> deadline tick, schedule order
+    private final Map<String, Long> deadlineOf = new HashMap<>();
+    private long nowMs;
+    private long curTick;                                      // last processed tick
+
+    public TimingWheel(long tickMs, int wheelSize, long startMs) {
+        if (tickMs <= 0 || wheelSize <= 0) throw new IllegalArgumentException("bad wheel config");
+        this.tickMs = tickMs;
+        this.wheelSize = wheelSize;
+        this.startMs = startMs;
+        this.nowMs = startMs;
+        this.buckets = new ArrayList<>(wheelSize);
+        for (int i = 0; i < wheelSize; i++) buckets.add(new LinkedHashMap<>());
+    }
+
+    public void schedule(String taskId, long delayMs) {
+        cancel(taskId);                                        // re-schedule replaces the old timer
+        long deadline = nowMs + Math.max(0, delayMs);
+        // first tick boundary >= deadline (never early), strictly after the current tick
+        long tick = Math.max(curTick + 1, (deadline - startMs + tickMs - 1) / tickMs);
+        buckets.get(bucketOf(tick)).put(taskId, tick);
+        deadlineOf.put(taskId, tick);
+    }
+
+    public boolean cancel(String taskId) {
+        Long tick = deadlineOf.remove(taskId);
+        if (tick == null) return false;
+        buckets.get(bucketOf(tick)).remove(taskId);            // O(1)
+        return true;
+    }
+
+    public List<String> advanceTo(long now) {
+        List<String> expired = new ArrayList<>();
+        if (now <= nowMs) return expired;
+        long target = (now - startMs) / tickMs;
+        while (curTick < target) {
+            curTick++;
+            Iterator<Map.Entry<String, Long>> it = buckets.get(bucketOf(curTick)).entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, Long> e = it.next();
+                if (e.getValue() <= curTick) {                 // due; others wait for a later round
+                    expired.add(e.getKey());
+                    deadlineOf.remove(e.getKey());
+                    it.remove();
+                }
+            }
+        }
+        nowMs = now;
+        return expired;
+    }
+
+    public int pending() { return deadlineOf.size(); }
+
+    private int bucketOf(long tick) { return (int) (tick % wheelSize); }
+}
+~~~
+
+### Độ phức tạp
+- {{schedule}}, {{cancel}}: O(1) trung bình (HashMap, LinkedHashMap).
+- {{advanceTo}}: O(số tick đi qua + số task được duyệt trong các ô đã ghé). Task có deadline cách nhiều vòng bị duyệt lại mỗi vòng một lần, tức khoảng {{delay / (wheelSize * tickMs)}} lần.
+- Space O(wheelSize + số task đang chờ).
+
+### So sánh heap và timing wheel
+| Tiêu chí | Heap (PriorityQueue, ScheduledThreadPoolExecutor) | Hashed timing wheel | Hierarchical timing wheel (Kafka) |
+|---|---|---|---|
+| Đặt timer | O(log n) | O(1) | O(1) |
+| Huỷ timer | O(log n) nếu có chỉ mục, O(n) với remove(Object) | O(1) | O(1) |
+| Độ chính xác | chính xác tới ms | theo tick | theo tick của tầng thấp nhất |
+| Deadline rất xa | không vấn đề | duyệt lại mỗi vòng | đẩy lên tầng cao, ít duyệt lại |
+| Hợp với | ít timer, cần chính xác | rất nhiều timeout, đa số bị huỷ | rất nhiều timer, deadline trải rộng |
+
+### Lưu ý khi phỏng vấn
+- Nói rõ đánh đổi độ chính xác: timer nổ muộn tối đa 1 tick. Idle timeout 60 giây lệch 100 ms là chấp nhận được; lệnh đặt hàng cần đúng từng mili giây thì không.
+- Hỏi về deadline xa: hashed wheel với wheelSize nhỏ duyệt lại task nhiều vòng. Kafka giải quyết bằng **hierarchical timing wheel**: tầng trên có tick bằng cả vòng của tầng dưới, task xa nằm ở tầng trên rồi được "hạ tầng" dần khi tới gần.
+- Tick rỗng: bản này duyệt từng tick kể cả ô rỗng. Kafka dùng {{DelayQueue}} chứa các ô có task để nhảy thẳng tới ô có việc, tránh thức dậy vô ích.
+- Đa luồng: Netty có một worker thread duy nhất quay wheel; các thread khác gửi timer mới và yêu cầu huỷ qua hàng đợi, worker gom vào wheel ở đầu mỗi tick, nên bản thân wheel không cần lock.
+- Callback hết hạn không được chạy lâu trên thread quay wheel, nếu không các tick sau sẽ trễ dây chuyền; hãy đẩy sang executor riêng.
+
+> Senior tip: Netty {{HashedWheelTimer}} mặc định tick 100 ms và 512 ô, phù hợp cho idle timeout và read timeout, vốn chỉ cần chính xác cỡ trăm mili giây. Một gateway giữ 1,5 triệu kết nối từng dùng {{ScheduledThreadPoolExecutor}} cho idle timeout: mỗi request làm mới timer bằng cancel rồi schedule lại, task bị huỷ không được gỡ khỏi hàng đợi nên heap phình tới hàng chục triệu phần tử và GC pause tăng rõ rệt. Chuyển sang timing wheel (và bật {{setRemoveOnCancelPolicy(true)}} cho các chỗ còn dùng executor) làm số object timer giảm về đúng bằng số kết nối. Khi phỏng vấn, mở đầu bằng câu hỏi "có bao nhiêu timer, tỉ lệ bị huỷ, cần chính xác tới đâu" rồi mới chọn cấu trúc dữ liệu.`,
+  complexity: 'schedule/cancel O(1), advanceTo O(tick đi qua + task được duyệt), Space O(wheelSize + n)',
+  starter: `class TimingWheel {
+    public TimingWheel(long tickMs, int wheelSize, long startMs) {
+        // TODO: create wheelSize buckets
+    }
+
+    public void schedule(String taskId, long delayMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public boolean cancel(String taskId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public List<String> advanceTo(long nowMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public int pending() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void run(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void check(boolean cond, String msg) { if (!cond) throw new AssertionError(msg); }
+
+    public static void main(String[] args) {
+        run("vi du trong de", () -> {
+            TimingWheel tw = new TimingWheel(10, 8, 0);
+            tw.schedule("a", 25); tw.schedule("b", 0); tw.schedule("c", 100);
+            eq(List.of("b", "a"), tw.advanceTo(30));
+            eq(List.of(), tw.advanceTo(99));
+            eq(List.of("c"), tw.advanceTo(100));
+            eq(List.of(), tw.advanceTo(105));
+            tw.schedule("d", 10);
+            eq(List.of(), tw.advanceTo(119));
+            eq(List.of("d"), tw.advanceTo(120));
+            eq(0, tw.pending());
+        });
+        run("cung tick giu thu tu schedule", () -> {
+            TimingWheel tw = new TimingWheel(10, 8, 0);
+            tw.schedule("x", 15); tw.schedule("y", 12); tw.schedule("z", 20);
+            eq(List.of(), tw.advanceTo(19));
+            eq(List.of("x", "y", "z"), tw.advanceTo(20));
+        });
+        run("task nhieu vong chung o voi task gan", () -> {
+            TimingWheel tw = new TimingWheel(10, 4, 0);
+            tw.schedule("far", 95);
+            tw.schedule("near", 15);
+            eq(List.of("near"), tw.advanceTo(20));
+            eq(List.of(), tw.advanceTo(60));
+            eq(1, tw.pending());
+            eq(List.of(), tw.advanceTo(99));
+            eq(List.of("far"), tw.advanceTo(100));
+            eq(0, tw.pending());
+        });
+        run("cancel", () -> {
+            TimingWheel tw = new TimingWheel(10, 8, 0);
+            tw.schedule("a", 30); tw.schedule("b", 30);
+            check(tw.cancel("a"), "cancel a lan 1 phai true");
+            check(!tw.cancel("a"), "cancel a lan 2 phai false");
+            check(!tw.cancel("zzz"), "cancel id la phai false");
+            eq(1, tw.pending());
+            eq(List.of("b"), tw.advanceTo(30));
+        });
+        run("schedule lai thay the lich cu", () -> {
+            TimingWheel tw = new TimingWheel(10, 8, 0);
+            tw.schedule("s", 30);
+            eq(List.of(), tw.advanceTo(20));
+            tw.schedule("s", 30);
+            eq(1, tw.pending());
+            eq(List.of(), tw.advanceTo(40));
+            eq(List.of("s"), tw.advanceTo(50));
+        });
+        run("khong no som khi now nam giua tick, startMs khac 0", () -> {
+            TimingWheel tw = new TimingWheel(10, 8, 1000);
+            eq(List.of(), tw.advanceTo(1005));
+            tw.schedule("d", 10);
+            eq(List.of(), tw.advanceTo(1019));
+            eq(List.of("d"), tw.advanceTo(1020));
+        });
+        run("delay 0 no o ranh gioi ke tiep, thoi gian lui bi bo qua", () -> {
+            TimingWheel tw = new TimingWheel(10, 8, 0);
+            tw.schedule("z", 0);
+            eq(List.of(), tw.advanceTo(9));
+            eq(List.of(), tw.advanceTo(5));
+            eq(List.of("z"), tw.advanceTo(10));
+        });
+        run("nhay qua nhieu vong trong 1 lan advance", () -> {
+            TimingWheel tw = new TimingWheel(1, 4, 0);
+            List<String> exp = new ArrayList<>();
+            for (int i = 0; i < 10; i++) { tw.schedule("t" + i, i * 3L); exp.add("t" + i); }
+            eq(exp, tw.advanceTo(1000));
+            eq(0, tw.pending());
+        });
+        run("20000 task, huy 1/3, thu tu theo tick roi theo schedule", () -> {
+            TimingWheel tw = new TimingWheel(1, 64, 0);
+            int n = 20000;
+            long[] tick = new long[n];
+            for (int i = 0; i < n; i++) {
+                long d = (i * 7919L) % 5000;
+                tw.schedule("t" + i, d);
+                tick[i] = Math.max(1, d);
+            }
+            for (int i = 0; i < n; i += 3) check(tw.cancel("t" + i), "cancel t" + i);
+            List<Integer> order = new ArrayList<>();
+            for (int i = 0; i < n; i++) if (i % 3 != 0) order.add(i);
+            order.sort((a, b) -> tick[a] != tick[b] ? Long.compare(tick[a], tick[b]) : Integer.compare(a, b));
+            List<String> exp = new ArrayList<>();
+            for (int i : order) exp.add("t" + i);
+            eq(n - (n + 2) / 3, tw.pending());
+            List<String> got = new ArrayList<>(tw.advanceTo(2500));
+            got.addAll(tw.advanceTo(5000));
+            eq(exp, got);
+            eq(0, tw.pending());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  follow: ['Thiết kế hierarchical timing wheel (nhiều tầng) như Kafka: khi nào task được hạ từ tầng trên xuống tầng dưới?', 'Làm sao để advanceTo nhảy qua các tick rỗng thay vì duyệt từng tick?', 'Làm wheel thread-safe khi nhiều thread cùng schedule/cancel mà vẫn giữ O(1) và không lock trên đường nóng?']
+}
+);
 })
 ();

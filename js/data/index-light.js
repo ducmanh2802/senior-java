@@ -4368,6 +4368,9 @@ window.DATA_INDEX = {
     {"id":"algo-180","title":"Token Bucket Rate Limiter","difficulty":"hard","pattern":"Machine coding"},
     {"id":"algo-181","title":"Load Balancer with Health Checks","difficulty":"hard","pattern":"Machine coding"},
     {"id":"algo-182","title":"In-Memory KV Store with TTL","difficulty":"hard","pattern":"Machine coding"},
+    {"id":"algo-183","title":"Phân bổ tiền theo tỷ lệ không lệch tổng (Largest Remainder)","difficulty":"medium","pattern":"Greedy"},
+    {"id":"algo-184","title":"Top K trending trong cửa sổ thời gian trượt","difficulty":"hard","pattern":"Top K Elements"},
+    {"id":"algo-185","title":"Hashed Timing Wheel (bộ hẹn giờ kiểu Netty/Kafka)","difficulty":"hard","pattern":"Machine coding"},
   ],
   lessons: [
     {"id":"lesson-collections-001","track":"collections","order":1,"title":"HashMap từ bên trong: hash, bucket, resize và hợp đồng equals/hashCode","level":"mid","minutes":25,"ex":2},
@@ -4862,6 +4865,8 @@ window.DATA_INDEX = {
     {"id":"lesson-testing-032","track":"testing","order":32,"title":"Test code bất đồng bộ xác định: CompletableFuture, CountDownLatch và polling không dùng Thread.sleep","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-testing-033","track":"testing","order":33,"title":"Test double: stub, mock, fake và spy — viết fake repository cộng đếm lời gọi","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-testing-034","track":"testing","order":34,"title":"Tinh phi tre han theo ngay voi Clock.fixed — kiem soat thoi gian trong test","level":"mid","minutes":25,"ex":1},
+    {"id":"lesson-testing-035","track":"testing","order":35,"title":"Seam cho dependency ẩn: bọc static, new và UUID sau port thay vì mockStatic — test luồng đặt hàng","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-testing-036","track":"testing","order":36,"title":"Test code phụ thuộc thời gian ở tầng dữ liệu: độ phân giải timestamp, Clock.fixed và phí trễ hạn theo lô","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-api-001","track":"api","order":1,"title":"HTTP từ bên trong: method an toàn, status code và header","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-api-002","track":"api","order":2,"title":"Thiết kế REST resource, validation và lỗi chuẩn Problem Details","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-api-003","track":"api","order":3,"title":"Idempotency key cho POST: chống trừ tiền hai lần","level":"senior","minutes":35,"ex":1},
