@@ -14199,6 +14199,647 @@ public List<Order> findAll() {
     'Đề xuất try-with-resources cho Connection/PreparedStatement/ResultSet, ưu tiên Spring Data/JdbcTemplate, code review, giám sát active/idle/pending, nêu dấu hiệu active=max, idle=0 (Hikari) trong khi DB nhàn rỗi là rò rỉ.'
   ],
   tags: ['connection-leak', 'jdbc', 'hikari', 'postgresql', 'connection-pool', 'resultset', 'preparedstatement']
+},
+{
+  id: 'lab-incident-088',
+  category: 'incident',
+  title: 'Pod report-export bị Evicted lúc 02:47 dù RAM còn dư: file tạm không được xoá khi upload S3 lỗi 403, ổ đĩa node chạm ngưỡng ephemeral-storage',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **SoSach Cloud** (công ty hư cấu) bán phần mềm kế toán SaaS cho doanh nghiệp. Service **report-export** (Spring Boot 3.3, Java 21) sinh file sao kê CSV rồi upload lên S3 bucket {{sosach-exports}} để khách tải về. Service chạy trên **EKS 1.29**: Deployment 2 replica, mỗi pod có 4 worker export ({{EXPORT_WORKERS=4}}), requests cpu 1 / memory 3Gi, limits memory 3Gi, **không khai báo ephemeral-storage** và không mount volume nào cho {{/tmp}}. Node group m6i.2xlarge, ổ root EBS gp3 80 GiB dùng chung cho OS, image của containerd, writable layer của container và log pod. Kubelet giữ cấu hình eviction của EKS AMI, trong đó có {{nodefs.available<10%}}.
+
+**Sự kiện:** 22:10 ngày 16/11/2026, team Security cập nhật bucket policy của {{sosach-exports}}: từ chối mọi {{s3:PutObject}} không gửi header mã hoá {{aws:kms}}. Thay đổi này không được báo cho team report-export. 01:00 ngày 17/11, batch đêm đưa **412 job sao kê** vào hàng đợi (SLA: khách nhận file trước 07:30). Job lỗi được {{RetryScheduler}} đưa lại hàng đợi mỗi 15 phút, tối đa 5 lần.
+
+**Triệu chứng:** 02:47:05 pod {{report-export-6c9f7b8d54-x7k2p}} "biến mất", 02:58:41 tới lượt pod {{report-export-6c9f7b8d54-m4q8z}}; ReplicaSet tạo pod thay thế ngay. Kỹ sư trực thấy container kết thúc với **Exit Code 137** và kết luận "OOM", dù {{kubectl top}} trước đó chỉ khoảng 1,9Gi/3Gi. 03:25 anh tăng memory limit lên 4Gi rồi rollout; hệ thống im gần 2 giờ, sau đó hai pod mới lại bị đẩy ra lúc 05:12:30 và 05:20:40. Một kỹ sư senior vào cuộc lúc 04:55 và chụp dữ liệu trực tiếp trên node {{ip-10-20-3-41}} ngay trước khi pod {{w6n3c}} bị đẩy ra. Đến 07:30, **0/412** file sao kê được giao, 96 ticket khiếu nại.
+
+**Dữ liệu thu thập:** event Kubernetes (lưu qua kubernetes-event-exporter, vì API server chỉ giữ event 1 giờ), {{kubectl describe pod}} của pod đã bị đẩy ra, metric đĩa của node, dữ liệu chụp trực tiếp ({{kubectl top}}, {{df}}, {{du}}, kubelet stats summary), log ứng dụng, code và manifest.`,
+  artifacts: [
+    {
+      name: 'k8s-events-and-describe.txt',
+      lang: 'text',
+      content: `# kubernetes-event-exporter -> OpenSearch. Namespace reporting + event của node. Giờ Việt Nam (+07), ngày 17/11/2026.
+# Tên node trong cột OBJECT được rút gọn (đầy đủ: ip-10-20-3-41.ap-southeast-1.compute.internal)
+TIME      TYPE     REASON                 OBJECT                              MESSAGE
+02:36:12  Warning  FreeDiskSpaceFailed    node/ip-10-20-3-41                  Failed to garbage collect required amount of images. Attempted to free 4586691030 bytes, but only found 0 bytes eligible to free.
+02:47:05  Normal   NodeHasDiskPressure    node/ip-10-20-3-41                  Node ip-10-20-3-41.ap-southeast-1.compute.internal status is now: NodeHasDiskPressure
+02:47:05  Warning  EvictionThresholdMet   node/ip-10-20-3-41                  Attempting to reclaim ephemeral-storage
+02:47:05  Warning  Evicted                pod/report-export-6c9f7b8d54-x7k2p  The node was low on resource: ephemeral-storage. Threshold quantity: 8588674252, available: 8320512Ki. Container report-export was using 41875392Ki, request is 0, has larger consumption of ephemeral-storage.
+02:47:05  Normal   Killing                pod/report-export-6c9f7b8d54-x7k2p  Stopping container report-export
+02:47:06  Normal   Scheduled              pod/report-export-6c9f7b8d54-r2b7n  Successfully assigned reporting/report-export-6c9f7b8d54-r2b7n to ip-10-20-4-88.ap-southeast-1.compute.internal
+02:52:16  Normal   NodeHasNoDiskPressure  node/ip-10-20-3-41                  Node ip-10-20-3-41.ap-southeast-1.compute.internal status is now: NodeHasNoDiskPressure
+02:58:41  Warning  Evicted                pod/report-export-6c9f7b8d54-m4q8z  The node was low on resource: ephemeral-storage. Threshold quantity: 8588674252, available: 8361020Ki. Container report-export was using 43143212Ki, request is 0, has larger consumption of ephemeral-storage.
+05:12:30  Warning  Evicted                pod/report-export-5f8d6c9b47-r9t2w  The node was low on resource: ephemeral-storage. Threshold quantity: 8588674252, available: 8379904Ki. Container report-export was using 38866944Ki, request is 0, has larger consumption of ephemeral-storage.
+05:20:40  Warning  Evicted                pod/report-export-5f8d6c9b47-w6n3c  The node was low on resource: ephemeral-storage. Threshold quantity: 8588674252, available: 8338176Ki. Container report-export was using 41857728Ki, request is 0, has larger consumption of ephemeral-storage.
+# node của từng pod: x7k2p, w6n3c -> ip-10-20-3-41; m4q8z -> ip-10-20-5-17; r9t2w -> ip-10-20-4-88 (cùng loại node, cùng ổ 80 GiB)
+
+$ kubectl describe pod report-export-6c9f7b8d54-x7k2p -n reporting        # chạy lúc 04:58
+Name:             report-export-6c9f7b8d54-x7k2p
+Namespace:        reporting
+Priority:         0
+Service Account:  report-export
+Node:             ip-10-20-3-41.ap-southeast-1.compute.internal/10.20.3.41
+Start Time:       Mon, 16 Nov 2026 21:35:12 +0700
+Labels:           app=report-export
+                  pod-template-hash=6c9f7b8d54
+Status:           Failed
+Reason:           Evicted
+Message:          The node was low on resource: ephemeral-storage. Threshold quantity: 8588674252, available: 8320512Ki. Container report-export was using 41875392Ki, request is 0, has larger consumption of ephemeral-storage.
+Containers:
+  report-export:
+    Image:          registry.sosach.internal/report-export:4.8.0
+    State:          Terminated
+      Reason:       Error
+      Exit Code:    137
+      Started:      Mon, 16 Nov 2026 21:35:19 +0700
+      Finished:     Tue, 17 Nov 2026 02:47:07 +0700
+    Ready:          False
+    Restart Count:  0
+    Limits:
+      memory:  3Gi
+    Requests:
+      cpu:     1
+      memory:  3Gi
+Events:            <none>`,
+    },
+    {
+      name: 'node-disk-ip-10-20-3-41.txt',
+      lang: 'text',
+      content: `# Prometheus (node-exporter), node ip-10-20-3-41, mountpoint="/", size = 85886742528 bytes (79.99 GiB)
+# avail = node_filesystem_avail_bytes. Ngưỡng kubelet nodefs.available<10% = 8588674252 bytes (8.00 GiB)
+time       avail_GiB  used%   sự kiện
+22:00      47.83      40.2
+01:00      45.23      43.4    batch đêm bắt đầu (pod x7k2p đã giữ 7 file ad-hoc lỗi từ 22:14, tổng 2.6 GiB)
+01:30      34.78      56.5
+02:00      24.34      69.6
+02:30      13.89      82.6
+02:36      11.73      85.3    FreeDiskSpaceFailed (image GC)
+02:40      10.40      87.0
+02:47      7.94       90.1    Evicted x7k2p
+02:48      47.87      40.2    writable layer của x7k2p bị xoá cùng container
+03:26      47.83      40.2    pod w6n3c (sau rollout memory 4Gi) bắt đầu chạy trên node này
+04:00      36.05      54.9
+04:30      25.60      68.0
+05:00      15.15      81.1
+05:14      10.16      87.3
+05:20:40   7.95       90.1    Evicted w6n3c
+
+# ---- Chụp trực tiếp lúc 05:14:20 ----
+$ kubectl top pod -n reporting
+NAME                             CPU(cores)   MEMORY(bytes)
+report-export-5f8d6c9b47-k8d2f   912m         1655Mi
+report-export-5f8d6c9b47-w6n3c   1003m        1868Mi
+
+$ kubectl exec -n reporting report-export-5f8d6c9b47-w6n3c -- df -h /tmp
+Filesystem      Size  Used Avail Use% Mounted on
+overlay          80G   70G   11G  88% /
+
+$ kubectl exec -n reporting report-export-5f8d6c9b47-w6n3c -- du -sh /tmp
+38G     /tmp
+
+$ kubectl exec -n reporting report-export-5f8d6c9b47-w6n3c -- sh -c 'ls /tmp | grep -c "^export-"; ls -lht /tmp | head -5'
+139
+total 38G
+-rw------- 1 app app  96M Nov 17 05:14 export-stm-0019-2950683127716340993.csv
+-rw------- 1 app app 118M Nov 17 05:14 export-stm-0302-5503124781938021174.csv
+-rw------- 1 app app 263M Nov 17 05:13 export-stm-0244-7713590035128840326.csv
+-rw------- 1 app app 291M Nov 17 05:12 export-stm-0187-1846042257732981551.csv
+
+# ---- 05:19:50: kubelet stats summary của node, lọc bằng jq (rút gọn còn 4 pod) ----
+$ kubectl get --raw "/api/v1/nodes/ip-10-20-3-41.ap-southeast-1.compute.internal/proxy/stats/summary" | jq '{fs: (.node.fs | {availableBytes, capacityBytes, usedBytes}), pods: [.pods[] | {pod: .podRef.name, eph: .["ephemeral-storage"].usedBytes, rootfs: .containers[0].rootfs.usedBytes, logs: .containers[0].logs.usedBytes}]}'
+{
+  "fs": { "availableBytes": 8849965056, "capacityBytes": 85886742528, "usedBytes": 77036777472 },
+  "pods": [
+    { "pod": "report-export-5f8d6c9b47-w6n3c", "eph": 42550644736, "rootfs": 42515410944, "logs": 35229696 },
+    { "pod": "invoice-api-7b5d9c8f6-2hq9d",    "eph": 25239552,    "rootfs": 98304,       "logs": 25137152 },
+    { "pod": "fluent-bit-k8w2n",               "eph": 14098432,    "rootfs": 61440,       "logs": 14032896 },
+    { "pod": "aws-node-tx4lp",                 "eph": 9031680,     "rootfs": 188416,      "logs": 8839168 }
+  ]
+}`,
+    },
+    {
+      name: 'report-export-x7k2p.log',
+      lang: 'text',
+      content: `# Log pod report-export-6c9f7b8d54-x7k2p (lấy từ OpenSearch), đã lọc
+2026-11-16T22:14:51.207+07:00  INFO 1 --- [report-export] [export-worker-3] c.s.report.export.ExportJobRunner        : job=ADH-20261116-0731 attempt=1 writing /tmp/export-adh-0731-2848771093561247726.csv
+2026-11-16T22:16:02.884+07:00  INFO 1 --- [report-export] [export-worker-3] c.s.report.export.StatementWriter        : job=ADH-20261116-0731 rows=1824411 bytes=538214377 in 71.6 s
+2026-11-16T22:16:03.115+07:00 ERROR 1 --- [report-export] [export-worker-3] c.s.report.export.ExportJobRunner        : job=ADH-20261116-0731 attempt=1 failed
+
+software.amazon.awssdk.services.s3.model.S3Exception: Access Denied (Service: S3, Status Code: 403, Request ID: 4Q8M2ZJ7XKD1R0VB, Extended Request ID: k3Lq9vR2mXo8yT1bN5cZ7wP0aH4sD6fG)
+    ... (các frame của AWS SDK lược bớt)
+    at com.sosach.report.export.ExportJobRunner.run(ExportJobRunner.java:41)
+... (22:14 -> 00:41: 7 job ad-hoc, cả 7 đều lỗi 403 sau dòng "rows=... bytes=...")
+2026-11-17T01:00:00.012+07:00  INFO 1 --- [report-export] [   scheduling-1] c.s.report.batch.NightlyStatementBatch   : enqueued 412 statement jobs for 2026-11-16
+2026-11-17T01:00:00.140+07:00  INFO 1 --- [report-export] [export-worker-1] c.s.report.export.ExportJobRunner        : job=STM-20261116-0001 attempt=1 writing /tmp/export-stm-0001-6620912744818273215.csv
+2026-11-17T01:03:11.733+07:00  INFO 1 --- [report-export] [export-worker-1] c.s.report.export.StatementWriter        : job=STM-20261116-0001 rows=1003127 bytes=299431870 in 191.5 s
+2026-11-17T01:03:11.902+07:00 ERROR 1 --- [report-export] [export-worker-1] c.s.report.export.ExportJobRunner        : job=STM-20261116-0001 attempt=1 failed
+software.amazon.awssdk.services.s3.model.S3Exception: Access Denied (Service: S3, Status Code: 403, Request ID: 9TB3W6K0QZ5N2XHM, Extended Request ID: Pq7Zr1Xw4Kc8Nd2Vb6Ls0Yt3Hf9Gm5Ja)
+2026-11-17T01:15:00.004+07:00  INFO 1 --- [report-export] [   scheduling-1] c.s.report.export.RetryScheduler         : requeued 37 FAILED jobs (attempt < 5), 0 jobs moved to DEAD
+2026-11-17T01:30:00.003+07:00  INFO 1 --- [report-export] [   scheduling-1] c.s.report.export.RetryScheduler         : requeued 38 FAILED jobs (attempt < 5), 0 jobs moved to DEAD
+... (mỗi worker: "writing" -> khoảng 3.2 phút sau "rows=... bytes=..." (trung bình ~285 MiB) -> "failed" 403; không có dòng nào xoá file tạm)
+2026-11-17T02:45:00.006+07:00  INFO 1 --- [report-export] [   scheduling-1] c.s.report.export.RetryScheduler         : requeued 37 FAILED jobs (attempt < 5), 0 jobs moved to DEAD
+2026-11-17T02:46:58.330+07:00  INFO 1 --- [report-export] [export-worker-2] c.s.report.export.ExportJobRunner        : job=STM-20261116-0093 attempt=3 writing /tmp/export-stm-0093-4471209865530918842.csv
+2026-11-17T02:47:05.611+07:00  INFO 1 --- [report-export] [ionShutdownHook] o.s.b.w.e.tomcat.GracefulShutdown        : Commencing graceful shutdown. Waiting for active requests to complete
+# (hết log: không có dòng "Graceful shutdown complete")`,
+    },
+    {
+      name: 'ExportJobRunner.java',
+      lang: 'java',
+      content: `// ExportJobRunner.java (rút gọn) - report-export 4.8.0
+@Component
+class ExportJobRunner {
+    private static final String BUCKET = "sosach-exports";
+    private final StatementWriter writer;
+    private final S3Client s3;                       // AWS SDK for Java 2.x
+    private final ExportJobRepository jobs;
+
+    // gọi từ ThreadPoolTaskExecutor "export-worker", 4 thread mỗi pod (EXPORT_WORKERS=4)
+    void run(ExportJob job) {
+        try {
+            Path tmp = Files.createTempFile("export-" + job.shortCode() + "-", ".csv");   // java.io.tmpdir = /tmp
+            log.info("job={} attempt={} writing {}", job.code(), job.attempt(), tmp);
+            long rows = writer.write(job, tmp);      // stream từ PostgreSQL ra file, khoảng 3 phút
+            s3.putObject(PutObjectRequest.builder()
+                            .bucket(BUCKET).key(job.s3Key()).build(),
+                         RequestBody.fromFile(tmp));
+            Files.delete(tmp);                       // xoá file tạm
+            jobs.markDone(job.id(), rows);
+        } catch (Exception e) {
+            log.error("job={} attempt={} failed", job.code(), job.attempt(), e);
+            jobs.markFailed(job.id(), e.getMessage());
+        }
+    }
+}
+
+// RetryScheduler.java
+@Component
+class RetryScheduler {
+    private final ExportJobRepository jobs;
+
+    @Scheduled(cron = "0 0/15 * * * *")              // 15 phút một lần
+    void requeueFailed() {
+        int n = jobs.requeueFailed(5);               // FAILED và attempt < 5 -> PENDING, attempt + 1
+        int dead = jobs.markDead(5);                 // attempt >= 5 -> DEAD
+        log.info("requeued {} FAILED jobs (attempt < 5), {} jobs moved to DEAD", n, dead);
+    }
+}`,
+    },
+    {
+      name: 'deployment-and-bucket-policy.yaml',
+      lang: 'yaml',
+      content: `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: report-export
+  namespace: reporting
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: report-export }
+  template:
+    metadata:
+      labels: { app: report-export }
+    spec:
+      serviceAccountName: report-export        # IRSA: role report-export-s3, có s3:PutObject trên sosach-exports/*
+      containers:
+        - name: report-export
+          image: registry.sosach.internal/report-export:4.8.0
+          env:
+            - name: JAVA_TOOL_OPTIONS
+              value: "-XX:MaxRAMPercentage=70"
+            - name: EXPORT_WORKERS
+              value: "4"
+            - name: TZ
+              value: Asia/Ho_Chi_Minh
+          resources:
+            requests:
+              cpu: "1"
+              memory: 3Gi
+            limits:
+              memory: 3Gi
+          # không có ephemeral-storage request/limit
+          # không có volumeMounts: /tmp nằm trong writable layer (overlayfs) trên ổ root của node
+---
+# Bucket policy của sosach-exports, statement Security thêm lúc 22:10 ngày 16/11 (trích)
+{
+  "Sid": "DenyUnencryptedPut",
+  "Effect": "Deny",
+  "Principal": "*",
+  "Action": "s3:PutObject",
+  "Resource": "arn:aws:s3:::sosach-exports/*",
+  "Condition": { "StringNotEquals": { "s3:x-amz-server-side-encryption": "aws:kms" } }
+}`,
+    },
+  ],
+  questions: [
+    'Pod bị giết vì RAM hay vì thứ khác? Giải thích Exit Code 137, Restart Count 0 và vì sao tăng memory limit lên 4Gi không giúp được, dẫn chứng từ artifact.',
+    'Nguyên nhân gốc là gì và đâu chỉ là trigger? Dùng số liệu tính lại vì sao kubelet ra tay đúng lúc 02:47:05 trên ip-10-20-3-41 (ngưỡng, dung lượng container, tốc độ đầy đĩa).',
+    'Đề xuất cách sửa ngắn hạn trong đêm và dài hạn (code, retry, cấu hình Kubernetes), kèm cách giám sát để lần sau phát hiện trước khi pod bị đẩy ra.',
+  ],
+  hints: [
+    'Đọc kỹ Status/Reason/Message của pod chứ không chỉ Exit Code: Reason là Evicted, tài nguyên thiếu là ephemeral-storage, tức là ổ đĩa của node chứ không phải RAM.',
+    '41875392Ki là rootfs cộng log của container (khoảng 39,9 GiB). So với du -sh /tmp và danh sách file export-*.csv quyền rw-------: đó là file do Files.createTempFile tạo, còn nằm lại sau mỗi lần upload bị 403.',
+    'Đọc code: Files.delete chỉ chạy khi putObject thành công; RetryScheduler cho mỗi lần thử sinh một file mới; manifest không có ephemeral-storage limit nên một pod được phép ăn gần hết ổ 80 GiB của node trước khi kubelet can thiệp.',
+  ],
+  answer: `**Tóm tắt:** Không phải OOM. Kubelet **evict pod vì node sắp hết ephemeral-storage**. Từ 22:10, mọi lần upload bị S3 trả 403 (bucket policy mới đòi SSE-KMS), và {{ExportJobRunner}} để lại file CSV tạm (trung bình khoảng 285 MiB) trong {{/tmp}}, tức writable layer của container nằm trên ổ root của node. {{RetryScheduler}} cho mỗi lần thử sinh thêm một file mới. 4 worker ghi khoảng 0,35 GiB/phút; sau 107 phút container chiếm 39,94 GiB, ổ node chỉ còn 7,94 GiB, dưới ngưỡng {{nodefs.available<10%}} (8.588.674.252 byte), nên kubelet đẩy pod tiêu thụ nhiều nhất ra. Exit Code 137 là SIGKILL do hard eviction kill pod ngay lập tức (không grace period), không phải OOMKilled. Tăng memory limit chỉ có tác dụng nhờ rollout làm mới {{/tmp}}.
+
+### Dòng thời gian
+| Thời điểm | Sự kiện |
+|---|---|
+| 16/11 22:10 | Security thêm statement Deny cho mọi PutObject không có header {{aws:kms}} |
+| 22:14–00:41 | 7 job ad-hoc trên pod x7k2p lỗi 403, để lại 2,6 GiB file tạm |
+| 17/11 01:00 | Batch 412 job. Mỗi lần thử ghi khoảng 285 MiB trong khoảng 3,2 phút rồi lỗi 403, file ở lại |
+| 02:36:12 | Node 3-41 vượt 85%: image GC muốn giải phóng 4.586.691.030 byte nhưng không có image nào xoá được |
+| 02:47:05 | Còn 7,94 GiB, dưới 8,00 GiB: kubelet evict x7k2p (container dùng 39,94 GiB), SIGKILL lúc 02:47:07 |
+| 02:58:41 | Evict m4q8z trên node 5-17 (container dùng 41,14 GiB) |
+| 03:25 | Tăng memory lên 4Gi và rollout: pod mới có {{/tmp}} rỗng nên tạm "hết lỗi" |
+| 05:12:30, 05:20:40 | Evict r9t2w (node 4-88) và w6n3c (node 3-41), sau khoảng 106–114 phút chạy |
+
+### Nguyên nhân gốc
+**1. Code chỉ dọn file tạm trên happy path (nguyên nhân gốc).** {{Files.delete(tmp)}} nằm ngay sau {{putObject}} trong khối {{try}}. Khi {{putObject}} ném {{S3Exception}}, luồng nhảy thẳng vào {{catch}}, file không bao giờ bị xoá, và biến {{tmp}} còn nằm ngoài tầm với của {{catch}}. Bug này nằm im nhiều tháng vì upload chưa bao giờ lỗi hàng loạt.
+
+**2. Retry khuếch đại lỗi.** 403 là lỗi cấu hình/quyền, thử lại 5 lần cũng không tự hết. Tệ hơn, mỗi lần thử chạy lại cả bước sinh file ({{createTempFile}} cho tên ngẫu nhiên mới) nên một job có thể để lại tới 5 file. Worker không bao giờ rảnh vì hàng đợi luôn có job PENDING mới hoặc job được requeue, nên đĩa đầy với tốc độ đều: 4 worker × 285 MiB / 3,2 phút ≈ 356 MiB/phút ≈ 0,348 GiB/phút mỗi pod.
+
+**3. Kubernetes không đặt ranh giới cho đĩa.** {{/tmp}} không phải volume nên nằm trong writable layer (overlayfs) trên ổ root, dùng chung với image, log và mọi pod khác của node. Pod không khai báo {{ephemeral-storage}} request/limit, nên kubelet không có giới hạn riêng nào để chặn pod này sớm. Nó chỉ phản ứng khi **cả node** chạm ngưỡng hard eviction. Khi đó kubelet làm theo thứ tự:
+- Thử thu hồi ở mức node trước: dọn container chết và image không dùng. Event {{FreeDiskSpaceFailed}} cho thấy không còn image nào để xoá ({{only found 0 bytes eligible}}).
+- Nếu vẫn dưới ngưỡng, xếp hạng pod theo mức dùng vượt request, rồi theo priority, rồi theo mức dùng. Request bằng 0 nên mọi byte đều là "vượt request", và report-export, pod dùng nhiều nhất, bị chọn.
+- Hard eviction không có grace period (0 giây): kubelet kill pod ngay lập tức, tiến trình bị SIGKILL. Đó là lý do container có {{Exit Code: 137}} và {{Reason: Error}} (không phải {{OOMKilled}}), {{Restart Count: 0}} (pod bị thay chứ container không restart), và log dừng ngay sau "Commencing graceful shutdown".
+
+**4. Trigger: thay đổi bucket policy không phối hợp.** Statement {{StringNotEquals s3:x-amz-server-side-encryption = aws:kms}} cũng Deny khi request **không gửi header**, dù bucket có bật default encryption. Code không gửi header nên mọi PutObject đều bị 403. Đây là trigger; nếu code dọn file đúng cách thì sự cố chỉ là "export lỗi, có alert", không có pod nào bị đẩy ra.
+
+**5. Chẩn đoán sai kéo dài sự cố.** "137 = OOM" là phản xạ phổ biến nhưng sai: 137 chỉ có nghĩa process chết do SIGKILL. Phải đọc {{Reason}} của container (OOMKilled hay Error) và {{Status.Reason}} của pod (Evicted). Rollout lúc 03:25 tạo pod mới với writable layer rỗng, nên trông như đã chữa được, và sự cố lặp lại đúng sau khoảng thời gian cần để đầy lại 40 GiB.
+
+### Dẫn chứng
+- **Pod bị evict vì đĩa:** {{Reason: Evicted}}, message {{The node was low on resource: ephemeral-storage. Threshold quantity: 8588674252, available: 8320512Ki. Container report-export was using 41875392Ki, request is 0}}.
+- **Kiểm tra ngưỡng:** 10% × 85.886.742.528 byte (size trên Grafana) = 8.588.674.252 byte ≈ 8,00 GiB. Còn trống 8.320.512 Ki = 8.520.204.288 byte ≈ 7,94 GiB, dưới ngưỡng. Container dùng 41.875.392 Ki ≈ 39,94 GiB, gần một nửa ổ đĩa.
+- **Tốc độ đầy khớp với code và log:** Grafana giảm đúng khoảng 10,45 GiB mỗi 30 phút từ 01:00 (45,23 → 34,78 → 24,34 → 13,89), tức 0,348 GiB/phút. Log: {{writing}} lúc 01:00:00.140, {{bytes=299431870 in 191.5 s}} (≈ 285 MiB trong 3,2 phút), rồi {{failed}} 403. 107,1 phút × 0,348 ≈ 37,3 GiB, cộng 2,6 GiB file ad-hoc và khoảng 0,04 GiB log là 39,94 GiB, khớp 41875392Ki.
+- **Requeue khớp số worker:** {{requeued 37 FAILED jobs}} mỗi 15 phút ≈ 8 worker (2 pod) × 15 / 3,2 = 37,5.
+- **Thủ phạm là file tạm của JVM, không phải log:** {{du -sh /tmp}} = 38G, 139 file {{export-*.csv}} quyền {{rw-------}} (quyền mặc định của {{Files.createTempFile}} trên POSIX); stats summary: rootfs của w6n3c là 42.515.410.944 byte, còn log chỉ 35.229.696 byte; các pod khác chỉ vài chục MB.
+- **Không phải RAM:** {{kubectl top}} 1868Mi; describe: {{Reason: Error}}, {{Exit Code: 137}}, {{Finished 02:47:07}}, đúng 2 giây sau event Evicted lúc 02:47:05; log có "Commencing graceful shutdown" nhưng không có "Graceful shutdown complete".
+- **Cảnh báo sớm bị bỏ qua:** 02:36:12 {{FreeDiskSpaceFailed}}: đĩa đã vượt 85% (HighThresholdPercent mặc định của image GC), kubelet muốn hạ về 80% nhưng không có image nào để xoá, nghĩa là đĩa bị chiếm bởi thứ khác image, 11 phút trước khi evict.
+- **Lặp lại theo chu kỳ:** w6n3c bắt đầu 03:26 trên cùng node, bị evict 05:20:40 với 41857728Ki: cùng tốc độ, cùng ngưỡng.
+
+### Cách sửa
+**Ngắn hạn (trong đêm):**
+1. **Cầm máu:** tắt {{RetryScheduler}} và giảm worker về 0 bằng feature flag/config; trong pod còn sống, xoá file cũ không còn được ghi: {{find /tmp -name 'export-*.csv' -mmin +10 -delete}} (mỗi file chỉ được ghi khoảng 3 phút, nên file cũ hơn 10 phút chắc chắn là rác).
+2. **Khôi phục upload:** gửi đúng header mã hoá ({{serverSideEncryption(ServerSideEncryption.AWS_KMS)}}, kèm {{ssekmsKeyId}} nếu policy yêu cầu key cụ thể) và cấp cho IAM role (IRSA) quyền {{kms:GenerateDataKey}} trên key đó. Nếu chưa kịp deploy, phối hợp với Security tạm nới statement mới có kiểm soát.
+3. **Chạy lại 412 job** theo thứ tự SLA, chủ động báo khách bị trễ. Trả memory limit về 3Gi vì thay đổi này không liên quan.
+
+**Dài hạn: code luôn dọn file và phân loại lỗi.**
+~~~java
+void run(ExportJob job) {
+    Path tmp = null;
+    try {
+        tmp = Files.createTempFile(workDir, "export-" + job.shortCode() + "-", ".csv");
+        long rows = writer.write(job, tmp);
+        s3.putObject(PutObjectRequest.builder().bucket(BUCKET).key(job.s3Key())
+                        .serverSideEncryption(ServerSideEncryption.AWS_KMS)   // khớp bucket policy
+                        .build(), RequestBody.fromFile(tmp));
+        jobs.markDone(job.id(), rows);
+    } catch (S3Exception e) {
+        boolean retryable = e.statusCode() >= 500;   // 403/400 là lỗi cấu hình: DEAD + alert, không retry
+        jobs.markFailed(job.id(), e.getMessage(), retryable);
+    } catch (Exception e) {
+        jobs.markFailed(job.id(), e.getMessage(), true);
+    } finally {
+        if (tmp != null) {
+            try { Files.deleteIfExists(tmp); }        // luôn dọn, kể cả khi lỗi
+            catch (IOException ex) { log.warn("cannot delete {}", tmp, ex); }
+        }
+    }
+}
+~~~
+- Tốt hơn nữa: không cần file tạm. Stream thẳng lên S3 bằng multipart upload (mỗi part ≥ 5 MiB, trừ part cuối), bộ nhớ chỉ cần vài buffer cỡ part. Nếu vẫn cần file, tách retry thành "chỉ upload lại file đã có" thay vì sinh lại 3 phút từ PostgreSQL.
+- Không dùng {{File.deleteOnExit()}} để "chữa": file chỉ bị xoá khi JVM tắt, và danh sách đường dẫn còn phình trong bộ nhớ suốt đời process.
+- Retry có ngân sách: chỉ retry lỗi tạm thời (5xx, timeout) với exponential backoff và jitter; lỗi 4xx đi thẳng vào DEAD và bắn alert ngay từ lần đầu.
+
+**Dài hạn: Kubernetes đặt ranh giới đĩa cho từng pod.**
+~~~yaml
+          resources:
+            requests: { cpu: "1", memory: 3Gi, ephemeral-storage: 2Gi }
+            limits:   { memory: 3Gi, ephemeral-storage: 10Gi }
+          securityContext:
+            readOnlyRootFilesystem: true      # buộc mọi chỗ ghi file phải đi qua volume khai báo rõ
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 8Gi }        # 4 worker x file lớn nhất (~0,5 GiB) = 2 GiB, dư 4 lần
+~~~
+- Khi emptyDir vượt {{sizeLimit}} hoặc container vượt limit ephemeral-storage, kubelet chỉ evict **đúng pod đó** với message rõ ràng (ví dụ "Usage of EmptyDir volume ... exceeds the limit ..."), trước khi cả node bị DiskPressure và gắn taint {{node.kubernetes.io/disk-pressure:NoSchedule}}.
+- Request giúp scheduler tính dung lượng đĩa allocatable của node, nên không xếp quá nhiều pod "ăn đĩa" lên cùng một node. Thêm LimitRange mặc định ephemeral-storage cho namespace để service khác không quên khai báo.
+- Với scratch lớn (hàng chục GiB), dùng generic ephemeral volume (PVC gp3 riêng cho mỗi pod) để tách hẳn khỏi ổ root của node.
+- Khi khởi động, xoá file {{export-*}} cũ trong thư mục làm việc, vì container restart (không phải pod mới) vẫn giữ nguyên emptyDir.
+
+### Phòng ngừa
+- **Alert trước ngưỡng của kubelet:** đĩa node còn dưới 20% thì cảnh báo, dưới 15% thì page, cả hai đều trước mốc 10% của kubelet; alert khi có pod Evicted và khi có event {{FreeDiskSpaceFailed}}/{{EvictionThresholdMet}} (qua event exporter); alert tỉ lệ job FAILED và lỗi S3 403:
+~~~text
+node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.20
+sum by (namespace, pod) (kube_pod_status_reason{reason="Evicted"}) > 0
+~~~
+- **Runbook "Exit Code 137":** luôn đọc {{Last State.Reason}} (OOMKilled hay Error) và {{Status.Reason}} của pod (Evicted) trước khi đổi memory; với Evicted, đọc tiếp message để biết tài nguyên nào thiếu.
+- **Ngân sách đĩa trong review**, giống ngân sách RAM: file tạm lớn nhất × số worker × số file có thể bị giữ lại khi lỗi phải nhỏ hơn limit ephemeral-storage.
+- **Thay đổi IAM/bucket policy theo change management:** chạy thử ở staging, kiểm tra các role đang ghi vào bucket (CloudTrail), báo team sở hữu và có kế hoạch rollback.
+- **Game day:** chặn quyền S3 trên staging rồi kiểm tra service có fail nhanh, dọn file và bắn alert hay không.
+
+> Senior tip: Trên Kubernetes, "pod biến mất, Exit Code 137, restart 0" có ba khả năng khác nhau: OOMKilled (cgroup memory), Evicted (kubelet bảo vệ node: đĩa, RAM, PID) và bị preempt hoặc drain. Lệnh {{kubectl get pod -o yaml}} của pod cũ (pod Evicted còn nằm lại tới khi bị dọn) trả lời ngay trong 10 giây. Mỗi service có ghi file, tôi luôn đặt cặp {{ephemeral-storage}} request/limit + emptyDir có {{sizeLimit}}; chỉ riêng việc đó đã biến một sự cố làm DiskPressure cả node thành một pod bị evict với thông báo rõ ràng.`,
+  rubric: [
+    'Phân biệt Evicted (kubelet bảo vệ node khi thiếu ephemeral-storage) với OOMKilled: Reason Evicted, container Reason Error, Exit Code 137 do SIGKILL từ hard eviction (không grace period); giải thích vì sao tăng memory limit vô ích và rollout chỉ chữa tạm vì /tmp được làm mới.',
+    'Chỉ ra nguyên nhân gốc là file tạm chỉ được xoá khi upload thành công (Files.delete trong try, không có finally), retry sinh file mới cho mỗi lần thử; 403 do bucket policy đòi SSE-KMS chỉ là trigger.',
+    'Dùng số liệu: 41875392Ki ≈ 39,9 GiB; available 8320512Ki < 8588674252 byte (10% của 85886742528); tốc độ khoảng 0,35 GiB/phút = 4 worker × 285 MiB / 3,2 phút, khớp mức giảm 10,45 GiB mỗi 30 phút trên Grafana.',
+    'Sửa ngắn hạn: dừng retry/worker, dọn /tmp, gửi header SSE-KMS và cấp quyền KMS, chạy lại job; dài hạn: finally/deleteIfExists hoặc stream multipart, phân loại lỗi 4xx không retry, ephemeral-storage requests/limits và emptyDir sizeLimit (readOnlyRootFilesystem).',
+    'Phòng ngừa: alert đĩa node trước ngưỡng 10% của kubelet, alert pod Evicted và FreeDiskSpaceFailed, alert job lỗi/S3 403, runbook đọc Reason trước khi kết luận OOM, change management cho bucket policy.',
+  ],
+  tags: ['kubernetes', 'eviction', 'ephemeral-storage', 'disk-pressure', 'temp-file', 's3', 'retry', 'exit-137', 'kubelet', 'emptydir'],
+},
+{
+  id: 'lab-incident-089',
+  category: 'incident',
+  title: 'Ví điện tử ngừng ghi sổ 69 phút lúc 03:12: sequence int4 của ledger_entries chạm 2.147.483.647 dù bảng mới có 1,03 tỷ dòng',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **ViXu** (ví điện tử hư cấu) có **ledger-service** (Spring Boot 3.3, Hibernate 6.5, Java 21) ghi sổ cái kép: mỗi giao dịch nạp tiền, chuyển tiền hay thanh toán QR tạo 2 bút toán trong bảng **ledger_entries** trên PostgreSQL 15. Bảng được tạo năm 2019 với {{id serial PRIMARY KEY}} và không bao giờ xoá dòng (lưu trữ 10 năm theo quy định). Entity Java dùng {{Integer id}} với {{GenerationType.IDENTITY}}. Job **PartnerTopupReconciler** đối soát nạp tiền với file của ngân hàng liên kết: giao dịch nào ngân hàng báo đã trừ tiền mà ví chưa ghi sổ thì ghi bổ sung, dùng {{INSERT ... ON CONFLICT (partner_ref, entry_type) DO NOTHING}} để idempotent. Ngày 02/06/2026, PR #1287 đổi job từ 1 lần/ngày sang **30 phút/lần** với **file lũy kế 72 giờ** để giảm khiếu nại "nạp tiền chưa vào ví".
+
+**Sự cố:** 03:12:07 Chủ nhật 18/10/2026, **100% yêu cầu ghi sổ thất bại**; alert {{LedgerPostingErrorRateHigh}} kêu lúc 03:14 và mọi giao dịch tiền trên app báo "Giao dịch thất bại". 03:38 kỹ sư trực chạy {{ALTER SEQUENCE ... AS bigint}}: thông báo lỗi đổi sang câu khác nhưng tỉ lệ lỗi vẫn 100%. 03:52 DBA vào cuộc và bác bỏ {{ALTER TABLE ... ALTER COLUMN id TYPE bigint}} vì bảng 284 GB, ước tính khoá ghi nhiều giờ. 04:21:39 hệ thống phục hồi bằng dải id âm, sau một lần gõ lệnh bị PostgreSQL từ chối. Tổng cộng **69 phút 33 giây**, **6.176 giao dịch** bị từ chối, trong đó có các lần nạp tiền mà ngân hàng đã trừ tiền khách.
+
+**Điều làm mọi người bất ngờ:** capacity review tháng 1/2026 dự báo sequence đủ dùng tới khoảng cuối 03/2028, và bảng mới có khoảng 1,03 tỷ dòng, chưa tới một nửa giới hạn của int4.
+
+**Dữ liệu thu thập:** log ledger-service, log PostgreSQL ({{log_statement = 'ddl'}}), kết quả psql khi điều tra (cấu trúc bảng, sequence, snapshot sequence hằng ngày) và code liên quan.`,
+  artifacts: [
+    {
+      name: 'ledger-service.log',
+      lang: 'text',
+      content: `2026-10-18T03:00:00.003+07:00  INFO 1 --- [ledger-service] [   scheduling-1] c.v.l.reconcile.PartnerTopupReconciler   : reconcile start file=topup_rolling_72h_20261018_0300.csv lines=82731 rows=165462 chunkSize=1000
+2026-10-18T03:12:07.421+07:00 ERROR 1 --- [ledger-service] [   scheduling-1] c.v.l.reconcile.PartnerTopupReconciler   : reconcile failed at chunk 133/166
+org.springframework.dao.DataIntegrityViolationException: PreparedStatementCallback; SQL [INSERT INTO ledger_entries (txn_id, account_id, entry_type, amount, partner_ref, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (partner_ref, entry_type) DO NOTHING]; Batch entry 412 INSERT INTO ledger_entries (...) VALUES (...) ON CONFLICT (partner_ref, entry_type) DO NOTHING was aborted: ERROR: nextval: reached maximum value of sequence "ledger_entries_id_seq" (2147483647)  Call getNextException to see other errors in the batch.
+    ...
+Caused by: org.postgresql.util.PSQLException: ERROR: nextval: reached maximum value of sequence "ledger_entries_id_seq" (2147483647)
+2026-10-18T03:12:07.552+07:00  WARN 1 --- [ledger-service] [io-8080-exec-41] o.h.engine.jdbc.spi.SqlExceptionHelper   : SQL Error: 0, SQLState: 2200H
+2026-10-18T03:12:07.552+07:00 ERROR 1 --- [ledger-service] [io-8080-exec-41] o.h.engine.jdbc.spi.SqlExceptionHelper   : ERROR: nextval: reached maximum value of sequence "ledger_entries_id_seq" (2147483647)
+2026-10-18T03:12:07.558+07:00 ERROR 1 --- [ledger-service] [io-8080-exec-41] c.v.l.api.PostingController              : posting failed txn=3b9e6f2a-5c41-4d8e-9a27-0f6c1d2e8b73 type=TOPUP status=500
+org.springframework.dao.DataIntegrityViolationException: could not execute statement [ERROR: nextval: reached maximum value of sequence "ledger_entries_id_seq" (2147483647)] [insert into ledger_entries (account_id,amount,created_at,entry_type,partner_ref,txn_id) values (?,?,?,?,?,?)]
+... (03:12:07 -> 03:38:12: 2.316 dòng "posting failed" giống trên)
+2026-10-18T03:30:00.871+07:00 ERROR 1 --- [ledger-service] [   scheduling-1] c.v.l.reconcile.PartnerTopupReconciler   : reconcile failed at chunk 1/166 ... nextval: reached maximum value of sequence "ledger_entries_id_seq" (2147483647)
+2026-10-18T03:38:13.207+07:00  WARN 1 --- [ledger-service] [io-8080-exec-17] o.h.engine.jdbc.spi.SqlExceptionHelper   : SQL Error: 0, SQLState: 22003
+2026-10-18T03:38:13.207+07:00 ERROR 1 --- [ledger-service] [io-8080-exec-17] o.h.engine.jdbc.spi.SqlExceptionHelper   : ERROR: integer out of range
+2026-10-18T03:38:13.211+07:00 ERROR 1 --- [ledger-service] [io-8080-exec-17] c.v.l.api.PostingController              : posting failed txn=c07d41b8-2e9a-4f63-b1d5-7a8e0c3f9264 type=TRANSFER status=500
+... (03:38:13 -> 04:21:39: lỗi "integer out of range", tỉ lệ lỗi vẫn 100%)
+2026-10-18T04:00:01.380+07:00 ERROR 1 --- [ledger-service] [   scheduling-1] c.v.l.reconcile.PartnerTopupReconciler   : reconcile failed at chunk 1/166 ... ERROR: integer out of range
+2026-10-18T04:02:10.004+07:00  INFO 1 --- [ledger-service] [io-8080-exec-60] c.v.l.admin.FeatureFlagController        : flag partner-topup-reconcile=false, ledger-dw-export=false (by oncall)
+2026-10-18T04:21:40.118+07:00  INFO 1 --- [ledger-service] [io-8080-exec-52] c.v.l.api.PostingController              : posting ok txn=9a1f3c77-0b2e-4d58-8c6a-e5f4d2b1a930 type=QR_PAYMENT entries=[-2147483648, -2147483647]
+# Tổng 03:12:07 -> 04:21:40 (4.173 giây): 6.176 giao dịch bị từ chối (khoảng 1,48 giao dịch/giây ban đêm, mỗi giao dịch 2 bút toán)`,
+    },
+    {
+      name: 'postgresql-2026-10-18.log',
+      lang: 'text',
+      content: `# postgresql.conf: log_line_prefix = '%m [%p] %q%u@%d ', log_statement = 'ddl', log_timezone = 'Asia/Ho_Chi_Minh'
+2026-10-18 03:12:07.418 +07 [48211] ledger_import@ledger ERROR:  nextval: reached maximum value of sequence "ledger_entries_id_seq" (2147483647)
+2026-10-18 03:12:07.418 +07 [48211] ledger_import@ledger STATEMENT:  INSERT INTO ledger_entries (txn_id, account_id, entry_type, amount, partner_ref, created_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (partner_ref, entry_type) DO NOTHING
+2026-10-18 03:12:07.551 +07 [47730] ledger_app@ledger ERROR:  nextval: reached maximum value of sequence "ledger_entries_id_seq" (2147483647)
+# (các dòng STATEMENT của phiên ledger_app được lược bớt)
+2026-10-18 03:30:00.866 +07 [48211] ledger_import@ledger ERROR:  nextval: reached maximum value of sequence "ledger_entries_id_seq" (2147483647)
+2026-10-18 03:38:12.904 +07 [51877] dba_oncall@ledger LOG:  statement: ALTER SEQUENCE ledger_entries_id_seq AS bigint;
+2026-10-18 03:38:13.205 +07 [47730] ledger_app@ledger ERROR:  integer out of range
+2026-10-18 03:38:13.611 +07 [47736] ledger_app@ledger ERROR:  integer out of range
+2026-10-18 04:00:01.377 +07 [48211] ledger_import@ledger ERROR:  integer out of range
+2026-10-18 04:00:01.377 +07 [48211] ledger_import@ledger STATEMENT:  INSERT INTO ledger_entries (txn_id, account_id, entry_type, amount, partner_ref, created_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (partner_ref, entry_type) DO NOTHING
+2026-10-18 04:19:52.117 +07 [52310] dba_oncall@ledger LOG:  statement: ALTER SEQUENCE ledger_entries_id_seq AS integer MINVALUE -2147483648 MAXVALUE -1 RESTART WITH -2147483648;
+2026-10-18 04:19:52.118 +07 [52310] dba_oncall@ledger ERROR:  START value (1) cannot be greater than MAXVALUE (-1)
+2026-10-18 04:19:52.118 +07 [52310] dba_oncall@ledger STATEMENT:  ALTER SEQUENCE ledger_entries_id_seq AS integer MINVALUE -2147483648 MAXVALUE -1 RESTART WITH -2147483648;
+2026-10-18 04:21:39.660 +07 [52310] dba_oncall@ledger LOG:  statement: ALTER SEQUENCE ledger_entries_id_seq AS integer MINVALUE -2147483648 MAXVALUE -1 START WITH -2147483648 RESTART WITH -2147483648;
+# từ 04:21:40 không còn ERROR trên ledger_entries`,
+    },
+    {
+      name: 'psql-investigation.txt',
+      lang: 'text',
+      content: `-- 03:35, trước khi đổi sequence
+ledger=> \\d ledger_entries
+                                         Table "public.ledger_entries"
+   Column    |           Type           | Collation | Nullable |                  Default
+-------------+--------------------------+-----------+----------+--------------------------------------------
+ id          | integer                  |           | not null | nextval('ledger_entries_id_seq'::regclass)
+ txn_id      | uuid                     |           | not null |
+ account_id  | bigint                   |           | not null |
+ entry_type  | character varying(16)    |           | not null |
+ amount      | numeric(19,2)            |           | not null |
+ partner_ref | character varying(40)    |           |          |
+ created_at  | timestamp with time zone |           | not null | now()
+Indexes:
+    "ledger_entries_pkey" PRIMARY KEY, btree (id)
+    "idx_ledger_entries_account_created" btree (account_id, created_at)
+    "idx_ledger_entries_txn" btree (txn_id)
+    "uq_ledger_entries_partner_ref_type" UNIQUE CONSTRAINT, btree (partner_ref, entry_type)
+Referenced by:
+    TABLE "ledger_entry_tags" CONSTRAINT "ledger_entry_tags_entry_id_fkey" FOREIGN KEY (entry_id) REFERENCES ledger_entries(id)
+
+ledger=> SELECT sequencename, data_type, start_value, max_value, increment_by, cache_size, last_value
+ledger->   FROM pg_sequences WHERE sequencename = 'ledger_entries_id_seq';
+     sequencename      | data_type | start_value | max_value  | increment_by | cache_size | last_value
+-----------------------+-----------+-------------+------------+--------------+------------+------------
+ ledger_entries_id_seq | integer   |           1 | 2147483647 |            1 |          1 | 2147483647
+(1 row)
+
+ledger=> SELECT reltuples::bigint AS est_rows,
+ledger->        pg_size_pretty(pg_relation_size(oid)) AS heap,
+ledger->        pg_size_pretty(pg_total_relation_size(oid)) AS total
+ledger->   FROM pg_class WHERE relname = 'ledger_entries';
+  est_rows  |  heap  | total
+------------+--------+--------
+ 1032964352 | 158 GB | 284 GB
+(1 row)
+
+-- ops.seq_snapshot: cron 23:59 mỗi ngày ghi last_value (tạo sau capacity review tháng 1, chỉ dùng cho dashboard, KHÔNG có alert)
+-- rows_created = số dòng ledger_entries có created_at trong ngày đó
+ledger=> SELECT snap_date, last_value,
+ledger->        last_value - lag(last_value) OVER (ORDER BY snap_date) AS delta,
+ledger->        rows_created, round(100.0 * last_value / 2147483647, 2) AS pct_used
+ledger->   FROM ops.seq_snapshot
+ledger->  WHERE seq_name = 'ledger_entries_id_seq'
+ledger->    AND (snap_date BETWEEN '2026-05-29' AND '2026-06-04' OR snap_date >= '2026-10-13')
+ledger->  ORDER BY snap_date;
+ snap_date  | last_value |   delta    | rows_created | pct_used
+------------+------------+------------+--------------+----------
+ 2026-05-29 |  768314058 |            |      1987412 |    35.78
+ 2026-05-30 |  770348177 |    2034119 |      1975286 |    35.87
+ 2026-05-31 |  772330734 |    1982557 |      1923840 |    35.96
+ 2026-06-01 |  774402118 |    2071384 |      2010937 |    36.06
+ 2026-06-02 |  781133568 |    6731450 |      2027715 |    36.37
+ 2026-06-03 |  791081779 |    9948211 |      2031602 |    36.84
+ 2026-06-04 |  801072815 |    9991036 |      2040118 |    37.30
+ 2026-10-13 | 2106450741 | 1305377926 |      2069584 |    98.09
+ 2026-10-14 | 2116415271 |    9964530 |      2072291 |    98.55
+ 2026-10-15 | 2126402486 |    9987215 |      2068433 |    99.02
+ 2026-10-16 | 2136434363 |   10031877 |      2101756 |    99.49
+ 2026-10-17 | 2146346967 |    9912604 |      2034919 |    99.95
+(12 rows)
+-- dòng 2026-10-13: delta tính từ 2026-06-04 (131 ngày) vì các ngày ở giữa bị lọc
+
+-- Trích "Capacity review Q1/2026" (05/01/2026):
+-- ledger_entries_id_seq: last_value 470.112.904 (21,89%), trung bình +2,07 triệu/ngày
+-- => còn khoảng 1,677 tỷ id, đủ khoảng 810 ngày (tới khoảng cuối 03/2028). Kế hoạch: migrate bigint trong Q3/2027.`,
+    },
+    {
+      name: 'reconciler-entity-consumers.java',
+      lang: 'java',
+      content: `// PartnerTopupReconciler.java - sau PR #1287 (02/06/2026, deploy 10:00)
+// Trước: 1 lần/ngày lúc 01:00 với file của ngày hôm trước. Sau: 30 phút/lần với file lũy kế 72 giờ.
+@Scheduled(cron = "0 0/30 * * * *")
+@SchedulerLock(name = "partnerTopupReconcile", lockAtMostFor = "25m")
+void reconcile() {
+    List<TopupLine> lines = partnerClient.downloadRollingFile();   // khoảng 82.700 giao dịch của 72 giờ gần nhất
+    List<Object[]> rows = new ArrayList<>(lines.size() * 2);
+    for (TopupLine l : lines) {                                     // mỗi giao dịch 2 bút toán
+        rows.add(new Object[] { l.txnId(), SETTLEMENT_ACCOUNT, "TOPUP_DEBIT",  l.amount(), l.partnerRef(), l.paidAt() });
+        rows.add(new Object[] { l.txnId(), l.walletId(),       "TOPUP_CREDIT", l.amount(), l.partnerRef(), l.paidAt() });
+    }
+    for (List<Object[]> chunk : Lists.partition(rows, 1000)) {      // mỗi chunk 1 transaction
+        tx.executeWithoutResult(s -> jdbc.batchUpdate("""
+            INSERT INTO ledger_entries (txn_id, account_id, entry_type, amount, partner_ref, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (partner_ref, entry_type) DO NOTHING""", chunk));   // dòng đã có thì bỏ qua
+    }
+}
+
+// LedgerEntry.java (từ 2019)
+@Entity
+@Table(name = "ledger_entries")
+class LedgerEntry {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)   // cột id serial (int4), DEFAULT nextval(...)
+    private Integer id;
+    // txnId, accountId, entryType, amount, partnerRef, createdAt ...
+}
+
+// LedgerDwExportJob.java - đẩy bút toán sang data warehouse mỗi 5 phút
+// SELECT * FROM ledger_entries WHERE id > :lastId ORDER BY id LIMIT 5000      (lastId lưu ở ops.export_checkpoint)
+
+// LedgerHistoryRepository.java - màn hình "Lịch sử giao dịch" trên app
+@Query("select e from LedgerEntry e where e.accountId = :acc order by e.id desc")
+List<LedgerEntry> latest(@Param("acc") long accountId, Pageable page);`,
+    },
+  ],
+  questions: [
+    'Vì sao sequence cạn ở 2.147.483.647 khi bảng chỉ có khoảng 1,03 tỷ dòng và capacity review dự báo tới 03/2028? Chứng minh bằng số liệu trong artifact.',
+    'Đánh giá từng bước xử lý trong đêm: ALTER SEQUENCE AS bigint, đề xuất ALTER COLUMN TYPE bigint, và giải pháp dải id âm (lệnh đầu bị từ chối vì sao, rủi ro gì với code hiện có).',
+    'Đề xuất kế hoạch dài hạn: migrate sang bigint mà không khoá bảng nhiều giờ, sửa job đối soát, và giám sát để không lặp lại.',
+  ],
+  hints: [
+    'So last_value (2.147.483.647) với est_rows (1.032.964.352): hơn 1,1 tỷ id không có dòng nào. Xem cột delta và rows_created trong seq_snapshot trước và sau ngày 02/06.',
+    'Trong PostgreSQL, nextval không bao giờ bị trả lại khi transaction rollback; với INSERT ... ON CONFLICT, giá trị DEFAULT (gồm nextval) được tính cho từng dòng đề xuất TRƯỚC khi phát hiện conflict. Job chạy 48 lần/ngày, mỗi lần khoảng 165.000 dòng.',
+    'Cột id là integer: đổi sequence sang bigint thì nextval trả 2147483648 nhưng cột không chứa nổi. Lệnh dải âm bị lỗi vì START (đang là 1) phải nằm trong khoảng MINVALUE..MAXVALUE. Sau khi chuyển sang id âm, xem lại các câu dùng id > :lastId và order by id desc.',
+  ],
+  answer: `**Tóm tắt:** Cột {{ledger_entries.id}} là {{serial}} (int4) và sequence là {{AS integer}}, nên giá trị lớn nhất là 2.147.483.647. 03:12:07 sequence cạn, mọi INSERT bút toán lỗi {{nextval: reached maximum value}} (SQLSTATE 2200H) trong 69 phút 33 giây. Bảng chỉ có khoảng 1,03 tỷ dòng; **hơn 1,1 tỷ id bị "đốt"** bởi job đối soát sau PR #1287: 48 lần/ngày chạy {{INSERT ... ON CONFLICT DO NOTHING}} với khoảng 165.000 dòng, mà PostgreSQL gọi {{nextval}} cho **mọi dòng đề xuất** trước khi biết có conflict và không bao giờ trả lại số. Tốc độ tiêu thụ id tăng từ khoảng 2,07 triệu lên khoảng 9,96 triệu/ngày, trong khi capacity review đo theo số dòng và không có alert, nên không ai thấy.
+
+### Dòng thời gian
+| Thời điểm | Sự kiện |
+|---|---|
+| 05/01/2026 | Capacity review: 21,89%, +2,07 triệu/ngày, dự báo cạn khoảng cuối 03/2028 |
+| 02/06/2026 10:00 | PR #1287: đối soát 30 phút/lần với file lũy kế 72 giờ |
+| 17/10 23:59 | Snapshot 99,95%, chỉ còn 1.136.680 id (khoảng 2,7 giờ với tốc độ hiện tại) |
+| 18/10 03:00:00 | Lượt đối soát với 165.462 dòng đề xuất |
+| 03:12:07 | Chunk 133/166, entry 412: sequence cạn, 100% ghi sổ lỗi |
+| 03:38:12 | {{ALTER SEQUENCE ... AS bigint}}: lỗi đổi thành {{integer out of range}} |
+| 04:02:10 | Tắt job đối soát và job xuất sang data warehouse |
+| 04:19:52 | Lệnh dải âm bị từ chối: {{START value (1) cannot be greater than MAXVALUE (-1)}} |
+| 04:21:39 | Dải âm có hiệu lực; 04:21:40 bút toán đầu tiên có id -2147483648 |
+
+### Nguyên nhân gốc
+**1. Thiết kế schema: int4 cho bảng append-only sống 10 năm.** {{serial}} tạo cột {{integer}} và sequence {{AS integer}}. Một bảng sổ cái không bao giờ xoá dòng, tăng hàng triệu dòng mỗi ngày, chắc chắn sẽ chạm trần; câu hỏi chỉ là khi nào. Với bảng như vậy, PK phải là {{bigint}} (9,22 × 10^18) ngay từ đầu.
+
+**2. Cơ chế "đốt" sequence (lý do sập sớm 17 tháng).** Sequence của PostgreSQL được thiết kế **không transactional** để các transaction song song không phải chờ nhau lấy số: số đã cấp thì không bao giờ được trả lại, kể cả khi transaction rollback. Với {{INSERT ... ON CONFLICT}}, tài liệu PostgreSQL nói rõ: câu lệnh tính toàn bộ dòng sẽ chèn, **gồm cả các lần gọi nextval cần thiết**, rồi mới phát hiện conflict để rẽ sang nhánh DO NOTHING. Vì vậy:
+- File lũy kế 72 giờ có khoảng 82.700 giao dịch × 2 bút toán ≈ 165.000 dòng; mỗi lượt chỉ khoảng 1.150 dòng thật sự mới, phần còn lại conflict nhưng **vẫn tiêu một id**.
+- 48 lượt/ngày × khoảng 164.000 dòng ≈ 7,9 triệu id/ngày bị đốt, gấp gần 4 lần số dòng thật (khoảng 2,07 triệu/ngày).
+- Bản cũ chỉ chạy 1 lần/ngày nên mức đốt không đáng kể; PR #1287 nhân nó lên 48 lần, cộng thêm việc file 72 giờ chứa dữ liệu đã ghi sổ của 3 ngày.
+
+**3. Giám sát sai đại lượng.** Capacity review lấy tốc độ tăng của tháng 1 rồi ngoại suy tuyến tính, không có alert nào theo % sequence hay theo burn rate. Bảng {{ops.seq_snapshot}} đã ghi đủ dữ liệu (98,09% ngày 13/10, 99,95% ngày 17/10) nhưng chỉ nằm trên một dashboard không ai xem. Thay đổi tốc độ đột ngột ngày 02/06 (delta từ 2,07 triệu lên 9,95 triệu) là tín hiệu rõ nhất nhưng không có rule nào bắt.
+
+**4. Xử lý trong đêm thiếu hiểu biết về ràng buộc.** Sequence chỉ là nguồn số; kiểu của **cột** mới quyết định giá trị lưu được. Đổi sequence sang bigint mà không đổi cột thì chỉ đổi thông báo lỗi.
+
+### Dẫn chứng
+- **Trực tiếp:** {{ERROR: nextval: reached maximum value of sequence "ledger_entries_id_seq" (2147483647)}} trong cả log ứng dụng ({{SQLState: 2200H}}) và log PostgreSQL; {{pg_sequences}}: {{data_type integer}}, {{max_value 2147483647}}, {{last_value 2147483647}}; {{\\d}}: cột {{id integer}} với default {{nextval(...)}}.
+- **Id bị đốt:** 2.147.483.647 − 1.032.964.352 (est_rows) ≈ 1,11 tỷ id không có dòng nào.
+- **Điểm gãy đúng ngày 02/06:** trước đó {{delta}} ≈ {{rows_created}} (2.071.384 so với 2.010.937, chênh khoảng 3% do rollback); từ 03/06 delta khoảng 9,95–10,03 triệu trong khi rows_created vẫn khoảng 2,03–2,10 triệu. Ngày 17/10: 9.912.604 − 2.034.919 = 7.877.685 id bị đốt ≈ 48 × 164.000. Ngày 02/06 là nửa ngày (6.731.450) vì PR deploy lúc 10:00.
+- **Khớp với lần sập:** 23:59 ngày 17/10 còn 2.147.483.647 − 2.146.346.967 = 1.136.680 id. Sáu lượt đối soát 00:00–02:30 tiêu khoảng 986 nghìn, API ban đêm khoảng 18 nghìn, còn lại khoảng 132 nghìn cho lượt 03:00, đúng {{chunk 133/166}}, {{Batch entry 412}} (132 × 1.000 + 412 = 132.412 dòng đề xuất).
+- **Dự báo sai:** capacity review: (2.147.483.647 − 470.112.904) / 2,07 triệu ≈ 810 ngày. Với 9,96 triệu/ngày từ 02/06, phần còn lại 1,366 tỷ chỉ đủ khoảng 137 ngày, tức giữa tháng 10.
+- **Bước xử lý:** sau {{ALTER SEQUENCE ... AS bigint}} lúc 03:38:12, lỗi thành {{SQLState: 22003}} {{integer out of range}}; lệnh 04:19:52 bị từ chối vì {{START value (1) cannot be greater than MAXVALUE (-1)}}; lệnh 04:21:39 có thêm {{START WITH}} và chạy được, bút toán đầu tiên có id {{-2147483648}}.
+
+### Cách sửa
+**Ngắn hạn (đánh giá các bước đã làm):**
+1. **Tắt nguồn đốt trước tiên** (04:02): nếu job còn chạy, dải âm 2,147 tỷ id chỉ đủ khoảng 215 ngày với 9,96 triệu/ngày; tắt job thì đủ khoảng 1.000 ngày với 2,07 triệu/ngày.
+2. **Vì sao AS bigint vô ích:** nextval trả 2147483648, phép gán vào cột int4 ném {{integer out of range}}. Còn mất thêm vài nghìn số vì mỗi lần thử vẫn tiêu một giá trị.
+3. **Vì sao không ALTER COLUMN TYPE bigint ngay:** lệnh này rewrite toàn bộ heap (158 GB) và build lại 4 index (tổng 284 GB) trong khi giữ ACCESS EXCLUSIVE lock (chặn cả SELECT) suốt nhiều giờ, sinh lượng WAL tương đương làm replica trễ; cột {{ledger_entry_tags.entry_id}} tham chiếu cũng phải đổi theo.
+4. **Dải âm là cách mở lại nhanh nhất** (chỉ sửa metadata của sequence, vài mili giây):
+~~~sql
+-- START phải nằm trong [MINVALUE, MAXVALUE], nên phải đổi START cùng lúc (START cũ = 1 > MAXVALUE -1)
+ALTER SEQUENCE ledger_entries_id_seq AS integer
+  MINVALUE -2147483648 MAXVALUE -1          -- MAXVALUE -1: báo lỗi rõ ràng thay vì đụng PK dương
+  START WITH -2147483648 RESTART WITH -2147483648;
+~~~
+**Rủi ro phải kiểm trước khi bật dải âm:** {{LedgerDwExportJob}} dùng {{id > :lastId}} nên sẽ **bỏ sót im lặng** mọi id âm (đã tắt lúc 04:02, cần chuyển checkpoint sang {{(created_at, id)}}); màn hình lịch sử {{order by e.id desc}} sẽ xếp giao dịch mới xuống cuối (đổi sang {{created_at desc, id desc}}); mọi validation kiểu {{id > 0}}, mọi chỗ phân vùng/sharding theo khoảng id. Không bao giờ dùng {{CYCLE}}: quay vòng về 1 sẽ đụng PK của dữ liệu cũ.
+
+**Bù giao dịch:** 6.176 giao dịch bị từ chối; với nạp tiền mà ngân hàng đã trừ tiền, chạy đối soát (bản đã sửa ở dưới) để ghi bổ sung, và nhờ idempotency key nên không ghi hai lần.
+
+**Dài hạn: migrate sang bigint online (expand–contract), không khoá bảng nhiều giờ.** Đổi Java {{Integer id}} sang {{Long}} **trước** (Long đọc được cả int4 lẫn int8; nếu đang bật {{spring.jpa.hibernate.ddl-auto=validate}} thì tạm tắt cho tới khi cutover vì Hibernate sẽ báo lệch kiểu cột), cùng DTO, schema event Kafka và cột ở data warehouse; làm tương tự cho {{ledger_entry_tags.entry_id}}.
+~~~sql
+ALTER TABLE ledger_entries ADD COLUMN id_new bigint;          -- không DEFAULT: chỉ sửa catalog, không rewrite
+CREATE FUNCTION ledger_copy_id() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN NEW.id_new := NEW.id; RETURN NEW; END $$;
+CREATE TRIGGER trg_copy_id BEFORE INSERT ON ledger_entries
+  FOR EACH ROW EXECUTE FUNCTION ledger_copy_id();
+-- backfill theo lô 50.000 dòng trong nhiều ngày, nghỉ giữa các lô, theo dõi bloat và replication lag
+UPDATE ledger_entries SET id_new = id WHERE id BETWEEN 1 AND 50000 AND id_new IS NULL;
+CREATE UNIQUE INDEX CONCURRENTLY ledger_entries_id_new_key ON ledger_entries (id_new);
+ALTER TABLE ledger_entries ADD CONSTRAINT id_new_nn CHECK (id_new IS NOT NULL) NOT VALID;
+ALTER TABLE ledger_entries VALIDATE CONSTRAINT id_new_nn;     -- không chặn ghi
+BEGIN;                                                        -- cutover: vài giây
+SET LOCAL lock_timeout = '3s';
+ALTER TABLE ledger_entry_tags DROP CONSTRAINT ledger_entry_tags_entry_id_fkey;
+ALTER TABLE ledger_entries DROP CONSTRAINT ledger_entries_pkey;
+ALTER TABLE ledger_entries RENAME COLUMN id TO id_old;
+ALTER TABLE ledger_entries RENAME COLUMN id_new TO id;
+ALTER TABLE ledger_entries ALTER COLUMN id SET NOT NULL;      -- PG 12+: dựa vào CHECK đã VALIDATE, không quét bảng
+ALTER TABLE ledger_entries ADD CONSTRAINT ledger_entries_pkey PRIMARY KEY USING INDEX ledger_entries_id_new_key;
+ALTER SEQUENCE ledger_entries_id_seq AS bigint MINVALUE 1 MAXVALUE 9223372036854775807
+  START WITH 1 RESTART WITH 2147483648 OWNED BY ledger_entries.id;
+ALTER TABLE ledger_entries ALTER COLUMN id SET DEFAULT nextval('ledger_entries_id_seq'),
+  ALTER COLUMN id_old DROP DEFAULT, ALTER COLUMN id_old DROP NOT NULL;
+DROP TRIGGER trg_copy_id ON ledger_entries;
+COMMIT;
+-- sau đó: thêm lại FK bằng NOT VALID rồi VALIDATE CONSTRAINT, xoá CHECK id_new_nn, cuối cùng xoá id_old
+~~~
+Lưu ý: backfill 1,03 tỷ dòng là UPDATE từng dòng, tạo phiên bản tuple mới, nên bảng phình và WAL lớn; chạy chậm, VACUUM giữa các đợt. {{OWNED BY}} phải chuyển sang cột mới, nếu không lệnh xoá {{id_old}} sau này sẽ xoá luôn sequence.
+
+**Dài hạn: sửa job đối soát để không đốt id.** Chỉ đọc phần file mới (lưu watermark), và lọc trước khi INSERT để nextval chỉ chạy cho dòng thật sự mới:
+~~~sql
+-- bảng tạm KHÔNG có cột id; không dùng LIKE ledger_entries INCLUDING DEFAULTS vì sẽ kéo theo nextval
+CREATE TEMP TABLE topup_stage (txn_id uuid, account_id bigint, entry_type varchar(16),
+  amount numeric(19,2), partner_ref varchar(40), created_at timestamptz) ON COMMIT DROP;
+COPY topup_stage FROM STDIN (FORMAT csv);
+INSERT INTO ledger_entries (txn_id, account_id, entry_type, amount, partner_ref, created_at)
+SELECT s.* FROM topup_stage s
+WHERE NOT EXISTS (SELECT 1 FROM ledger_entries e
+                  WHERE e.partner_ref = s.partner_ref AND e.entry_type = s.entry_type)
+ON CONFLICT (partner_ref, entry_type) DO NOTHING;              -- chỉ còn để chặn race hiếm gặp
+~~~
+
+### Phòng ngừa
+- **Alert theo % và theo burn rate cho mọi sequence:** trên 50% thì mở ticket, trên 75% thì page; số ngày còn lại = (max_value − last_value) / delta trung bình 7 ngày, dưới 180 ngày thì ticket, dưới 30 ngày thì page. Thêm alert khi delta tăng gấp 2 so với tuần trước: rule này sẽ bắt được PR #1287 ngay ngày 03/06.
+~~~sql
+SELECT schemaname, sequencename, data_type, last_value, max_value,
+       round(100.0 * last_value / max_value, 2) AS pct_used
+FROM pg_sequences WHERE last_value IS NOT NULL ORDER BY pct_used DESC LIMIT 20;
+~~~
+- **Kiểm tra cả kiểu cột:** sequence bigint gắn vào cột int4 sẽ sập với {{integer out of range}} ở đúng mốc 2.147.483.647, dù dashboard sequence chỉ báo 0,00000002%.
+- **Lint migration:** cấm {{serial}}/{{integer}} cho PK của bảng append-only, dùng {{bigint GENERATED ALWAYS AS IDENTITY}}; Java dùng {{Long}}.
+- **Capacity review đo mức tiêu thụ id ({{last_value}}), không đo số dòng.** Code review mọi {{INSERT ... ON CONFLICT DO NOTHING}} chạy lặp lại trên dữ liệu phần lớn đã có, và mọi luồng retry/rollback tần suất cao.
+- **Runbook "sequence cạn"** viết sẵn lệnh dải âm (có START WITH), danh sách câu query/job phụ thuộc thứ tự id, và người có quyền quyết định.
+
+> Senior tip: "Bảng mới có một nửa số dòng" không có nghĩa là sequence mới dùng một nửa. Upsert {{ON CONFLICT DO NOTHING}}, rollback, retry, và cả {{CACHE}} của sequence khi restart đều tiêu số mà không để lại dòng nào. Tôi luôn có một alert duy nhất cho toàn cluster: mọi sequence trên 50% hoặc còn dưới 180 ngày theo burn rate thật. Rule này rẻ, và nó biến một sự cố P1 lúc 3 giờ sáng thành một ticket migrate bigint làm trong giờ hành chính.`,
+  rubric: [
+    'Xác định nguyên nhân trực tiếp: cột id serial int4 và sequence AS integer cạn ở 2147483647 (SQLSTATE 2200H), mọi INSERT bút toán lỗi.',
+    'Giải thích vì sao cạn sớm khi chỉ có khoảng 1,03 tỷ dòng: nextval không transactional, INSERT ... ON CONFLICT DO NOTHING gọi nextval cho mọi dòng đề xuất trước khi phát hiện conflict; liên hệ PR #1287 (48 lượt/ngày × khoảng 165.000 dòng) và số liệu delta khoảng 9,96 triệu so với rows_created khoảng 2,07 triệu/ngày.',
+    'Đánh giá đúng các bước trong đêm: AS bigint vô ích vì cột int4 (integer out of range), ALTER COLUMN TYPE rewrite bảng 284 GB dưới ACCESS EXCLUSIVE lock, dải id âm cần START WITH và có rủi ro với keyset id > :lastId, order by id, validation id > 0; tắt job đốt id trước tiên.',
+    'Đề xuất migrate bigint online: cột mới, trigger, backfill theo lô, unique index CONCURRENTLY, NOT NULL qua CHECK NOT VALID + VALIDATE, đổi PK USING INDEX trong transaction ngắn với lock_timeout, xử lý FK, OWNED BY, Java Integer sang Long trước.',
+    'Phòng ngừa: alert theo % sequence và burn rate, kiểm tra kiểu cột, lint bigint cho PK, capacity review đo last_value thay vì số dòng, sửa job đối soát thành incremental và lọc trước khi INSERT.',
+  ],
+  tags: ['postgresql', 'sequence', 'integer-overflow', 'serial', 'bigint', 'on-conflict', 'online-migration', 'capacity-planning', 'ledger', 'fintech'],
 }
 );
 

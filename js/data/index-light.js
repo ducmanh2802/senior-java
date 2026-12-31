@@ -5560,6 +5560,8 @@ window.DATA_INDEX = {
     ["lab-incident-085","incident","JVM DNS cache giu IP cu sau failover RDS, lien ket bi mat khoang 5 phut","senior"],
     ["lab-incident-086","incident","Một khối synchronized làm treo toàn bộ pool Tomcat: 200 thread BLOCKED, đơn hàng không tạo được","senior"],
     ["lab-incident-087","incident","Connection pool cạn do chưa đóng PreparedStatement/ResultSet: 20 kết nối bị giữ vĩnh viễn, API mới trả 503","senior"],
+    ["lab-incident-088","incident","Pod report-export bị Evicted lúc 02:47 dù RAM còn dư: file tạm không được xoá khi upload S3 lỗi 403, ổ đĩa node chạm ngưỡng ephemeral-storage","senior"],
+    ["lab-incident-089","incident","Ví điện tử ngừng ghi sổ 69 phút lúc 03:12: sequence int4 của ledger_entries chạm 2.147.483.647 dù bảng mới có 1,03 tỷ dòng","senior"],
     ["lab-review-001","review","PR \"API chuyển tiền nội bộ\": review trước khi merge","senior"],
     ["lab-review-002","review","PR \"Gọi API đối tác thanh toán qua RestClient, có retry\"","senior"],
     ["lab-review-003","review","PR \"Thêm cột + index cho bảng orders 50 triệu dòng\"","lead"],
