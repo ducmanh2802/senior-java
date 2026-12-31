@@ -13496,5 +13496,607 @@ Khi goi cursor.execute() voi python-oracledb, mac dinh arraysize la 100. Tuc la 
       'Có phòng ngua: luon set arraysize, fetchmany cho ETL, theo dõi tkprof fetch count'
     ],
     tags: ['oracle', 'python', 'python-oracledb', 'arraysize', 'fetch', 'round-trip', 'tkprof', 'performance', 'etl'],
-  }
+  },
+{
+  id: 'lab-sql-137',
+  category: 'sql',
+  title: 'Tìm vận đơn theo đầu mã từ 0,08 ms lên 11 giây sau khi chuyển cụm PostgreSQL 12 sang 16: database mới dùng collation en_US.UTF-8, B-tree không còn phục vụ LIKE tiền tố',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Công ty giao vận LogiNhanh (hư cấu) chạy service {{shipment-query}} (Spring Boot 3.3, Spring Data JPA, Hibernate 6.5, HikariCP {{maximumPoolSize=10}} mặc định, 2 pod) phục vụ app khách hàng và màn hình của 220 nhân viên tổng đài CSKH (làm việc từ 08:00, Thứ Hai đến Thứ Bảy). Bảng {{shipment}} có khoảng **38,6 triệu dòng** (heap 7,4 GB). Mã vận đơn {{tracking_code varchar(17)}} gồm {{VN}} + ngày tạo yymmdd + mã bưu cục 3 số + số thứ tự 5 số + 1 số kiểm tra, ví dụ {{VN261212003045718}}, có unique constraint.
+
+Khi tem dán bị rách, CSKH gõ 15 ký tự đầu còn đọc được, màn hình gọi {{GET /api/shipments/search?prefix=...}}. Repository là {{findByTrackingCodeStartingWith(prefix)}}, Hibernate sinh câu {{... where s1_0.tracking_code like ? escape ?}} với tham số dạng {{'VN2612110421821%'}}. Tuần trước endpoint này có p95 **35 ms**.
+
+**Thay đổi.** Đêm Chủ nhật 13/12/2026 (02:00–04:10), team chuyển database từ cụm tự quản {{pg12-logistics-01}} (PostgreSQL 12.17, dựng từ 2019) sang cụm managed {{logistics-prod}} (PostgreSQL 16.4, 8 vCPU / 64 GB, {{jit = off}}) bằng {{pg_dump -Fd}} và {{pg_restore}}. Restore 0 lỗi, số dòng khớp, đã ANALYZE toàn database, smoke test pass. Cụm cũ chuyển read-only, giữ 7 ngày để rollback.
+
+**Triệu chứng (Thứ Hai 14/12).**
+- Từ đầu ca CSKH lúc 08:00, mỗi lần tìm theo đầu mã mất **11–13 giây**. CPU cụm mới **91–96%** (cùng giờ tuần trước: 22%).
+- 08:35–08:45 lượng tìm tăng lên khoảng 120 lượt/phút. Lúc 08:40 HikariCP cạn ở cả 2 pod, endpoint tra cứu đúng mã của app khách hàng ({{GET /api/shipments/:code}}) bắt đầu trả 503 dù câu SQL của nó chỉ mất 0,08 ms. Tổng cộng 1.904 lỗi 503.
+- 09:05 incident commander tắt feature flag {{prefix-search}}, hệ thống hồi phục. Trong phòng họp có hai giả thuyết: "planner của PostgreSQL 16 kém hơn 12, rollback thôi" và "chắc lại ép kiểu ngầm varchar với numeric như sự cố năm ngoái".
+
+**Việc bạn có.** Năm artifact: trích runbook cutover; log ứng dụng và số liệu Grafana; {{pg_stat_statements}} trên cụm mới; EXPLAIN cùng một câu trên cụm cũ (vẫn chạy read-only) và cụm mới; locale và index của hai database. Hãy tìm nguyên nhân gốc, sửa trên production mà không khoá bảng, và đề xuất bổ sung checklist migration.`,
+  artifacts: [
+    {
+      name: 'runbook-cutover-20261213.txt',
+      lang: 'text',
+      content: `RUNBOOK-0412  Chuyển cụm pg12-logistics-01 -> logistics-prod (PostgreSQL 16.4)
+Thực hiện: Chủ nhật 13/12/2026. Trích nguyên văn lệnh đã chạy và kết quả.
+
+01:55  Bật maintenance mode cho shipment-command; dừng consumer Kafka "shipment-events".
+02:00  [cũ] pg_dump -h pg12-logistics-01 -U migrator -d logistics -Fd -j 8 --no-owner --no-privileges -f /backup/logistics_20261213
+02:41  Dump xong: 41 GB (directory format), 0 warning.
+02:43  [mới] Database "logistics" đã có sẵn: Terraform tạo khi dựng instance,
+       KHÔNG khai báo LC_COLLATE / LC_CTYPE (nhận mặc định của cụm mới).
+       Không dùng pg_restore --create vì database đích đã tồn tại.
+02:44  [mới] pg_restore -h logistics-prod -U migrator -d logistics -j 8 --no-owner --no-privileges /backup/logistics_20261213
+03:52  Restore xong, exit code 0, 0 error.
+03:53  [mới] vacuumdb -h logistics-prod -U migrator -d logistics --analyze-only -j 8
+04:01  ANALYZE xong.
+04:02  Đối chiếu số dòng: shipment cũ=38.431.207 mới=38.431.207 OK
+                          shipment_event cũ=412.880.115 mới=412.880.115 OK
+04:05  Smoke test (Postman collection "post-cutover"):
+       GET  /api/shipments/VN261212003045718          -> 200   3 ms
+       GET  /api/shipments/VN261212003045718/events   -> 200   6 ms
+       POST /api/shipments (đơn test)                 -> 201  11 ms
+       GET  /api/hubs/003/summary?date=2026-12-12     -> 200  48 ms
+04:10  Trỏ DNS db-logistics.internal sang logistics-prod; tắt maintenance mode.
+       pg12-logistics-01: default_transaction_read_only = on, giữ 7 ngày để rollback.
+
+Checklist đã tick: phiên bản extension, số dòng, giá trị sequence, quyền role,
+kết nối từ 2 pod, backup tự động.
+(Checklist không có mục so sánh locale/collation và không có mục so sánh execution plan.)
+`,
+    },
+    {
+      name: 'app-log-grafana-20261214.txt',
+      lang: 'text',
+      content: `# Loki {app="shipment-query"} 14/12/2026 - 2 pod, HikariCP maximumPoolSize=10 (mặc định), connectionTimeout=30000
+2026-12-14T08:06:41.227+07:00  WARN 1 --- [shipment-query] [io-8080-exec-14] c.l.shipment.search.SearchController     : slow search prefix=VN2612110421821 rows=5 took=11433ms user=cskh.hoa
+2026-12-14T08:06:52.904+07:00  WARN 1 --- [shipment-query] [io-8080-exec-31] c.l.shipment.search.SearchController     : slow search prefix=VN2612100170093 rows=7 took=11981ms user=cskh.minh
+2026-12-14T08:19:33.610+07:00  WARN 1 --- [shipment-query] [io-8080-exec-22] c.l.shipment.search.SearchController     : slow search prefix=VN2612090550418 rows=4 took=11702ms user=cskh.tuan
+2026-12-14T08:41:05.511+07:00  WARN 1 --- [shipment-query] [io-8080-exec-77] c.l.shipment.search.SearchController     : slow search prefix=VN2612130080512 rows=0 took=27342ms user=cskh.lan
+2026-12-14T08:42:03.118+07:00 ERROR 1 --- [shipment-query] [o-8080-exec-131] c.l.shipment.web.ApiExceptionHandler     : GET /api/shipments/VN261214042008817 -> 503 cause=java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available, request timed out after 30001ms (total=10, active=10, idle=0, waiting=64)
+2026-12-14T08:42:03.164+07:00 ERROR 1 --- [shipment-query] [o-8080-exec-118] c.l.shipment.web.ApiExceptionHandler     : GET /api/shipments/VN261213011017252/events -> 503 cause=java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available, request timed out after 30002ms (total=10, active=10, idle=0, waiting=63)
+2026-12-14T09:05:12.004+07:00  INFO 1 --- [shipment-query] [io-8080-exec-52] c.l.shipment.config.FeatureFlags         : feature 'prefix-search' disabled by ops (INC-2291)
+
+# Grafana, so sánh cùng khung giờ
+# endpoint                       07/12 p50 / p95        14/12 08:00-09:05 p50 / p95
+# GET /api/shipments/search      21 ms / 35 ms          10,9 s / 24,6 s    (3.184 lượt chạy SQL, thêm 38 lượt 503)
+# GET /api/shipments/:code       2 ms / 4 ms            2 ms / 30,0 s      (1.904 lỗi 503, dồn vào 08:40-08:49)
+# CPU cụm DB                     22%                    91-96%
+# Lượng tìm theo đầu mã 14/12: trung bình ~49 lượt/phút, đỉnh 08:35-08:45 ~120 lượt/phút
+`,
+    },
+    {
+      name: 'pg_stat_statements-logistics-prod.txt',
+      lang: 'text',
+      content: `-- 14/12/2026 09:10, cụm mới logistics-prod (PostgreSQL 16.4)
+-- Số liệu tích luỹ từ 13/12 04:10 (sau restore). Danh sách cột SELECT rút gọn thành "..." cho dễ đọc.
+logistics=> SELECT calls, round(mean_exec_time::numeric, 2) AS mean_ms,
+logistics->        round(total_exec_time::numeric / 1000) AS total_s, rows,
+logistics->        shared_blks_hit, shared_blks_read, query
+logistics->   FROM pg_stat_statements
+logistics->  WHERE query LIKE '%from shipment s1_0%'
+logistics->  ORDER BY total_exec_time DESC LIMIT 3;
+ calls  | mean_ms  | total_s |  rows  | shared_blks_hit | shared_blks_read |                              query
+--------+----------+---------+--------+-----------------+------------------+------------------------------------------------------------------
+   3184 | 10941.71 |   34838 |  15920 |       788412977 |       2284611903 | select s1_0.id,...,s1_0.tracking_code from shipment s1_0 where s1_0.tracking_code like $1 escape $2
+ 912455 |     0.08 |      73 | 911872 |         4561290 |            19044 | select s1_0.id,...,s1_0.tracking_code from shipment s1_0 where s1_0.tracking_code=$1
+ 187340 |     0.06 |      11 | 187340 |          749360 |             2211 | select s1_0.id,...,s1_0.tracking_code from shipment s1_0 where s1_0.id=$1
+(3 rows)
+`,
+    },
+    {
+      name: 'explain-cum-cu-va-cum-moi.txt',
+      lang: 'text',
+      content: `-- 14/12/2026 09:13, cụm CŨ pg12-logistics-01 (PostgreSQL 12.17, read-only, dữ liệu tới 13/12 02:00)
+logistics=# EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM shipment WHERE tracking_code LIKE 'VN2612110421821%';
+                                                                    QUERY PLAN
+---------------------------------------------------------------------------------------------------------------------------------------------------
+ Index Scan using shipment_tracking_code_key on shipment  (cost=0.57..12.66 rows=4 width=176) (actual time=0.038..0.054 rows=5 loops=1)
+   Index Cond: (((tracking_code)::text >= 'VN2612110421821'::text) AND ((tracking_code)::text < 'VN2612110421822'::text))
+   Filter: ((tracking_code)::text ~~ 'VN2612110421821%'::text)
+   Buffers: shared hit=4 read=3
+ Planning Time: 0.231 ms
+ Execution Time: 0.079 ms
+(6 rows)
+
+-- 14/12/2026 09:12, cụm MỚI logistics-prod (PostgreSQL 16.4), cùng câu lệnh, flag prefix-search đã tắt nên hệ thống đang rảnh
+logistics=> EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM shipment WHERE tracking_code LIKE 'VN2612110421821%';
+                                                                    QUERY PLAN
+---------------------------------------------------------------------------------------------------------------------------------------------------
+ Gather  (cost=1000.00..1167804.61 rows=3861 width=176) (actual time=4651.208..4893.547 rows=5 loops=1)
+   Workers Planned: 2
+   Workers Launched: 2
+   Buffers: shared hit=212480 read=752832
+   ->  Parallel Seq Scan on shipment  (cost=0.00..1166418.51 rows=1609 width=176) (actual time=4642.913..4887.026 rows=2 loops=3)
+         Filter: ((tracking_code)::text ~~ 'VN2612110421821%'::text)
+         Rows Removed by Filter: 12870815
+         Buffers: shared hit=212480 read=752832
+ Planning Time: 0.287 ms
+ Execution Time: 4894.102 ms
+(10 rows)
+
+-- cùng cụm MỚI, tra cứu đúng mã
+logistics=> EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM shipment WHERE tracking_code = 'VN261212003045718';
+                                                                 QUERY PLAN
+--------------------------------------------------------------------------------------------------------------------------------------------
+ Index Scan using shipment_tracking_code_key on shipment  (cost=0.57..8.59 rows=1 width=176) (actual time=0.029..0.030 rows=1 loops=1)
+   Index Cond: ((tracking_code)::text = 'VN261212003045718'::text)
+   Buffers: shared hit=5
+ Planning Time: 0.104 ms
+ Execution Time: 0.047 ms
+(5 rows)
+`,
+    },
+    {
+      name: 'locale-va-index.txt',
+      lang: 'text',
+      content: `-- 09:14, cụm CŨ pg12-logistics-01 (PostgreSQL 12.17)
+logistics=# SELECT datname, datcollate, datctype FROM pg_database WHERE datname = 'logistics';
+  datname  | datcollate | datctype
+-----------+------------+----------
+ logistics | C          | C
+(1 row)
+
+-- 09:15, cụm MỚI logistics-prod (PostgreSQL 16.4)
+logistics=> SELECT datname, datlocprovider, datcollate, datctype FROM pg_database WHERE datname = 'logistics';
+  datname  | datlocprovider | datcollate  |  datctype
+-----------+----------------+-------------+-------------
+ logistics | c              | en_US.UTF-8 | en_US.UTF-8
+(1 row)
+
+logistics=> SELECT a.attname, format_type(a.atttypid, a.atttypmod) AS type, c.collname
+logistics->   FROM pg_attribute a LEFT JOIN pg_collation c ON c.oid = a.attcollation
+logistics->  WHERE a.attrelid = 'shipment'::regclass AND a.attname = 'tracking_code';
+    attname    |         type          | collname
+---------------+-----------------------+----------
+ tracking_code | character varying(17) | default
+(1 row)
+
+logistics=> SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'shipment' ORDER BY indexname;
+         indexname          |                                           indexdef
+----------------------------+-----------------------------------------------------------------------------------------------
+ shipment_created_at_idx    | CREATE INDEX shipment_created_at_idx ON public.shipment USING btree (created_at)
+ shipment_pkey              | CREATE UNIQUE INDEX shipment_pkey ON public.shipment USING btree (id)
+ shipment_tracking_code_key | CREATE UNIQUE INDEX shipment_tracking_code_key ON public.shipment USING btree (tracking_code)
+(3 rows)
+-- Cụm cũ có đúng 3 index với định nghĩa giống hệt (pg_restore dựng lại từ dump).
+`,
+    },
+  ],
+  questions: [
+    'Vì sao sau cutover, tìm theo đầu mã vận đơn từ dưới 0,1 ms thành hơn 11 giây, trong khi tra cứu đúng mã vẫn nhanh và smoke test đều pass? Chỉ ra nguyên nhân gốc và dẫn chứng từ artifact.',
+    'Vì sao một tính năng chỉ khoảng 49 lượt/phút lại làm cả endpoint tra cứu đúng mã của app khách hàng trả 503? Nối chuỗi hệ quả bằng số liệu.',
+    'Bạn sửa ngay trên production thế nào mà không khoá bảng shipment, kiểm chứng ra sao, và giải pháp lâu dài là gì?',
+    'Checklist migration nên bổ sung gì để bắt được loại lỗi này trong buổi diễn tập, trước khi cutover?',
+  ],
+  hints: [
+    'Đặt hai plan cạnh nhau: plan cũ có Index Cond dạng >= và <, plan mới chỉ còn Filter ~~. Cùng index unique, cùng dữ liệu, thống kê vừa ANALYZE. Vậy giữa hai database còn khác gì?',
+    "Planner chỉ đổi LIKE 'abc%' thành khoảng >= 'abc' AND < 'abd' trên B-tree khi thứ tự của index là thứ tự byte (collation C) hoặc index dùng opclass text_pattern_ops / varchar_pattern_ops. Xem datcollate của hai database.",
+    'Phép = vẫn dùng được B-tree với mọi collation, nên tra cứu đúng mã và smoke test không lộ lỗi. Sửa bằng CREATE INDEX CONCURRENTLY ... (tracking_code varchar_pattern_ops), rồi EXPLAIN lại để thấy Index Cond dùng ~>=~ và ~<~.',
+  ],
+  answer: `**Tóm tắt:** Cụm mới tạo database {{logistics}} với collation {{en_US.UTF-8}}, trong khi cụm cũ dùng {{C}}. B-tree mặc định trên {{tracking_code}} giờ được sắp theo luật ngôn ngữ nên planner không được phép đổi {{LIKE 'VN2612110421821%'}} thành điều kiện khoảng trên index: mỗi lần tìm là một Parallel Seq Scan 965.312 trang (38,6 triệu dòng; 4,9 giây khi chạy một mình, 11–13 giây khi nhiều câu chạy chồng), đốt CPU DB và giữ connection lâu đến mức HikariCP cạn. Phép bằng vẫn dùng index với mọi collation nên smoke test không bắt được. Sửa ngay bằng {{CREATE INDEX CONCURRENTLY ... (tracking_code varchar_pattern_ops)}}; lâu dài thì khai báo collation cho cột mã máy và đưa so sánh locale cùng so sánh plan vào checklist migration.
+
+### Nguyên nhân gốc
+**1. LIKE tiền tố dùng B-tree bằng cách nào.** B-tree lưu khoá theo thứ tự của **collation** gắn với index. Với {{tracking_code LIKE 'VN2612110421821%'}}, planner rút phần tiền tố cố định rồi sinh điều kiện khoảng {{>= 'VN2612110421821' AND < 'VN2612110421822'}} (tăng ký tự cuối lên 1), sau đó vẫn giữ LIKE làm Filter để kiểm lại từng dòng. Phép biến đổi này chỉ đúng nếu **mọi** chuỗi bắt đầu bằng tiền tố nằm liền nhau trong khoảng đó theo thứ tự của index.
+- Với collation {{C}} (so sánh từng byte), điều này luôn đúng.
+- Với collation ngôn ngữ thì không có bảo đảm: so sánh chia nhiều tầng (chữ cái trước, dấu và hoa/thường sau), một số ký tự bị bỏ qua ở tầng đầu, và có locale coi tổ hợp hai chữ là một chữ cái riêng. Ví dụ kinh điển: tiếng Séc ({{cs_CZ}}) xếp "ch" sau "h", nên "chata" khớp {{LIKE 'c%'}} nhưng lại nằm sau mọi chuỗi bắt đầu bằng "d", tức nằm ngoài khoảng từ 'c' tới 'd'.
+
+Vì vậy PostgreSQL chỉ dùng B-tree cho LIKE tiền tố khi index có collation {{C}} hoặc dùng operator class {{text_pattern_ops}} / {{varchar_pattern_ops}} (so sánh từng ký tự, bỏ qua luật locale). Đây là quyết định về **tính đúng của kết quả**, không phải planner "kém".
+
+**2. Cụm cũ được dựng với locale C.** Năm 2019 {{pg12-logistics-01}} được initdb với locale C, nên mọi index mặc định đều theo thứ tự byte và LIKE tiền tố luôn có đường đi qua index. Hệ thống dựa vào điều đó suốt 7 năm mà không ai biết.
+
+**3. Cutover đổi collation một cách im lặng.** Runbook không dùng {{pg_restore --create}} (tạo database theo định nghĩa trong dump, mang theo locale của nguồn) mà restore vào database Terraform tạo sẵn, không khai báo locale, nên database nhận {{en_US.UTF-8}} của cụm mới. Cột {{tracking_code}} không khai báo COLLATE riêng nên dùng collation "default" của database, và pg_restore dựng lại {{shipment_tracking_code_key}} theo thứ tự en_US. Dump/restore không báo lỗi nào vì dữ liệu vẫn hợp lệ; chỉ có **ngữ nghĩa sắp xếp** thay đổi.
+
+**4. Vì sao smoke test và tra cứu đúng mã vẫn ổn.** Phép {{=}} dùng được B-tree với mọi collation deterministic, nên {{GET /api/shipments/:code}} vẫn 3 ms. Smoke test không có ca LIKE tiền tố, và không ai so sánh plan.
+
+**5. Chuỗi hệ quả.** Mỗi lần tìm đọc trọn 965.312 trang. Khi chạy một mình (EXPLAIN lúc 09:12, hệ thống rảnh), câu này mất 4,9 giây với leader + 2 worker. Trong giờ làm việc, 3.184 lượt tốn 34.838 giây DB time trong 65 phút (08:00–09:05), tức lúc nào cũng có khoảng 9 câu như vậy chạy chồng nhau. Chúng tranh nhau 8 vCPU (CPU 91–96%) và tranh nhau số parallel worker có hạn (tổng số bị chặn bởi {{max_parallel_workers}}, mặc định 8), nên mỗi câu kéo dài 11–13 giây và mọi query khác cũng chậm theo. Mỗi request tìm giữ một connection suốt thời gian đó. Đỉnh 08:35–08:45 khoảng 120 lượt/phút × 12–13 giây ≈ 25 câu cần connection cùng lúc, nhiều hơn tổng số connection của cả service (2 pod × 10 = 20). Pool cạn hẳn, request mới của mọi endpoint xếp hàng trong HikariCP; từ 08:40, request nào chờ quá {{connectionTimeout}} 30 giây thì nhận 503. Endpoint tra cứu đúng mã có lượng gọi lớn nhất nên gánh gần hết lỗi (1.904 lần), dù câu SQL của nó chỉ mất 0,08 ms.
+
+**Loại trừ các giả thuyết trong phòng họp:**
+- Không phải thống kê cũ: ANALYZE đã chạy 03:53–04:01. Hơn nữa, dù ước lượng đúng, planner vẫn không có đường index hợp lệ cho LIKE với index này.
+- Không phải ép kiểu ngầm: {{(tracking_code)::text}} chỉ là phép relabel varchar sang text (binary-coercible), có mặt y hệt trong plan cũ đang dùng index tốt. Tham số là chuỗi, không phải numeric.
+- Không phải PostgreSQL 16 kém hơn hay thiếu index: cùng index {{shipment_tracking_code_key}} vẫn tồn tại, chỉ khác collation.
+
+### Dẫn chứng
+- **Plan cụm cũ (PG 12, collation C):** {{Index Scan using shipment_tracking_code_key}} với {{Index Cond: (((tracking_code)::text >= 'VN2612110421821'::text) AND ((tracking_code)::text < 'VN2612110421822'::text))}}, {{Buffers: shared hit=4 read=3}}, {{Execution Time: 0.079 ms}}.
+- **Plan cụm mới (PG 16, en_US.UTF-8):** {{Parallel Seq Scan on shipment}}, {{Filter: ((tracking_code)::text ~~ 'VN2612110421821%'::text)}}, {{Rows Removed by Filter: 12870815}} với {{loops=3}}: 12.870.815 × 3 = 38.612.445, cộng 5 dòng khớp là 38.612.450 dòng (38.431.207 lúc cutover + đơn mới từ 04:10). {{Buffers: shared hit=212480 read=752832}} = 965.312 trang ≈ 7,4 GB, {{Execution Time: 4894.102 ms}} lúc hệ thống rảnh. Dòng đầu tiên chỉ xuất hiện ở 4,64 giây vì đơn ngày 11/12 nằm gần cuối heap.
+- **Cùng cụm mới, phép bằng vẫn dùng index:** {{Index Cond: ((tracking_code)::text = 'VN261212003045718'::text)}}, 0,047 ms.
+- **Locale:** cụm cũ {{datcollate = C}}; cụm mới {{datlocprovider = c}} (libc), {{datcollate = en_US.UTF-8}}; cột {{tracking_code}} có {{collname = default}}; index {{shipment_tracking_code_key ... USING btree (tracking_code)}} không có opclass pattern.
+- **Runbook:** 02:43 "KHÔNG khai báo LC_COLLATE / LC_CTYPE", "Không dùng pg_restore --create"; smoke test 04:05 chỉ có tra cứu đúng mã; dòng cuối "Checklist không có mục so sánh locale/collation".
+- **pg_stat_statements:** câu {{tracking_code like $1 escape $2}} có 3.184 calls, {{mean_ms = 10941.71}}, {{total_s = 34838}}; shared blocks 788.412.977 + 2.284.611.903 = 3.073.024.880, chia cho 3.184 lần gọi được khoảng 965.146 trang mỗi lần, gần bằng số trang của cả bảng (965.312 lúc 09:12; bảng còn lớn dần trong buổi sáng), tức **mỗi lần gọi đọc trọn bảng**. Câu {{tracking_code=$1}} chỉ 0,08 ms.
+- **Log ứng dụng:** "slow search ... took=11433ms" từ 08:06; lúc 08:42 "HikariPool-1 - Connection is not available, request timed out after 30001ms (total=10, active=10, idle=0, waiting=64)" trên endpoint tra cứu đúng mã; Grafana p95 search từ 35 ms lên 24,6 s (gồm cả thời gian chờ connection lúc pool cạn).
+
+### Cách sửa
+**Ngay (feature flag đang tắt): tạo index pattern song song, không khoá ghi.**
+~~~sql
+-- không chạy trong transaction block; CONCURRENTLY chỉ giữ SHARE UPDATE EXCLUSIVE
+CREATE INDEX CONCURRENTLY shipment_tracking_code_vpo_idx
+    ON shipment (tracking_code varchar_pattern_ops);
+
+-- theo dõi tiến độ ở session khác
+SELECT phase, blocks_done, blocks_total, tuples_done, tuples_total
+FROM pg_stat_progress_create_index;
+
+-- nếu build lỗi giữa chừng, index ở trạng thái INVALID: xoá rồi tạo lại
+-- DROP INDEX CONCURRENTLY shipment_tracking_code_vpo_idx;
+~~~
+Trên bảng 38,6 triệu dòng việc này mất khoảng 7 phút 40 giây, index khoảng 1,5 GB. Đo lại cùng câu lệnh:
+~~~text
+ Index Scan using shipment_tracking_code_vpo_idx on shipment  (cost=0.57..12.66 rows=4 width=176) (actual time=0.041..0.058 rows=5 loops=1)
+   Index Cond: (((tracking_code)::text ~>=~ 'VN2612110421821'::text) AND ((tracking_code)::text ~<~ 'VN2612110421822'::text))
+   Filter: ((tracking_code)::text ~~ 'VN2612110421821%'::text)
+   Buffers: shared hit=3 read=4
+ Execution Time: 0.083 ms
+~~~
+{{~>=~}} và {{~<~}} là toán tử so sánh từng ký tự của opclass pattern. Bật lại flag lúc 10:31, p95 search về 31 ms, CPU về 24%.
+
+Lưu ý:
+- **Giữ nguyên** {{shipment_tracking_code_key}}: nó gánh unique constraint, phép bằng và ORDER BY theo collation. Index {{varchar_pattern_ops}} không phục vụ {{<}}, {{>}} hay ORDER BY thông thường.
+- Spring Data bind tiền tố thành tham số. pgjdbc chuyển sang server-side prepared statement sau 5 lần chạy, và PostgreSQL chỉ chọn generic plan khi chi phí của nó không cao hơn đáng kể so với custom plan. Generic plan không biết giá trị {{$1}} nên không rút được tiền tố (chỉ còn Seq Scan, cost khoảng 1,17 triệu), còn custom plan có cost khoảng 13, nên PostgreSQL tiếp tục dùng custom plan. Kiểm chứng bằng {{mean_exec_time}} trong pg_stat_statements sau khi bật flag.
+
+**So sánh các phương án:**
+| Phương án | Ưu | Nhược |
+|---|---|---|
+| Index varchar_pattern_ops (CONCURRENTLY) | Không khoá ghi, không đổi schema, có hiệu lực ngay | Thêm khoảng 1,5 GB và chi phí ghi cho mỗi INSERT; chỉ phục vụ LIKE tiền tố và = |
+| Index trên (tracking_code COLLATE "C") | Phục vụ LIKE tiền tố, và ORDER BY nếu query ghi rõ COLLATE "C" | Query muốn sắp theo byte phải ghi COLLATE, dễ quên |
+| Đổi collation của cột sang "C" (ALTER COLUMN ... TYPE varchar(17) COLLATE "C") | Đúng bản chất (mã máy chỉ gồm ASCII), một index phục vụ cả =, LIKE tiền tố, ORDER BY | Phải dựng lại index trên cột và giữ ACCESS EXCLUSIVE lock trong lúc đó: cần cửa sổ bảo trì |
+| Tạo lại database với LOCALE 'C' rồi restore lại | Giống hệt cụm cũ | Phải cutover lần nữa; các màn hình sắp xếp tên tiếng Việt sẽ theo thứ tự byte |
+
+**Lâu dài:** đổi collation cột {{tracking_code}} sang {{"C"}} trong cửa sổ bảo trì, khi đó chính unique index phục vụ được LIKE tiền tố, rồi xoá index pattern để không trả chi phí ghi hai lần. Rà các cột mã khác (mã tham chiếu đối tác, mã COD) có truy vấn LIKE tiền tố.
+
+### Phòng ngừa
+- **Checklist migration/upgrade:** so sánh {{datcollate}}, {{datctype}}, {{datlocprovider}} của database, collation từng cột ({{pg_attribute.attcollation}}) và operator class của index giữa hai cụm. Muốn giữ hành vi cũ thì tạo database đích bằng {{CREATE DATABASE logistics TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C'}}, hoặc restore bằng {{pg_restore --create}} (với dump dạng archive như -Fd, tuỳ chọn này đặt ở pg_restore; lệnh CREATE DATABASE trong dump mang theo LC_COLLATE / LC_CTYPE của database nguồn).
+- **So sánh plan trước cutover:** lấy top 50 query của pg_stat_statements trên cụm cũ (theo total_exec_time và calls), chạy EXPLAIN với tham số thật trên cụm mới, cảnh báo khi Index Scan biến thành Seq Scan hoặc cost tăng hơn 10 lần. Việc này chạy được ngay trong buổi diễn tập.
+- **Smoke test đủ kiểu truy cập:** =, LIKE tiền tố, khoảng, ORDER BY, trên dữ liệu thật, đo thời gian chứ không chỉ nhìn mã 200.
+- **Schema:** cột mã máy (mã vận đơn, mã tham chiếu, hash, token) khai báo {{COLLATE "C"}} ngay trong migration Flyway để không phụ thuộc locale của cụm; so sánh byte cũng rẻ hơn so sánh theo locale.
+- **Phiên bản collation:** collation libc như {{en_US.UTF-8}} phụ thuộc thư viện C của hệ điều hành; khi glibc đổi phiên bản, thứ tự có thể đổi và index trên cột text phải REINDEX. Từ PostgreSQL 15, phiên bản collation của database được ghi ở {{pg_database.datcollversion}} và server cảnh báo khi phát hiện lệch. Collation {{C}} không bị ảnh hưởng.
+- **Giám sát sau cutover:** tuần đầu bật {{auto_explain.log_min_duration = '2s'}} và cảnh báo khi {{mean_exec_time}} của một queryid tăng hơn 10 lần so với baseline của cụm cũ.
+
+> Senior tip: Khi migrate PostgreSQL (dump/restore, logical replication, đổi nhà cung cấp cloud), locale và collation là "schema ẩn": không nằm trong file migration nào nhưng quyết định index nào dùng được và kết quả ORDER BY ra sao. Hãy chạy {{SELECT datname, datcollate, datctype FROM pg_database}} trên cả hai cụm ngay từ buổi họp kế hoạch. Và giữ cụm cũ read-only vài ngày như team này đã làm: nhờ còn cụm cũ mà DBA so được hai plan cạnh nhau và tìm ra nguyên nhân trong 10 phút, thay vì rollback cả đêm.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân gốc: database mới có collation en_US.UTF-8 (cụm cũ là C), B-tree mặc định theo collation ngôn ngữ không phục vụ được LIKE tiền tố nên planner phải Seq Scan; dẫn chứng Index Cond >= / < ở plan cũ so với Filter ~~ ở plan mới và datcollate của hai database',
+    'Giải thích vì sao tra cứu đúng mã và smoke test vẫn nhanh (phép = dùng B-tree với mọi collation) và loại trừ được thống kê cũ cũng như ép kiểu ngầm ((tracking_code)::text chỉ là relabel varchar sang text)',
+    'Nối chuỗi hệ quả bằng số liệu: 38,6 triệu dòng / 965.312 trang mỗi lần (4,9 giây khi chạy một mình), 3.184 lượt tương đương 34.838 giây DB time tức khoảng 9 câu chạy chồng, CPU 91-96% nên mỗi câu 11-13 giây, đỉnh khoảng 25 câu vượt 2 × 10 connection, HikariCP total=10 active=10 waiting=64 làm 503 cả endpoint tra cứu đúng mã',
+    'Sửa không khoá bảng: CREATE INDEX CONCURRENTLY với varchar_pattern_ops / text_pattern_ops (hoặc COLLATE "C"), giữ unique index, kiểm chứng bằng EXPLAIN thấy Index Cond ~>=~ / ~<~, nêu trade-off và hướng lâu dài đổi collation cột',
+    'Phòng ngừa: checklist so sánh locale/collation, tạo database đích với LOCALE đúng hoặc pg_restore --create, so sánh plan top query trước cutover, cột mã máy dùng COLLATE "C", giám sát pg_stat_statements sau cutover',
+  ],
+  tags: ['postgresql', 'collation', 'locale', 'like', 'varchar-pattern-ops', 'text-pattern-ops', 'index', 'seq-scan', 'migration', 'pg-dump', 'explain-analyze', 'pg-stat-statements', 'hikaricp'],
+},
+{
+  id: 'lab-sql-138',
+  category: 'sql',
+  title: 'Bật SERIALIZABLE để chống đặt trùng lịch khám: 31% request lỗi 40001 lúc 07:00 vì Seq Scan giữ SIReadLock cả bảng và code không retry',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Chuỗi phòng khám MediNova (hư cấu) có service {{booking-api}} (Spring Boot 3.3, Java 21, JdbcTemplate, HikariCP, 4 pod) trên PostgreSQL 16.4 (8 vCPU / 32 GB). Mỗi ca khám 30 phút của một bác sĩ nhận tối đa {{doctor.max_per_slot}} bệnh nhân (thường là 3); hệ thống có 2.480 bác sĩ. Đúng 07:00 mỗi sáng hệ thống mở lịch cho 7 ngày tới, lượng đặt lịch tăng từ khoảng 200 lên 1.400–2.100 request/phút trong 5 phút đầu, dồn nhiều nhất vào vài giây ngay sau 07:00. Bảng {{appointment}} chỉ giữ lịch chưa diễn ra (lịch cũ chuyển sang {{appointment_archive}} mỗi đêm), khoảng 61 nghìn dòng.
+
+**Sự cố cũ và thay đổi.** Tháng 11, khi còn chạy READ COMMITTED, có 23 ca khám bị nhận 4 bệnh nhân dù giới hạn là 3: hai request cùng đếm thấy 2 rồi cùng INSERT (write skew). Release 4.12 (tối 01/12/2026) thêm {{@Transactional(isolation = Isolation.SERIALIZABLE)}} cho {{BookingService.book}}. Từ đó không còn ca overbooking nào.
+
+**Triệu chứng.**
+- Từ 02/12, cứ 07:00–07:05 có 28–34% request {{POST /api/appointments}} trả HTTP 500; các giờ khác chỉ khoảng 0,3%. Bệnh nhân bấm lại thì thường đặt được.
+- Ngày 05/12 team cho rằng thiếu connection nên tăng {{maximumPoolSize}} từ 20 lên 40 mỗi pod. Tỉ lệ lỗi lúc 07:00 **tăng** từ 27,9% (04/12) lên 33,8% (05/12).
+- Không có dòng "deadlock detected" nào, cũng không thấy session nào chờ lock trong pg_stat_activity. Câu đếm lịch chỉ mất khoảng 7 ms.
+
+**Việc bạn có.** Artifact ngày 08/12: code {{BookingService}} và handler lỗi; DDL; log PostgreSQL lúc 07:00:03; pg_locks lọc SIReadLock, cấu hình và EXPLAIN câu đếm; log ứng dụng cùng bảng metric theo phút. Hãy tìm nguyên nhân, giải thích vì sao tăng pool làm tệ hơn, và đề xuất cách sửa vẫn bảo đảm không overbooking.`,
+  artifacts: [
+    {
+      name: 'BookingService.java',
+      lang: 'java',
+      content: `package com.medinova.booking.service;
+
+@Service
+public class BookingService {
+
+    private static final Logger log = LoggerFactory.getLogger(BookingService.class);
+    private final JdbcTemplate jdbc;
+
+    public BookingService(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    // Release 4.12 (01/12/2026): chuyển từ READ COMMITTED sang SERIALIZABLE
+    // để chặn overbooking (sự cố tháng 11: 23 ca nhận 4/3 bệnh nhân)
+    @Transactional(isolation = Isolation.SERIALIZABLE)
+    public long book(long doctorId, long patientId, OffsetDateTime slotStart) {
+        Integer capacity = jdbc.queryForObject(
+                "SELECT max_per_slot FROM doctor WHERE id = ?", Integer.class, doctorId);
+        Long booked = jdbc.queryForObject(
+                "SELECT count(*) FROM appointment WHERE doctor_id = ? AND slot_start = ? AND status <> 'CANCELLED'",
+                Long.class, doctorId, slotStart);
+        log.info("book doctorId={} slot={} patientId={} booked={} capacity={}",
+                doctorId, slotStart, patientId, booked, capacity);
+        if (booked >= capacity) {
+            throw new SlotFullException(doctorId, slotStart);          // -> HTTP 409
+        }
+        Long id = jdbc.queryForObject(
+                "INSERT INTO appointment (doctor_id, patient_id, slot_start, status, created_at) "
+                        + "VALUES (?, ?, ?, 'BOOKED', now()) RETURNING id",
+                Long.class, doctorId, patientId, slotStart);
+        log.info("booked appointmentId={} doctorId={} slot={}", id, doctorId, slotStart);
+        return id;
+    }
+}
+
+// ---- web/ApiExceptionHandler.java (trích) ----
+@RestControllerAdvice
+class ApiExceptionHandler {
+    private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
+
+    @ExceptionHandler(DataAccessException.class)
+    ResponseEntity<ApiError> onDataAccess(DataAccessException ex, HttpServletRequest req) {
+        Throwable cause = ex.getMostSpecificCause();
+        String sqlState = cause instanceof SQLException se ? se.getSQLState() : "n/a";
+        log.error("{} {} -> 500 DataAccessException sqlState={}: {}", req.getMethod(), req.getRequestURI(),
+                sqlState, cause.getMessage().lines().findFirst().orElse(""));
+        return ResponseEntity.status(500).body(new ApiError("INTERNAL_ERROR", "Hệ thống bận, vui lòng thử lại"));
+    }
+}
+// AppointmentController gọi thẳng bookingService.book(...): không có retry ở tầng nào.
+`,
+    },
+    {
+      name: 'ddl-appointment.sql',
+      lang: 'sql',
+      content: `-- Trích từ Flyway V12__booking.sql (2025) và V40__patient_index.sql (03/2026). Không migration nào khác chạm vào 2 bảng này.
+CREATE TABLE doctor (
+    id            bigint       PRIMARY KEY,          -- index doctor_pkey
+    full_name     varchar(120) NOT NULL,
+    clinic_id     bigint       NOT NULL,
+    max_per_slot  smallint     NOT NULL DEFAULT 3
+);
+
+CREATE TABLE appointment (
+    id          bigint       GENERATED ALWAYS AS IDENTITY PRIMARY KEY,   -- index appointment_pkey
+    doctor_id   bigint       NOT NULL REFERENCES doctor (id),
+    patient_id  bigint       NOT NULL REFERENCES patient (id),
+    slot_start  timestamptz  NOT NULL,
+    status      varchar(16)  NOT NULL,                 -- BOOKED | CHECKED_IN | CANCELLED
+    created_at  timestamptz  NOT NULL DEFAULT now()
+);
+
+-- V40: màn hình "Lịch của tôi" của bệnh nhân
+CREATE INDEX appointment_patient_idx ON appointment (patient_id, slot_start);
+
+-- Thống kê lúc 07:25 ngày 08/12: doctor 2.480 dòng / 28 trang; appointment 61.240 dòng / 958 trang.
+`,
+    },
+    {
+      name: 'postgresql-20261208-0700.log',
+      lang: 'text',
+      content: `# postgresql-2026-12-08_070000.log (PostgreSQL 16.4, cụm clinic-prod)
+# log_line_prefix = '%m [%p] %u@%d '   log_lock_waits = on   deadlock_timeout = 1s   TimeZone = 'Asia/Ho_Chi_Minh'
+2026-12-08 07:00:03.396 +07 [41822] booking@clinic ERROR:  could not serialize access due to read/write dependencies among transactions
+2026-12-08 07:00:03.396 +07 [41822] booking@clinic DETAIL:  Reason code: Canceled on identification as a pivot, during commit attempt.
+2026-12-08 07:00:03.396 +07 [41822] booking@clinic HINT:  The transaction might succeed if retried.
+2026-12-08 07:00:03.396 +07 [41822] booking@clinic STATEMENT:  COMMIT
+2026-12-08 07:00:03.398 +07 [41837] booking@clinic ERROR:  could not serialize access due to read/write dependencies among transactions
+2026-12-08 07:00:03.398 +07 [41837] booking@clinic DETAIL:  Reason code: Canceled on identification as a pivot, during write.
+2026-12-08 07:00:03.398 +07 [41837] booking@clinic HINT:  The transaction might succeed if retried.
+2026-12-08 07:00:03.398 +07 [41837] booking@clinic STATEMENT:  INSERT INTO appointment (doctor_id, patient_id, slot_start, status, created_at) VALUES ($1, $2, $3, 'BOOKED', now()) RETURNING id
+2026-12-08 07:00:03.455 +07 [41840] booking@clinic ERROR:  could not serialize access due to read/write dependencies among transactions
+2026-12-08 07:00:03.455 +07 [41840] booking@clinic DETAIL:  Reason code: Canceled on identification as a pivot, during commit attempt.
+2026-12-08 07:00:03.455 +07 [41840] booking@clinic HINT:  The transaction might succeed if retried.
+2026-12-08 07:00:03.455 +07 [41840] booking@clinic STATEMENT:  COMMIT
+
+# Đếm bằng grep trong file, khoảng 07:00:00 - 07:04:59:
+#   "could not serialize access"               : 2896   (DETAIL "during commit attempt": 1927, "during write": 969)
+#   "deadlock detected"                        : 0
+#   "still waiting for"                        : 0
+#   "canceling statement due to lock timeout"  : 0
+`,
+    },
+    {
+      name: 'pg_locks-settings-explain.txt',
+      lang: 'text',
+      content: `-- 08/12/2026 07:00:03.390, script giám sát chụp mỗi giây trong khung 07:00-07:05 (psql, user dba), chỉ xem 2 bảng của luồng đặt lịch
+clinic=# SELECT locktype, relation::regclass AS rel, count(*) AS locks
+clinic-#   FROM pg_locks
+clinic-#  WHERE mode = 'SIReadLock'
+clinic-#    AND relation IN ('appointment'::regclass, 'doctor'::regclass, 'doctor_pkey'::regclass)
+clinic-#  GROUP BY 1, 2 ORDER BY 1;
+ locktype |     rel     | locks
+----------+-------------+-------
+ page     | doctor_pkey |   157
+ relation | appointment |   157
+ tuple    | doctor      |   157
+(3 rows)
+
+clinic=# SELECT locktype, relation::regclass AS rel, page, tuple, virtualtransaction AS vxid, pid, mode, granted
+clinic-#   FROM pg_locks WHERE mode = 'SIReadLock' AND pid IN (41822, 41837) ORDER BY pid, locktype;
+ locktype |     rel     | page | tuple |   vxid   |  pid  |    mode    | granted
+----------+-------------+------+-------+----------+-------+------------+---------
+ page     | doctor_pkey |    4 |       | 12/48211 | 41822 | SIReadLock | t
+ relation | appointment |      |       | 12/48211 | 41822 | SIReadLock | t
+ tuple    | doctor      |   11 |    74 | 12/48211 | 41822 | SIReadLock | t
+ page     | doctor_pkey |    8 |       | 27/39906 | 41837 | SIReadLock | t
+ relation | appointment |      |       | 27/39906 | 41837 | SIReadLock | t
+ tuple    | doctor      |   25 |    17 | 27/39906 | 41837 | SIReadLock | t
+(6 rows)
+
+clinic=# SELECT name, setting FROM pg_settings
+clinic-#  WHERE name IN ('default_transaction_isolation', 'max_pred_locks_per_transaction',
+clinic(#                 'max_pred_locks_per_relation', 'max_pred_locks_per_page') ORDER BY name;
+              name              |    setting
+--------------------------------+----------------
+ default_transaction_isolation  | read committed
+ max_pred_locks_per_page        | 2
+ max_pred_locks_per_relation    | -2
+ max_pred_locks_per_transaction | 64
+(4 rows)
+
+-- 07:25, cùng câu đếm mà BookingService chạy (tham số của request bác sĩ 1042, ca 09:30)
+clinic=# EXPLAIN (ANALYZE, BUFFERS) SELECT count(*) FROM appointment
+clinic-#   WHERE doctor_id = 1042 AND slot_start = '2026-12-08 09:30:00+07' AND status <> 'CANCELLED';
+                                                                      QUERY PLAN
+------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=2029.70..2029.71 rows=1 width=8) (actual time=6.904..6.905 rows=1 loops=1)
+   Buffers: shared hit=958
+   ->  Seq Scan on appointment  (cost=0.00..2029.70 rows=1 width=0) (actual time=2.117..6.897 rows=1 loops=1)
+         Filter: ((doctor_id = 1042) AND (slot_start = '2026-12-08 09:30:00+07'::timestamp with time zone) AND ((status)::text <> 'CANCELLED'::text))
+         Rows Removed by Filter: 61239
+         Buffers: shared hit=958
+ Planning Time: 0.142 ms
+ Execution Time: 6.931 ms
+(8 rows)
+`,
+    },
+    {
+      name: 'app-log-metrics-20261208.txt',
+      lang: 'text',
+      content: `# Loki {app="booking-api"} 08/12/2026 - 4 pod, HikariCP maximumPoolSize=40/pod (tăng từ 20 ngày 05/12). Cột đầu là pod.
+[k2x8q] 2026-12-08T07:00:03.371+07:00  INFO 1 --- [booking-api] [io-8080-exec-23] c.m.booking.service.BookingService       : book doctorId=1042 slot=2026-12-08T09:30+07:00 patientId=884213 booked=1 capacity=3
+[r7m2d] 2026-12-08T07:00:03.386+07:00  INFO 1 --- [booking-api] [io-8080-exec-41] c.m.booking.service.BookingService       : book doctorId=2217 slot=2026-12-14T14:00+07:00 patientId=901577 booked=0 capacity=3
+[k2x8q] 2026-12-08T07:00:03.402+07:00 ERROR 1 --- [booking-api] [io-8080-exec-23] c.m.booking.web.ApiExceptionHandler      : POST /api/appointments -> 500 DataAccessException sqlState=40001: ERROR: could not serialize access due to read/write dependencies among transactions
+[r7m2d] 2026-12-08T07:00:03.404+07:00 ERROR 1 --- [booking-api] [io-8080-exec-41] c.m.booking.web.ApiExceptionHandler      : POST /api/appointments -> 500 DataAccessException sqlState=40001: ERROR: could not serialize access due to read/write dependencies among transactions
+[k2x8q] 2026-12-08T07:00:03.412+07:00  INFO 1 --- [booking-api] [io-8080-exec-36] c.m.booking.service.BookingService       : book doctorId=1042 slot=2026-12-08T10:00+07:00 patientId=880045 booked=0 capacity=3
+[k2x8q] 2026-12-08T07:00:03.421+07:00  INFO 1 --- [booking-api] [io-8080-exec-36] c.m.booking.service.BookingService       : booked appointmentId=5512094 doctorId=1042 slot=2026-12-08T10:00+07:00
+[w4c9p] 2026-12-08T07:00:03.437+07:00  INFO 1 --- [booking-api] [io-8080-exec-17] c.m.booking.service.BookingService       : book doctorId=318 slot=2026-12-10T08:00+07:00 patientId=877010 booked=2 capacity=3
+[w4c9p] 2026-12-08T07:00:03.459+07:00 ERROR 1 --- [booking-api] [io-8080-exec-17] c.m.booking.web.ApiExceptionHandler      : POST /api/appointments -> 500 DataAccessException sqlState=40001: ERROR: could not serialize access due to read/write dependencies among transactions
+[r7m2d] 2026-12-08T07:00:04.958+07:00  INFO 1 --- [booking-api] [io-8080-exec-12] c.m.booking.service.BookingService       : book doctorId=2217 slot=2026-12-14T14:00+07:00 patientId=901577 booked=0 capacity=3
+[r7m2d] 2026-12-08T07:00:04.977+07:00  INFO 1 --- [booking-api] [io-8080-exec-12] c.m.booking.service.BookingService       : booked appointmentId=5512131 doctorId=2217 slot=2026-12-14T14:00+07:00
+# (bệnh nhân 901577 tự bấm lại sau khoảng 1,5 giây và đặt được)
+
+# Grafana: POST /api/appointments, 08/12/2026, theo phút
+# phút    request   201    409 slot_full   500 sqlState=40001   500 khác   p95 (ms)
+# 06:58      214     211          2                1               0          41
+# 06:59      402     394          5                3               0          44
+# 07:00     2131    1361         39              731               0         236
+# 07:01     2098    1354         58              686               0         221
+# 07:02     1942    1243         77              622               0         214
+# 07:03     1716    1121         95              500               0         198
+# 07:04     1388     919        112              357               0         172
+# 07:05     1021     703        121              197               0         140
+
+# Tỉ lệ 500 (sqlState=40001) trong 07:00:00-07:04:59 theo ngày
+# 01/12 (READ COMMITTED): 0,0%  (nhưng tháng 11 có 23 ca overbooking)
+# 02/12: 28,4%   03/12: 29,1%   04/12: 27,9%                    (maximumPoolSize=20)
+# 05/12: 33,8%   06/12: 32,6%   07/12: 33,1%   08/12: 31,2%     (maximumPoolSize=40)
+`,
+    },
+  ],
+  questions: [
+    'Vì sao bật SERIALIZABLE lại làm khoảng 31% request đặt lịch lỗi lúc 07:00, kể cả khi hai request thuộc hai bác sĩ khác nhau và ca vẫn còn chỗ? Dẫn chứng từ log PostgreSQL, pg_locks, EXPLAIN và log ứng dụng.',
+    'Đây có phải deadlock hay chờ lock không? Vì sao tăng maximumPoolSize từ 20 lên 40 làm tỉ lệ lỗi tăng thay vì giảm?',
+    'Bạn sửa thế nào để vẫn bảo đảm không overbooking nhưng không còn lỗi 500? So sánh ít nhất hai hướng.',
+  ],
+  hints: [
+    "SQLSTATE 40001 khác 40P01. Đọc kỹ DETAIL 'Reason code: Canceled on identification as a pivot': đây là serialization failure của SSI, không phải deadlock hay chờ lock. Không ai bị chặn cả.",
+    'Xem pg_locks: mỗi transaction đặt lịch giữ SIReadLock với locktype = relation trên appointment, trong khi bảng doctor chỉ có khoá page/tuple. Với SSI, predicate lock ở mức nào do plan quyết định: Seq Scan khoá cả bảng, Index Scan chỉ khoá trang index và tuple đã đọc.',
+    'Hai request của hai bác sĩ khác nhau cùng đọc cả bảng rồi cùng INSERT sẽ tạo xung đột đọc-ghi hai chiều, nên một bên bị huỷ. Cần index (doctor_id, slot_start) để thu hẹp predicate lock, và retry cả transaction khi gặp 40001/40P01 ở bên ngoài ranh giới @Transactional.',
+  ],
+  answer: `**Tóm tắt:** PostgreSQL hiện thực SERIALIZABLE bằng SSI (Serializable Snapshot Isolation): không chặn ai, mà ghi lại "ai đã đọc gì" bằng SIReadLock rồi huỷ một transaction với SQLSTATE 40001 khi phát hiện cấu trúc phụ thuộc nguy hiểm. Câu đếm lịch không có index trên {{(doctor_id, slot_start)}} nên chạy Seq Scan, và Seq Scan buộc phải đặt SIReadLock lên **cả bảng appointment**. Kết quả là hầu như mọi cặp request đặt lịch chạy chồng nhau, kể cả khác bác sĩ, đều bị coi là xung đột và một bên bị huỷ; code không retry nên lỗi thành HTTP 500. Sửa bằng index để thu hẹp predicate lock và retry cả transaction khi gặp 40001/40P01, hoặc thiết kế lại bằng UPDATE có điều kiện trên bảng slot.
+
+### Nguyên nhân gốc
+**1. SERIALIZABLE trong PostgreSQL không phải "khoá mọi thứ".** Từ bản 9.1, SERIALIZABLE là SSI. Mỗi transaction đọc trên một snapshot như REPEATABLE READ, đồng thời mỗi lần đọc để lại một **SIReadLock** (predicate lock) lên thứ đã đọc. SIReadLock không chặn ai; nó chỉ giúp PostgreSQL biết rằng khi transaction khác ghi vào đúng vùng đó thì có một cạnh phụ thuộc đọc-ghi (rw-conflict) từ người đọc sang người ghi. Khi một transaction vừa có cạnh vào vừa có cạnh ra (gọi là **pivot**) và thứ tự commit cho thấy kết quả có thể không tương đương với một thứ tự chạy tuần tự nào, PostgreSQL huỷ một transaction với 40001. Đó chính là dòng {{Reason code: Canceled on identification as a pivot}} trong log. Cơ chế này chặn được write skew của tháng 11, nhưng đổi lại ứng dụng **bắt buộc** phải sẵn sàng chạy lại transaction bị huỷ; tài liệu PostgreSQL ghi rõ điều đó.
+
+**2. Độ mịn của predicate lock do plan quyết định.** Index Scan chỉ khoá các trang lá của index và các tuple đã đọc. Seq Scan không có gì mịn hơn để khoá nên lấy SIReadLock trên **cả relation**; tài liệu PostgreSQL cũng nói Seq Scan luôn cần predicate lock mức relation và có thể làm tăng tỉ lệ serialization failure. Bảng {{appointment}} chỉ có {{appointment_patient_idx (patient_id, slot_start)}}: cột đầu là patient_id nên câu lọc theo doctor_id không dùng được, planner chọn Seq Scan 958 trang. Câu này chỉ mất 6,9 ms nên ở READ COMMITTED chưa từng là vấn đề và không ai thêm index.
+
+**3. Hai bác sĩ khác nhau vẫn "xung đột".** Khi mỗi transaction đều giữ SIReadLock cả bảng, INSERT của bất kỳ ai vào appointment đều là "ghi vào thứ người kia đã đọc":
+~~~seq
+title: Hai bác sĩ khác nhau, SERIALIZABLE + Seq Scan
+actors: T1 | PostgreSQL | T2
+T1 -> PostgreSQL: SELECT count(*), Seq Scan: SIRead cả bảng
+T2 -> PostgreSQL: SELECT count(*), Seq Scan: SIRead cả bảng
+T1 -> PostgreSQL: INSERT lịch bác sĩ A
+note T1..T2: T2 đã đọc cả bảng nên có cạnh T2 sang T1
+T2 -> PostgreSQL: INSERT lịch bác sĩ B
+note T1..T2: T1 đã đọc cả bảng nên có cạnh T1 sang T2
+T1 -> PostgreSQL: COMMIT
+PostgreSQL --> T1: OK
+T2 -> PostgreSQL: COMMIT
+PostgreSQL --> T2: ERROR 40001, pivot
+~~~
+Hai cạnh ngược chiều tạo vòng, không thứ tự tuần tự nào cho ra cùng kết quả "mỗi bên không thấy dòng của bên kia", nên một bên phải bị huỷ. Lúc 07:00:03, pg_locks có 157 SIReadLock mức relation trên appointment, mỗi transaction đặt lịch một khoá, nên request nào cũng chạy chồng với hàng chục, thậm chí hơn trăm request khác. Thêm nữa, SIReadLock của transaction đã commit vẫn được giữ cho tới khi mọi transaction chạy chồng với nó kết thúc, nên cửa sổ xung đột còn dài hơn thời gian chạy thực.
+
+**4. Không có retry.** HINT {{The transaction might succeed if retried}} đúng nghĩa đen: bệnh nhân 901577 tự bấm lại sau 1,5 giây là đặt được. Controller gọi thẳng {{bookingService.book}}, còn ApiExceptionHandler biến mọi DataAccessException thành 500.
+
+**5. Vì sao tăng pool làm tệ hơn.** Với 20 connection/pod, tối đa 4 × 20 = 80 transaction chạy cùng lúc; request thừa xếp hàng trong HikariCP, tức là ở ngoài database, nơi chúng chưa đọc gì nên không xung đột với ai. Lên 40/pod, trần thành 160, và con số 157 SIReadLock mức relation lúc 07:00:03 cho thấy giờ cao điểm đã chạm sát trần đó. Vì cặp nào chồng nhau cũng có thể xung đột, số cặp tăng theo k(k-1)/2: mỗi transaction chạy chồng với nhiều transaction hơn nên xác suất bị chọn làm nạn nhân tăng. Thêm vào đó, nhiều Seq Scan chạy song song hơn làm mỗi transaction chậm hơn, cửa sổ chồng lấn dài thêm. Kết quả là tỉ lệ lỗi tăng từ 27,9% lên 33,8%. Đây là bài toán xung đột logic, không phải thiếu tài nguyên.
+
+**Không phải deadlock, không phải chờ lock:** deadlock có SQLSTATE 40P01 và log "deadlock detected" kèm các dòng "Process ... waits for ..."; ở đây có 0 dòng như vậy, và 0 dòng "still waiting for" dù {{log_lock_waits = on}}. SIReadLock luôn {{granted = t}}, không ai chờ ai.
+
+### Dẫn chứng
+- **Log PostgreSQL:** {{[41822] booking@clinic ERROR: could not serialize access due to read/write dependencies among transactions}}, {{DETAIL: Reason code: Canceled on identification as a pivot, during commit attempt.}}, {{STATEMENT: COMMIT}}; pid 41837 bị huỷ ngay ở câu INSERT ({{during write}}). Thống kê 07:00–07:04: 2.896 lỗi serialization (1.927 lúc commit, 969 lúc ghi), 0 "deadlock detected".
+- **pg_locks lúc 07:00:03.390:** {{relation | appointment | | | 12/48211 | 41822 | SIReadLock | t}} và tương tự cho 41837 ({{27/39906}}); tổng 157 SIReadLock mức relation trên appointment. Cùng transaction đó, bảng doctor (tra theo khoá chính) chỉ có khoá {{page}} trên {{doctor_pkey}} và {{tuple}} trên doctor. Khác nhau chỉ ở plan.
+- **EXPLAIN:** {{Seq Scan on appointment}}, {{Rows Removed by Filter: 61239}}, {{Buffers: shared hit=958}}, {{Execution Time: 6.931 ms}}. DDL không có index nào bắt đầu bằng doctor_id.
+- **Log ứng dụng:** thread {{io-8080-exec-23}} đặt bác sĩ 1042 ca 09:30 với {{booked=1 capacity=3}}, thread {{io-8080-exec-41}} đặt bác sĩ 2217 ca 14/12 14:00 với {{booked=0 capacity=3}}: còn chỗ, khác bác sĩ, vẫn nhận 500 sqlState=40001 lúc 03.402 và 03.404, khớp với lỗi của pid 41822 (03.396) và 41837 (03.398). Cùng lúc, request khác cho bác sĩ 1042 ca 10:00 lại thành công ({{appointmentId=5512094}}): bị huỷ hay không chẳng liên quan tới tranh chấp chỗ thật.
+- **Metric:** 07:00–07:04 có 731 + 686 + 622 + 500 + 357 = 2.896 lỗi trên 9.275 request (31,2%), đúng bằng 2.896 lỗi trong log PostgreSQL; 409 slot_full là hết chỗ thật, không phải lỗi. Tỉ lệ theo ngày nhảy từ 27,9% (04/12, pool 20) lên 33,8% (05/12, pool 40).
+
+### Cách sửa
+**Bước 1: thu hẹp predicate lock bằng index** (bảng 61 nghìn dòng, vài giây, không khoá ghi):
+~~~sql
+CREATE INDEX CONCURRENTLY appointment_doctor_slot_idx
+    ON appointment (doctor_id, slot_start);
+~~~
+Sau đó câu đếm thành {{Index Scan using appointment_doctor_slot_idx}} với {{Index Cond: ((doctor_id = 1042) AND (slot_start = ...))}}, chỉ đọc 3–4 trang. pg_locks chỉ còn SIReadLock mức {{page}} trên index mới và {{tuple}} trên appointment. Index mới có khoảng 200 trang lá và transaction giờ chỉ còn vài ms, nên hai request khác bác sĩ gần như luôn khoá những trang lá khác nhau và không còn xung đột; hai request cùng một ca vẫn xung đột thật và một bên bị huỷ, đúng điều ta muốn. Vì khoá index ở mức trang, hai bác sĩ có khoá nằm kề nhau trên cùng một trang lá thỉnh thoảng vẫn đụng nhau, nên retry vẫn bắt buộc.
+
+**Bước 2: retry cả transaction, đặt ở ngoài ranh giới @Transactional.** Retry bên trong method đã bị huỷ là vô ích, vì transaction đã hỏng (mọi lệnh tiếp theo báo 25P02 "current transaction is aborted"). Cần một bean khác gọi qua proxy:
+~~~java
+@Component
+public class BookingFacade {
+    private final BookingService bookingService;      // bean có @Transactional(SERIALIZABLE)
+
+    public BookingFacade(BookingService bookingService) { this.bookingService = bookingService; }
+
+    public long book(long doctorId, long patientId, OffsetDateTime slot) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return bookingService.book(doctorId, patientId, slot);   // mỗi lần = 1 transaction mới
+            } catch (RuntimeException e) {
+                if (!isRetryable(e) || attempt == 4) throw e;            // tối đa 4 lần
+                long base = 10L << attempt;                              // 20, 40, 80 ms
+                long jitter = ThreadLocalRandom.current().nextLong(base); // tránh đụng nhau lần nữa
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(base + jitter));
+            }
+        }
+    }
+
+    // Xét SQLSTATE của SQLException gốc: lớp exception bọc ngoài có thể khác nhau
+    // tuỳ lỗi nổ ở câu lệnh hay ở COMMIT
+    static boolean isRetryable(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof SQLException se
+                    && ("40001".equals(se.getSQLState()) || "40P01".equals(se.getSQLState()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+}
+~~~
+Lần retry chạy lại từ đầu với snapshot mới: nếu ca đã đủ 3 người thì trả 409 "hết chỗ", đúng nghiệp vụ. Điều kiện: trong transaction không có tác dụng phụ ra bên ngoài (gửi SMS, publish Kafka); những việc đó làm sau commit hoặc qua outbox. Spring Retry ({{@Retryable}}) cũng dùng được, miễn là nó bọc **bên ngoài** proxy transaction. Thêm metric đếm số lần retry theo endpoint.
+
+**Kết quả đo sau khi áp dụng (10/12):** 07:00–07:05 chỉ còn 41 lần 40001 (0,4%), tất cả thành công ở lần thử thứ hai; 0 lỗi 500, p95 từ 236 ms xuống 58 ms, không có ca overbooking nào.
+
+**Hướng thay thế: vật chất hoá xung đột thành một dòng.**
+~~~sql
+-- doctor_slot(doctor_id, slot_start, capacity, booked), PRIMARY KEY (doctor_id, slot_start), tạo sẵn khi mở lịch
+UPDATE doctor_slot SET booked = booked + 1
+ WHERE doctor_id = $1 AND slot_start = $2 AND booked < capacity;
+-- 1 dòng: còn chỗ, INSERT appointment trong cùng transaction; 0 dòng: hết chỗ, trả 409
+~~~
+Ở READ COMMITTED, hai UPDATE cùng ca xếp hàng trên row lock; transaction đến sau đánh giá lại {{booked < capacity}} trên phiên bản mới nhất của dòng, nên không thể vượt giới hạn. Các ca khác nhau không chặn nhau.
+
+| Hướng | Chống overbooking | Chi phí / rủi ro |
+|---|---|---|
+| SERIALIZABLE + index + retry | Có, kể cả các ràng buộc phức tạp thêm sau này | Bắt buộc retry; plan xấu là tỉ lệ huỷ tăng vọt; phải giám sát |
+| UPDATE có điều kiện trên doctor_slot (READ COMMITTED) | Có, rõ ràng, dễ kiểm thử | Thêm bảng, phải giảm booked khi huỷ lịch; dòng của ca hot thành điểm nóng |
+| SELECT ... FOR UPDATE trên dòng doctor | Có | Khoá cả bác sĩ cho mọi ca; lúc 07:00 các request của bác sĩ đông khách phải xếp hàng |
+
+### Phòng ngừa
+- **Quy ước cho service dùng SERIALIZABLE:** mọi query trong transaction phải có plan dùng index trên bảng bị ghi đồng thời; review EXPLAIN trong PR, và cảnh báo khi pg_locks có SIReadLock mức {{relation}} trên bảng nóng.
+- **Metric bắt buộc:** tỉ lệ 40001/40P01 và số lần retry theo endpoint; cảnh báo khi tỉ lệ retry vượt 5%.
+- **Load test kịch bản 07:00** (đỉnh hơn 2.000 request/phút, dồn vào vài giây đầu, dữ liệu cỡ production) **trước** khi đổi isolation level. Test chức năng đơn luồng không bao giờ lộ được loại lỗi này.
+- **Giữ transaction SERIALIZABLE ngắn;** transaction chỉ đọc (xem lịch) khai báo READ ONLY, báo cáo dài dùng {{SERIALIZABLE READ ONLY DEFERRABLE}}: transaction này có thể chờ lúc lấy snapshot, sau đó chạy mà không bị huỷ và không góp phần làm transaction khác bị huỷ.
+- **Theo dõi gộp khoá:** transaction đọc nhiều tuple trên một trang sẽ bị gộp lên khoá trang ({{max_pred_locks_per_page = 2}}), nhiều trang trên một relation bị gộp lên khoá relation ({{max_pred_locks_per_relation = -2}}, tức {{max_pred_locks_per_transaction}} / 2 = 32), gây false positive giống hệt Seq Scan. Hết bộ nhớ predicate lock thì PostgreSQL báo "out of shared memory" kèm gợi ý tăng {{max_pred_locks_per_transaction}}.
+- **Đọc SQLSTATE trước khi tăng pool:** 40001/40P01 là bài toán xung đột; thêm concurrency chỉ làm nặng hơn.
+
+> Senior tip: SERIALIZABLE là hợp đồng hai chiều: database cam kết kết quả tương đương chạy tuần tự, ứng dụng cam kết retry. Trước khi bật, hãy làm đủ ba việc: (1) EXPLAIN từng query trong transaction và chắc chắn không có Seq Scan trên bảng bị ghi đồng thời; (2) viết sẵn một lớp retry dùng chung theo SQLSTATE 40001/40P01, có jitter và giới hạn số lần; (3) load test ở concurrency thật và nhìn tỉ lệ retry. Trong sự cố này tỉ lệ huỷ đi từ 31,2% xuống 0,4% chỉ nhờ một index; nếu thấy tỉ lệ retry hàng chục phần trăm, hãy nhìn pg_locks tìm SIReadLock mức relation trước khi nghĩ tới chuyện bỏ SERIALIZABLE.`,
+  rubric: [
+    'Nhận diện đúng lỗi serialization failure 40001 của SSI (DETAIL Reason code ... pivot), không phải deadlock hay chờ lock; dẫn chứng 0 dòng deadlock detected, 0 dòng still waiting for, SIReadLock luôn granted = t',
+    'Giải thích cơ chế: câu đếm chạy Seq Scan vì không có index (doctor_id, slot_start), nên giữ SIReadLock mức relation trên appointment (pg_locks 157 khoá relation); mọi INSERT đồng thời tạo rw-conflict nên các bác sĩ khác nhau, ca còn chỗ (booked=1/3, 0/3) vẫn bị huỷ',
+    'Giải thích vì sao tăng pool từ 20 lên 40 làm tệ hơn: nhiều transaction chồng lấn hơn trong database, số cặp xung đột tăng xấp xỉ theo bình phương, SIReadLock còn giữ sau commit tới khi transaction chồng lấn kết thúc',
+    'Cách sửa đúng: CREATE INDEX CONCURRENTLY (doctor_id, slot_start) để predicate lock về mức trang/tuple, cộng retry toàn bộ transaction cho 40001/40P01 ở ngoài ranh giới @Transactional, có backoff jitter và giới hạn số lần; hoặc thiết kế lại bằng UPDATE có điều kiện trên bảng slot / SELECT FOR UPDATE, có so sánh trade-off',
+    'Phòng ngừa: EXPLAIN mọi query trong transaction SERIALIZABLE, metric tỉ lệ 40001 và retry, load test kịch bản 07:00 trước khi đổi isolation, READ ONLY / READ ONLY DEFERRABLE cho transaction chỉ đọc, theo dõi max_pred_locks_*',
+  ],
+  tags: ['postgresql', 'serializable', 'ssi', 'predicate-lock', 'sireadlock', 'serialization-failure', '40001', 'write-skew', 'seq-scan', 'index', 'retry', 'hikaricp', 'booking'],
+}
 );
