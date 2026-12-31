@@ -56,10 +56,7 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã sửa 24 id (quizz js/data/quiz.js):
-- Độ dài: qz-architecture-005, qz-architecture-006, qz-scenario-001, qz-scenario-002, qz-scenario-003, qz-scenario-004, qz-scenario-005, qz-scenario-006, qz-aws-002, qz-aws-003, qz-aws-005, qz-aws-006, qz-ai-001, qz-ai-002, qz-ai-003, qz-ai-004, qz-ai-005, qz-ai-006, qz-testing-001, qz-testing-002, qz-testing-003, qz-testing-005, qz-testing-006, qz-api-001 — viết lại phương án sai cho dài tương đương đúng (chênh ≤ 20%), giữ nguyên `answer` và nghĩa đáp án đúng; cập nhật explain cho khớp nội dung mới, không nhắc chữ cái A/B/C/D, ≥300 ký tự, có dấu đầy đủ.
-- qz-sql-004: BỎ QUA — explain không nhắc chữ cái chọn (dùng "Query A"/"Query B" là tên truy vấn trong đề, không phải vị trí phương án), đã đạt chuẩn.
-- Lỗi pre-existing không liên quan task này (không sửa vì không sở hữu file): quiz-spring.js (lỗi cú pháp backtick dòng 3629), quiz-gaps.js (ký tự "名前" trong qz-frontend-062.explain).
-- index-light.js đã tái sinh qua temp-build (build-light-index.js gốc bị crash do quiz-spring.js lỗi cú pháp).
-- `node scripts/validate.js js/data/quiz.js` → OK — không có lỗi.
-Reviewed-by: kilo (T3317R)
+Kiểm tra lại 25 id tại HEAD (đã có sẵn bản sửa từ commit 36c29607 của T3317 trước đó):
+- 24 id độ dài (qz-architecture-005, qz-architecture-006, qz-scenario-001..006, qz-aws-002/003/005/006, qz-ai-001..006, qz-testing-001/002/003/005/006, qz-api-001): phương án đúng/sai đã cân bằng (lệch ≤ 20%), options không trùng, explain ≥ 300 ký tự, có dấu đầy đủ, không nhắc chữ cái phương án, không có {{…}} lồng ngoặc — đạt chuẩn, không cần sửa thêm.
+- qz-sql-004: BỎ QUA — explain dùng "Query A"/"Query B" là tên truy vấn trong đề, không phải chữ cái phương án; đạt chuẩn.
+- Đã chạy node --check js/data/quiz.js, node scripts/build-light-index.js, node scripts/validate.js → OK — không có lỗi; check-owned → OK. Không sửa js/data/quiz.js trong lần chạy này.
