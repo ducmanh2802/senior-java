@@ -55,6 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
-## Notes
-- Validate OK. Id count unchanged.
+Đã sửa 25 id: qz-aws-092..096, 097, 098, 099, 100, 101, 102, 103, 104, 106, 107, 109, 110, 112, 113, qz-ai-061, 062, 064, 065, 067, 068. Cân bằng độ dài phương án sai (~±20% của phương án đúng), viết lại explain ≥ 300 ký tự, không nhắc chữ cái. validate.js → OK, check-owned → OK.
