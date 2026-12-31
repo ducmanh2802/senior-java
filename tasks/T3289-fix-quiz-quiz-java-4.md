@@ -56,5 +56,10 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-## Notes
-- quiz-java.js syntax OK; validate blocked by pre-existing syntax error in js/data/quiz-ccdv-1.js (not owned).
+Không id nào trong danh sách task tồn tại trong `js/data/quiz-java.js` (đã kiểm tra toàn bộ file, command grep + extract ID). Bỏ qua tất cả 28 id và ghi vào Notes:
+- qz-jvm-037, qz-jvm-038, qz-jvm-040, qz-jvm-041, qz-jvm-043, qz-jvm-044, qz-jvm-045 (không có qz-jvm-* nào trong quiz-java.js; jvm nằm trong quiz.js chỉ 001–006, 046–057)
+- qz-collections-032, qz-collections-035, qz-collections-038, qz-collections-043, qz-collections-044, qz-collections-047, qz-collections-048 (quiz-java.js chỉ có collections 007–030)
+- qz-concurrency-035, qz-concurrency-037, qz-concurrency-038, qz-concurrency-039, qz-concurrency-042, qz-concurrency-043, qz-concurrency-044 (quiz-java.js chỉ có concurrency 056–075)
+- qz-modern-037, qz-modern-039, qz-modern-047, qz-modern-059 (quiz-java.js chỉ có modern 007–016)
+
+Không sửa file dữ liệu nào. Tuân thủ quy ước T3288: id không tồn tại thì bỏ qua, ghi Notes, không thêm mục mới.
