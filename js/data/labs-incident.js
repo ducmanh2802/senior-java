@@ -13945,6 +13945,260 @@ Dai han:
     'De phong ngu: giamsat failover va DNS, validationTimeout/testWhileIdle, kiem tra ket noi DB, luon them IP moi va bo IP cu sau failover.',
   ],
   tags: ['dns', 'jvm', 'networkaddress.cache.ttl', 'rds', 'failover', 'hikari', 'connection-refused', 'postgresql', 'multi-az']
+},
+{
+  id: 'lab-incident-086',
+  category: 'incident',
+  title: 'Một khối synchronized làm treo toàn bộ pool Tomcat: 200 thread BLOCKED, đơn hàng không tạo được',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Hệ thống bán hàng **ShopVN** có service **order-service** (Spring Boot 3.2, Tomcat 200 thread). Khi khách mở trang chi tiết sản phẩm, service gọi **{{PriceService.getPrice}}** để lấy giá khuyến mãi. Phương thức này được đánh dấu **{{synchronized}}**: chỉ một thread được phép chạy đoạn mã này tại một thời điểm, các thread khác phải chờ. Bên trong getPrice, code gọi thư viện giá của đối tác và chờ kết quả trong khoảng **30 giây** khi đối tác chậm. Mọi request xem sản phẩm đều phải đi qua getPrice.
+
+**Triệu chứng:** Ngày **26/10/2026 lúc 14:10**, thư viện giá đối tác bị chậm khoảng 30 giây mỗi lời gọi. Dashboard cho thấy p99 của GET /v1/products/sku vọt từ 40 ms lên hơn 30 giây, ngay cả GET /health cũng trả 504 hoặc chậm. CPU pod chỉ khoảng 12%, không pod restart. HikariCP chỉ dùng 3/20 kết nối (request chưa kịp đến cơ sở dữ liệu). Thread dump cho thấy **200 thread http-nio-8080-exec-* đều ở trạng thái BLOCKED**, đang chờ vào cùng một khóa, và chỉ **1 thread đang chạy** đoạn mã getPrice.
+
+**Dữ liệu thu thập:** Thread dump (jstack) của một pod lúc 14:10:12, log ứng dụng, và metric Tomcat 14:09–14:11.`,
+  artifacts: [
+    {
+      name: 'jstack-order-141012.txt',
+      lang: 'text',
+      content: `2026-10-26 14:10:12
+Full thread dump OpenJDK 64-Bit Server VM (17.0.12+7 mixed mode):
+
+"http-nio-8080-exec-42" #142 daemon prio=5 os_prio=0 cpu=310.40ms elapsed=38.4s tid=0x00007f3a2c0d9000 nid=0x1c4 runnable  [0x00007f39d6ffd000]
+   java.lang.Thread.State: RUNNABLE
+    at vn.shopvn.order.PriceService.computePartnerPrice(PriceService.java:92)
+    at vn.shopvn.order.PriceService.getPrice(PriceService.java:58)
+    - locked <0x00000006c0a12340> (a vn.shopvn.order.PriceService)
+    at vn.shopvn.order.ProductController.getDetail(ProductController.java:31)
+    at jdk.internal.reflect.GeneratedMethodAccessor...invoke(Native Method)
+    at org.apache.tomcat.util.net.NioEndpoint$SocketProcessor.doRun(NioEndpoint.java:1759)
+    at java.base/java.lang.Thread.run(Thread.java:833)
+
+"http-nio-8080-exec-17" #117 daemon prio=5 os_prio=0 cpu=2.10ms elapsed=38.2s tid=0x00007f3a2c0d8000 nid=0x1a3 BLOCKED  [0x00007f39d6ffe000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+    at vn.shopvn.order.PriceService.getPrice(PriceService.java:58)
+    at vn.shopvn.order.ProductController.getDetail(ProductController.java:31)
+    at jdk.internal.reflect.GeneratedMethodAccessor...invoke(Native Method)
+    at org.apache.tomcat.util.net.NioEndpoint$SocketProcessor.doRun(NioEndpoint.java:1759)
+    at java.base/java.lang.Thread.run(Thread.java:833)
+   - waiting to lock <0x00000006c0a12340> (a vn.shopvn.order.PriceService)
+
+... (tổng 199 thread http-nio-8080-exec-*, tất cả BLOCKED, mỗi dòng kết thúc bằng "- waiting to lock <0x00000006c0a12340> (a vn.shopvn.order.PriceService)") ...
+-- Chỉ có thread http-nio-8080-exec-42 ở trạng thái RUNNABLE và đang nắm giữ khóa <0x00000006c0a12340>.`,
+    },
+    {
+      name: 'metric-tomcat-1409-1411.txt',
+      lang: 'text',
+      content: `# tomcat_busy = sum(tomcat_threads_busy_threads{service="order-service"}) (giới hạn 200)
+# p99 = p99 của GET /v1/products/sku
+
+time      req/s  p99     tomcat_busy
+14:09     420    40 ms   12
+14:10     418    42 ms   45
+14:10:30  415    15.2 s  200
+14:10:45  410    30.1 s  200
+14:11:00  408    29.8 s  200
+14:11:30  405    45 ms   18
+
+# Sau khi rollback bản deploy getPrice synchronous, p99 về 45 ms và tomcat_busy giảm xuống dưới 30.`,
+    }
+  ],
+  questions: [
+    'Vì sao 200 thread Tomcat đều BLOCKED trong khi CPU chỉ 12% và không pod nào restart? Dẫn chứng từ thread dump.',
+    'Sự khác biệt giữa trạng thái BLOCKED và WAITING của luồng Java là gì, và thread dump cho biết ai đang nắm giữ khóa?',
+    'Bạn sẽ sửa code thế nào, ngắn hạn và dài hạn, để không bị treo toàn bộ pool Tomcat?'
+  ],
+  hints: [
+    'Nhìn thread dump: 199 thread cùng "- waiting to lock <0x00000006c0a12340> (a vn.shopvn.order.PriceService)" — chúng chờ vào cùng một đối tượng khóa. Thread nào đang nắm giữ khóa đó?',
+    'synchronized nghĩa là chỉ một thread vào đoạn mã, các thread khác BLOCKED cho đến khi thread đầu ra khỏi đoạn mã. Trong 30 giây getPrice chạy, cả pool bị treo.',
+    'CPU thấp vì thread BLOCKED không tiêu CPU, chúng chỉ ngủ chờ khóa. Thêm pod không giúp vì mỗi pod đều bị cùng vấn đề khi gọi getPrice.'
+  ],
+  answer: `**Tóm tắt:** Một đoạn mã được đánh dấu **{{synchronized}}** trong PriceService.getPrice giữ một khóa duy nhất trong khoảng 30 giây vì gọi thư viện giá đối tác chậm. Mọi request xem sản phẩm đều phải qua getPrice, nên 199 thread Tomcat BLOCKED chờ cùng một khóa, chỉ 1 thread chạy. Toàn bộ pool Tomcat (200/200) bị treo, ngay cả endpoint đơn giản như /health cũng không trả được. CPU thấp vì thread BLOCKED không tính toán, chỉ chờ khóa. Nguyên tắc: không nên gọi I/O chậm bên trong một khối synchronized, và không nên để một khóa bao trùm đường đi nóng của toàn hệ thống.
+
+### Cái gì, vì sao cần và hoạt động thế nào
+
+**Thread pool (bo luồng) của Tomcat:** thay vì tạo một luồng mới cho mỗi request (mất thời gian và bộ nhớ), Tomcat giữ một số luồng sẵn sàng (ở đây 200). Mỗi request được giao cho một luồng, xong thì luồng về pool phục vụ request khác. Nếu cả 200 luồng đều đang bận, request mới phải xếp hàng.
+
+**synchronized (khóa đoạn mã):** từ khóa của Java đảm bảo chỉ một thread được phép chạy đoạn mã được bảo vệ tại một thời điểm. Các thread khác nếu đến đoạn này sẽ chuyển sang trạng thái **BLOCKED** (đang bị chặn) và ngủ chờ cho đến khi thread đầu ra khỏi đoạn mã, rồi mới được phép vào. Đối tượng dùng làm khóa gọi là **monitor** (trong trường hợp này là chính đối tượng PriceService).
+
+**BLOCKED vs WAITING:** BLOCKED nghĩa là thread đang chờ để **vào** (hoặc vào lại) một **monitor/khóa** mà thread khác đang nắm giữ (ví dụ chờ vào khối synchronized). WAITING là thread đang chờ vô thời hạn một tín hiệu/tác vụ từ thread khác ({{Object.wait()}} không timeout, {{Thread.join()}} không timeout, {{LockSupport.park()}}); khi gọi {{Object.wait()}} nó đã nhả monitor của đối tượng đó trước khi chờ (nhưng có thể vẫn đang giữ khóa khác). Trong thread dump, cả 199 thread đều BLOCKED, không phải WAITING, chứng minh chúng đang đụng độ với nhau vì cùng một khóa.
+
+**Tomcat xử lý request như thế nào:** mỗi request HTTP được gán cho một luồng http-nio-8080-exec-*. Luồng chạy controller → service → getPrice. Nếu getPrice không bao giờ kết thúc (hoặc chạy 30 giây), luồng đó bị kẹt, không thể phục vụ request khác. Sau khi hết 200 luồng, request mới không có luồng xử lý → timeout 504.
+
+### Tại sao pool bị treo
+
+Mỗi lần getPrice chạy:
+1. Thread exec-42 gọi getPrice, vào khối synchronized, nắm giữ khóa của đối tượng PriceService.
+2. Gọi thư viện giá đối tác, chờ 30 giây. Trong suốt 30 giây này, exec-42 vẫn nắm giữ khóa (không buông ra).
+3. Các thread khác (exec-17, exec-21, …) gọi getPrice, đến khối synchronized, thấy khóa đã bị nắm giữ → chuyển sang BLOCKED, chờ.
+4. Sau 30 giây, exec-42 xong, buông khóa, một trong các thread BLOCKED được đánh thức vào, nắm giữ khóa, lại chờ 30 giây. Lặp lại.
+
+Vì mỗi lượt xử lý giữ khóa 30 giây, cả 200 luồng bị kẹt nối tiếp nhau (199 luồng × 30 giây ≈ gần 100 phút nếu đối tác vẫn chậm), pool treo kéo dài. Request cũ khi xong sẽ giải phóng luồng, nhưng luồng mới nhận ngay request khác và lại vào getPrice → pool không bao giờ còn trống.
+
+### Dẫn chứng từ artifact
+
+- jstack: **199 thread http-nio-8080-exec-* đều BLOCKED**, mỗi dòng kết thúc bằng "- waiting to lock <0x00000006c0a12340> (a vn.shopvn.order.PriceService)". Chúng chờ vào cùng một đối tượng khóa.
+- Chỉ có **exec-42 ở trạng thái RUNNABLE** và stack trace đi qua {{PriceService.getPrice}}, nghĩa là exec-42 đang nắm giữ khóa {{0x00000006c0a12340}}. Lock id khớp nhau giữa thread nắm giữ và các thread chờ → tự nhất quán.
+- Metric: **tomcat_busy = 200** trong khi p99 lên 30 giây. CPU 12% thấp vì 199 thread BLOCKED không tiêu CPU, chỉ chờ. Hikari chỉ 3/20 vì request chưa kịp đến cơ sở dữ liệu.
+
+### Lỗi hay gặp
+
+- **Gọi I/O chậm (HTTP, file, DB) bên trong synchronized:** đây là cách nhanh nhất để treo toàn bộ pool. Timeout của HTTP ngắn không giúp nếu khóa vẫn được giữ đến hết.
+- **Khóa quá lớn (coarse-grained lock):** một synchronized bao trùm toàn bộ phương thức getPrice, khiến các request khác không thể chạy dù chúng chỉ cần đọc giá đã có sẵn.
+- **Ngộ nhận "CPU thấp thì hệ thống khỏe":** ở đây CPU thấp chính là biểu hiện của treo (thread chờ không tốn CPU), chứ không phải hệ thống không tải.
+
+### Cách sửa
+
+**Ngay khi sự cố:**
+- Rollback hoặc tắt tính năng gọi thư viện giá đối tác trong getPrice (trả giá mặc định hoặc giá đã cache), để getPrice chạy nhanh và pool giải phóng.
+- Nếu không thể rollback ngay, khởi động lại pod để giải phóng các thread đang BLOCKED (giải pháp tạm thời, không trị gốc).
+
+**Dài hạn (ngăn gốc):**
+1. **Không gọi I/O chậm bên trong synchronized:** getPrice chỉ làm việc trong bộ nhớ (đọc giá từ bản đã cache), không gọi HTTP hay file trong khối khóa.
+2. **Thu nhỏ phạm vi khóa:** chỉ đồng bộ phần thực sự cần thiết (ví dụ cập nhật bản giá chung), không bao trùm toàn bộ xử lý trả về khách.
+3. **Dùng cấu trúc không khóa hoặc khóa nhẹ hơn:** thay synchronized bằng {{ConcurrentHashMap}} lưu giá đã tính, hoặc {{ReadWriteLock}} (nhiều thread đọc đồng thời, chỉ một thread ghi).
+4. **Tách xử lý chậm ra worker riêng:** gọi thư viện giá đối tác trong một luồng nền, getPrice trả kết quả gần nhất đã có hoặc trạng thái "đang cập nhật", không làm treo luồng Tomcat.
+5. **Circuit breaker cho thư viện đối tác:** khi đối tác chậm quá ngưỡng, fail fast và trả giá mặc định, không để nhiều thread chồng chồng vào cùng một khóa.
+6. **Giám sát:** số thread Tomcat BLOCKED, p99, và thời gian thread nắm giữ khóa synchronized; cảnh báo khi tomcat_busy gần 200 trong 2 phút.
+
+> Senior tip: Khi thread dump cho thấy hàng chục thread BLOCKED trên cùng một "waiting to lock <0x...>", hãy tìm thread RUNNABLE có stack trace đi vào cùng khối synchronized — đó là "tử thần" nắm giữ khóa. Quy tắc review của tôi: không bao giờ để một synchronized (hoặc Lock.lock()) bao quanh một lời gọi HTTP, file, hay bất kỳ I/O có thể chậm. Nếu cần đồng bộ, hãy khóa ít nhất có thể, trong ít nhất có thể thời gian, và coi khóa như tài nguyên hiếm quý.`,
+  rubric: [
+    'Nhận diện synchronized là nguyên nhân: 199 thread BLOCKED cùng chờ một khóa, 1 thread RUNNABLE nắm giữ khóa, CPU thấp vì chờ không tốn CPU.',
+    'Giải thích BLOCKED vs WAITING, cách đọc jstack (trạng thái, stack trace, waiting to lock) và lock id khớp giữa thread nắm giữ và các thread chờ.',
+    'Đề xuất sửa: không gọi I/O chậm bên trong synchronized, thu nhỏ phạm vi khóa, dùng ConcurrentHashMap/ReadWriteLock hoặc tách xử lý chậm ra worker riêng, circuit breaker cho đối tác.',
+    'Đề xuất giám sát thread BLOCKED, p99, tomcat_busy gần 200; nêu vì sao thêm pod không khắc phục.'
+  ],
+  tags: ['thread-starvation', 'synchronized', 'monitor', 'tomcat', 'thread-pool', 'blocked', 'jstack']
+},
+{
+  id: 'lab-incident-087',
+  category: 'incident',
+  title: 'Connection pool cạn do chưa đóng PreparedStatement/ResultSet: 20 kết nối bị giữ vĩnh viễn, API mới trả 503',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Hệ thống bán hàng **ShopVN** có service **order-service** (Spring Boot 3.2, Tomcat 200 thread, HikariCP pool tối đa 20 kết nối) và cơ sở dữ liệu **PostgreSQL 15**. Một đoạn code cũ lấy danh sách đơn hàng: nó mở **Connection**, **PreparedStatement** và **ResultSet** trong một khối try, nhưng **không đóng** chúng (không dùng try-with-resources, không gọi close()). Mỗi request xem đơn gọi đoạn code này "rò" một kết nối: kết nối được mượn từ pool nhưng không bao giờ trả về.
+
+**Triệu chứng:** Ngày **27/10/2026 lúc 10:05**, sau vài giờ chạy ổn định, tất cả API đặt đơn và xem đơn của order-service trả 503 với lỗi "Connection is not available, request timed out after 30000ms". PostgreSQL CPU chỉ khoảng 15%, không quá tải. pg_stat_activity cho thấy **20 phiên kết nối từ order-service ở trạng thái idle**, cùng truy vấn cuối là SELECT đơn hàng, và chưa có transaction nào đang mở. HikariCP báo total=20, active=20, idle=0, waiting=45. Tổng lưu lượng service khoảng 3 request/giây nhưng chủ yếu là API đặt đơn; API xem đơn rất thưa, khoảng 1 request mỗi 9–10 phút. Lưu lượng thấp nên pool không thể cạn vì "dùng quá nhiều cùng lúc" — chỉ có thể là kết nối bị rò rỉ và không bao giờ trả về.
+
+**Dữ liệu thu thập:** Snapshot pg_stat_activity, log HikariCP, và mã nguồn đoạn code lấy đơn hàng.`,
+  artifacts: [
+    {
+      name: 'pg-stat-activity-1005.txt',
+      lang: 'text',
+      content: `shop=> SELECT pid, state, query, query_start, backend_start, client_addr FROM pg_stat_activity WHERE datname='shopvn' AND application_name='order-service';
+  pid   |   state   |                     query                     |        query_start        |       backend_start       | client_addr
+-----------+-----------+-----------------------------------------------+---------------------------+---------------------------+-------------
+   41102   | idle      | SELECT * FROM orders ORDER BY created_at DESC | 2026-10-27 07:04:12+07    | 2026-10-27 07:04:12+07    | 10.42.3.17
+   41103   | idle      | SELECT * FROM orders ORDER BY created_at DESC | 2026-10-27 07:13:42+07    | 2026-10-27 07:13:42+07    | 10.42.3.17
+   41104   | idle      | SELECT * FROM orders ORDER BY created_at DESC | 2026-10-27 07:23:12+07    | 2026-10-27 07:23:12+07    | 10.42.3.17
+   41105   | idle      | SELECT * FROM orders ORDER BY created_at DESC | 2026-10-27 07:32:42+07    | 2026-10-27 07:32:42+07    | 10.42.3.17
+   ... (tổng 20 hàng, pid 41102..41121, tất cả state=idle, query là SELECT * FROM orders ORDER BY created_at DESC (truy vấn cuối), cùng client_addr 10.42.3.17 của pod order-service) ...
+   41121   | idle      | SELECT * FROM orders ORDER BY created_at DESC | 2026-10-27 10:04:42+07    | 2026-10-27 10:04:42+07    | 10.42.3.17
+-- Không có phiên nào ở trạng thái active hoặc idle in transaction. 20/20 kết nối của order-service đang idle (phía PostgreSQL) và không được trả về pool.`,
+    },
+    {
+      name: 'hikari-and-app.log',
+      lang: 'text',
+      content: `2026-10-27 10:05:12.330 WARN  [http-nio-8080-exec-88] c.z.h.pool.HikariPool : HikariPool-1 - Timeout failure stats (total=20, active=20, idle=0, waiting=45)
+2026-10-27 10:05:12.331 ERROR [http-nio-8080-exec-88] o.a.c.c.C.[.[.[/].[dispatcherServlet] : Servlet.service() threw exception
+org.springframework.transaction.CannotCreateTransactionException: Could not open JPA EntityManager for transaction
+Caused by: java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available, request timed out after 30000ms.
+    at vn.shopvn.order.OrderRepository.findAll(OrderRepository.java:41)
+    at vn.shopvn.order.OrderService.listOrders(OrderService.java:28)
+
+# Code gốc (OrderRepository.java, chưa sửa)
+public List<Order> findAll() {
+    Connection c = dataSource.getConnection();      // mượn kết nối từ pool
+    PreparedStatement ps = c.prepareStatement("SELECT * FROM orders ORDER BY created_at DESC");
+    ResultSet rs = ps.executeQuery();
+    List<Order> list = new ArrayList<>();
+    while (rs.next()) { list.add(map(rs)); }        // <-- không gọi rs.close(), ps.close(), c.close()
+    return list;
+}`,
+    }
+  ],
+  questions: [
+    'Vì sao pool cạn (20 phiên idle trên PostgreSQL) ngay cả khi lưu lượng thấp và không có truy vấn nào đang chạy? Dẫn chứng từ pg_stat_activity.',
+    'Tại sao việc không đóng ResultSet/PreparedStatement/Connection gây rò rỉ kết nối, và garbage collector có cứu được không?',
+    'Sửa code thế nào, ngắn hạn và dài hạn, để pool không bao giờ cạn do rò rỉ?'
+  ],
+  hints: [
+    'pg_stat_activity cho thấy 20 phiên state=idle cùng truy vấn cuối là SELECT đơn hàng, đều thuộc order-service — kết nối được mở nhưng không bao giờ trả về pool.',
+    'HikariCP cho connection vào pool chỉ khi connection.close() được gọi. Không gọi close() thì connection vẫn "đang thuê" (leased) mãi, cho đến khi pool hết.',
+    'GC không giúp: Hikari pool (một singleton) giữ tham chiếu mạnh đến các connection đang leased, nên GC không thu gom chúng.'
+  ],
+  answer: `**Tóm tắt:** Một đoạn code cũ trong OrderRepository.findAll() mở Connection, PreparedStatement và ResultSet nhưng không đóng chúng (không dùng try-with-resources, không gọi close()). Mỗi request xem đơn "rò" một kết nối: kết nối được mượn từ HikariCP nhưng không bao giờ trả về pool. Sau 20 lần gọi API xem đơn rải rác trong vài giờ, toàn bộ 20 kết nối của pool bị chiếm giữ vĩnh viễn; phía Hikari chúng vẫn bị tính là đang dùng (active), còn phía PostgreSQL chúng ở trạng thái idle vì không chạy query nào. Request mới không lấy được kết nối và trả 503. PostgreSQL CPU thấp vì các kết nối này đang idle (không chạy query), chứ không phải do truy vấn nặng. Nguyên tắc: mọi tài nguyên được mượn từ pool (Connection, PreparedStatement, ResultSet) phải được đóng luôn trong cùng khối try, an toàn nhất bằng try-with-resources.
+
+### Cái gì, vì sao cần và hoạt động thế nào
+
+**Connection pool (bo kết nối):** mở một kết nối đến PostgreSQL tốn thời gian (TCP, TLS, xác thực khoảng 20–50 ms) và bộ nhớ trên server (mỗi connection là một process). Thay vì mở/mở mới mỗi request, ứng dụng mượn một kết nối từ pool, dùng xong trả lại bằng cách gọi connection.close(). Pool có số lượng giới hạn (tối đa 20). Nếu tất cả 20 kết nối đều được mượn và chưa trả lại, request mới phải chờ (waiting) đến khi hết connection timeout.
+
+**Connection, PreparedStatement, ResultSet (JDBC):** Connection là phiên làm việc với cơ sở dữ liệu. PreparedStatement là câu lệnh SQL đã được chuẩn bị. ResultSet là bảng kết quả truy vấn. Ba đối tượng này đều giữ tài nguyên (kết nối socket, bộ nhớ trên server, con trỏ truy vấn) và phải được đóng sau khi dùng.
+
+**Connection leak (rò rỉ kết nối):** khi code mở các đối tượng JDBC nhưng không đóng, kết nối vẫn được nhìn là "đang thuê" (leased) bởi pool, không thể trả về pool dùng cho request khác. Sau một thời gian, pool hết kết nối: phía Hikari không còn kết nối rảnh (active=20, idle=0) dù phía PostgreSQL các phiên đó đang idle.
+
+**Garbage Collector (GC) không cứu được:** GC chỉ thu gom đối tượng khi không còn tham chiếu nào trỏ tới nó. Hikari pool là một singleton và giữ tham chiếu mạnh đến các connection đang leased (trong danh sách kết nối đang dùng). Vì pool vẫn tham chiếu tới chúng, GC cho rằng chúng còn cần thiết và không thu gom. Kết nối chỉ thực sự được giải phóng khi gọi connection.close().
+
+### Tại sao pool cạn dù tải thấp
+
+Mỗi request gọi findAll():
+1. Mở 1 Connection từ pool (pool còn 19).
+2. Tạo PreparedStatement và ResultSet trên cùng kết nối.
+3. Đọc xong, trả về list, nhưng **không gọi rs.close(), ps.close(), c.close()**.
+4. Kết nối vẫn được Hikari nhìn là "đang thuê", không trả về pool (Hikari tính nó vào active, không phải idle).
+
+API xem đơn chỉ gọi khoảng 1 lần mỗi 9–10 phút; mỗi lần rò 1 kết nối, sau khoảng 3 giờ (20 lần, từ 07:04:12 đến 10:04:42) pool cạn hoàn toàn. Request thứ 21 trở đi (cả đặt đơn lẫn xem đơn) phải chờ 30 giây (connection timeout) rồi trả 503. pg_stat_activity cho thấy 20 phiên idle từ cùng pod — chính là 20 kết nối bị rò rỉ, chưa bao giờ đóng.
+
+### Dẫn chứng từ artifact
+
+- pg_stat_activity: **20 hàng state=idle, query là "SELECT * FROM orders ORDER BY created_at DESC" (truy vấn cuối)**, cùng client_addr 10.42.3.17 (pod order-service), không có phiên active hoặc idle in transaction. 20/20 kết nối đang idle phía PostgreSQL và không trả về pool.
+- Hikari log: **total=20, active=20, idle=0, waiting=45** — cả 20 kết nối đang bị thuê, không còn kết nối rảnh nào, 45 request xếp hàng chờ kết nối.
+- Code gốc: {{dataSource.getConnection}} nhưng không có {{c.close()}}, {{ps.close()}} và {{rs.close()}} (không có try-with-resources) → mỗi request rò 1 kết nối.
+- Thời gian: query_start cách nhau đều 9 phút 30 giây (07:04:12, 07:13:42, 07:23:12, 07:32:42, …, 10:04:42), khớp với API xem đơn gọi khoảng 1 lần mỗi 9,5 phút; đến 10:04:42 lấp đầy 20 chỗ, request chờ từ lúc đó timeout 30 giây vào 10:05:12, khớp log Hikari.
+
+### Lỗi hay gặp
+
+- **Quên đóng ResultSet/PreparedStatement/Connection:** chuẩn hay là đóng cả ba theo thứ tự ResultSet → PreparedStatement → Connection, tốt nhất bằng try-with-resources để tự động đóng theo thứ tự ngược lại, kể cả khi có exception.
+- **Ngộ nhận "pool cạn vì truy vấn nặng":** ở đây Hikari active=20, idle=0 (20 kết nối đều đang bị thuê) trong khi PostgreSQL CPU thấp và 20 phiên đều idle, không chạy query → đây là rò rỉ, không phải truy vấn nặng.
+- **Hy vọng GC thu gom kết nối:** GC không giúp vì pool giữ tham chiếu mạnh. Chỉ close() mới trả kết nối về pool.
+
+### Cách sửa
+
+**Ngay khi sự cố:**
+- Khởi động lại order-service để giải phóng pool (giải pháp tạm thời, các kết nối bị rò sẽ bị hủy khi process tắt).
+- Nếu có sẵn, giảm tạm thời số request tìm bản ghi cũ gây rò rỉ.
+
+**Dài hạn (ngăn gốc):**
+1. **Dùng try-with-resources cho mọi Connection, PreparedStatement, ResultSet:**
+
+~~~java
+public List<Order> findAll() {
+    String sql = "SELECT * FROM orders ORDER BY created_at DESC";
+    try (Connection c = dataSource.getConnection();
+         PreparedStatement ps = c.prepareStatement(sql);
+         ResultSet rs = ps.executeQuery()) {
+        List<Order> list = new ArrayList<>();
+        while (rs.next()) {
+            list.add(map(rs));
+        }
+        return list;   // rs, ps, c tự động đóng ở đây, kể cả khi có exception
+    } catch (SQLException e) {
+        throw new RuntimeException("Không thể lấy danh sách đơn hàng", e);
+    }
+}
+~~~
+
+2. **Ưu tiên Spring Data JPA / JdbcTemplate:** chúng tự quản lý đóng tài nguyên, giảm nguy cơ rò rỉ so với JDBC thuần viết tay.
+3. **Code review:** mọi nơi dùng {{dataSource.getConnection}}, {{prepareStatement}} và {{executeQuery}} phải có try-with-resources hoặc khối finally gọi close().
+4. **Giám sát:** hikaricp_connections_active, hikaricp_connections_idle, hikaricp_connections_pending; số phiên idle trên PostgreSQL (pg_stat_activity); cảnh báo khi kết nối active giữ ở mức max hoặc idle=0 kéo dài.
+5. **connection-timeout không quá lớn** và testWhileIdle/validationTimeout để phát hiện và dọn connection chết.
+
+> Senior tip: Rò rỉ connection rất khó phát hiện bằng test chức năng vì mỗi request chỉ rò một chút; lỗi chỉ lộ sau vài giờ hay vài ngày khi pool lấp đầy. Tôi bắt mọi đoạn JDBC thuần phải đi kèm try-with-resources, và trong review code, cứ thấy {{getConnection()}} hoặc {{prepareStatement()}} mà không có try-with-resources ngay cùng dòng là yêu cầu sửa. Pool cạn với active=max, idle=0 (20/20 đang bị thuê) trong khi PostgreSQL nhàn rỗi là dấu hiệu kinh điển của rò rỉ — hãy nhìn pg_stat_activity trước khi đổ lỗi cho truy vấn nặng.`,
+  rubric: [
+    'Nhận diện rò rỉ kết nối: mỗi request mở Connection/PreparedStatement/ResultSet không đóng, pool cạn với active=20, idle=0 (Hikari) dù PostgreSQL nhàn rỗi.',
+    'Dẫn chứng: pg_stat_activity 20 phiên idle cùng client_addr, Hikari total=20 active=20 idle=0 waiting=45, code thiếu close()',
+    'Giải thích vì sao GC không cứu được (pool giữ tham chiếu mạnh) và tại sao connection-timeout ngắn không trị gốc.',
+    'Đề xuất try-with-resources cho Connection/PreparedStatement/ResultSet, ưu tiên Spring Data/JdbcTemplate, code review, giám sát active/idle/pending, nêu dấu hiệu active=max, idle=0 (Hikari) trong khi DB nhàn rỗi là rò rỉ.'
+  ],
+  tags: ['connection-leak', 'jdbc', 'hikari', 'postgresql', 'connection-pool', 'resultset', 'preparedstatement']
 }
 );
 
