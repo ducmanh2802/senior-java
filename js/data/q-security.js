@@ -14805,5 +14805,119 @@ Lazy loading chỉ quyết định KHI NÀO query DB, không quyết định d�
   ],
   tags: ['Excessive Data Exposure', 'JPA', 'Lazy Loading', 'DTO', 'Jackson', 'Bidirectional Relationship'],
 },
-);
+{
+  id: 'security-172',
+  topic: 'security',
+  level: 'senior',
+  q: 'Tài khoản khách hàng bị tấn công brute force / credential stuffing thành công (attacker đã đăng nhập vào): bạn phát hiện ra sao, khôi phục quyền truy cập cho khách hàng như thế nào, và ngăn người xấu quay lại như thế nào?',
+  a: `**Tóm tắt:** Khi attacker đã đăng nhập thành công bằng credential stuffing hoặc brute force, mục tiêu là phát hiện sớm qua dấu hiệu bất thường (thiết bị lạ, địa điểm lạ, thay đổi thông tin bảo mật), thu hồi toàn bộ phiên, access token và refresh token của attacker, hoàn tác các thay đổi bảo mật attacker đã làm, buộc khách hàng đổi mật khẩu và bật MFA, rồi audit lại mọi thao tác attacker đã làm để biết thiệt hại thực sự.
 
+### Thuật ngữ cần
+- **Brute force**: tấn công thử nhiều mật khẩu khác nhau cho một tài khoản cho đến khi đúng.
+- **Credential stuffing**: attacker dùng danh sách tên đăng nhập + mật khẩu đã rò rỉ từ dịch vụ khác, thử đăng nhập vào hệ thống của bạn (vì người dùng thường lập mật khẩu ở nhiều nơi).
+- **Account takeover (ATO)**: attacker chiếm quyền kiểm soát tài khoản của người dùng hợp lệ.
+- **Session**: phiên làm việc sau khi đăng nhập; trạng thái phiên lưu ở server (DB, Redis), client chỉ giữ session id trong cookie.
+- **Token**: chuỗi thể hiện quyền truy cập (JWT hoặc opaque token) được client gửi kèm mỗi request. Access token sống ngắn (ví dụ 15 phút), refresh token sống dài (ngày, tuần) dùng để xin access token mới.
+- **Revoke**: thu hồi, làm token hoặc phiên không còn hợp lệ ngay lập tức.
+- **Device fingerprint**: dấu vết thiết bị (loại trình duyệt, hệ điều hành, màn hình, font, múi giờ) dùng để nhận diện thiết bị mà không cần cookie.
+- **MFA**: xác thực nhiều yếu tố (mật khẩu + mã OTP / vân tay / security key).
+
+### Phát hiện ATO sớm
+Dấu hiệu thường gặp:
+- Đăng nhập từ thiết bị hoặc địa điểm lạ (nước khác, ISP khác).
+- Đăng nhập từ nhiều địa điểm trong thời gian ngắn (impossible travel: khoảng cách địa lý không thể đi kịp trong khoảng thời gian đó).
+- Thay đổi mật khẩu, số điện thoại, email, thêm thiết bị MFA mới ngay sau khi đăng nhập từ thiết bị lạ.
+- Giao dịch lớn, thêm người thụ hưởng mới hoặc xem/xuất sao kê ngay sau lần đăng nhập lạ.
+
+~~~java
+public record LoginEvent(String userId, String deviceId, String ip, String country,
+                         Instant ts, boolean success) {}
+
+// history = lịch sử đăng nhập của chính user này
+public boolean isAnomalous(LoginEvent cur, List<LoginEvent> history) {
+    // Thiết bị chưa từng đăng nhập THÀNH CÔNG (lần thử sai của attacker không làm thiết bị thành "quen")
+    boolean newDevice = history.stream().filter(LoginEvent::success)
+        .noneMatch(e -> e.deviceId().equals(cur.deviceId()));
+    // Không thể di chuyển từ Việt Nam sang Mỹ trong 1 giờ
+    boolean impossibleTravel = history.stream()
+        .filter(e -> e.userId().equals(cur.userId()) && e.success())
+        .anyMatch(e -> Duration.between(e.ts(), cur.ts()).toMinutes() < 60
+            && !e.country().equals(cur.country()));
+    return newDevice || impossibleTravel;
+}
+~~~
+
+### Khôi phục quyền truy cập
+1. **Thu hồi toàn bộ phiên và token của user**: xoá mọi session server-side; thu hồi **refresh token** (nếu quên, attacker tự xin access token mới); với JWT access token (stateless, server không lưu), ghi một **mốc thu hồi** theo user trong Redis: mọi token có {{iat}} trước mốc đó bị từ chối. Cách này chỉ cần 1 key/user thay vì liệt kê từng {{jti}}, và key chỉ cần sống bằng TTL của access token (sau đó mọi token cũ đã tự hết hạn).
+2. **Hoàn tác thay đổi bảo mật của attacker**: email, số điện thoại, thiết bị MFA, người thụ hưởng được thêm/đổi sau thời điểm bị chiếm phải trả về trạng thái cũ. Nếu không, link đặt lại mật khẩu sẽ gửi thẳng cho attacker.
+3. **Buộc đổi mật khẩu**: làm hết hạn mật khẩu hiện tại, cho đặt mật khẩu mới qua kênh liên lạc đã xác thực **trước** thời điểm bị chiếm (không dùng SĐT vừa bị đổi; nghi SIM swap thì yêu cầu eKYC hoặc ra quầy).
+4. **Thông báo khách hàng**: gửi email/push ngay lập tức về đăng nhập từ thiết bị lạ, kèm hướng dẫn khôi phục nếu không phải họ.
+5. **Yêu cầu MFA**: sau khi khôi phục, bắt buộc MFA cho mọi đăng nhập từ thiết bị mới.
+
+~~~java
+// Gọi khi xác nhận ATO (SOC xác nhận hoặc khách bấm "Không phải tôi")
+public void containTakeover(String userId, String username, Instant compromisedAt) {
+    long now = Instant.now().getEpochSecond();
+    // 1. Mốc thu hồi: access token có iat < now bị từ chối; TTL = TTL access token + dư
+    redis.opsForValue().set("auth:revoked-before:" + userId, String.valueOf(now),
+        ACCESS_TOKEN_TTL.plusMinutes(5));
+    // 2. Xoá mọi session (Spring Session: FindByIndexNameSessionRepository)
+    sessionRepo.findByPrincipalName(username).keySet().forEach(sessionRepo::deleteById);
+    // 3. Thu hồi refresh token, nếu không attacker tự làm mới access token
+    refreshTokenRepo.revokeAllByUserId(userId);
+    // 4. Hoàn tác email/SĐT/thiết bị MFA attacker đổi sau compromisedAt
+    securityChangeService.rollbackSince(userId, compromisedAt);
+    userRepo.setPasswordMustChange(userId, true);
+    auditLog.record("ATO_CONTAINED", userId, "compromisedAt=" + compromisedAt);
+}
+
+// Trong bước kiểm JWT, chạy SAU khi đã verify chữ ký và exp (token phát ra luôn có iat)
+boolean isRevoked(Jwt jwt) {
+    String v = redis.opsForValue().get("auth:revoked-before:" + jwt.getSubject());
+    return v != null && jwt.getIssuedAt().getEpochSecond() < Long.parseLong(v);
+}
+~~~
+
+### Ngăn người xấu quay lại
+- **MFA bắt buộc**: cho mọi đăng nhập và thao tác nhạy cảm (chuyển tiền, thay đổi thông tin bảo mật).
+- **Device binding**: gán session với thiết bị đã xác thực; thiết bị mới phải qua OTP/MFA.
+- **Rate limit + lockout**: theo userId và IP, khoá tạm thời có thời hạn, thời gian khoá tăng dần (exponential backoff) sau nhiều lần sai, kèm CAPTCHA.
+- **Chặn mật khẩu đã rò rỉ**: khi đăng ký/đổi mật khẩu, kiểm tra với Pwned Passwords (k-anonymity: chỉ gửi 5 ký tự hex đầu của SHA-1). Spring Security 6.3+ có sẵn {{CompromisedPasswordChecker}} với cài đặt {{HaveIBeenPwnedRestApiPasswordChecker}}.
+- **Thông báo mỗi lần đăng nhập từ thiết bị mới**: khách hàng phát hiện sớm nếu có đăng nhập lạ.
+
+| Biện pháp | Chống lại | Chi phí vận hành |
+|---|---|---|
+| Thu hồi toàn bộ session + token | Attacker mất ngay quyền truy cập sau khi phát hiện | Mọi service kiểm JWT phải tra mốc thu hồi trong Redis, thêm 1 lần đọc mỗi request |
+| Buộc đổi mật khẩu | Attacker không dùng được mật khẩu cũ nữa | Gây friction cho khách hàng |
+| MFA bắt buộc | attacker có mật khẩu cũng không vào được nếu không có thiết bị thứ hai | Cần hỗ trợ người dùng không quen MFA |
+| Device binding | attacker đăng nhập từ thiết bị khác bị chặn | Fingerprint có thể bị giả mạo, dùng làm tín hiệu chứ không phải ranh giới tin cậy |
+
+### Pitfall production
+- Chỉ thu hồi session mà quên JWT đã phát: attacker vẫn dùng được JWT đến khi hết hạn (cửa sổ rủi ro bằng TTL access token).
+- Thu hồi access token nhưng quên refresh token: vài phút sau attacker lại có access token mới.
+- Không hoàn tác email/SĐT attacker đã đổi: link đặt lại mật khẩu và OTP gửi thẳng cho attacker.
+- Thông báo khách hàng quá muộn hoặc không rõ ràng: khách không biết mình bị tấn công, không kịp khôi phục.
+- Không audit lại thao tác attacker: không biết thiệt hại thực sự (dữ liệu nào bị xem, tiền nào bị chuyển).
+- Yêu cầu đổi mật khẩu qua SMS khi nghi SIM swap: attacker đang nhận OTP SMS thay khách.
+- Lockout vĩnh viễn: attacker có thể cố tình nhập sai để khóa tài khoản khách hàng (DoS tài khoản). Dùng khoá tạm có thời hạn + exponential backoff + CAPTCHA.
+
+### Ví dụ đời thực
+- **Triệu chứng**: Hệ thống ngân hàng số phát hiện 120 tài khoản bị ATO trong 1 tuần. Attacker dùng credential stuffing với proxy IP phân tán, bypass OTP SMS qua SIM swap. Khách hàng khiếu nại tiền bị chuyển đi sau khi nhận thông báo đăng nhập từ thiết bị lạ.
+- **Điều tra**: Nhật ký đăng nhập cho thấy mỗi tài khoản bị truy cập từ 2-3 nước khác nhau trong 1 giờ, và số điện thoại liên kết bị đổi ngay trước khi chuyển tiền. Root cause: không có device binding, không thu hồi toàn bộ token sau khi phát hiện đăng nhập lạ, và OTP qua SMS dễ bị lừa đổi SIM.
+- **Cách xử lý**: (1) Thu hồi toàn bộ session, JWT và refresh token của 120 tài khoản bị ảnh hưởng, trả số điện thoại liên kết về số cũ. (2) Buộc đổi mật khẩu và bật MFA. (3) Thông báo khách hàng trong 30 phút sau khi phát hiện. (4) Audit lại toàn bộ thao tác của attacker (xem hồ sơ, chuyển tiền, đổi thông tin) để bồi thường chính xác. (5) Ngăn chặn sau sự cố: bắt buộc MFA cho đăng nhập mới, device binding, chặn đăng nhập từ IP bất thường, ưu tiên TOTP/passkey thay vì OTP SMS.
+- **Kết quả đạt được**: Sau khi áp dụng, số lượng ATO giảm hơn 90% trong tháng sau; thời gian từ phát hiện đến thu hồi toàn bộ token xuống dưới 5 phút; chi phí hỗ trợ khách hàng khôi phục tài khoản giảm 70%.
+
+### Trả lời mẫu khi phỏng vấn
+"Với tài khoản đã bị chiếm qua brute force hoặc credential stuffing, tôi làm ba bước. Thứ nhất, phát hiện: theo dõi đăng nhập từ thiết bị lạ, địa điểm lạ, không thể di chuyển địa lý trong thời gian ngắn, và thay đổi thông tin bảo mật ngay sau đăng nhập. Thứ hai, khôi phục ngay lập tức: xoá mọi session, thu hồi refresh token, đặt mốc thu hồi để mọi JWT phát trước đó bị từ chối, hoàn tác email hoặc số điện thoại attacker vừa đổi, buộc đổi mật khẩu qua kênh đã xác thực từ trước, và thông báo khách hàng. Thứ ba, ngăn chặn sau sự cố: bắt buộc MFA cho thiết bị mới, gán session với thiết bị (device binding), rate limit và khoá tạm tăng dần theo userId/IP, chặn mật khẩu đã rò rỉ qua Pwned Passwords, và ưu tiên TOTP hoặc passkey thay vì OTP SMS để chặn SIM swap. Song song, tôi audit mọi thao tác của attacker để bồi thường đúng. Một sự cố thực tế, 120 tài khoản bị ATO trong 1 tuần; sau khi áp dụng quy trình thu hồi toàn bộ token và bật MFA, số lượng ATO giảm hơn 90% và thời gian khôi phục xuống dưới 5 phút."
+
+> Senior tip: **Thu hồi toàn bộ session, refresh token và JWT ngay khi phát hiện ATO** — chỉ đổi mật khẩu không đủ vì attacker vẫn giữ JWT, refresh token hoặc session hợp lệ. Thiết kế từ đầu để việc này rẻ: access token TTL ngắn (5-15 phút) cộng một mốc thu hồi theo user, thay vì denylist từng jti. Thông báo khách hàng sớm và rõ ràng, audit lại toàn bộ thao tác attacker để bồi thường, và ưu tiên MFA/device binding/passkey thay vì phụ thuộc vào OTP SMS (dễ bị SIM swap). Lockout phải có thời hạn và có trần (ví dụ tối đa 30 phút): attacker cố tình nhập sai cũng chỉ khoá được tài khoản của khách hàng hợp lệ trong thời gian ngắn.
+
+`,
+  follow: [
+    'Vì sao chỉ đổi mật khẩu không đủ sau khi phát hiện ATO, và JWT còn lại có nguy hiểm như thế nào?',
+    'Làm sao denylist JWT của một user trong Redis không ảnh hưởng hiệu năng khi user có nhiều token?',
+    'Làm sao phân biệt đăng nhập là của attacker và khách hàng thực sự đi được nước ngoài (không thể di chuyển địa lý bị báo sai)?'
+  ],
+  tags: ['Account Takeover', 'Brute Force', 'Credential Stuffing', 'ATO Recovery', 'Session Revocation', 'MFA', 'Device Binding', 'JWT Denylist'],
+},
+);

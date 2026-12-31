@@ -4216,4 +4216,955 @@ Trên production còn nên log tên listener kèm lỗi, tăng metric theo liste
     { type: 'doc', title: 'Spring Framework: Transaction-bound Events', url: 'https://docs.spring.io/spring-framework/reference/data-access/transaction/event.html', note: '@TransactionalEventListener, phase AFTER_COMMIT và fallbackExecution' },
   ],
 },
+{
+  id: 'lesson-patterns-018',
+  track: 'patterns',
+  order: 18,
+  title: 'Decorator: bọc đối tượng cùng interface để cộng thêm hành vi — thứ tự wrapper, khác Proxy, và bẫy production',
+  level: 'mid',
+  minutes: 25,
+  goals: [
+    'Giải thích được Decorator là gì và vì sao kế thừa theo tổ hợp gây bùng nổ lớp con (2^n)',
+    'Đọc và viết được chuỗi wrapper cùng interface: object gốc ở trong cùng, các decorator xếp chồng bên ngoài',
+    'Giải thích được vì sao thứ tự bọc quan trọng bằng ví dụ số cụ thể, và phân biệt Decorator với Proxy, Adapter, Chain of Responsibility',
+    'Cài đặt pipeline tính phí bằng Decorator trong Java thuần, biết các bẫy identity, đóng tài nguyên, trạng thái và làm tròn tiền',
+  ],
+  body: `**Tóm tắt:** Decorator là mẫu thiết kế cấu trúc (structural pattern) cho phép thêm hành vi vào một object **mà không sửa class của nó và không tạo vô số class con cho mỗi tổ hợp tính năng**. Cách làm: tạo các lớp bọc (wrapper) cùng hiện thực một interface với object gốc; mỗi lớp giữ tham chiếu tới object bên trong, gọi nó rồi cộng thêm phần của mình. Client vẫn làm việc qua interface chung nên không biết, và không cần biết, object thật đang được bọc bao nhiêu lớp.
+
+Ví dụ đời thường: cốc trà sữa nền giá 25.000 đ. Trân châu +5.000 đ, thạch +4.000 đ, pudding +7.000 đ. Quán không cần có sẵn thực đơn cho 8 tổ hợp topping; mỗi topping là một lớp bọc quanh "đồ uống", cộng thêm giá, và mọi thứ vẫn là một "đồ uống". Bọc bao nhiêu lớp cũng được.
+
+Thuật ngữ dùng trong bài:
+- **Interface**: hợp đồng method mà các class phải có, ví dụ {{PaymentFee}} với method {{feeFor(long amount)}}.
+- **Composition**: một object giữ tham chiếu tới object khác trong field (quan hệ HAS-A) thay vì kế thừa (IS-A).
+- **Delegation**: wrapper chuyển lời gọi cho object bên trong rồi làm thêm việc của mình.
+- **Component / ConcreteComponent / Decorator**: interface chung / object gốc thật / lớp bọc.
+
+### Vấn đề: kế thừa theo tổ hợp làm số lớp tăng theo hàm mũ
+
+Giả sử ví điện tử cần tính phí giao dịch, có ba tính năng độc lập có thể bật hoặc tắt: giảm giá theo chiến dịch, trần phí tối đa, và làm tròn lên bội số nghìn. Nếu làm bằng kế thừa, ta phải viết một class con cho **mỗi tổ hợp**:
+
+~~~java
+class BaseFee { long feeFor(long amount) { ... } }
+class DiscountFee extends BaseFee { ... }
+class CapFee extends BaseFee { ... }
+class DiscountCapFee extends BaseFee { ... }      // giảm giá + trần phí
+class DiscountCapRoundFee extends BaseFee { ... } // + làm tròn
+// còn thiếu: CapRound, DiscountRound, ... 2^3 = 8 class cho 3 tính năng
+~~~
+
+Với n tính năng bật/tắt độc lập, số class cần là 2^n (kể cả class gốc không bật gì). Ba tính năng là 8 class, bốn tính năng là 16, năm tính năng là 32. Tệ hơn:
+- Mỗi class con **chép lại** logic của tổ hợp bên dưới, sửa công thức giảm giá phải sửa trong nửa tá class.
+- Java chỉ cho **đơn kế thừa**: một class không thể vừa kế thừa {{DiscountFee}} vừa kế thừa {{CapFee}}. Kế thừa phù hợp khi biến đổi nằm trên **một trục**; ở đây các tính năng là nhiều trục độc lập có thể xếp chồng.
+- Không thể bật/tắt động theo cấu hình hay chiến dịch: tổ hợp phải được chọn lúc viết class.
+
+### Cấu trúc: các lớp bọc cùng interface, lồng vào nhau
+
+~~~flow
+title: Decorator — cùng interface, bọc lồng nhau
+dir: TB
+client((Client)) -> fee[PaymentFee: interface]: chỉ gọi feeFor
+base[BaseFee: object gốc] --> fee: implements
+dec[FeeDecorator: abstract, giữ field next] --> fee: implements
+discount[PercentDiscount] --> dec: extends
+cap[FeeCap] --> dec: extends
+~~~
+
+Mũi tên nét đứt là quan hệ kế thừa/hiện thực. Điểm mấu chốt không vẽ được bằng một mũi tên: {{FeeDecorator}} vừa **là** một {{PaymentFee}} vừa **giữ** một {{PaymentFee}} khác trong field {{next}}, nên lớp bọc có thể bọc chính một lớp bọc khác.
+
+Bốn vai trò theo GoF:
+- **Component**: interface {{PaymentFee}}, khai báo method chung {{feeFor(amount)}}.
+- **ConcreteComponent**: {{BaseFee}}, object thật phía trong cùng, tính phí nền.
+- **Decorator cơ sở**: {{FeeDecorator}}, abstract class hiện thực {{PaymentFee}} và giữ tham chiếu tới một {{PaymentFee}} khác (object được bọc).
+- **ConcreteDecorator**: {{PercentDiscount}}, {{FeeCap}} — mỗi lớp gọi object bên trong rồi thêm hành vi của mình.
+
+~~~java
+interface PaymentFee { long feeFor(long amount); }
+
+class BaseFee implements PaymentFee { ... }   // phí nền, object gốc
+
+abstract class FeeDecorator implements PaymentFee {
+    protected final PaymentFee next;            // object được bọc, cùng interface
+    protected FeeDecorator(PaymentFee next) {
+        this.next = Objects.requireNonNull(next, "next");  // bọc null là vô nghĩa: fail fast
+    }
+}
+
+class PercentDiscount extends FeeDecorator {    // giảm discountBps phần vạn (5_000 = 50%)
+    private final long discountBps;
+    PercentDiscount(PaymentFee next, long discountBps) {
+        super(next);
+        if (discountBps < 0 || discountBps > 10_000) throw new IllegalArgumentException("discountBps");
+        this.discountBps = discountBps;
+    }
+    public long feeFor(long amount) {
+        long inner = next.feeFor(amount);       // gọi vào trong đúng một lần
+        return (inner * (10_000 - discountBps) + 5_000) / 10_000;  // rồi thêm hành vi của mình
+    }
+}
+
+class FeeCap extends FeeDecorator {             // không bao giờ thu quá maxFee
+    private final long maxFee;
+    FeeCap(PaymentFee next, long maxFee) { super(next); this.maxFee = maxFee; }
+    public long feeFor(long amount) {
+        return Math.min(next.feeFor(amount), maxFee);
+    }
+}
+~~~
+
+Lắp chuỗi: object ngoài cùng là lớp được gọi đầu tiên, object trong cùng là phí nền.
+
+~~~java
+PaymentFee fee = new FeeCap(                          // lớp ngoài cùng
+        new PercentDiscount(                          // lớp giữa
+            new BaseFee(110, 2_000), 5_000),          // phí nền 1,1%, tối thiểu 2.000 đ
+        15_000);
+long result = fee.feeFor(2_000_000);
+~~~
+
+### Từng bước lời gọi đi đâu và trả về thế nào
+
+~~~seq
+title: Gọi feeFor trên chuỗi 3 lớp
+actors: Client | FeeCap | PercentDiscount | BaseFee
+Client -> FeeCap: feeFor(2.000.000)
+FeeCap -> PercentDiscount: feeFor(2.000.000)
+PercentDiscount -> BaseFee: feeFor(2.000.000)
+BaseFee --> PercentDiscount: 22.000
+PercentDiscount --> FeeCap: 11.000
+FeeCap --> Client: 11.000
+~~~
+
+1. Client chỉ giữ biến kiểu {{PaymentFee}}, không biết lớp ngoài là {{FeeCap}}.
+2. {{FeeCap.feeFor}} gọi {{next.feeFor}}, tức chuyển vào {{PercentDiscount}}.
+3. {{PercentDiscount.feeFor}} gọi tiếp vào {{BaseFee}} — object thật.
+4. {{BaseFee}} tính {{2.000.000 × 110 / 10.000 = 22.000}} đ rồi trả ra.
+5. Trên đường quay về: {{PercentDiscount}} lấy 22.000, giảm 50% còn 11.000. {{FeeCap}} lấy 11.000, so với trần 15.000, giữ 11.000.
+6. Client nhận 11.000 mà không cần biết bên trong có bao nhiêu lớp.
+
+### Cùng interface: vì sao bọc được bao nhiêu lớp cũng được
+
+Điểm cốt lõi là **decorator chính nó là một PaymentFee** (IS-A) và **giữ một PaymentFee khác** (HAS-A). Nhờ vậy bất kỳ chỗ nào nhận {{PaymentFee}} đều nhận được cả {{BaseFee}} lẫn decorator; và decorator có thể bọc một decorator khác vô hạn tầng. Đây là lý do client không cần đổi dòng nào khi thêm tính năng mới: thêm {{TieredDiscount extends FeeDecorator}} là có ngay tổ hợp với mọi decorator cũ, không sửa class nào.
+
+Cũng vì cùng interface, decorator phải **thay thế được** object gốc mà không phá kỳ vọng của client: phí trả về vẫn là số không âm, không có tác dụng phụ lạ, lỗi ném ra vẫn là lỗi nghiệp vụ đã thoả thuận. Nếu một wrapper đổi hẳn ý nghĩa method (ví dụ {{feeFor}} bỗng trả về phí của giao dịch khác) thì client sẽ tính tiền sai mà không có lỗi biên dịch nào.
+
+### Thứ tự bọc quan trọng — cùng input, khác output
+
+Các phép biến đổi không phải lúc nào cũng giao hoán (đổi chỗ cho nhau mà kết quả giống nhau). Trần phí là phép "kẹp" phi tuyến: nó cắt giá trị tại một ngưỡng. Giảm giá theo phần trăm là phép nhân. Hai phép này không giao hoán. Với phí nền 22.000 đ (1,1% của 2.000.000 đ), giảm 50%, trần 15.000 đ:
+
+| Cách bọc | Thứ tự thực thi | Kết quả |
+|---|---|---|
+| {{new FeeCap(new PercentDiscount(base, 50%), 15.000)}} | nền 22.000 → giảm 50% 11.000 → trần 11.000 | 11.000 đ |
+| {{new PercentDiscount(new FeeCap(base, 15.000), 50%)}} | nền 22.000 → trần 15.000 → giảm 50% 7.500 | 7.500 đ |
+
+Cùng một object gốc, cùng tham số, chênh nhau **3.500 đ** mỗi giao dịch. Ý nghĩa nghiệp vụ câu hỏi là: "trần phí tính trước hay sau khuyến mãi?". Nếu quy định là giảm giá trước rồi mới áp trần, chuỗi đúng phải có {{FeeCap}} ở ngoài cùng (nhớ: ngoài cùng được gọi cuối cùng). Khi có cả làm tròn, thứ tự càng nhạy: làm tròn sau mỗi bước khác với làm tròn một lần ở cuối, chênh 1–2 đồng, đủ làm đối soát lệch.
+
+Quy tắc thực dụng: **chỉ lắp chuỗi decorator ở đúng một chỗ** (một factory method hoặc builder), ví dụ {{FeePipelines.forChannel("CARD")}}, rồi viết test khẳng định thứ tự. Đừng để mỗi màn hình hay mỗi service tự {{new}} chuỗi theo ý mình.
+
+### Decorator khác Proxy, Adapter và Chain of Responsibility
+
+| Pattern | Ý định (intent) | Cấu trúc & số lớp | Ai ghép chuỗi |
+|---|---|---|---|
+| Decorator | Thêm trách nhiệm/hành vi quanh object cùng interface | Nhiều lớp bọc xếp chồng, mỗi lớp gọi vào trong rồi làm thêm | Client, factory hoặc cấu hình ghép tường minh |
+| Proxy | Kiểm soát truy cập tới object đích: lười khởi tạo, phân quyền, cache, gọi từ xa, transaction | Thường một lớp đứng trước đích, cùng interface; hay do framework sinh ra | Framework/AOP, client thường không tự xếp nhiều proxy |
+| Adapter | Đổi interface này sang interface khác để hai hệ thống nói chuyện được | Một lớp bọc, method dịch gọi sang API khác; không cộng hành vi nghiệp vụ | Người tích hợp ghép một lần |
+| Chain of Responsibility | Chuyền yêu cầu qua dãy handler; mỗi handler có thể xử lý xong dừng hoặc chuyển tiếp | Nhiều handler nối tiếp, thường mỗi handler có thể chặn luồng | Cấu hình/framework dựng chain |
+
+Proxy và Decorator **giống nhau về cấu trúc** (cùng interface, giữ tham chiếu tới object cùng kiểu) nên phỏng vấn hay hỏi khác nhau ở đâu. Câu trả lời là **ý định**: Proxy kiểm soát truy cập và thường che object đích khỏi client, thường chỉ một lớp; Decorator cộng dồn hành vi, client chủ động xếp nhiều lớp độc lập và kết hợp. Một class bọc có thể mang cả hai ý định; điều quan trọng là nói rõ bạn đang giải quyết vấn đề nào. Adapter khác ở chỗ đổi kiểu method (interface không tương thích), nên client gọi method tên khác, không phải cùng method cộng thêm hành vi. Chain of Responsibility khác ở chỗ không phải mọi handler đều tham gia và kết quả không "trả ngược qua từng lớp" theo nghĩa cộng dồn: một handler xử lý xong thì dừng.
+
+### Trong JDK và Spring
+
+- **Java I/O** là ví dụ kinh điển nhất. {{InputStream}} là Component; {{FileInputStream}}, {{ByteArrayInputStream}} là ConcreteComponent; {{FilterInputStream}} là Decorator cơ sở (giữ field {{in}} kiểu {{InputStream}}). {{BufferedInputStream}} thêm bộ đệm, {{GZIPInputStream}} thêm giải nén, {{DataInputStream}} thêm đọc kiểu dữ liệu. Chuỗi thực tế: {{new BufferedReader(new InputStreamReader(new GZIPInputStream(new FileInputStream(path)), StandardCharsets.UTF_8))}} — mỗi lớp vẫn là một {{Reader}}/{{InputStream}}, đọc một dòng cuối cùng vẫn đi qua từng lớp.
+- **Collections wrapper**: {{Collections.unmodifiableList(list)}} và {{Collections.synchronizedList(list)}} trả về object cùng interface {{List}}, nhận mọi lời gọi rồi chặn sửa hoặc thêm khóa — đúng tinh thần Decorator.
+- **Servlet/Spring**: {{HttpServletRequestWrapper}}, {{HttpServletResponseWrapper}} là decorator dùng trong filter để đọc lại body hoặc thêm header mà không đổi interface; Spring có {{TransactionAwareCacheDecorator}} bọc một {{Cache}} để hoãn ghi/xoá cache tới sau khi transaction commit.
+- **Phân biệt với AOP**: Spring AOP cũng sinh proxy bọc bean, nhưng đó là Proxy do framework tạo (để chèn transaction, security, log), không phải chuỗi decorator do nghiệp vụ tự ghép.
+
+### Bẫy production hay gặp
+
+- **Chuỗi được lắp ở nhiều nơi**: màn hình thanh toán lắp một thứ tự, màn hình ước tính phí lắp thứ tự khác. Không có lỗi biên dịch, chỉ có số tiền lệch. Hãy có một factory duy nhất và test thứ tự trên các giá trị biên.
+- **{{instanceof}} và ép kiểu**: {{new FeeCap(base, ...)}} **không phải** là instance của {{BaseFee}}. Code cũ kiểm tra {{instanceof BaseFee}} hay {{equals}} theo class sẽ hành xử sai với object đã bọc. Lập trình theo interface, đừng dựa vào class cụ thể của object được truyền vào.
+- **Trạng thái dùng chung và thread safety**: decorator là bean singleton dùng lại giữa các request thì không được lưu dữ liệu của request hiện tại vào field. Viết decorator **stateless hoặc immutable**: dữ liệu đi qua tham số và giá trị trả về. Lưu số tiền tạm vào field là race condition, hai thread ghi đè nhau.
+- **Gọi object bên trong nhiều lần**: viết {{next.feeFor(amount) + next.feeFor(amount)}} vừa nhân đôi chi phí vừa nhân đôi tác dụng phụ (nếu lớp trong ghi log, đếm metric). Luôn gọi đúng một lần, lưu vào biến cục bộ.
+- **Rò rỉ tài nguyên với I/O**: mỗi decorator phải chuyển tiếp {{close()}} xuống lớp trong. Đóng lớp ngoài cùng sẽ đóng dây chuyền tới file; nếu decorator tự viết quên chuyển tiếp {{close()}} thì file descriptor rò rỉ dù try-with-resources đã chạy. Bẫy thứ hai nằm ở constructor: {{new GZIPInputStream(fis)}} đọc header gzip ngay trong constructor và ném {{ZipException}} nếu file không phải gzip; lúc đó lớp ngoài chưa được tạo nên try-with-resources không có gì để đóng, còn {{FileInputStream}} đã mở thì rò rỉ. Cách an toàn là khai báo từng lớp thành một tài nguyên riêng: {{try (var fis = new FileInputStream(path); var gz = new GZIPInputStream(fis); var reader = new BufferedReader(new InputStreamReader(gz, StandardCharsets.UTF_8)))}}. Đóng hai lần không sao, vì hợp đồng của {{Closeable.close()}} quy định gọi trên stream đã đóng thì không có tác dụng gì.
+- **Làm tròn tiền mỗi lớp một kiểu**: dùng {{double}} cho tiền gây lệch; dùng số nguyên theo đồng hoặc {{BigDecimal}} với {{RoundingMode}} rõ ràng, và nêu rõ làm tròn ở bước nào. Làm tròn sau từng decorator khác với làm tròn một lần ở cuối.
+- **Lạm dụng**: mỗi lớp bọc thêm một tầng gọi, stack trace sâu và khó debug; nhiều decorator nhỏ trong Spring làm bean graph phức tạp. Nếu các tổ hợp cố định, ít và không xếp chồng tự do thì một hàm rõ ràng hoặc Strategy đơn giản dễ đọc hơn.
+
+Ví dụ đời thực (công ty hư cấu): ví điện tử **PayNhanh** chạy chiến dịch giảm 50% phí, đồng thời có trần phí 15.000 đ. Quy định nghiệp vụ: giảm giá trước, áp trần sau. Màn hình ước tính phí lắp đúng chuỗi {{FeeCap(PercentDiscount(base, 50%), 15.000)}}; luồng thanh toán lắp ngược {{PercentDiscount(FeeCap(base, 15.000), 50%)}}. Với giao dịch 2.000.000 đ, phí nền 22.000 đ: ước tính thu 11.000 đ, thực thu 7.500 đ, hụt 3.500 đ mỗi giao dịch. Cuối tuần có 12.000 giao dịch trong chiến dịch, hụt 12.000 × 3.500 = 42.000.000 đ; đối soát mới phát hiện vì hệ thống không báo lỗi gì. Cách sửa: gom việc lắp chuỗi vào một factory {{FeePipelines.forCheckout()}} dùng chung cho cả hai luồng, thêm test khẳng định chuỗi cho giao dịch 2.000.000 đ ra 11.000 đ và các trường hợp biên quanh ngưỡng trần; sau deploy hai luồng luôn ra cùng kết quả.
+
+### Liên hệ phỏng vấn
+
+Trả lời mẫu (khoảng 60–90 giây): "Decorator dùng khi tôi cần cộng thêm hành vi cho một object mà không muốn tạo class con cho mỗi tổ hợp tính năng. Tôi có một interface chung, ví dụ PaymentFee, một object gốc BaseFee, và các lớp bọc như PercentDiscount hay FeeCap cũng hiện thực PaymentFee, giữ một PaymentFee bên trong rồi gọi vào đó trước khi thêm hành vi của mình. Nhờ cùng interface, tôi xếp chồng bao nhiêu lớp cũng được và client không biết đang bọc mấy lớp. Ví dụ tôi gặp thật là pipeline tính phí giao dịch: phí nền, giảm giá, trần phí, làm tròn. Thứ tự bọc rất quan trọng: với phí 22.000, giảm 50% rồi áp trần 15.000 ra 11.000, còn áp trần trước rồi giảm ra 7.500, nên tôi gom việc lắp chuỗi vào một factory và viết test cho thứ tự. Decorator khác Proxy ở ý định: Proxy kiểm soát truy cập và thường do framework tạo, Decorator cộng dồn hành vi và do client hoặc cấu hình ghép. Trong JDK, java.io là ví dụ điển hình: BufferedInputStream, GZIPInputStream bọc InputStream. Tôi tránh lạm dụng khi chỉ có một tổ hợp cố định hoặc khiến stack trace và bean graph quá phức tạp."
+
+Interviewer hay hỏi tiếp:
+- Vì sao không dùng kế thừa? Vì kế thừa chỉ chạy trên một trục và Java đơn kế thừa; n tổ hợp cần 2^n lớp, decorator cộng dồn theo chiều sâu.
+- Decorator khác Chain of Responsibility thế nào? Mọi decorator đều tham gia và kết quả đi ngược ra qua từng lớp; chain thì một handler có thể xử lý xong và dừng.
+- Nếu cần đổi hành vi lúc chạy thì sao? Decorator ghép được lúc chạy: một factory đọc cấu hình hoặc chiến dịch đang bật rồi dựng chuỗi tương ứng; các lớp bọc nhỏ và stateless nên dựng rẻ và cache được theo kênh. Nếu phải chọn giữa những chuỗi hoàn toàn khác nhau theo từng request thì kết hợp Strategy để chọn chuỗi.
+- Bẫy với I/O? Decorator tự viết phải chuyển tiếp close() xuống lớp trong. Ngoài ra, nếu constructor của lớp bọc có thể ném lỗi (GZIPInputStream đọc header ngay khi tạo), hãy khai báo từng lớp là một tài nguyên riêng trong try-with-resources để lớp trong vẫn được đóng.
+
+> Senior tip: Decorator chỉ thắng khi các tính năng **thật sự độc lập và xếp chồng tự do**. Nếu chỉ có hai tổ hợp cố định, một hàm thuần với vài dòng tham số dễ đọc hơn ba tầng wrapper. Khi dùng, hãy viết test cho **thứ tự chuỗi** và đưa toàn bộ việc lắp chuỗi về một chỗ; lỗi Decorator trên production hầu hết không phải lỗi từng lớp mà là lỗi ghép thứ tự hoặc ghép thiếu lớp ở một nhánh code.`,
+  exercises: [
+    {
+      title: 'Pipeline tính phí giao dịch bằng Decorator: BaseFee, PercentDiscount, FeeCap và kiểm tra thứ tự bọc',
+      prompt: `Ví điện tử hư cấu cần tính phí giao dịch theo chuỗi decorator. Tiền và phí đều là số đồng kiểu long, amount không âm.
+
+Interface {{PaymentFee}} có một method {{feeFor(long amount)}}. Hãy cài đặt:
+- {{BaseFee(basisPoints, minFee)}}: phí = amount × basisPoints / 10.000, **làm tròn nửa lên** tới đồng, nhưng không thấp hơn {{minFee}}. Ví dụ 110 bps (1,1%) của 2.000.000 đ là 22.000 đ; của 100.000 đ là 1.100 đ nên nâng lên mức tối thiểu 2.000 đ; 110 bps của 11.500 đ là 126,5 đ nên thành 127 đ. Tính hoàn toàn bằng số nguyên, không dùng double. Ném {{IllegalArgumentException}} nếu basisPoints hoặc minFee âm, hoặc amount âm.
+- {{FeeDecorator}}: abstract class hiện thực {{PaymentFee}}, giữ tham chiếu {{next}} tới object được bọc; constructor ném {{NullPointerException}} khi next là null.
+- {{PercentDiscount(next, discountBps)}}: giảm {{discountBps}} phần vạn của phí bên trong (5.000 = giảm 50%), **làm tròn nửa lên** tới đồng sau khi giảm. Công thức với phí trong là inner: inner × (10.000 − discountBps) / 10.000, làm tròn nửa lên. Ném {{IllegalArgumentException}} nếu discountBps nằm ngoài khoảng 0..10.000.
+- {{FeeCap(next, maxFee)}}: trả về phí bên trong nhưng không vượt quá {{maxFee}} (tức lấy giá trị nhỏ hơn). Ném {{IllegalArgumentException}} nếu maxFee âm.
+
+Mỗi decorator chỉ được gọi {{next.feeFor(amount)}} **một lần** và không được chứa if-else theo loại decorator khác. Test sẽ ghép chuỗi theo nhiều thứ tự khác nhau bằng implementation của riêng bạn, nên client chỉ làm việc qua {{PaymentFee}}; một test dùng {{PaymentFee}} giả có đếm số lần gọi để kiểm tra yêu cầu gọi một lần. Có 9 test case.`,
+      starter: `interface PaymentFee {
+    // amount >= 0, đơn vị đồng
+    long feeFor(long amount);
+}
+
+// Phí nền: phần trăm theo basis point (110 = 1,1%), làm tròn nửa lên, không dưới minFee
+class BaseFee implements PaymentFee {
+    private final long basisPoints;
+    private final long minFee;
+
+    BaseFee(long basisPoints, long minFee) {
+        this.basisPoints = basisPoints;
+        this.minFee = minFee;
+    }
+
+    public long feeFor(long amount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+// Lớp bọc cơ sở: giữ một PaymentFee bên trong
+abstract class FeeDecorator implements PaymentFee {
+    protected final PaymentFee next;
+
+    protected FeeDecorator(PaymentFee next) {
+        this.next = next;
+    }
+}
+
+// Giảm discountBps phần vạn của phí bên trong, làm tròn nửa lên
+class PercentDiscount extends FeeDecorator {
+    private final long discountBps;
+
+    PercentDiscount(PaymentFee next, long discountBps) {
+        super(next);
+        this.discountBps = discountBps;
+    }
+
+    public long feeFor(long amount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+// Trần phí: không thu quá maxFee
+class FeeCap extends FeeDecorator {
+    private final long maxFee;
+
+    FeeCap(PaymentFee next, long maxFee) {
+        super(next);
+        this.maxFee = maxFee;
+    }
+
+    public long feeFor(long amount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static <T extends Throwable> T expect(Class<T> type, Runnable r) {
+        try { r.run(); }
+        catch (Throwable t) {
+            if (type.isInstance(t)) return type.cast(t);
+            throw new AssertionError("expected " + type.getSimpleName() + " got " + t);
+        }
+        throw new AssertionError("expected " + type.getSimpleName() + " but nothing was thrown");
+    }
+    static PaymentFee base() { return new BaseFee(110, 2_000); }
+    static long charge(PaymentFee fee, long amount) { return fee.feeFor(amount); }
+    public static void main(String[] args) {
+        check("base fee is percent with minimum", () -> {
+            eq(22_000L, base().feeFor(2_000_000));
+            eq(2_000L, base().feeFor(100_000));
+        });
+        check("base fee rounds half up in exact integer math", () -> {
+            eq(127L, new BaseFee(110, 0).feeFor(11_500));
+            eq(10_001L, new BaseFee(100, 0).feeFor(1_000_050));
+        });
+        check("discount decorator wraps inner fee and rounds half up", () -> {
+            PaymentFee p = new PercentDiscount(base(), 5_000);
+            eq(11_000L, p.feeFor(2_000_000));
+            eq(1_000L, p.feeFor(100_000));
+            eq(7_501L, new PercentDiscount(new BaseFee(100, 0), 2_500).feeFor(1_000_050));
+        });
+        check("cap decorator never charges more than maxFee", () -> {
+            eq(15_000L, new FeeCap(base(), 15_000).feeFor(2_000_000));
+            eq(22_000L, new FeeCap(base(), 50_000).feeFor(2_000_000));
+        });
+        check("order of wrapping changes the result", () -> {
+            PaymentFee discountThenCap = new FeeCap(new PercentDiscount(base(), 5_000), 15_000);
+            PaymentFee capThenDiscount = new PercentDiscount(new FeeCap(base(), 15_000), 5_000);
+            eq(11_000L, discountThenCap.feeFor(2_000_000));
+            eq(7_500L, capThenDiscount.feeFor(2_000_000));
+        });
+        check("three decorators stack and still satisfy PaymentFee", () -> {
+            PaymentFee p = new FeeCap(new PercentDiscount(new PercentDiscount(base(), 2_500), 5_000), 9_000);
+            eq(8_250L, p.feeFor(2_000_000));
+            eq(8_250L, charge(p, 2_000_000));
+        });
+        check("each decorator calls the inner fee exactly once", () -> {
+            long[] calls = {0};
+            PaymentFee counting = amount -> { calls[0]++; return 22_000L; };
+            eq(11_000L, new FeeCap(new PercentDiscount(counting, 5_000), 15_000).feeFor(2_000_000));
+            eq(1L, calls[0]);
+        });
+        check("null inner component fails fast", () -> {
+            expect(NullPointerException.class, () -> new PercentDiscount(null, 5_000));
+            expect(NullPointerException.class, () -> new FeeCap(null, 1_000));
+        });
+        check("discount outside 0..10000 is rejected", () -> {
+            expect(IllegalArgumentException.class, () -> new PercentDiscount(base(), -1));
+            expect(IllegalArgumentException.class, () -> new PercentDiscount(base(), 10_001));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `interface PaymentFee {
+    // amount >= 0, đơn vị đồng
+    long feeFor(long amount);
+}
+
+// Phí nền: phần trăm theo basis point (110 = 1,1%), làm tròn nửa lên, không dưới minFee
+class BaseFee implements PaymentFee {
+    private final long basisPoints;
+    private final long minFee;
+
+    BaseFee(long basisPoints, long minFee) {
+        if (basisPoints < 0) throw new IllegalArgumentException("basisPoints must be >= 0");
+        if (minFee < 0) throw new IllegalArgumentException("minFee must be >= 0");
+        this.basisPoints = basisPoints;
+        this.minFee = minFee;
+    }
+
+    public long feeFor(long amount) {
+        if (amount < 0) throw new IllegalArgumentException("amount must be >= 0");
+        // + 5_000 trước khi chia 10_000 = làm tròn nửa lên, toàn bộ bằng số nguyên
+        long fee = (amount * basisPoints + 5_000) / 10_000;
+        return Math.max(fee, minFee);
+    }
+}
+
+// Lớp bọc cơ sở: giữ một PaymentFee bên trong
+abstract class FeeDecorator implements PaymentFee {
+    protected final PaymentFee next;
+
+    protected FeeDecorator(PaymentFee next) {
+        this.next = Objects.requireNonNull(next, "next");
+    }
+}
+
+// Giảm discountBps phần vạn của phí bên trong, làm tròn nửa lên
+class PercentDiscount extends FeeDecorator {
+    private final long discountBps;
+
+    PercentDiscount(PaymentFee next, long discountBps) {
+        super(next);
+        if (discountBps < 0 || discountBps > 10_000) {
+            throw new IllegalArgumentException("discountBps must be in 0..10000, got " + discountBps);
+        }
+        this.discountBps = discountBps;
+    }
+
+    public long feeFor(long amount) {
+        long inner = next.feeFor(amount);            // gọi vào trong đúng một lần
+        long keep = 10_000 - discountBps;            // 5_000 => giữ 50%
+        return (inner * keep + 5_000) / 10_000;      // rồi làm tròn nửa lên
+    }
+}
+
+// Trần phí: không thu quá maxFee
+class FeeCap extends FeeDecorator {
+    private final long maxFee;
+
+    FeeCap(PaymentFee next, long maxFee) {
+        super(next);
+        if (maxFee < 0) throw new IllegalArgumentException("maxFee must be >= 0");
+        this.maxFee = maxFee;
+    }
+
+    public long feeFor(long amount) {
+        return Math.min(next.feeFor(amount), maxFee);
+    }
+}`,
+      hints: [
+        'Mỗi decorator gọi {{next.feeFor(amount)}} đúng một lần, lưu vào biến cục bộ {{inner}} rồi mới áp phần của mình; gọi hai lần sẽ nhân đôi chi phí.',
+        'Làm tròn nửa lên bằng số nguyên: với mẫu số 10.000 thì cộng 5.000 trước khi chia, ví dụ {{(inner * (10_000 - discountBps) + 5_000) / 10_000}}.',
+        'Kiểm tra next khác null trong constructor của {{FeeDecorator}} bằng {{Objects.requireNonNull}}, và kiểm tra khoảng hợp lệ của tham số ngay trong constructor của từng decorator.',
+      ],
+      explain: `**Lời giải:** mỗi decorator gọi {{next.feeFor(amount)}} đúng một lần, lưu vào biến {{inner}}, rồi áp phép biến đổi của mình. {{BaseFee}} tính {{(amount * basisPoints + 5_000) / 10_000}} để làm tròn nửa lên hoàn toàn bằng số nguyên (không có sai số nhị phân như double), sau đó {{Math.max}} với {{minFee}}. {{PercentDiscount}} giữ lại {{10_000 - discountBps}} phần vạn của phí bên trong và làm tròn nửa lên: với phí 10.001 đ giảm 25% cho 7.500,75 đ nên thành 7.501 đ. {{FeeCap}} chỉ lấy {{Math.min}} với trần.
+
+{{FeeDecorator}} giữ field {{next}} và kiểm tra null ngay lúc khởi tạo, nên lỗi lắp chuỗi sai nổ ngay tại chỗ {{new}} thay vì lúc gọi {{feeFor}}. Các constructor kiểm tra khoảng tham số (discountBps từ 0 tới 10.000) để cấu hình sai bị chặn sớm. Vì cả ba lớp đều hiện thực {{PaymentFee}}, chúng bọc lẫn nhau được: test lắp {{FeeCap(PercentDiscount(base, 50%), 15.000)}} ra 11.000 đ, còn đảo thứ tự {{PercentDiscount(FeeCap(base, 15.000), 50%)}} ra 7.500 đ. Client chỉ cầm biến kiểu {{PaymentFee}}, không cần biết chuỗi dài bao nhiêu.
+
+### Lỗi hay gặp
+- **Gọi {{next.feeFor}} nhiều lần** trong một decorator: nhân đôi chi phí và nhân đôi tác dụng phụ (log, metric, gọi API tỉ giá) của lớp trong; test bọc một {{PaymentFee}} giả có bộ đếm và khẳng định nó chỉ được gọi đúng một lần qua cả chuỗi.
+- **Quên chuyển tiếp lời gọi**: decorator trả một công thức riêng mà không gọi {{next.feeFor(amount)}} thì mọi lớp bên trong bị bỏ qua; test thứ tự và ba decorator lồng nhau bắt lỗi này.
+- **Dùng {{double}} để tính phí**: tính 1,1% của 11.500 đ bằng {{11_500 * 0.011}} ra 126.49999999999999 (0,011 không biểu diễn chính xác được ở hệ nhị phân), {{Math.round}} thành 126 thay vì 127; lệch 1 đồng làm đối soát báo chênh. Giữ toàn bộ phép tính bằng số nguyên (hoặc {{BigDecimal}} có {{RoundingMode}} rõ ràng).
+- **Công thức giảm giá sai**: viết {{inner / 2}} cho giảm 50% là chia nguyên cắt bỏ phần lẻ (11.001 / 2 ra 5.500, trong khi làm tròn nửa lên phải là 5.501) và không dùng được cho tỉ lệ khác; dùng {{discountBps}} và mẫu số 10.000, nhớ cộng 5.000 để làm tròn nửa lên.
+- **Không kiểm tra tham số ở constructor**: cấu hình discountBps âm hay lớn hơn 10.000 chỉ lộ ra khi có giao dịch, muộn và khó truy vết; fail fast ngay khi dựng chuỗi.
+- **Bọc null**: không kiểm tra {{next}} dẫn tới {{NullPointerException}} sâu trong lời gọi; {{Objects.requireNonNull}} ở {{FeeDecorator}} gom việc kiểm tra về một chỗ.
+- **Trộn trách nhiệm**: nhét if-else theo loại decorator vào {{FeeCap}} hay {{PercentDiscount}} phá mục tiêu; mỗi decorator chỉ biết một phép biến đổi và không phụ thuộc decorator khác.
+
+Về tràn số: phép nhân {{inner * keep}} bằng long an toàn với phí giao dịch thông thường (tới cỡ 9 × 10^14 đồng trước khi tràn); nếu hệ thống xử lý số tiền lớn hơn nhiều thì dùng {{Math.multiplyExact}} để ném lỗi khi tràn hoặc chuyển sang {{BigDecimal}}.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Có 4 tính năng phụ độc lập, mỗi tính năng bật hoặc tắt (như giảm giá, trần phí, làm tròn, bảo hiểm). Nếu làm bằng kế thừa một lớp con cho mỗi tổ hợp thì cần tối đa bao nhiêu lớp (kể cả lớp gốc không bật tính năng nào)?',
+      options: [
+        '4 lớp',
+        '8 lớp',
+        '16 lớp',
+        '5 lớp',
+      ],
+      answer: 2,
+      explain: 'Mỗi tính năng có 2 trạng thái bật/tắt độc lập nên số tổ hợp là 2^4 = 16, kể cả tổ hợp không bật tính năng nào (lớp gốc). 4 là số tính năng, 5 là 4 + 1, 8 là 2^3 ứng với 3 tính năng. Với Decorator chỉ cần 1 lớp gốc và 4 lớp bọc, ghép chuỗi theo tổ hợp mong muốn lúc chạy.',
+    },
+    {
+      q: 'Phí nền là 22.000 đ. Chuỗi decorator là {{new FeeCap(new PercentDiscount(base, 5_000), 15_000)}} (giảm 50%, trần 15.000). Kết quả {{feeFor}} là bao nhiêu?',
+      options: [
+        '7.500 đ',
+        '11.000 đ',
+        '15.000 đ',
+        '10.000 đ',
+      ],
+      answer: 1,
+      explain: 'Lời gọi đi từ lớp ngoài vào trong rồi kết quả trả ngược ra: BaseFee tính 22.000, PercentDiscount giảm 50% còn 11.000, FeeCap so với trần 15.000 và giữ 11.000. 7.500 đ là kết quả của thứ tự ngược lại (áp trần trước 15.000 rồi giảm 50%). 15.000 đ là trần nhưng phí sau giảm đã thấp hơn trần. 10.000 đ không ứng với phép tính nào ở đây.',
+    },
+    {
+      q: 'Điều nào mô tả đúng khác biệt về ý định giữa Decorator và Proxy?',
+      options: [
+        'Decorator đổi interface của object, còn Proxy giữ nguyên interface',
+        'Decorator luôn chỉ có một lớp bọc, còn Proxy luôn có nhiều lớp',
+        'Proxy cộng dồn hành vi nghiệp vụ, còn Decorator kiểm soát quyền truy cập',
+        'Cả hai cùng interface và cùng giữ tham chiếu tới object cùng kiểu, nhưng Decorator ghép nhiều lớp để thêm trách nhiệm, còn Proxy kiểm soát truy cập và thường do framework tạo',
+      ],
+      answer: 3,
+      explain: 'Hai pattern giống cấu trúc nhưng khác ý định: Decorator thêm hành vi và client/cấu hình ghép chuỗi, Proxy kiểm soát truy cập (lười khởi tạo, quyền, cache, remote, transaction) và thường chỉ một lớp do framework sinh ra. Phương án đầu sai vì cả hai đều giữ interface (đổi interface là Adapter). Phương án hai sai vì Decorator xếp chồng nhiều lớp, Proxy thường một lớp. Phương án ba đảo ngược ý định của hai pattern.',
+    },
+    {
+      q: 'Trong Java I/O, chuỗi {{new BufferedReader(new InputStreamReader(new GZIPInputStream(new FileInputStream(path))))}} được đóng bằng try-with-resources trên biến BufferedReader. Điều gì đúng về tài nguyên bên dưới?',
+      options: [
+        'Đóng lớp ngoài cùng gọi close() xuống chuyền qua từng wrapper tới FileInputStream, nên file được đóng, miễn là mỗi wrapper chuyển tiếp close() đúng',
+        'Chỉ BufferedReader được đóng; FileInputStream vẫn mở và rò rỉ file descriptor cho tới khi JVM thoát',
+        'GZIPInputStream tự đóng FileInputStream nhưng InputStreamReader thì không, nên phải đóng riêng InputStreamReader',
+        'Try-with-resources không gọi close() trên wrapper mà chỉ giải phóng bộ đệm, nên phải tự gọi close thủ công',
+      ],
+      answer: 0,
+      explain: 'Mỗi wrapper trong JDK hiện thực close() bằng cách đóng object bên trong, nên đóng lớp ngoài cùng sẽ đóng dây chuyền tới FileInputStream và giải phóng file descriptor. Phương án hai sai vì FileInputStream có được đóng. Phương án ba sai vì InputStreamReader cũng chuyển tiếp close() xuống stream bên dưới. Phương án cuối sai vì try-with-resources gọi close() trên biến khai báo (lớp ngoài cùng). Lưu ý: điều này chỉ đúng khi cả chuỗi đã dựng xong. Nếu constructor của GZIPInputStream ném lỗi (file không phải gzip) thì FileInputStream đã mở sẽ rò rỉ, nên an toàn nhất là khai báo từng lớp là một tài nguyên riêng. Bài học cho decorator tự viết: nếu override close(), phải chuyển tiếp xuống lớp trong.',
+    },
+  ],
+  related: ['patterns-013', 'patterns-030', 'patterns-007', 'patterns-024'],
+  tags: ['decorator', 'composition', 'fee-pipeline', 'wrapper-order', 'java-io'],
+  refs: [
+    { type: 'doc', title: 'Decorator Pattern', url: 'https://refactoring.guru/design-patterns/decorator', note: 'cấu trúc GoF, ví dụ wrapper và so sánh với Proxy, Adapter' },
+    { type: 'doc', title: 'Java 17 API: FilterInputStream', url: 'https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/io/FilterInputStream.html', note: 'lớp decorator cơ sở trong java.io, giữ field in và chuyển tiếp lời gọi' },
+  ],
+},
+{
+  id: 'lesson-patterns-019',
+  track: 'patterns',
+  order: 19,
+  title: 'Template Method: lớp cha khoá khung thuật toán (validate → xử lý → ghi log), lớp con chỉ điền bước hook — và khi nào nên đổi sang Strategy',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Nhận ra khung thuật toán lặp lại ở nhiều class và tách các bước biến đổi thành abstract method hoặc hook, giữ thứ tự cố định trong một template method final',
+    'Phân biệt abstract step (bắt buộc) với hook (có thân mặc định, tuỳ chọn override) và giải thích vì sao template method nên final',
+    'So sánh Template Method (kế thừa) với Strategy (composition), nhận biết dấu hiệu kế thừa sâu và fragile base class để tránh',
+    'Cài đặt khung xử lý báo cáo validate → process → log bằng Java 17 thuần và kiểm soát thứ tự bước bằng test',
+  ],
+  body: `**Tóm tắt:** Template Method (mẫu phương thức mẫu) là mẫu thiết kế hành vi (behavioral pattern) trong đó **lớp cha định nghĩa khung thuật toán gồm các bước theo thứ tự cố định**, còn lớp con chỉ điền hoặc tuỳ biến từng bước. Khung nằm trong một method thường được đánh dấu {{final}} để không ai đổi được thứ tự; các bước biến đổi là method trừu tượng (bắt buộc lớp con cài đặt) hoặc hook (có thân mặc định, lớp con muốn thì override). Nhờ vậy logic chung chỉ viết một lần, còn phần khác nhau vẫn tách riêng được từng class.
+
+Ví dụ đời thường: quy trình pha một ly cà phê của chuỗi quán: lấy ly → cho nguyên liệu → pha bằng nước nóng → rót ra cốc → thêm gia vị. Hai bước giữa và cuối khác nhau giữa cà phê đen, latte hay cappuccino, nhưng thứ tự chung thì không đổi. Quán viết một "công thức khung" duy nhất; mỗi loại đồ uống chỉ mô tả phần nguyên liệu và gia vị của mình.
+
+Thuật ngữ dùng trong bài:
+- **Abstract class**: lớp trừu tượng không tạo object trực tiếp được, dùng làm lớp cha để lớp con kế thừa.
+- **Template method**: method trong lớp cha mô tả khung thuật toán, gọi lần lượt các bước.
+- **Abstract step**: method trừu tượng bắt buộc lớp con phải cài đặt, nếu quên thì không biên dịch được.
+- **Hook**: method có cài đặt mặc định (ví dụ rỗng hoặc kiểm tra cơ bản); lớp con **có thể** override khi cần. Tiếng Việt hay gọi là "điểm móc".
+- **Fragile base class**: hiện tượng sửa lớp cha làm lớp con hỏng ngầm, điển hình của kế thừa sâu.
+
+### Vấn đề: khung thuật toán bị chép sang nhiều class
+
+Đội báo cáo của công ty hư cấu cần xuất báo cáo ra CSV, PDF và Excel. Mỗi class tự viết đủ các bước:
+
+~~~java
+class CsvReportJob {
+    List<String> run(List<String> input) {
+        // 1. validate
+        // 2. transform sang định dạng CSV
+        // 3. log kết quả
+        return result;
+    }
+}
+class PdfReportJob {
+    List<String> run(List<String> input) {
+        // 1. validate   (chép lại)
+        // 2. transform sang PDF
+        // 3. log kết quả (chép lại)
+        return result;
+    }
+}
+~~~
+
+Mùi code ở đây không nằm ở từng bước, mà ở **thứ tự và quy tắc chung** bị nhân bản:
+- Thêm một bước mới (ví dụ che thông tin cá nhân sau validate) phải sửa cả ba class; quên một class là có luồng dữ liệu đi vòng qua bước kiểm tra.
+- Thứ tự bước có thể lệch nhau giữa các class (class A log trước khi transform, class B log sau) mà không ai phát hiện.
+- Quy tắc bất biến như "không bao giờ xử lý dữ liệu chưa validate" hay "luôn ghi log" chỉ là quy ước miệng, không có gì cưỡng chế.
+
+### Cấu trúc: lớp cha giữ khung, lớp con điền các bước
+
+~~~flow
+title: Template Method — khung ReportPipeline
+dir: TB
+client((Job scheduler)) -> run[run: final, khung cố định]
+run -> val[validate: hook mặc định]
+run -> proc[process: abstract, bắt buộc]
+run -> log[log: hook mặc định]
+proc --> csv[CsvReportPipeline]
+proc --> pdf[PdfReportPipeline]
+~~~
+
+Hai vai trò theo GoF:
+- **AbstractClass** ({{ReportPipeline}}): khai báo template method {{run}} và các method bước {{validate}}, {{process}}, {{log}}. Nó biết thuật toán tổng thể nhưng không biết chi tiết từng bước.
+- **ConcreteClass** ({{CsvReportPipeline}}, {{PdfReportPipeline}}): override các bước cần khác. Chúng chỉ cài đặt từng bước, không quyết định thứ tự.
+
+~~~java
+abstract class ReportPipeline {
+    // Template method: khung cố định, con không được đổi thứ tự
+    final List<String> run(List<String> input) {
+        List<String> validated = validate(input);   // bước 1
+        List<String> processed = process(validated); // bước 2
+        log(processed);                             // bước 3
+        return processed;
+    }
+
+    // Hook: có thân mặc định, lớp con có thể override để thêm luật riêng
+    protected List<String> validate(List<String> input) {
+        if (input == null) throw new IllegalArgumentException("input is null");
+        List<String> cleaned = new ArrayList<>();
+        for (String row : input) {
+            if (row == null) continue;
+            String trimmed = row.trim();
+            if (!trimmed.isEmpty()) cleaned.add(trimmed);
+        }
+        if (cleaned.isEmpty()) throw new IllegalArgumentException("report has no rows");
+        return cleaned;
+    }
+
+    // Abstract step: bắt buộc lớp con cài đặt
+    protected abstract List<String> process(List<String> rows);
+
+    // Hook tuỳ chọn: mặc định không làm gì
+    protected void log(List<String> rows) { }
+}
+
+class CsvReportPipeline extends ReportPipeline {
+    private final List<String> logged = new ArrayList<>();
+    List<String> loggedRows() { return List.copyOf(logged); }
+
+    @Override
+    protected List<String> process(List<String> rows) {
+        List<String> out = new ArrayList<>();
+        for (String row : rows) out.add("CSV|" + row);
+        return out;
+    }
+
+    @Override
+    protected void log(List<String> rows) {
+        logged.addAll(rows);   // ghi log kết quả đã xử lý, không phải dữ liệu thô
+    }
+}
+~~~
+
+### Từng bước hoạt động
+
+~~~seq
+title: Chạy một báo cáo CSV
+actors: Scheduler | ReportPipeline | CsvReportPipeline
+Scheduler -> ReportPipeline: run(input)
+ReportPipeline -> ReportPipeline: validate(input) (hook)
+ReportPipeline -> CsvReportPipeline: process(rows) (override)
+CsvReportPipeline --> ReportPipeline: rows đã biến đổi
+ReportPipeline -> CsvReportPipeline: log(rows) (override)
+ReportPipeline --> Scheduler: processed rows
+~~~
+
+1. Scheduler gọi {{run(input)}} trên biến kiểu {{ReportPipeline}}. Method {{run}} là {{final}} nên không class con nào override được khung này.
+2. {{run}} gọi {{validate(input)}}. Đây là **dynamic dispatch** của Java: JVM chọn bản cài đặt dựa trên object thực tế lúc chạy. Nếu lớp con không override, bản mặc định của lớp cha chạy (trim, bỏ dòng trống, chặn input rỗng).
+3. Kết quả validate được truyền vào {{process}}. Vì {{process}} là abstract, mỗi lớp con buộc phải có bản riêng; nếu lớp mới quên, compiler báo lỗi ngay.
+4. {{log}} nhận **kết quả đã xử lý**. Lớp con không override thì hook rỗng chạy, không lỗi.
+5. {{run}} trả về kết quả {{process}} cho người gọi.
+
+Cơ chế này được gọi là **Hollywood principle** ("đừng gọi chúng tôi, chúng tôi sẽ gọi bạn"): lớp con không tự điều phối luồng, nó chỉ cung cấp các mảnh ghép; lớp cha mới là nơi gọi từng mảnh theo đúng thứ tự.
+
+### Abstract step hay hook? Vì sao template method nên final?
+
+**Abstract step** phù hợp khi mọi lớp con **bắt buộc** phải có hành vi khác nhau, ví dụ {{process}} chuyển dữ liệu sang định dạng xuất. Compiler là hàng rào: thêm một abstract step mới buộc mọi lớp con cập nhật (ồn ào nhưng an toàn, không bỏ sót).
+
+**Hook** phù hợp khi đa số lớp con dùng hành vi mặc định và chỉ vài class cần thay đổi, ví dụ {{log}}, hoặc {{validate}} đa số dùng kiểm tra chung, class đặc biệt override và gọi {{super.validate}} rồi thêm luật riêng. Lưu ý ngược lại: nếu hook có thân quan trọng (như {{validate}}) mà lớp con override **không gọi** {{super.validate}}, nó vô tình bỏ mất kiểm tra mặc định — hãy ghi rõ trong javadoc hoặc tách thành {{final validate}} gọi hook nhỏ hơn {{doValidate}}.
+
+Đánh dấu {{final}} cho template method để bảo vệ **bất biến của khung**:
+- Không ai override {{run}} để bỏ bước validate hay đảo thứ tự log.
+- Yêu cầu kiểm toán (audit) hay bảo mật, ví dụ luôn che dữ liệu cá nhân trước khi ghi log, được cưỡng chế bởi compiler thay vì dựa vào kỷ luật con người.
+- Lớp con chỉ có thể tác động qua các bước được thiết kế sẵn, nên hành vi dễ dự đoán và test hơn.
+
+Lưu ý với Spring: proxy CGLIB là một lớp con được sinh lúc chạy, nên không override được method {{final}}. Spring Boot (từ 2.x, gồm cả 3.x và 4.x) mặc định dùng proxy CGLIB ngay cả khi bean có interface ({{spring.aop.proxy-target-class=true}}); Spring Framework thuần chỉ dùng CGLIB khi bean không hiện thực interface nào. Hệ quả: {{@Transactional}} đặt trên một template method {{final}} bị bỏ qua mà không báo lỗi. Tệ hơn, lời gọi method {{final}} chạy thẳng trên object proxy chứ không chuyển tới bean thật; field của object proxy (kể cả dependency được tiêm) đều là {{null}}, nên nếu method final đọc field thì dễ gặp {{NullPointerException}} khó hiểu. Đặt transaction ở service gọi vào template method, hoặc tách template method và method giao dịch thành hai bean riêng.
+
+### Kế thừa sâu và fragile base class: khi nào Template Method phản tác dụng
+
+Template Method phụ thuộc vào kế thừa, nên nó thừa hưởng mọi điểm yếu của kế thừa:
+
+- **Lớp cha gọi method overridable trong constructor**: constructor lớp cha chạy trước khi field của lớp con được khởi tạo. Nếu constructor gọi {{validate}} hay {{process}} (đã bị lớp con override), bản override chạy trên field còn {{null}} hoặc 0 → lỗi rất khó hiểu. Quy tắc: constructor chỉ nên gọi method {{private}} hoặc {{final}} không phụ thuộc state lớp con.
+- **Fragile base class**: lớp cha thêm một lời gọi tới hook cũ vào giữa khung, hoặc đổi thứ tự gọi, làm lớp con đang chạy ổn bỗng sai mà không sửa gì ở lớp con. Ví dụ lớp cha đổi để gọi {{log}} trước {{process}} cho "đẹp log", class con giả định log nhận kết quả đã xử lý bị vỡ.
+- **Kế thừa sâu nhiều tầng**: A → B → C, muốn biết lời gọi {{process}} chạy bản nào phải lần theo cả cây; lớp giữa thêm state, lớp dưới override không gọi {{super}} làm mất hành vi lớp giữa. Debug stack sâu, khó suy luận.
+- **Đơn kế thừa**: một lớp con không thể vừa theo khung {{ReportPipeline}} vừa theo khung {{AuditableJob}} khác; muốn ghép hai trách nhiệm phải dùng composition.
+- **Phụ thuộc protected API**: nhiều field/method {{protected}} biến lớp cha thành hợp đồng nội bộ khó đổi; đổi một field protected có thể phá lớp con ở nơi khác.
+
+Hệ quả: **ưu tiên khung mỏng, ít bước, hook nhỏ**; nếu thấy mình override gần hết method hoặc cần kế thừa 3 tầng, đó là tín hiệu nên đổi sang composition.
+
+### Template Method hay Strategy?
+
+| Tiêu chí | Template Method | Strategy |
+|---|---|---|
+| Cơ chế | Kế thừa (IS-A): lớp con là một biến thể của khung | Composition (HAS-A): Context giữ một object chiến lược |
+| Thời điểm chọn | Cố định theo class, chọn lúc biên dịch/tạo object | Chọn lúc chạy, tiêm vào hoặc tra registry theo request |
+| Cái gì cố định | Khung và thứ tự các bước | Không bắt buộc khung; toàn bộ thuật toán thay được |
+| Ghép nhiều biến thể | Khó: Java đơn kế thừa, muốn kết hợp phải thêm tầng | Dễ: bọc, ghép, hoán đổi từng phần độc lập |
+| Test | Phải tạo lớp con (hoặc anonymous class) để kiểm từng bước | Truyền fake/mock strategy vào Context, test cô lập hơn |
+| Thêm bước mới | Sửa lớp cha; abstract step làm mọi lớp con phải cập nhật | Thêm decorator hoặc strategy mới, không sửa class cũ |
+| Ví dụ | HttpServlet.service gọi doGet/doPost; ReportPipeline | Comparator; FeePolicy theo kênh thanh toán |
+
+Không phải chọn một trong hai một cách tuyệt đối. Thiết kế tốt hay **kết hợp**: Template Method giữ vòng đời và thứ tự (mở tài nguyên, validate, transaction, đóng tài nguyên), còn bước biến đổi được giao cho một Strategy tiêm từ ngoài. {{JdbcTemplate}} của Spring làm đúng như vậy: method {{execute}} cố định việc lấy connection, tạo statement, chạy, dịch {{SQLException}} và giải phóng tài nguyên; phần biến đổi (gắn tham số, đọc từng dòng) là các callback {{PreparedStatementCreator}}, {{RowMapper}}, {{ResultSetExtractor}} do người dùng truyền vào.
+
+Quy tắc chọn nhanh:
+- **Khung nhiều bước cố định, phần lớn code dùng chung, ít biến thể rõ ràng** → Template Method. Ví dụ luồng nhập báo cáo có validate, xử lý, log; các định dạng chỉ khác bước biến đổi.
+- **Biến thể độc lập, có thể kết hợp hoặc đổi theo request/cấu hình** → Strategy (hoặc Decorator nếu cộng dồn theo chiều sâu).
+- **Chỉ có một implementation** → đừng tạo abstract class; viết một hàm bình thường, khi nào xuất hiện biến thể thứ hai hãy tách.
+- **Các bước biến đổi gần như toàn bộ thuật toán** → Template Method chỉ còn cái vỏ rỗng, dùng Strategy/composition gọn hơn.
+
+### Trong JDK và Spring
+
+- **{{HttpServlet.service(HttpServletRequest, HttpServletResponse)}}** (Jakarta Servlet API): method này là template method — cố định việc nhận request rồi điều phối theo HTTP method tới {{doGet}}, {{doPost}}, {{doPut}}, {{doDelete}}… Lớp con override các method {{doXxx}}. Đừng override {{service}} trừ khi thật sự hiểu mình đang làm gì.
+- **{{AbstractApplicationContext.refresh()}}** của Spring Framework 6: khung khởi động context theo thứ tự cố định (chuẩn bị refresh, nạp bean factory, gọi BeanFactoryPostProcessor, đăng ký BeanPostProcessor, khởi tạo bean singleton, hoàn tất refresh). Nhiều bước là {{protected}} hook để lớp con như web context hay reactive context override (ví dụ {{onRefresh}}, {{postProcessBeanFactory}}).
+- **{{JdbcTemplate}}**: như đã nói ở trên, khung vòng đời JDBC ở lớp cha, callback là Strategy.
+- **{{InputStream.read(byte[], int, int)}}**: bản mặc định có vòng lặp gọi method trừu tượng {{read()}} cho tới khi đọc đủ hoặc hết stream; lớp con chỉ cài đặt {{read()}} đọc một byte.
+
+### Bẫy production hay gặp
+
+- **Template method không {{final}}**: lớp con override để "tối ưu" hoặc "tạm bỏ bước" trong lúc hotfix, bất biến kiểm toán hay validate biến mất âm thầm. Hãy để {{final}} và viết test khẳng định thứ tự các bước.
+- **Hook bị override mà không gọi {{super}}**: ví dụ class con override {{validate}} chỉ kiểm tra luật riêng, quên kiểm tra cơ bản (null, dòng trống) của lớp cha. Ghi rõ hợp đồng, hoặc tách khung {{final}} gọi các hook nhỏ để không thể vô tình bỏ sót.
+- **Gọi hook overridable trong constructor**: field lớp con chưa khởi tạo, bản override chạy với giá trị mặc định của kiểu (null/0) và ném lỗi khó lần. Chỉ gọi method final hoặc private trong constructor.
+- **Quá nhiều abstract step**: mỗi lớp con phải viết nhiều method rỗng hoặc ném {{UnsupportedOperationException}} cho bước không dùng. Tách bước không bắt buộc thành hook có mặc định; giữ số bước nhỏ.
+- **Lớp cha phình to thành "god base class"**: nhét mọi khung của mọi nghiệp vụ vào một lớp cha chung để "tái sử dụng". Lớp con kéo theo cả đống dependency không dùng; hãy mỗi khung một abstract class mỏng hoặc dùng composition.
+- **Kế thừa sâu 3–4 tầng**: khó biết bản override nào chạy, thêm field protected dễ vỡ; dừng ở 1 tầng cha + lớp con, hoặc đổi sang Strategy/callback.
+- **Không test thứ tự**: chỉ test từng lớp con mà không test rằng khung chạy validate trước process rồi mới log. Một thay đổi trong lớp cha đảo thứ tự sẽ lọt ra production.
+- **Đặt transaction/annotation lên method final**: như đã nói, CGLIB không proxy method final; transaction bị bỏ qua mà không có lỗi rõ ràng. Đặt ở tầng gọi vào.
+
+Ví dụ đời thực (công ty hư cấu): sàn **TradeLua** xuất báo cáo đối soát đêm ra CSV, PDF, Excel. Ba class mỗi class chép 60 dòng khung (validate, transform, log). Khi kiểm toán yêu cầu thêm bước "che số điện thoại" ngay sau validate, dev sửa CSV và PDF, quên class Excel vì nó nằm ở module export riêng. Bốn đêm sau, báo cáo Excel gửi đối tác chứa số điện thoại thật của 7.400 dòng (4 đêm × 1.850 dòng), hệ thống không có lỗi nào vì code vẫn chạy đúng theo lớp đó. Xử lý: tách khung thành {{ReportPipeline}} với {{run}} là {{final}} gọi {{validate}} (hook) → che dữ liệu → {{process}} (abstract) → {{log}} (hook). Bước che dữ liệu là một method {{private}} do {{run}} gọi ngay sau {{validate}}, không đặt trong hook {{validate}}, nên lớp con override {{validate}} mà quên gọi {{super}} cũng không bỏ được bước này. Ba class giảm còn mỗi class khoảng 15 dòng chỉ cài {{process}} và {{log}}. Lần thêm bước kiểm tra tiếp theo chỉ sửa một file và có test khẳng định thứ tự bước; không lặp lại sự cố.
+
+### Liên hệ phỏng vấn
+
+Trả lời mẫu (khoảng 60–90 giây): "Template Method dùng khi nhiều class có chung một khung thuật toán theo thứ tự cố định, chỉ khác vài bước. Tôi đưa khung đó lên lớp cha thành một method final, ví dụ run() gọi validate rồi process rồi log; các bước bắt buộc là abstract để compiler nhắc lớp con cài đặt, các bước tuỳ chọn là hook có thân mặc định. Lớp cha là nơi duy nhất quyết định thứ tự, nên invariant như luôn validate trước khi xử lý được cưỡng chế, và lớp con không thể bỏ bước bằng cách override run(). Tôi so với Strategy: Strategy dùng composition, ghép một đối tượng chiến lược vào Context và đổi được lúc chạy, còn Template Method dùng kế thừa nên cố định theo class. Thực tế tôi hay kết hợp cả hai: khung vòng đời dùng Template Method, phần biến đổi giao cho Strategy callback, giống JdbcTemplate với RowMapper. Tôi tránh Template Method khi chỉ có một implementation, khi các bước biến đổi gần như toàn bộ thuật toán, hoặc khi cây kế thừa sâu vì dễ gặp fragile base class; và không bao giờ để lớp cha gọi hook overridable trong constructor."
+
+Interviewer hay hỏi tiếp:
+- Vì sao template method nên final? Để lớp con không đổi thứ tự hay bỏ bước kiểm tra/audit; bất biến khung do lớp cha bảo vệ.
+- Làm sao test template method? Test qua các lớp con thật hoặc anonymous class override hook, kiểm tra cả kết quả lẫn thứ tự gọi; với hook kiểm tra có thể truyền recorder.
+- Hook khác abstract method thế nào? Abstract bắt buộc cài đặt lúc biên dịch; hook có mặc định và lớp con tuỳ chọn override.
+- Khi nào đổi sang Strategy? Khi biến thể độc lập, cần đổi theo request/cấu hình, cần ghép nhiều hành vi, hoặc cây kế thừa bắt đầu sâu và khó theo dõi.
+
+> Senior tip: Template Method là pattern "ngầm" nhiều nhất trong framework: bạn gặp nó mỗi khi override {{doGet}} của servlet hay {{onRefresh}} của Spring. Khi tự viết, hãy giữ khung chỉ vài bước, đánh dấu {{final}}, và kiểm tra xem có đang ép lớp con kế thừa cả đống thứ không cần hay không. Nếu câu trả lời là có, hãy đổi phần biến đổi thành Strategy/callback và giữ kế thừa chỉ cho khung mỏng. Một dấu hiệu tốt: thêm định dạng báo cáo mới chỉ cần thêm một class nhỏ, không sửa lớp cha hay các định dạng cũ.`,
+  exercises: [
+    {
+      title: 'Khung xử lý báo cáo validate → process → log: Template Method final với hook mặc định và abstract step',
+      prompt: `Hãy cài đặt khung xử lý báo cáo dạng văn bản bằng Java thuần.
+
+Lớp trừu tượng {{ReportPipeline}} có:
+- {{final List<String> run(List<String> input)}}: template method cố định thứ tự: gọi {{validate(input)}} lấy danh sách đã làm sạch, truyền cho {{process}} lấy kết quả, gọi {{log}} với kết quả đã xử lý, rồi trả về kết quả của {{process}}. Nếu {{validate}} ném lỗi thì lỗi đó lan ra người gọi, còn {{process}} và {{log}} không được chạy.
+- {{protected List<String> validate(List<String> input)}} (hook mặc định): nếu input là null ném {{IllegalArgumentException}}; bỏ các phần tử null; trim từng dòng và bỏ dòng rỗng; nếu sau khi làm sạch không còn dòng nào thì ném {{IllegalArgumentException}}. Trả về danh sách mới đã làm sạch, không sửa danh sách gốc.
+- {{protected abstract List<String> process(List<String> rows)}}: bước biến đổi bắt buộc lớp con cài đặt.
+- {{protected void log(List<String> rows)}} (hook tuỳ chọn): mặc định không làm gì.
+
+Lớp {{CsvReportPipeline extends ReportPipeline}} có:
+- {{process}}: biến mỗi dòng đã validate thành {{"CSV|" + dòng}} (ví dụ "alpha" thành "CSV|alpha"), giữ nguyên thứ tự.
+- {{log}}: ghi lại các dòng đã xử lý vào danh sách nội bộ; {{List<String> loggedRows()}} trả bản sao bất biến của danh sách đó.
+
+Test sẽ tạo anonymous subclass để kiểm tra thứ tự validate → process → log, override validate có gọi {{super.validate}}, và kiểm tra {{run}} là {{final}} bằng reflection. Có 7 test case.`,
+      starter: `abstract class ReportPipeline {
+    // Template method: giữ đúng thứ tự validate -> process -> log
+    final List<String> run(List<String> input) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    // Hook mặc định: làm sạch input, ném lỗi nếu không còn dòng nào
+    protected List<String> validate(List<String> input) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    // Abstract step: bắt buộc lớp con cài đặt
+    protected abstract List<String> process(List<String> rows);
+
+    // Hook tuỳ chọn: mặc định không làm gì
+    protected void log(List<String> rows) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class CsvReportPipeline extends ReportPipeline {
+    private final List<String> logged = new ArrayList<>();
+
+    List<String> loggedRows() {
+        return List.copyOf(logged);
+    }
+
+    @Override
+    protected List<String> process(List<String> rows) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    @Override
+    protected void log(List<String> rows) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static <T extends Throwable> T expect(Class<T> type, Runnable r) {
+        try { r.run(); }
+        catch (Throwable t) {
+            if (type.isInstance(t)) return type.cast(t);
+            throw new AssertionError("expected " + type.getSimpleName() + " got " + t);
+        }
+        throw new AssertionError("expected " + type.getSimpleName() + " but nothing was thrown");
+    }
+    static ReportPipeline passThrough() {
+        return new ReportPipeline() {
+            @Override protected List<String> process(List<String> rows) { return new ArrayList<>(rows); }
+        };
+    }
+    public static void main(String[] args) {
+        check("default validate trims rows and drops blank ones", () -> {
+            eq(Arrays.asList("alpha", "beta"),
+                    passThrough().run(Arrays.asList("  alpha  ", null, "", "   ", "beta")));
+            List<String> input = new ArrayList<>(Arrays.asList(" a ", " b "));
+            passThrough().run(input);
+            eq(Arrays.asList(" a ", " b "), input);
+        });
+        check("default validate rejects null or empty input", () -> {
+            expect(IllegalArgumentException.class, () -> passThrough().run(null));
+            expect(IllegalArgumentException.class, () -> passThrough().run(Collections.emptyList()));
+            expect(IllegalArgumentException.class, () -> passThrough().run(Arrays.asList("  ", null)));
+        });
+        check("csv pipeline transforms validated rows and logs processed result", () -> {
+            CsvReportPipeline p = new CsvReportPipeline();
+            eq(Arrays.asList("CSV|alpha", "CSV|beta"), p.run(Arrays.asList(" alpha ", "", "beta")));
+            eq(Arrays.asList("CSV|alpha", "CSV|beta"), p.loggedRows());
+        });
+        check("subclass can override validate and extend via super", () -> {
+            ReportPipeline p = new ReportPipeline() {
+                @Override protected List<String> validate(List<String> input) {
+                    List<String> rows = super.validate(input);
+                    for (String row : rows) {
+                        if (row.startsWith("BAD")) throw new IllegalArgumentException("bad row: " + row);
+                    }
+                    return rows;
+                }
+                @Override protected List<String> process(List<String> rows) { return new ArrayList<>(rows); }
+            };
+            eq(Arrays.asList("ok"), p.run(Arrays.asList(" ok ", "  ")));
+            expect(IllegalArgumentException.class, () -> p.run(Arrays.asList("ok", "BAD row")));
+        });
+        check("steps always run in validate, process, log order", () -> {
+            List<String> events = new ArrayList<>();
+            ReportPipeline p = new ReportPipeline() {
+                @Override protected List<String> validate(List<String> input) {
+                    List<String> rows = super.validate(input);
+                    events.add("validate");
+                    return rows;
+                }
+                @Override protected List<String> process(List<String> rows) {
+                    events.add("process");
+                    List<String> out = new ArrayList<>();
+                    for (String row : rows) out.add(row.toUpperCase());
+                    return out;
+                }
+                @Override protected void log(List<String> rows) {
+                    events.add("log:" + rows.size());
+                }
+            };
+            eq(Arrays.asList("ONE", "TWO"), p.run(Arrays.asList("one", "two")));
+            eq(Arrays.asList("validate", "process", "log:2"), events);
+            expect(IllegalArgumentException.class, () -> p.run(Arrays.asList("  ")));
+            eq(Arrays.asList("validate", "process", "log:2"), events);
+        });
+        check("log is an optional hook: no override still works", () -> {
+            eq(Arrays.asList("x"), passThrough().run(Arrays.asList("x")));
+        });
+        check("template method run() is final", () -> {
+            try {
+                java.lang.reflect.Method m = ReportPipeline.class.getDeclaredMethod("run", List.class);
+                if (!java.lang.reflect.Modifier.isFinal(m.getModifiers())) {
+                    throw new AssertionError("ReportPipeline.run must be final");
+                }
+            } catch (NoSuchMethodException e) {
+                throw new AssertionError("ReportPipeline.run is missing", e);
+            }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `abstract class ReportPipeline {
+    // Template method: giữ đúng thứ tự validate -> process -> log
+    final List<String> run(List<String> input) {
+        List<String> validated = validate(input);
+        List<String> processed = process(validated);
+        log(processed);
+        return processed;
+    }
+
+    // Hook mặc định: làm sạch input, ném lỗi nếu không còn dòng nào
+    protected List<String> validate(List<String> input) {
+        if (input == null) {
+            throw new IllegalArgumentException("input is null");
+        }
+        List<String> cleaned = new ArrayList<>();
+        for (String row : input) {
+            if (row == null) continue;
+            String trimmed = row.trim();
+            if (!trimmed.isEmpty()) cleaned.add(trimmed);
+        }
+        if (cleaned.isEmpty()) {
+            throw new IllegalArgumentException("report has no rows");
+        }
+        return cleaned;
+    }
+
+    // Abstract step: bắt buộc lớp con cài đặt
+    protected abstract List<String> process(List<String> rows);
+
+    // Hook tuỳ chọn: mặc định không làm gì
+    protected void log(List<String> rows) {
+    }
+}
+
+class CsvReportPipeline extends ReportPipeline {
+    private final List<String> logged = new ArrayList<>();
+
+    List<String> loggedRows() {
+        return List.copyOf(logged);
+    }
+
+    @Override
+    protected List<String> process(List<String> rows) {
+        List<String> out = new ArrayList<>();
+        for (String row : rows) {
+            out.add("CSV|" + row);
+        }
+        return out;
+    }
+
+    @Override
+    protected void log(List<String> rows) {
+        logged.addAll(rows);
+    }
+}`,
+      hints: [
+        '{{run}} chỉ là ba dòng theo đúng thứ tự: gọi {{validate}}, truyền kết quả vào {{process}}, gọi {{log}} với kết quả đã xử lý, rồi trả kết quả đó. Đánh dấu {{final}} để khung không bị override.',
+        'Trong {{validate}} đừng sửa danh sách đầu vào: tạo {{new ArrayList<>()}}, duyệt từng phần tử, bỏ null, dùng {{trim()}} và bỏ dòng rỗng; cuối cùng nếu danh sách rỗng thì ném {{IllegalArgumentException}}.',
+        'Hook {{log}} mặc định để thân rỗng; {{CsvReportPipeline}} override {{process}} (thêm tiền tố "CSV|") và {{log}} (cộng dồn vào danh sách riêng) rồi trả bản sao bằng {{List.copyOf}}.',
+      ],
+      explain: `**Lời giải:** {{ReportPipeline.run}} là template method {{final}}: gọi {{validate}}, rồi {{process}}, rồi {{log}} và trả về kết quả {{process}}. Vì {{run}} là {{final}}, lớp con không thể đổi thứ tự hay bỏ bước; chúng chỉ điền vào các bước mà khung gọi. {{validate}} là hook mặc định: kiểm tra null, bỏ phần tử null, trim và bỏ dòng trống, nếu rỗng thì ném {{IllegalArgumentException}}, và trả về danh sách mới để không sửa input của người gọi. Lớp con muốn thêm luật thì override {{validate}}, gọi {{super.validate(input)}} rồi kiểm tra thêm.
+
+{{process}} là abstract step nên compiler bắt mọi lớp con phải cài đặt; {{CsvReportPipeline.process}} biến mỗi dòng thành {{"CSV|" + dòng}}. {{log}} là hook tuỳ chọn: lớp cha để thân rỗng, nên một subclass không quan tâm log vẫn chạy {{run}} bình thường; {{CsvReportPipeline}} override để cộng dồn các dòng đã xử lý vào danh sách và {{loggedRows}} trả {{List.copyOf}} để người ngoài không sửa được nội bộ. Thứ tự {{validate}} → {{process}} → {{log}} được test bằng một subclass ghi lại sự kiện vào danh sách; {{loggedRows}} nhận kết quả đã xử lý chứ không phải dữ liệu thô, chứng tỏ log chạy sau process.
+
+### Lỗi hay gặp
+- **Quên đánh dấu {{run}} là {{final}}**: test reflection bắt lỗi này; nếu không final, lớp con có thể override để bỏ validate hoặc log, phá bất biến của khung.
+- **Để hook {{log}} mặc định vẫn ném lỗi** (quên xoá dòng TODO): {{log}} là hook tuỳ chọn, mặc định phải không làm gì; ném {{UnsupportedOperationException}} biến nó thành abstract step giả, subclass đơn giản không chạy được.
+- **Sửa trực tiếp danh sách input trong {{validate}}**: người gọi bị thay đổi dữ liệu ngoài ý muốn (test kiểm tra list gốc không đổi). Luôn tạo list mới.
+- **Bỏ sót null hoặc dòng chỉ có khoảng trắng**: {{row.trim().isEmpty()}} phải chạy sau khi kiểm tra {{row == null}}, và input/danh sách rỗng phải ném {{IllegalArgumentException}} như mô tả.
+- **Override {{validate}} mà không gọi {{super.validate}}**: mất luôn việc trim và chặn danh sách rỗng của lớp cha; test override kiểm tra bằng cách gọi {{super.validate}} rồi thêm luật.
+- **Gọi {{log}} trước {{process}} hoặc truyền dữ liệu thô cho {{log}}**: log sẽ ghi số liệu chưa biến đổi, sai dấu vết kiểm toán; test thứ tự và {{loggedRows}} bắt được.
+- **Làm {{process}} trả về chính list đầu vào**: hai lớp gọi nhau có thể sửa chung một list; trả về list mới cho an toàn.
+
+Nhớ giới hạn của mẫu này: nếu bước biến đổi phải đổi theo từng request hay ghép nhiều biến thể độc lập, hãy tách {{process}} thành Strategy tiêm vào thay vì tạo mỗi biến thể một subclass.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao template method {{run}} nên được đánh dấu {{final}}?',
+      options: [
+        'Để lớp con không override được khung, không đổi thứ tự hay bỏ bước validate/ghi log mà lớp cha bảo đảm',
+        'Để tăng tốc độ gọi method nhờ JIT biết không có override',
+        'Vì Java bắt buộc mọi method gọi method trừu tượng đều phải final',
+        'Để cho phép lớp con override {{run}} nhưng vẫn gọi được {{super.run}}',
+      ],
+      answer: 0,
+      explain: 'Mục đích chính là bảo vệ bất biến của khung: lớp cha cố định thứ tự các bước và các bước bắt buộc, lớp con chỉ cung cấp phần biến đổi qua hook/abstract step. Lý do hiệu năng không đứng vững: HotSpot JIT tự phân tích cây class đang nạp (class hierarchy analysis) và inline được method không bị override dù không có final, nên final không phải lý do thiết kế ở đây. Java không bắt buộc final cho template method; nhiều khung để non-final nhưng khi đó lớp con có thể phá thứ tự. Nếu final thì lớp con không thể override {{run}} để gọi {{super.run}}, nên phương án cuối sai.',
+    },
+    {
+      q: 'Trong {{ReportPipeline}}, {{process}} là abstract còn {{log}} có thân rỗng. Điều gì đúng?',
+      options: [
+        'Lớp con bắt buộc cài đặt cả hai method',
+        'Lớp con không cần cài {{process}} vì lớp cha có thể tự xử lý',
+        'Lớp con bắt buộc cài {{process}} (nếu không sẽ không biên dịch), còn {{log}} là hook tuỳ chọn có thể override hoặc bỏ qua',
+        '{{log}} cũng là abstract step nên subclass nào không override sẽ ném lỗi lúc chạy',
+      ],
+      answer: 2,
+      explain: 'Abstract method bắt buộc lớp con cài đặt, nếu thiếu thì lỗi biên dịch — đó là lý do {{process}} được chọn làm abstract step. {{log}} có thân mặc định (rỗng) nên là hook: subclass không override vẫn chạy bình thường, subclass nào cần ghi log thì override. Lớp cha không tự xử lý thay {{process}} được vì nó không biết định dạng cụ thể. Hook mặc định không ném lỗi lúc chạy.',
+    },
+    {
+      q: 'Một khung xử lý đơn hàng có 5 bước cố định theo thứ tự (kiểm tra giỏ, giữ kho, tính phí, thu tiền, xác nhận). Bước thu tiền khác nhau theo kênh thanh toán và phải chọn theo từng request. Thiết kế hợp lý nhất là gì?',
+      options: [
+        'Tạo 4 subclass, mỗi subclass chép 5 bước và chỉ khác bước thu tiền',
+        'Đưa toàn bộ 5 bước vào một method với chuỗi if-else theo kênh thanh toán',
+        'Bỏ lớp cha, mỗi kênh thanh toán viết một class riêng hoàn toàn độc lập, kể cả phần lặp lại 4 bước kia',
+        'Dùng Template Method cho khung 5 bước, đánh dấu final, và đưa bước thu tiền thành Strategy được tiêm/chọn theo request',
+      ],
+      answer: 3,
+      explain: 'Khung 5 bước cố định và dùng chung phần lớn logic nên Template Method hợp lý; phần biến đổi độc lập và đổi theo từng request thì Strategy là lựa chọn tốt hơn subclass. Đáp án A là bùng nổ lớp con và lặp code, thêm kênh mới phải chép cả khung; subclass còn cố định theo class nên không chọn theo request được nếu không thêm tầng điều phối. Đáp án B làm hàm phình to, thêm kênh phải sửa method đang chạy ổn. Đáp án C lặp lại 4 bước ở mọi kênh, sửa khung phải sửa nhiều nơi. Kết hợp cả hai đúng là cách JdbcTemplate làm: khung vòng đời cố định, callback xử lý biến đổi.',
+    },
+    {
+      q: 'Lỗi nào sau đây có thể làm lớp con nhận giá trị null hoặc 0 trong field khi bản override của hook chạy?',
+      options: [
+        'Đánh dấu template method là {{final}}',
+        'Gọi một method overridable (hook) từ constructor của lớp cha',
+        'Cho hook {{log}} thân rỗng',
+        'Tách một bước bắt buộc thành abstract method',
+      ],
+      answer: 1,
+      explain: 'Khi constructor lớp cha chạy, phần khởi tạo field của lớp con chưa chạy xong; nếu constructor gọi method đã bị lớp con override, bản override thực thi trên field còn giá trị mặc định (null/0) nên lỗi rất khó lần. Template method final là biện pháp bảo vệ, không gây lỗi. Hook rỗng là thiết kế hợp lệ cho bước tuỳ chọn. Tách bước bắt buộc thành abstract method là bình thường và được compiler kiểm tra.',
+    },
+  ],
+  related: ['patterns-014', 'patterns-031', 'patterns-008', 'patterns-007'],
+  tags: ['template-method', 'hook', 'inheritance', 'fragile-base-class', 'report-pipeline'],
+  refs: [
+    { type: 'doc', title: 'Template Method Pattern', url: 'https://refactoring.guru/design-patterns/template-method', note: 'cấu trúc GoF, hook, và so sánh với Strategy' },
+    { type: 'doc', title: 'Spring Framework API: JdbcTemplate', url: 'https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/jdbc/core/JdbcTemplate.html', note: 'khung vòng đời JDBC cố định kết hợp callback RowMapper/ResultSetExtractor' },
+  ],
+},
 );

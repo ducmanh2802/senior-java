@@ -20045,4 +20045,315 @@ Cổng thanh toán cho mỗi API key tối đa 100 request/giây, burst 200. M�
   ],
   tags: ['live-coding', 'rate limiter', 'token bucket', 'ReentrantLock', 'Condition', 'per-key', 'Redis', 'eviction']
 },
+{
+  id: 'jvm-130',
+  topic: 'jvm',
+  level: 'senior',
+  q: 'Service latency thấp (JDK 21, G1, -Xmx6g) chuẩn bị chuyển sang Generational ZGC để hạ p99. Vì sao cùng một dữ liệu mà live set lại tăng khoảng 20–30% (ZGC không dùng compressed oops) và ZGC cần thêm headroom, và bạn tính lại -Xmx cùng memory limit của pod bằng số liệu đo được thế nào?',
+  a: `**Tóm tắt:** Đổi G1 sang Generational ZGC không chỉ là đổi flag. ZGC dùng colored pointer nên luôn tắt compressed oops: mỗi reference tốn 8 byte thay vì 4, live set của heap nhiều reference tăng khoảng 20–30%. ZGC còn dọn rác song song với ứng dụng, nên heap phải có headroom để ứng dụng tiếp tục cấp phát trong lúc GC chạy. Vì vậy phải đo lại live set trên ZGC, cộng headroom theo allocation rate, rồi mới chốt -Xmx và memory limit; giữ nguyên cấu hình cũ là đường ngắn nhất tới allocation stall hoặc OOMKilled.
+
+### Compressed oops là gì và vì sao ZGC không dùng được
+- Với heap dưới khoảng 32 GB, HotSpot lưu reference dưới dạng offset 32 bit (dịch 3 bit vì object căn lề 8 byte), nên một field kiểu object hay một ô của {{Object[]}} chỉ tốn **4 byte**. G1, Parallel, Serial đều bật mặc định ({{UseCompressedOops=true}}).
+- ZGC giấu metadata của GC (trạng thái mark, remap) ngay trong các bit của con trỏ: đó là **colored pointer**. Con trỏ phải đủ 64 bit để chứa cả địa chỉ lẫn các bit màu, nên khi bật {{-XX:+UseZGC}} JVM tự đặt {{UseCompressedOops=false}}. Compressed class pointers vẫn bật, nên header object vẫn 12 byte.
+- Kết quả: mọi field reference và mọi ô mảng reference **gấp đôi**. {{byte[]}}, {{long[]}} và field primitive không đổi, nên mức tăng phụ thuộc tỉ lệ reference trong heap.
+
+| Object (header 12 byte, căn lề 8) | G1, compressed oops | ZGC |
+|---|---|---|
+| {{HashMap.Node}} (hash + 3 reference) | 32 byte | 40 byte |
+| {{String}} (chưa tính {{byte[]}} bên trong) | 24 byte | 32 byte |
+| record có 3 field reference | 24 byte | 40 byte |
+| Bảng băm 2 triệu ô | 8 MB | 16 MB |
+
+### Đo thay vì đoán
+~~~java
+import java.lang.management.ManagementFactory;
+import java.util.*;
+
+public class Footprint {
+    record Order(Long id, String status, List<String> tags) {}
+
+    static long usedAfterGc() throws Exception {
+        for (int i = 0; i < 3; i++) { System.gc(); Thread.sleep(200); }   // dọn rác trước khi đo
+        return ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed();
+    }
+
+    public static void main(String[] args) throws Exception {
+        int n = 1_000_000;
+        long before = usedAfterGc();
+        Map<Long, Order> cache = new HashMap<>(n * 2);   // nhiều reference: Node, Long, record, List
+        for (long i = 0; i < n; i++) {
+            cache.put(i, new Order(i, i % 2 == 0 ? "PAID" : "NEW", List.of("vip")));
+        }
+        long after = usedAfterGc();                       // cache còn dùng ở dòng dưới nên vẫn sống
+        System.out.printf("%d bytes/entry (%d entry)%n", (after - before) / n, cache.size());
+    }
+}
+// java -Xmx2g -XX:+UseG1GC Footprint                         -> 137 bytes/entry
+// java -Xmx2g -XX:+UseZGC Footprint                          -> 178-180 bytes/entry (+30%)
+// java -Xmx2g -XX:+UseG1GC -XX:-UseCompressedOops Footprint  -> 178 bytes/entry
+~~~
+Dòng thứ ba chứng minh nguyên nhân là compressed oops chứ không phải "ZGC tốn bộ nhớ" chung chung: G1 tắt compressed oops cho ra đúng con số của ZGC. Số đo trên JDK 17 (ZGC non-generational); Generational ZGC của JDK 21 có cùng layout object vì cũng tắt compressed oops. Heap thật có nhiều {{byte[]}} (body JSON, buffer) nên thường tăng ít hơn, khoảng 10–25%: hãy đo trên live set thật của service.
+
+### Vì sao ZGC cần headroom lớn hơn G1
+1. G1 dọn young gen bằng pause stop-the-world: trong lúc pause không thread nào cấp phát, GC copy object sống rồi trả lại cả vùng eden. Heap chật thì G1 chạy GC dày hơn (nhiều pause hơn), chưa có thread nào bị chặn riêng lẻ.
+2. ZGC mark và relocate **đồng thời** với ứng dụng. Trong suốt chu kỳ, ứng dụng vẫn cấp phát vào page mới, còn page cũ chỉ được trả sau khi relocate xong. Heap phải chứa được live set cộng lượng cấp phát trong một chu kỳ.
+3. Nếu heap đầy trước khi chu kỳ kết thúc, thread đang cấp phát bị chặn tới khi GC giải phóng được page: đó là **Allocation Stall** (dòng {{Allocation Stall}} trong GC log, event {{jdk.ZAllocationStall}} trong JFR). Pause GC vẫn dưới 1 ms nhưng request treo hàng chục tới hàng trăm ms, p99.9 có thể xấu hơn cả G1.
+4. Generational ZGC (JEP 439) dọn young gen thường xuyên nên cần ít headroom hơn ZGC cũ, nhưng không xoá được nhu cầu này.
+
+Quy tắc kinh nghiệm để khởi đầu: **headroom ≈ allocation rate × thời gian một chu kỳ major × 2** (hệ số an toàn cho burst), sau đó kiểm chứng bằng số allocation stall bằng 0 khi chạy tải đỉnh.
+
+### Tính lại -Xmx và memory limit từng bước
+1. **Live set trên G1:** đọc heap sau mixed GC trong log, ví dụ {{Pause Young (Mixed) (G1 Evacuation Pause) 4120M->2410M(6144M)}}: live khoảng 2,4 GB.
+2. **Live set trên ZGC:** chạy canary (JDK 21: {{-XX:+UseZGC -XX:+ZGenerational}}; từ JDK 23 generational là mặc định), lấy heap sau Major Collection trong {{-Xlog:gc}} hoặc event {{jdk.GCHeapSummary}}: ví dụ 3,1 GB (+29%).
+3. **Headroom:** 400 MB/s × chu kỳ major 4 giây × 2 = 3,2 GB. Vậy cần tối thiểu 3,1 + 3,2 ≈ 6,3 GB; chọn {{-Xmx7500m}} để chừa tăng trưởng dữ liệu.
+4. **Phần ngoài heap:** đo bằng NMT ({{jcmd <pid> VM.native_memory summary}}): metaspace, code cache, thread, cấu trúc GC, direct buffer, ví dụ 1,4 GB. Memory limit ≈ 7,5 + 1,4 + 0,6 dự phòng ≈ 9,5 GiB.
+5. Đặt {{-Xmx}} tuyệt đối hoặc tính lại {{MaxRAMPercentage}} theo limit mới. Pod latency thấp nên đặt {{-Xms}} bằng {{-Xmx}} để không phải commit thêm bộ nhớ giữa giờ cao điểm. Muốn ZGC giữ heap gọn mà vẫn có vùng đệm khẩn cấp thì dùng {{-XX:SoftMaxHeapSize}} nhỏ hơn {{-Xmx}}.
+
+### Khi nào chênh lệch footprint không còn đáng kể
+- Heap từ khoảng 32 GB trở lên: G1 cũng phải tắt compressed oops, hai bên cùng dùng reference 8 byte.
+- Heap chủ yếu là {{byte[]}} hoặc mảng primitive (cache đã serialize, buffer): mức tăng chỉ vài %.
+- Cẩn thận khi đọc RSS: ZGC non-generational map heap nhiều lần (multi-mapping), nên {{top}}/{{ps}} có thể báo RSS gấp tới 3 lần heap dù bộ nhớ vật lý thật không tăng tương ứng. Generational ZGC bỏ multi-mapping nên RSS phản ánh đúng hơn; đừng lấy con số RSS phóng đại của ZGC cũ để kết luận.
+
+### Bảng trade-off về bộ nhớ
+| Tiêu chí | G1 (heap dưới 32 GB) | Generational ZGC |
+|---|---|---|
+| Kích thước reference | 4 byte | 8 byte |
+| Heap chật thì | GC dày hơn, cuối cùng Full GC | Allocation Stall chặn thread đang cấp phát |
+| Headroom cần | thấp hơn | cao hơn (cấp phát trong lúc GC chạy) |
+| Pause | vài ms tới vài chục ms | dưới 1 ms |
+| CPU cho GC | thấp hơn | cao hơn (barrier, thread GC chạy song song) |
+
+### Pitfall production
+- Đổi sang ZGC nhưng giữ nguyên -Xmx và limit: canary ổn lúc thấp điểm, giờ cao điểm allocation stall.
+- Dùng {{MaxRAMPercentage=75}} với limit cũ: heap không tăng, phần ngoài heap còn bị ép, dễ OOMKilled.
+- Benchmark khi cache còn trống: live set nhỏ nên không thấy +30%; phải đo khi cache đã đầy như production.
+- Chỉ nhìn pause GC dưới 1 ms mà không grep {{Allocation Stall}} và không theo dõi p99.9 của request.
+
+### Ví dụ đời thực
+Pricing service, JDK 21, 12 pod limit 8 GiB, {{-Xmx6g}} với G1, allocation 400 MB/s, live set 2,4 GB; p99 38 ms trong khi SLO 25 ms vì young pause 15–30 ms. Canary Generational ZGC giữ nguyên {{-Xmx6g}}: pause 0,3 ms, p99 còn 11 ms, nhưng khoảng 10 phút một lần p99.9 vọt lên 180 ms. GC log có {{Allocation Stall}} 40–120 ms, live set sau Major Collection là 3,1 GB (+29%), headroom chỉ còn 2,9 GB trong khi cần khoảng 3,2 GB. Team nâng lên {{-Xmx7500m}}, limit 9,5 GiB theo số đo NMT (ngoài heap 1,4 GB). Sau 7 ngày: 0 allocation stall, p99 9 ms, p99.9 16 ms, CPU tăng 11%, tổng memory thêm 18 GiB cho 12 pod, đổi lại đạt SLO mà không phải thêm pod.
+
+### Trả lời mẫu khi phỏng vấn
+Trước khi chuyển G1 sang Generational ZGC, tôi tính lại bộ nhớ chứ không chỉ đổi flag. Lý do thứ nhất là compressed oops: với heap dưới khoảng 32 GB, G1 lưu mỗi reference 4 byte, còn ZGC dùng colored pointer nên bắt buộc reference 8 byte. Heap nhiều HashMap, String, DTO thường tăng live set 20 đến 30 phần trăm; tôi từng đo một cache một triệu entry tăng từ 137 lên khoảng 178 byte mỗi entry. Lý do thứ hai là headroom: ZGC dọn rác song song nên ứng dụng vẫn cấp phát trong lúc GC chạy; heap không đủ chỗ thì thread bị allocation stall, pause GC vẫn dưới 1 ms nhưng request treo cả trăm ms. Quy trình của tôi: lấy live set từ GC log của G1, chạy canary ZGC đo live set thật, cộng headroom bằng allocation rate nhân thời gian một chu kỳ major nhân hai, rồi cộng phần ngoài heap đo bằng NMT để ra memory limit. Sau đó chạy tải đỉnh với điều kiện chấp nhận: không có allocation stall, p99.9 đạt SLO và CPU tăng trong ngân sách. Nếu heap từ 32 GB trở lên thì chênh lệch footprint gần như biến mất vì G1 cũng mất compressed oops.
+
+> Senior tip: Khi đề xuất đổi sang ZGC, hãy trình bày chi phí bằng GiB và CPU chứ không chỉ p99, ví dụ thêm 1,5 GiB mỗi pod và 11% CPU để p99 từ 38 xuống 9 ms. Người duyệt ngân sách dễ đồng ý hơn, và bạn tránh được allocation stall vì heap được tính lại từ đầu thay vì giữ con số của G1.
+`,
+  follow: [
+    'Vì sao compressed oops chỉ dùng được khi heap dưới khoảng 32 GB, và đặt -Xmx ngay trên ngưỡng đó có gì bất lợi?',
+    'Allocation Stall của ZGC khác Full GC của G1 thế nào khi nhìn trong GC log và JFR?',
+    'SoftMaxHeapSize giúp gì khi bạn muốn ZGC có vùng đệm mà vẫn giữ heap gọn?'
+  ],
+  tags: ['jvm', 'gc', 'zgc', 'g1', 'compressed oops', 'heap sizing', 'container', 'latency']
+},
+{
+  id: 'jvm-131',
+  topic: 'jvm',
+  level: 'senior',
+  q: 'Sau khi tăng -XX:MaxRAMPercentage từ 50 lên 75 để GC thưa hơn, pod Java 2 GiB lại bị OOMKilled thường xuyên hơn dù heap sau GC chỉ khoảng 40%, còn tổng NMT thấp hơn RSS gần 700 MB. Vì sao {{Deflater}}/{{GZIPInputStream}} không đóng có thể giữ native memory nằm ngoài tầm NMT, vì sao heap lớn hơn lại làm nặng thêm, và bạn chẩn đoán, sửa thế nào?',
+  a: `**Tóm tắt:** {{Deflater}} và {{Inflater}} (bên dưới {{GZIPOutputStream}}, {{GZIPInputStream}}, {{ZipOutputStream}}…) cấp bộ nhớ zlib bằng {{malloc}} trong thư viện native, nên cả heap lẫn NMT đều không thấy: một object vài chục byte trên heap giữ khoảng 256 KB native. Nếu code không gọi {{end()}} hoặc {{close()}}, bộ nhớ đó chỉ được trả khi GC phát hiện object đã chết và Cleaner chạy, mà GC chạy theo áp lực heap chứ không theo áp lực native. Tăng {{MaxRAMPercentage}} làm young gen lớn hơn nên GC thưa hơn (native tồn đọng lâu hơn), đồng thời bớt phần chừa cho native, nên RSS vượt limit và kernel kill pod.
+
+### RSS của pod gồm những gì, MaxRAMPercentage quản phần nào
+- {{MaxRAMPercentage}} (mặc định 25) chỉ quyết định **max heap** theo memory limit của container mà JVM đọc từ cgroup. Pod 2 GiB: 50% cho heap tối đa 1 GiB, 75% cho 1,5 GiB.
+- Phần còn lại phải chứa mọi thứ ngoài heap: metaspace, code cache (reserve 240 MB, commit theo nhu cầu), stack thread, cấu trúc GC, direct buffer, và **malloc của thư viện native** (zlib, SSL, JNI).
+- Khi tổng RSS vượt limit, kernel OOM killer gửi SIGKILL: exit code 137, không có {{OutOfMemoryError}}, {{-XX:+HeapDumpOnOutOfMemoryError}} không chạy, log không có stack trace.
+
+### Vì sao một object nhỏ giữ cả trăm KB native
+1. {{new Deflater()}} gọi hàm native khởi tạo zlib ({{deflateInit2}}). Theo tài liệu zlib, deflate cần {{(1 << (windowBits+2)) + (1 << (memLevel+9))}} byte, với giá trị mặc định là 128 KB + 128 KB, tức khoảng **256 KB** cộng vài KB. {{Inflater}} cần cửa sổ 32 KB cộng khoảng 7 KB, tức khoảng **40 KB**.
+2. Bộ nhớ này do zlib cấp bằng {{malloc}} trực tiếp. NMT chỉ đếm bộ nhớ HotSpot cấp qua bộ cấp phát của chính nó (heap, metaspace, thread, code cache, GC, và {{Unsafe.allocateMemory}} của direct buffer ở mục Other), nên zlib **vô hình** với NMT. Thử trên JDK 17 với 2.000 Deflater giữ sống: NMT báo tổng committed khoảng 337 MB (chủ yếu là heap 256 MB), còn private memory của process là 856 MB; phần chênh khoảng 520 MB khớp 2.000 × 260 KB.
+3. Trên heap chỉ có object {{Deflater}} nhỏ và một {{DeflaterZStreamRef}} giữ địa chỉ native. GC nhìn heap thấy gần như không có gì phải lo.
+4. {{end()}} gọi {{zsRef.clean()}} và free ngay. {{DeflaterOutputStream.close()}} chỉ end Deflater **do chính stream tạo ra**: {{GZIPOutputStream}} luôn tự tạo Deflater nên đóng stream là đủ, còn nếu bạn tự {{new Deflater(...)}} rồi truyền vào {{DeflaterOutputStream}} thì {{close()}} của stream **không** end Deflater đó. {{GZIPInputStream}} và {{Inflater}} theo đúng quy tắc tương tự.
+5. Quên end: Deflater thành rác, nhưng zlib chỉ được free khi GC phát hiện object đã chết và thread Cleaner chạy. Object sống qua vài young GC (request chậm, batch dài) bị promote lên old gen thì phải đợi mixed GC hoặc Full GC.
+6. Khác với direct buffer: khi chạm {{MaxDirectMemorySize}}, {{Bits.reserveMemory}} tự gọi {{System.gc()}} để ép Cleaner chạy. zlib **không có van an toàn đó**, native cứ tăng tới khi kernel kill.
+
+### Vì sao tăng MaxRAMPercentage lại làm nặng thêm
+Ví dụ endpoint xuất file nén tự viết, 150 request/giây, mỗi request tạo một Deflater và quên end, allocation 60 MB/s, phần ngoài heap cố định (metaspace, code cache, thread, GC) khoảng 350 MB:
+
+| | MaxRAMPercentage=50 | MaxRAMPercentage=75 |
+|---|---|---|
+| Max heap | 1 GiB | 1,5 GiB |
+| Chỗ cho mọi thứ ngoài heap | 1 GiB | 0,5 GiB |
+| Young gen, young GC cách nhau | khoảng 360 MB, 6 giây | khoảng 900 MB, 15 giây |
+| Deflater chờ dọn giữa hai GC | 900, khoảng 225 MB | 2.250, khoảng 560 MB |
+| Kết quả | 350 + 225 MB, còn dư | 350 + 560 MB vượt 512 MB, OOMKilled |
+
+Thêm vào đó, glibc không phải lúc nào cũng trả vùng đã free về hệ điều hành, nên RSS đi lên theo bậc thang.
+
+### Chẩn đoán từng bước
+1. {{kubectl describe pod}}: {{Reason: OOMKilled}}, {{Exit Code: 137}}; metric heap bình thường, nên nghi phần ngoài heap.
+2. Bật {{-XX:NativeMemoryTracking=summary}}, chạy {{jcmd <pid> VM.native_memory baseline}}, 30 phút sau chạy {{jcmd <pid> VM.native_memory summary.diff}}. Không category nào tăng tương xứng với RSS thì thủ phạm nằm **ngoài HotSpot** (thư viện native, glibc).
+3. Đặt RSS (container_memory_working_set_bytes hoặc VmRSS trong /proc/<pid>/status) cạnh GC log: RSS **tụt ngay sau GC** dù heap committed không đổi là dấu hiệu native memory gắn với object Java đã chết.
+4. {{jcmd <pid> GC.class_histogram -all}} rồi lọc Deflater/Inflater: tuỳ chọn {{-all}} đếm cả object đã chết nhưng chưa dọn và không ép Full GC. Hàng nghìn {{java.util.zip.Deflater}} là bằng chứng. Không có {{-all}}, lệnh chạy Full GC để chỉ đếm object sống; RSS tụt ngay sau đó cũng là một phép thử, nhưng phải chịu một pause.
+5. Muốn biết chính xác ai gọi malloc: chạy với jemalloc bản có bật profiling ({{LD_PRELOAD}} + {{MALLOC_CONF=prof:true}}), xem bằng jeprof sẽ thấy stack {{Java_java_util_zip_Deflater_init}}.
+
+### Sửa code
+~~~java
+// LỖI: Deflater tự tạo, close() của stream KHÔNG gọi def.end()
+// -> khoảng 256 KB zlib nằm chờ GC + Cleaner
+static byte[] compressBad(byte[] data) throws IOException {
+    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+    Deflater def = new Deflater(Deflater.BEST_SPEED, true);
+    DeflaterOutputStream out = new DeflaterOutputStream(bos, def);
+    out.write(data);
+    out.close();          // finish + đóng bos, nhưng không end() Deflater truyền vào
+    return bos.toByteArray();
+}
+
+// SỬA: end() trong finally (hoặc dùng GZIPOutputStream, nó tự end Deflater của nó)
+static byte[] compress(byte[] data) throws IOException {
+    Deflater def = new Deflater(Deflater.BEST_SPEED, true);
+    try (ByteArrayOutputStream bos = new ByteArrayOutputStream();
+         DeflaterOutputStream out = new DeflaterOutputStream(bos, def)) {
+        out.write(data);
+        out.finish();
+        return bos.toByteArray();
+    } finally {
+        def.end();        // free zlib ngay, không đợi GC
+    }
+}
+~~~
+Throughput rất cao thì có thể tái dùng một Deflater cho mỗi platform thread (gọi {{reset()}} sau mỗi lần): bộ nhớ cố định bằng số thread × 256 KB (200 thread khoảng 50 MB) và có giới hạn trên. Không dùng cách này với virtual threads, vì số thread không còn bị giới hạn.
+
+### Bảng: native memory do object Java giữ hộ
+| Nguồn | Native giữ | NMT thấy? | Van an toàn khi đầy |
+|---|---|---|---|
+| {{Deflater}} ({{GZIPOutputStream}}, {{ZipOutputStream}}) | khoảng 256 KB | không | không có |
+| {{Inflater}} ({{GZIPInputStream}}, entry của {{ZipFile}}) | khoảng 40 KB | không | không có |
+| {{DirectByteBuffer}} | bằng capacity | có (Other) | {{System.gc()}}, rồi {{OutOfMemoryError}} khi chạm {{MaxDirectMemorySize}} |
+
+### Pitfall production
+- Chỉ nhìn heap và NMT rồi kết luận không có leak: NMT không thấy malloc của thư viện native.
+- Tăng {{MaxRAMPercentage}} để cho JVM thêm RAM mà không đo phần ngoài heap; với service dùng nhiều native, 60–65% an toàn hơn 75%.
+- Gọi {{System.gc()}} định kỳ để chữa cháy: che triệu chứng, thêm pause, và vô dụng nếu bật {{-XX:+DisableExplicitGC}}.
+- Thư viện bên thứ ba cũng có thể quên end (HTTP client tự giải nén, thư viện xuất ZIP/Excel): tìm bằng class histogram, không chỉ grep code của mình.
+
+### Ví dụ đời thực
+Document service (Spring Boot 3.2, JDK 17, G1), pod limit 2 GiB, endpoint xuất hồ sơ nén khoảng 150 request/giây giờ cao điểm. Sau khi đổi {{MaxRAMPercentage}} 50 → 75 để giảm tần suất GC, OOMKilled tăng từ 1 lần/tuần lên 6 lần/ngày. Heap sau GC 600 MB (40% của 1,5 GiB), NMT committed khoảng 1,3 GB trong khi RSS 1,95 GiB. Class histogram với {{-all}} đếm được 2.310 instance {{java.util.zip.Deflater}}, và RSS tụt khoảng 300 MB ngay sau mỗi young GC. Nguyên nhân: helper nén tự tạo Deflater, truyền vào {{DeflaterOutputStream}} và không gọi {{end()}}. Sửa: {{end()}} trong finally, đặt lại {{MaxRAMPercentage=65}}, thêm alert khi RSS trừ NMT committed vượt 300 MB. Kết quả: RSS ổn định quanh 1,4 GiB, 0 OOMKilled trong 30 ngày, GC vẫn thưa hơn cấu hình 50% ban đầu.
+
+### Trả lời mẫu khi phỏng vấn
+Khi pod bị OOMKilled mà heap chỉ 40%, tôi coi đó là vấn đề ngoài heap, và nếu tổng NMT còn thấp hơn RSS vài trăm MB thì thủ phạm nằm ngoài cả HotSpot, thường là malloc của thư viện native. Một nguồn rất hay gặp là zlib: mỗi Deflater giữ khoảng 256 KB, mỗi Inflater khoảng 40 KB, cấp bằng malloc nên NMT không thấy, còn trên heap chỉ là object vài chục byte. Nếu code không gọi end hoặc close, bộ nhớ đó chỉ được trả khi GC phát hiện object chết và Cleaner chạy. GC lại chạy theo áp lực heap, nên khi tăng MaxRAMPercentage từ 50 lên 75, young gen lớn hơn, GC thưa hơn, số Deflater chờ dọn tăng hơn gấp đôi, trong khi phần chừa cho native giảm từ 1 GiB xuống 0,5 GiB. Để chẩn đoán, tôi so NMT summary.diff với RSS, xem RSS có tụt ngay sau GC không, rồi chạy class histogram với tuỳ chọn all để đếm Deflater kể cả object đã chết. Cách sửa là end Deflater trong finally hoặc dùng GZIPOutputStream với try-with-resources, đặt lại MaxRAMPercentage khoảng 65 theo số đo, và alert khi RSS trừ NMT vượt ngưỡng.
+
+> Senior tip: Thêm metric RSS trừ NMT committed vào dashboard của service Java. Chênh lệch ổn định vài chục MB là bình thường (glibc, thư viện native), còn tăng dần theo giờ thì gần như chắc chắn là native memory ngoài JVM, hay gặp nhất là zlib và glibc arena. Tài liệu Oracle ghi NMT có thể làm chậm 5–10%, nên đo overhead trên chính service của bạn trước khi bật lâu dài.
+`,
+  follow: [
+    'Vì sao direct buffer có cơ chế tự gọi System.gc() khi chạm giới hạn mà Deflater thì không, và -XX:+DisableExplicitGC ảnh hưởng gì?',
+    'Tái dùng Deflater theo thread bằng reset() có rủi ro gì khi chuyển sang virtual threads?',
+    'Bạn chọn MaxRAMPercentage cho service dùng nhiều native memory dựa trên số đo nào?'
+  ],
+  tags: ['jvm', 'container', 'OOMKilled', 'MaxRAMPercentage', 'native memory', 'NMT', 'Deflater', 'zlib']
+},
+{
+  id: 'jvm-132',
+  topic: 'jvm',
+  level: 'lead',
+  q: 'Bạn muốn chặn regression về allocation ngay trong CI thay vì đợi production chậm đi: làm sao đọc file JFR bằng code ({{jdk.jfr.consumer.RecordingFile}}) để tính allocation trên mỗi request, tìm allocation site đứng đầu, và đặt ngưỡng fail build sao cho không flaky?',
+  a: `**Tóm tắt:** Chạy một bài load test cố định với JFR (event {{jdk.ObjectAllocationSample}}, bật sẵn trong default.jfc và profile.jfc từ JDK 16), chỉ bắt đầu ghi sau warm-up, rồi đọc file bằng {{RecordingFile}}: cộng field {{weight}} theo frame đầu tiên thuộc code của team để ra allocation site, chia tổng cho số request để ra KB/request. So với baseline của nhánh main và fail build khi KB/request tăng quá ngưỡng (ví dụ 15%); chỉ số này ổn định hơn nhiều so với latency trên máy CI vốn nhiễu.
+
+### Vì sao gate bằng allocation chứ không bằng latency
+- Runner CI dùng chung, CPU bị throttle, latency dao động 20–30% giữa hai lần chạy cùng code: gate theo p99 sẽ flaky, hoặc phải đặt ngưỡng lỏng tới mức vô dụng.
+- Số byte cấp phát cho một request gần như **chỉ phụ thuộc code path**, không phụ thuộc máy nhanh hay chậm (sau warm-up).
+- Allocation quyết định tần suất GC trên production: allocation rate = request/giây × byte/request. 2.500 request/giây × 180 KB là khoảng 450 MB/s; một PR đẩy lên 410 KB nghĩa là khoảng 1 GB/s, young GC dày gấp hơn 2 lần.
+
+### Cơ chế ObjectAllocationSample và field weight
+1. JVM không ghi mọi lần cấp phát (quá đắt). Từ JDK 16, event {{jdk.ObjectAllocationSample}} lấy mẫu có **throttle**: default.jfc 150 mẫu/giây, profile.jfc 300 mẫu/giây, option {{allocation-profiling=high}} là 1000 mẫu/giây.
+2. Mỗi mẫu có {{objectClass}}, stack trace và {{weight}}: số byte mà mẫu đó đại diện (lượng thread đã cấp phát kể từ mẫu trước của nó). Cộng weight theo class, thread hay stack trace cho ra ước lượng tổng allocation có ý nghĩa thống kê; **đếm số mẫu thì sai** vì mẫu không rải đều theo byte.
+3. Hai event cũ {{jdk.ObjectAllocationInNewTLAB}} và {{jdk.ObjectAllocationOutsideTLAB}} bị **tắt** trong cả default.jfc lẫn profile.jfc (JDK 17): script đọc chúng từ một recording settings=profile sẽ thấy 0 event, và gate luôn xanh.
+4. Stack trace mặc định tối đa 64 frame; stack Spring + Hibernate thường sâu hơn, frame của bạn có thể bị cắt ({{RecordedStackTrace.isTruncated()}}). Tăng bằng {{-XX:FlightRecorderOptions:stackdepth=128}} lúc khởi động JVM.
+
+### Quy trình trong pipeline
+~~~seq
+title: Gate allocation trong CI
+actors: CI | App | LoadGen | Report
+CI -> App: khởi động với JDK và flag giống production
+CI -> LoadGen: chạy warm-up 2 phút
+LoadGen -> App: request theo kịch bản cố định
+CI -> App: jcmd JFR.start sau warm-up
+LoadGen -> App: đo 5 phút, đếm đúng số request
+CI -> App: jcmd JFR.dump ra file alloc.jfr
+CI -> Report: AllocReport với alloc.jfr và số request
+Report --> CI: KB/request và top allocation site
+CI -> CI: so baseline main, vượt 15% thì fail
+~~~
+~~~bash
+# JDK 17+: cấu hình lấy mẫu dày hơn cho bài test (1000 mẫu/giây)
+jfr configure --input profile allocation-profiling=high --output alloc.jfc
+# JVM khởi động với -XX:FlightRecorderOptions:stackdepth=128; sau warm-up mới ghi
+jcmd <pid> JFR.start name=ci settings=/ci/alloc.jfc
+jcmd <pid> JFR.dump name=ci filename=alloc.jfr
+java AllocReport.java alloc.jfr 600000
+~~~
+~~~java
+import java.nio.file.Path;
+import java.util.*;
+import jdk.jfr.consumer.*;
+public class AllocReport {
+    public static void main(String[] args) throws Exception {
+        Map<String, Long> bySite = new HashMap<>();
+        try (RecordingFile rf = new RecordingFile(Path.of(args[0]))) {
+            while (rf.hasMoreEvents()) {
+                RecordedEvent e = rf.readEvent();
+                if (!e.getEventType().getName().equals("jdk.ObjectAllocationSample")) continue;
+                // weight = số byte mẫu này đại diện; cộng weight, KHÔNG đếm số mẫu
+                bySite.merge(site(e), e.getLong("weight"), Long::sum);
+            }
+        }
+        long total = bySite.values().stream().mapToLong(Long::longValue).sum();
+        System.out.printf("Allocation/request: %d KB%n", total / Long.parseLong(args[1]) / 1024); // args[1] = số request
+        bySite.entrySet().stream().sorted(Map.Entry.<String, Long>comparingByValue().reversed()).limit(10)
+              .forEach(x -> System.out.printf("%5.1f%%  %s%n", 100.0 * x.getValue() / total, x.getKey()));
+    }
+    // Frame đầu tiên không thuộc JDK = allocation site (có thể lọc theo package của team, ví dụ com.acme.)
+    static String site(RecordedEvent e) {
+        if (e.getStackTrace() == null) return "(no stack)";
+        for (RecordedFrame f : e.getStackTrace().getFrames()) {
+            String cls = f.getMethod().getType().getName();
+            if (!cls.startsWith("java.") && !cls.startsWith("jdk.") && !cls.startsWith("sun."))
+                return cls + "." + f.getMethod().getName() + ":" + f.getLineNumber();
+        }
+        return "(JDK internal)";
+    }
+}
+~~~
+Nếu frame đầu tiên thường là thư viện (Jackson, Hibernate), lọc theo package của team để quy về đúng dòng code gọi thư viện. JDK 21 có thêm {{jfr view allocation-by-site alloc.jfr}} để người đọc trên server, nhưng gate tự động vẫn nên dùng API vì cần con số để so sánh.
+
+### Đặt ngưỡng để không flaky
+- **Ghi sau warm-up:** trước khi C2 biên dịch, escape analysis chưa loại được object tạm, allocation/request có thể cao hơn vài chục %. Ghi từ lúc khởi động còn kéo theo allocation của Spring context.
+- **Cố định kịch bản:** cùng mix request, cùng dữ liệu, cùng số request, cùng JDK và GC. ZGC tắt compressed oops nên cùng code mà byte/object khác G1.
+- **Chạy 3 lần, lấy median.** Ngưỡng: tổng tăng hơn 15% thì fail; site mới chiếm hơn 5% tổng thì cảnh báo; site dưới 1% không gate vì sai số lấy mẫu.
+- **Baseline** lấy từ nhánh main chạy hằng đêm, lưu thành artifact JSON. PR cố ý tăng allocation (tính năng mới) thì cập nhật baseline kèm lý do trong review.
+- **Số mẫu:** 1000 mẫu/giây × 300 giây = 300.000 mẫu, đủ ổn định cho các site lớn.
+
+### Bảng: các cách đọc JFR
+| Cách | Dùng khi | Hạn chế |
+|---|---|---|
+| {{jfr print --json --events ObjectAllocationSample}} | xem nhanh, grep | không tự cộng weight, output rất lớn |
+| {{jfr view allocation-by-site}} (JDK 21+) | người đọc trên server | text cho người, khó gate tự động |
+| {{RecordingFile}} | gate CI, báo cáo tuỳ biến | phải tự viết và bảo trì code |
+| {{RecordingStream}} (JDK 14+) | theo dõi trực tiếp trong process | chạy cùng app, phải cẩn thận overhead |
+| JMC | phân tích sâu bằng GUI | không tự động hoá được |
+
+### Pitfall production
+- Gate trên {{ObjectAllocationInNewTLAB}} với settings profile: 0 event, gate xanh mãi.
+- Đếm số event thay vì cộng weight: xếp hạng site sai.
+- So hai lần chạy khác GC hoặc khác bản JDK: layout object và tối ưu JIT khác nhau.
+- Đặt ngưỡng quá chặt (5%) cho bài test ngắn: sai số lấy mẫu làm build đỏ ngẫu nhiên, team sẽ tắt gate.
+
+### Ví dụ đời thực
+Team pricing đặt gate với baseline 180 KB/request (bài test 600.000 request). Một PR thêm một dòng log debug nối chuỗi trong vòng lặp tính giá:
+~~~java
+log.debug("quote=" + quote);    // PR lỗi: nối chuỗi + quote.toString() chạy cả khi debug tắt
+log.debug("quote={}", quote);   // bản sửa: SLF4J chỉ format khi debug bật
+~~~
+Gate báo 410 KB/request (+128%), site đứng đầu là {{PricingService.quote:87}} chiếm 41% tổng weight. Sửa sang dạng placeholder: còn 185 KB/request. Nếu lọt lên production với 2.500 request/giây, allocation tăng từ 450 MB/s lên khoảng 1 GB/s, young GC (eden 1,8 GB) từ khoảng 4 giây một lần thành khoảng 1,8 giây một lần, đúng vào đợt sale lớn.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không gate theo latency trên CI vì runner dùng chung, cùng code mà p99 lệch 20 đến 30 phần trăm. Tôi gate theo allocation trên mỗi request, vì chỉ số này phụ thuộc code path và quyết định tần suất GC trên production. Pipeline khởi động service với JDK và flag giống production, warm-up hai phút rồi mới bật JFR bằng jcmd, chạy một kịch bản cố định với số request biết trước, sau đó dump file JFR. Một chương trình nhỏ dùng RecordingFile đọc event ObjectAllocationSample, cộng field weight chứ không đếm số mẫu, gom theo frame đầu tiên thuộc package của team để ra allocation site, rồi chia tổng cho số request. Kết quả so với baseline của nhánh main chạy hằng đêm: tổng tăng quá 15 phần trăm thì fail, site mới chiếm trên 5 phần trăm thì cảnh báo, chạy ba lần lấy median để giảm nhiễu. Hai lỗi tôi hay gặp là đọc event ObjectAllocationInNewTLAB vốn bị tắt trong profile nên gate luôn xanh, và stack bị cắt ở 64 frame nên phải tăng stackdepth. Gate này từng bắt một dòng log nối chuỗi làm allocation tăng 128 phần trăm trước khi lên production.
+
+> Senior tip: Khi gate fail, in top 5 allocation site kèm dòng code và phần trăm weight ngay vào comment của PR. Dev sửa trong vài phút thay vì phải tự mở JMC, và gate được tin dùng thay vì bị tắt sau vài lần đỏ khó hiểu.
+`,
+  follow: [
+    'Vì sao cộng weight của ObjectAllocationSample cho ra ước lượng tổng allocation dù chỉ lấy vài trăm mẫu mỗi giây?',
+    'Escape analysis làm allocation thay đổi theo warm-up thế nào, và bạn xử lý điều đó trong CI ra sao?',
+    'Khi nào bạn dùng RecordingStream ngay trong ứng dụng thay vì phân tích file JFR sau khi chạy?'
+  ],
+  tags: ['jvm', 'jfr', 'allocation', 'CI', 'performance regression', 'RecordingFile', 'profiling']
+}
 );
