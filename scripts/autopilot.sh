@@ -144,15 +144,29 @@ $(head -1 "$1" | sed 's/^# //')
 
 Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>")
     if [ -n "$commit" ] && git update-ref -m "autopilot: commit $2" HEAD "$commit" "$head0" 2>/dev/null; then
-      touch logs/push-pending && log "committed $2 (${commit:0:7})"
+      touch logs/push-pending && log "committed $2 (${commit:0:7})"; rm -f "logs/verify-fail/$2.count"
     else
       git reset -q
       log "HEAD moved while verifying $2 — not committed, retry next round"
     fi
   else
     git reset -q
-    log "verify FAILED for $2 — left uncommitted: $(echo "$out" | tail -3 | tr '\n' ' ')"
-    echo "Verify-failed: $(date +%F\ %T)" >> "$1"
+    # One failure used to park the task for good, even when ANOTHER file caused it (a lesson of another task breaking
+    # test-lessons, a stale index-light.js after a concurrent commit). The parked content was later lost from the
+    # worktree and had to be redone (T4676/T4680/T4706, 2026-12-26). Now: back up the owned files on every failure,
+    # retry at most hourly (main loop), and park only after 3 failures spread over at least 6 hours.
+    local vf=logs/verify-fail n first now
+    mkdir -p "$vf"
+    tar cf "$vf/$2-$(date +%Y%m%d-%H%M%S).tar" $(owns "$1") "$1" 2>/dev/null
+    now=$(date +%s)
+    { [ -f "$vf/$2.count" ] && read -r n first < "$vf/$2.count"; } || { n=0; first=$now; }
+    n=$((n + 1)); echo "$n $first" > "$vf/$2.count"
+    if [ "$n" -ge 3 ] && [ $((now - first)) -ge 21600 ]; then
+      log "verify FAILED for $2 (${n}x since $(date -d "@$first" +%F\ %T), parked; backups in $vf) — left uncommitted: $(echo "$out" | tail -3 | tr '\n' ' ')"
+      echo "Verify-failed: $(date +%F\ %T)" >> "$1"
+    else
+      log "verify FAILED for $2 (${n}x, retry in 1 h; backup in $vf) — $(echo "$out" | tail -3 | tr '\n' ' ')"
+    fi
   fi
 }
 
@@ -192,6 +206,8 @@ while true; do
     # ONLY_RE='-en-' limits autopilot to matching task files (e.g. while Claude edits files owned by old DONE tasks)
     [ -n "${ONLY_RE:-}" ] && ! [[ "$f" =~ $ONLY_RE ]] && continue
     grep -q '^Verify-failed:' "$f" && continue
+    # failed verify less than an hour ago (commit_task): wait, the cause may be another file that gets fixed meanwhile
+    [ -f "logs/verify-fail/$id.count" ] && [ -n "$(find "logs/verify-fail/$id.count" -mmin -60 2>/dev/null)" ] && continue
     if ! dirty "$f" && ! dirty_live "$f"; then
       # DONE but its owned files hold nothing new (work already in HEAD, e.g. redone task): commit just the task file,
       # otherwise the next task of its chain (After: $id) waits forever
