@@ -1,6 +1,6 @@
 # T4812 — 2 bài học (ai) vào lessons-ai.js: nền tảng LLM + chọn prompt/RAG/fine-tune
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/lessons-ai.js`
 
@@ -25,3 +25,10 @@ Mỗi bài theo AGENTS.md mục 12: goals, body ≥ 2500 ký tự (kết bằng 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+
+Đã thêm 2 bài học vào js/data/lessons-ai.js:
+- lesson-ai-027 (order 27): Cơ bản về LLM cho lập trình viên: token, context window, nhiệt độ, vector và chọn model
+- lesson-ai-028 (order 28): Quyết định giữa Prompt, RAG và Fine-tune: cây quyết định và chi phí vận hành
+
+validate.js → OK, test-lessons.js → 864/864 OK, check-owned → OK.
+Reviewed-by: opencode (T4812R)

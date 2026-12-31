@@ -8639,5 +8639,365 @@ Phát hiện: AWS access key id (AKIA + 16 ký tự hoa/số), PEM private key h
   ],
   related: [],
   tags: ['AI governance', 'secret scanning', 'cost'],
+},
+{
+  id: 'lesson-ai-027',
+  track: 'ai',
+  order: 27,
+  title: 'Cơ bản về LLM cho lập trình viên: token, context window, nhiệt độ, vector và chọn model',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Giải thích token, tokenizer và tại sao tiếng Việt tốn nhiều token hơn tiếng Anh.',
+    'Mô tả context window, nhiệt độ và top-p, và biết chọn nhiệt độ cho từng tác vụ.',
+    'Nêu nguyên nhân áo giác và cách giảm bằng temperature thấp, grounding, trích dẫn nguồn và validate bằng code.',
+    'Giải thích embedding, vector và cosine similarity, và vai trò của chúng trong RAG.',
+    'Dùng bảng trade-off kích thước–chi phí–độ trễ–chất lượng để chọn model phù hợp.',
+  ],
+  body: `**Tóm tắt:** LLM không đọc chữ hay từ như con người, mà đọc và viết bằng **token** — các mảnh văn bản có thể dài một từ, một phần từ, một dấu câu hoặc một khoảng trắng. Cửa sổ ngữ cảnh (context window) giới hạn tổng số token đầu vào và đầu ra trong một lần gọi; nhiệt độ (temperature) và top-p kiểm soát độ ngẫu nhiên của từ được chọn tiếp theo. Lập trình viên thường gặp **áo giác** (hallucination): model tự tin mạo thông tin sai. **Embedding** biến văn bản thành vector số, và **cosine similarity** đo mức giống nhau giữa hai vector. Chọn model phải cân bằng kích thước, chi phí, độ trễ và chất lượng bằng bảng trade-off rõ ràng. Bài tập cuối cho bạn viết hàm Java ước lượng chi phí và chọn model rẻ nhất thoả SLA độ trễ và chất lượng.
+
+### 1. Token và tokenizer
+LLM xem văn bản như một dãy token, không phải như người đọc từ bởi từ. Một token có thể là một từ hoàn chỉnh (ví dụ {{Java}}), một phần từ (ví dụ {{##spring}} tách thành {{##}} và {{spring}} trong một số tokenizer), một dấu câu, hoặc một khoảng trắng. Tiếng Việt thường tốn nhiều token hơn tiếng Anh vì các từ có dấu hoặc ghép từ nhiều phần, và các từ ít xuất hiện được tách thành nhiều mảnh nhỏ hơn.
+
+Tokenizer là hàm biến văn bản thành danh sách id token và ngược lại. Mỗi model có tokenizer riêng, nên cùng câu văn có thể ra số token khác nhau trên hai model. Ví dụ câu "Tôi yêu Java" có thể là 4 token trên một model, nhưng 6 token trên model khác nếu từ "yêu" bị tách thành hai mảnh. Do đó ngân sách token không chuyển được thẳng giữa các model.
+
+### 2. Context window
+Context window là số token tối đa mà model có thể xử lý trong một lần gọi, bao gồm cả system prompt, lịch sử hội thoại và câu trả lời sinh ra. Nếu vượt quá, model quên phần đầu hoặc từ chối xử lý.
+
+Ví dụ: window 8.000 token, system prompt 1.000, lịch sử 2.000, câu trả lời tối đa 1.000 → còn 4.000 token cho dữ liệu đầu vào (văn bản cần trả lời, code cần review...). Nếu nhập file log 10.000 token thì phải cắt bớt, tổng hợp hoặc dùng RAG để chỉ gửi phần liên quan.
+
+### 3. Nhiệt độ và top-p
+Sau khi model tính xác suất cho mỗi từ tiếp theo, nhiệt độ (temperature) điều chỉnh độ nhọn của phân phối xác suất:
+- Nhiệt độ thấp (0–0.3): chọn từ có xác suất cao nhất, phù hợp mã code, trích xuất dữ liệu, cần xác định.
+- Nhiệt độ trung bình (0.5–0.8): cân bằng sáng tạo và tính chính xác, phù hợp viết email, tóm tắt.
+- Nhiệt độ cao (>1.0): phân phối phẳng ra, chọn từ lạ hơn, phù hợp sáng tạo, nhưng dễ sai fact.
+
+Top-p (nucleus sampling) chọn nhóm nhỏ nhất các từ cuya xác suất lũy kế đạt p (ví dụ 0.9), rồi lấy mẫu trong nhóm đó. Top-p 0.9 có nghĩa chỉ xem xét các từ cùng đạt 90% khối lượng xác suất, bỏ qua các từ hiếm. Cùng lúc đặt nhiệt độ và top-p là phổ biến: nhiệt độ điều chỉnh hình dạng phân phối, top-p cắt đuôi dài.
+
+### 4. Áo giác (hallucination)
+Áo giác là model tạo ra thông tin sai một cách tự tin: chẳng hạn API không tồn tại, ghi sai số, trích dẫn tài liệu không thực. Nguyên nhân:
+- Model dự đoán token tiếp theo dựa trên mẫu, không "thực sự biết" fact.
+- Dữ liệu huấn luyện cũ hoặc thiếu về thư viện vừa ra mắt.
+- Prompt mơ hồ khiến model đoán thay vì nói "tôi không biết".
+
+Cách giảm: dùng temperature thấp cho tác vụ fact, đưa bối cảnh cần thiết vào prompt (grounding), yêu cầu model trích dẫn nguồn, và validate kết quả bằng code (ví dụ parse JSON rồi kiểm tra schema). Không bao giờ dùng output LLM trực tiếp vào truy vấn SQL hoặc lệnh shell mà không kiểm tra.
+
+### 5. Embedding, vector và cosine similarity
+Embedding biến một đoạn văn bản thành vector (danh sách số) theo cách các đoạn có ý nghĩa gần nhau thì vector cũng gần nhau. Vector có thể có hàng trăm hoặc hàng nghìn chiều.
+
+Cosine similarity đo góc giữa hai vector: giá trị 1 nghĩa cùng hướng (giống hệt), 0 nghĩa vuông góc (không liên quan), -1 nghĩa hướng ngược lại. Trong hệ thống tìm kiếm văn bản, bạn embed câu hỏi và từng đoạn tài liệu, rồi lấy các đoạn có cosine similarity cao nhất với câu hỏi — đây là lý thuyết nền tảng của RAG (Retrieval-Augmented Generation).
+
+Ví dụ: embed "cách reset mật khẩu" và embed "hướng dẫn khôi phục tài khoản" có cosine similarity cao dù không có từ chung nào, vì ý nghĩa gần nhau.
+
+### 6. Bảng chọn model: kích thước, chi phí, độ trễ, chất lượng
+| Kích thước | Ví dụ sử dụng | Chi phí (illustrative) | Độ trễ | Chất lượng phức tạp |
+|---|---|---|---|---|
+| Nhỏ | Trích xuất entity, phân loại tin nhắn | Thấp | Nhanh | Trung bình |
+| Trung bình | Viết code, tóm tắt tài liệu | Trung bình | Trung bình | Cao |
+| Largo | Suy luận phức tạp, đánh giá code cao cấp | Cao | Chậm | Rất cao |
+
+Chi phí ở trên chỉ là số minh họa (illustrative), chưa phải bảng giá thật của bất kỳ nhà cung cấp nào. Giá thực tế phụ thuộc nhà cung cấp, model cụ thể, và có thể thay đổi theo thời gian. Hãy luôn tra bảng giá chính thức trước khi đưa vào produzione.
+
+Quy tắc chọn: bắt đầu từ model nhỏ nhất thoả yêu cầu, đo tốc độ và chất lượng trên tập test thật, rồi mới nâng cấp nếu cần. Model lớn hơn không phải luôn tốt hơn cho tác vụ đơn giản, và chỉ tốn nhiều tiền hơn.
+
+### 7. Ví dụ đời thực
+Hệ thống chăm sóc khách hàng hư cấu MyBank xử lý 50.000 tin nhắn mỗi ngày. Ban đầu team dùng model lớn cho mọi tin nhắn, chi phí hàng tháng đạt mấy nghìn USD và độ trễ 3 giây mỗi tin. Sau khi phân tích, 70% tin nhắn chỉ cần phân loại intent (mua hàng, khiếu nại, hỗ trợ kỹ thuật) — team đổi sang model nhỏ cho bước phân loại, chỉ dùng model lớn cho 30% tin phức tạp cần suy luận. Kết quả: chi phí giảm hơn một nửa, độ trễ trung bình giảm xuống dưới 1 giây, chất lượng phân loại không đổi.
+
+### Liên hệ phỏng vấn
+Các câu hay gặp: "Token là gì và tại sao tốn tiền theo token?", "Context window có hạn, bạn làm gì khi văn bản dài hơn window?", "Sự khác biệt giữa nhiệt độ và top-p là gì?", "Áo giác là gì và làm sao giảm?", "Embedding và cosine similarity dùng trong RAG như thế nào?", "Làm sao chọn model cho một tính năng mới?". Trả lời gọn: token là đơn vị xử lý của model, mỗi token đầu vào và đầu ra đều tốn tiền và thời gian; vượt context window thì cắt, tóm tắt hoặc dùng RAG; nhiệt độ điều chỉnh độ nhọn phân phối xác suất (thấp cho code, cao cho sáng tạo), top-p cắt các từ hiếm; áo giác là fact sai được trình bày tự tin, giảm bằng temperature thấp, grounding, trích dẫn nguồn và validate bằng code; embedding biến văn bản thành vector, cosine similarity đo mức giống nhau; chọn model bắt đầu từ nhỏ nhất thoả yêu cầu, đo trên tập thật rồi nâng cấp.
+
+> Senior tip: Luôn có một bộ test golden (câu hỏi + đáp án mong đợi) để đo chất lượng model trước khi thay đổi prompt hay model. Không có test thì bạn không biết bản mới tốt hay xém hơn bản cũ.`,
+  exercises: [
+    {
+      title: 'ModelSelector: chọn model rẻ nhất thoả SLA',
+      prompt: `Viết class ModelSelector với phương thức static:
+
+static ModelPick pick(List<Model> models, Requirement req)
+
+trong đó:
+- Model có tên (String name), chi phí cho mỗi 1.000 token đầu vào (double costPer1kInput), chi phí cho mỗi 1.000 token đầu ra (double costPer1kOutput), độ trễ trung bình mỗi call (long latencyMs), điểm chất lượng (double quality, 0..1).
+- Requirement có số token đầu vào ước lượng (long inputTokens), số token đầu ra ước lượng (long outputTokens), giới hạn độ trễ tối đa (long maxLatencyMs), yêu cầu chất lượng tối thiểu (double minQuality).
+
+Chi phí ước lượng = inputTokens/1000 * costPer1kInput + outputTokens/1000 * costPer1kOutput.
+Chọn model có chi phí thấp nhất trong các model thoả cả maxLatencyMs và minQuality. Nếu không có model nào thoả, trả về null. Nếu nhiều model cùng chi phí thấp nhất, chọn model đầu tiên trong danh sách.
+
+Trả về ModelPick có field model (tên model được chọn) và estimatedCost (chi phí ước lượng).
+
+Ví dụ: 3 model, req input=10_000, output=2_000, maxLatency=2000, minQuality=0.8:
+- Model A: costIn=1.0, costOut=3.0, latency=1500, quality=0.9 → cost = 10 + 6 = 16, thoả → ứng viên
+- Model B: costIn=0.5, costOut=1.5, latency=500, quality=0.85 → cost = 5 + 3 = 8, thoả → rẻ nhất, chọn
+- Model C: costIn=0.2, costOut=0.6, latency=3000, quality=0.7 → không thoả latency hoặc quality
+→ Chọn B, estimatedCost = 8.0.`,
+      starter: `class Model {
+    public final String name;
+    public final double costPer1kInput;
+    public final double costPer1kOutput;
+    public final long latencyMs;
+    public final double quality;
+    public Model(String n, double ci, double co, long lat, double q) {
+        name = n; costPer1kInput = ci; costPer1kOutput = co; latencyMs = lat; quality = q;
+    }
+}
+
+class Requirement {
+    public final long inputTokens;
+    public final long outputTokens;
+    public final long maxLatencyMs;
+    public final double minQuality;
+    public Requirement(long inT, long outT, long maxLat, double minQ) {
+        inputTokens = inT; outputTokens = outT; maxLatencyMs = maxLat; minQuality = minQ;
+    }
+}
+
+class ModelPick {
+    public final String model;
+    public final double estimatedCost;
+    public ModelPick(String m, double c) { model = m; estimatedCost = c; }
+}
+
+class ModelSelector {
+    static ModelPick pick(List<Model> models, Requirement req) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed=0,total=0;
+    static void check(String n, Runnable r){ total++; try{r.run();passed++;System.out.println("PASS "+n);}catch(Throwable t){System.out.println("FAIL "+n+": "+t);} }
+    static Model m(String n,double ci,double co,long lat,double q){return new Model(n,ci,co,lat,q);}
+    static Requirement r(long inT,long outT,long lat,double q){return new Requirement(inT,outT,lat,q);}
+    public static void main(String[] a){
+        List<Model> models = List.of(
+            m("A",1.0,3.0,1500,0.9),
+            m("B",0.5,1.5,500,0.85),
+            m("C",0.2,0.6,3000,0.7),
+            m("D",0.5,1.5,500,0.85));
+        check("chọn model rẻ nhất thoả SLA", ()->{
+            ModelPick p = ModelSelector.pick(models, r(10000,2000,2000,0.8));
+            if(p==null||!"B".equals(p.model)||Math.abs(p.estimatedCost-8.0)>1e-9) throw new AssertionError(p);
+        });
+        check("không có model thoả trả null", ()->{
+            if(ModelSelector.pick(models, r(10000,2000,100,0.8))!=null) throw new AssertionError("phải null");
+        });
+        check("quality thấp hơn yêu cầu bị loại", ()->{
+            if(ModelSelector.pick(models, r(10000,2000,5000,0.95))!=null) throw new AssertionError("phải null");
+        });
+        check("cùng chi phí chọn đầu tiên", ()->{
+            ModelPick p = ModelSelector.pick(models, r(10000,2000,2000,0.8));
+            if(!"B".equals(p.model)) throw new AssertionError("B đứng trước D trong danh sách");
+        });
+        check("danh sách rỗng trả null", ()->{
+            if(ModelSelector.pick(List.of(), r(10000,2000,2000,0.8))!=null) throw new AssertionError("phải null");
+        });
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+      reference: `class Model {
+    public final String name;
+    public final double costPer1kInput;
+    public final double costPer1kOutput;
+    public final long latencyMs;
+    public final double quality;
+    public Model(String n, double ci, double co, long lat, double q) {
+        name = n; costPer1kInput = ci; costPer1kOutput = co; latencyMs = lat; quality = q;
+    }
+}
+
+class Requirement {
+    public final long inputTokens;
+    public final long outputTokens;
+    public final long maxLatencyMs;
+    public final double minQuality;
+    public Requirement(long inT, long outT, long maxLat, double minQ) {
+        inputTokens = inT; outputTokens = outT; maxLatencyMs = maxLat; minQuality = minQ;
+    }
+}
+
+class ModelPick {
+    public final String model;
+    public final double estimatedCost;
+    public ModelPick(String m, double c) { model = m; estimatedCost = c; }
+}
+
+class ModelSelector {
+    static ModelPick pick(List<Model> models, Requirement req) {
+        String bestModel = null;
+        double bestCost = 0.0;
+        for (Model m : models) {
+            if (m.latencyMs > req.maxLatencyMs) continue;
+            if (m.quality < req.minQuality) continue;
+            double cost = req.inputTokens / 1000.0 * m.costPer1kInput
+                        + req.outputTokens / 1000.0 * m.costPer1kOutput;
+            if (bestModel == null || cost < bestCost) {
+                bestModel = m.name;
+                bestCost = cost;
+            }
+        }
+        return bestModel == null ? null : new ModelPick(bestModel, bestCost);
+    }
+}`,
+      hints: [
+        'Duyệt từng model, loại model không thoả maxLatencyMs hoặc minQuality.',
+        'Tính chi phí = inputTokens/1000 * costPer1kInput + outputTokens/1000 * costPer1kOutput.',
+        'Chỉ cập nhật model tốt nhất khi cost < bestCost (không phải <=), nên model đầu tiên được giữ khi cùng chi phí.',
+      ],
+      explain: `Giải thuật duyệt qua từng model, loại bỏ model không thoả maxLatencyMs hoặc minQuality, tính chi phí ước lượng cho model còn lại, và chọn model có chi phí thấp nhất. Nếu nhiều model cùng chi phí thấp nhất, giữ model đầu tiên (vì chỉ cập nhật khi cost < bestCost, không phải <=). Nếu không có model nào thoả, trả về null. Chi phí = inputTokens/1000 * costPer1kInput + outputTokens/1000 * costPer1kOutput.`,
+    },
+  ],
+  check: [
+    { q: 'LLM xử lý văn bản bằng đơn vị nào?', options: ['Từ', 'Token', 'Ký tự', 'Câu'], answer: 1, explain: 'LLM chia văn bản thành các mảnh gọi là token, mỗi token có thể là một từ, phần từ, dấu câu hoặc khoảng trắng.' },
+    { q: 'Vì sao tiếng Việt thường tốn nhiều token hơn tiếng Anh?', options: ['Tiếng Việt có nhiều chữ hơn', 'Từ có dấu và ghép tách thành nhiều mảnh nhỏ hơn', 'Tokenizer tiếng Việt bị lỗi', 'Không có khác biệt'], answer: 1, explain: 'Các từ tiếng Việt có dấu hoặc ghép từ ít xuất hiện thường bị tách thành nhiều mảnh token nhỏ hơn trên tokenizer được tối ưu cho tiếng Anh.' },
+    { q: 'Nhiệt độ thấp (0–0.3) phù hợp tác vụ nào?', options: ['Sáng tạo văn học', 'Viết mã code và trích xuất dữ liệu cần chính xác', 'Đoán số xổ số', 'Viết thơ'], answer: 1, explain: 'Nhiệt độ thấp làm phân phối xác suất nhọn, chọn từ có xác suất cao nhất, phù hợp code và trích xuất dữ liệu.' },
+    { q: 'Embedding và cosine similarity dùng làm gì trong RAG?', options: ['Biến văn bản thành vector và lấy đoạn tài liệu gần câu hỏi nhất', 'Mã hóa mật', 'Nén file', 'Chuyển đổi giao diện'], answer: 1, explain: 'Embedding biến văn bản thành vector, cosine similarity đo mức giống nhau, dùng để lấy đoạn tài liệu liên quan nhất vào prompt trong RAG.' },
+  ],
+  related: [],
+  tags: ['ai', 'llm', 'token', 'embedding', 'model-selection'],
+},
+{
+  id: 'lesson-ai-028',
+  track: 'ai',
+  order: 28,
+  title: 'Quyết định giữa Prompt, RAG và Fine-tune: cây quyết định và chi phí vận hành',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Vẽ cây quyết định giữa Prompt, RAG và Fine-tune dựa trên kiến thức, định dạng và dữ liệu nhạy cảm.',
+    'So sánh chi phí vận hành của few-shot prompt, RAG và fine-tune.',
+    'Giải thích LoRA khác full fine-tune như thế nào và khi nào không nên fine-tune.',
+    'Viết hàm Java đưa ra quyết định Prompt/RAG/Fine-tune dựa trên ràng buộc business, kèm test cho từng nhánh.',
+  ],
+  body: `**Tóm tắt:** Khi kiến thức thay đổi thường xuyên, dùng RAG để truy xuất tài liệu mới nhất vào prompt; khi định dạng và phong cách ổn định, dùng few-shot prompt hoặc fine-tune để dạy model mẫu; khi dữ liệu nhạy cảm không được gửi ra ngoài, huấn luyện model nội bộ hoặc dùng fine-tune trên môi trường riêng. Mỗi phương án có chi phí vận hành khác nhau: RAG cần hệ thống truy xuất và vector database, fine-tune cần dữ liệu gắn nhãn và đánh giá, few-shot tốn token mỗi lần gọi. Bài tập cuối cho bạn viết hàm Java đưa ra quyết định dựa trên ràng buộc business, kèm test cho từng nhánh.
+
+### 1. Cây quyết định: Prompt, RAG hay Fine-tune?
+Hãy trả lời ba câu hỏi sau theo thứ tự:
+
+1. **Kiến thức cần có mới thay đổi thường xuyên không?** (ví dụ giá cổ phiếu, tài liệu sản phẩm vừa cập nhật, chính sách đổi hàng hôm nay)
+   - Có → **RAG**: lấy tài liệu mới nhất từ cơ sở dữ liệu vector, chèn vào prompt, model sinh câu trả lời dựa trên tài liệu đó.
+   - Không → đi câu 2.
+
+2. **Mục tiêu là dạy model định dạng, phong cách hoặc hành vi ổn định không?** (ví dụ luôn trả lời JSON, giọng văn thương hiệu, cách viết code của công ty)
+   - Có → **Few-shot prompt** (ví dụ trong prompt) nếu mẫu ít và không đổi, hoặc **Fine-tune** nếu mẫu nhiều và muốn model nhớ lâu, không tốn token mỗi lần.
+   - Không → dùng prompt thông thường.
+
+3. **Dữ liệu nhạy cảm không được gửi ra ngoài không?**
+   - Có → huấn luyện hoặc fine-tune model trên môi trường nội bộ (on-prem/VPC), không gửi prompt ra dịch vụ công cộng.
+   - Không → bất kỳ phương án trên cũng được.
+
+Cây quyết định tóm tắt:
+- Kiến thức mới, đổi liên tục → RAG.
+- Định dạng/phong cách ổn định, mẫu ít → few-shot prompt.
+- Định dạng/phong cách ổn định, mẫu nhiều, muốn tiết kiệm token → fine-tune.
+- Dữ liệu nhạy cảm, không gửi ngoài → fine-tune nội bộ hoặc model on-prem.
+
+### 2. Chi phí vận hành của từng phương án
+| Phương án | Chi phí thiết lập | Chi phí mỗi lần gọi | Dữ liệu cần | Khi nào không nên dùng |
+|---|---|---|---|---|
+| Few-shot prompt | Thấp (viết mẫu vào prompt) | Cao hơn (mẫu tốn token mỗi lần) | 3–10 mẫu tốt | Mẫu nhiều (>100) hoặc vượt context window |
+| RAG | Trung bình (vector DB, pipeline truy xuất) | Trung bình (truy xuất + sinh) | Tài liệu sạch, chunking tốt | Kiến thức ổn định, không cần mới mẻ |
+| Fine-tune | Cao (dữ liệu gắn nhãn, tập train, đánh giá) | Thấp (không cần mẫu trong prompt) | Nhiều câu hỏi–đáp đã gắn nhãn | Kiến thức đổi liên tục (cần train lại), dữ liệu ít |
+
+Fine-tune không phải là "bổ sung kiến thức" cho model. Nó dạy model **phong cách và định dạng**, không phải fact mới. Nếu kiến thức thay đổi, bạn phải thu thập dữ liệu mới và train lại, tốn kém và chậm. Đây là lý do kiến thức mới nên để trong RAG, không trong fine-tune.
+
+### 3. LoRA và fine-tune: ý tưởng và khi nào không đáng làm
+Fine-tune truyền thống cập nhật tất cả tham số model (tính đến tỷ tỉ), tốn nhiều GPU và thời gian. **LoRA** (Low-Rank Adaptation) chỉ cập nhật một bộ tham số nhỏ bổ sung, giữ nguyên tham số gốc, do đó nhanh hơn, tốn ít VRAM hơn và có thể trộn nhiều adapter cho các tác vụ khác nhau.
+
+Quy trình fine-tune/LoRA:
+1. Thu thập câu hỏi–đáp chất lượng cao (ít nhất hàng trăm cặp, càng nhiều càng tốt).
+2. Phân chia thành train/validation/test.
+3. Huấn luyện vài epoch, theo dõi loss trên validation.
+4. Đánh giá trên test bằng các câu hỏi chưa thấy, so sánh với cơ sở (không fine-tune).
+5. Triển khai adapter bên cạnh model cơ sở.
+
+Khi nào **không** đáng fine-tune:
+- Dữ liệu ít (dưới vài trăm cặp): model sẽ bị overfit, không tổng quát được.
+- Kiến thức đổi liên tục: phải train lại liên tục, tốn kém.
+- Chỉ cần đổi định dạng đầu ra: few-shot prompt đủ và rẻ hơn.
+- Không có máy đánh giá: bạn không biết model tốt hay xém sau khi train.
+
+### 4. Ví dụ đời thực
+Ngân hàng hư cấu VietFin xây dựng chatbot hỗ trợ khách hàng:
+- **Hỏi số dư, giao dịch mới nhất:** kiến thức đổi mỗi giây → dùng RAG, truy xuất từ core banking hệ thống vào prompt.
+- **Hỏi cách mở tài khoản:** chính sách ổn định, đổi hiếm → dùng few-shot prompt với 5 ví dụ hỏi/đáp chuẩn.
+- **Phản hồi khiếu nại theo giọng văn VietFin:** cần phong cách ổn định, mẫu nhiều → dùng fine-tune/LoRA trên hàng nghìn phản hồi đã gắn nhãn.
+- **Chứa CCCD, số thẻ:** dữ liệu nhạy cảm → fine-tune model nội bộ trên server của ngân hàng, không gửi ra dịch vụ công cộng.
+
+### 5. Ví dụ thương mại điện tử
+Sàn giao dịch hư cấu ShopVN:
+- **Hỏi giá sản phẩm, tồn kho:** đổi liên tục → RAG từ cơ sở dữ liệu sản phẩm.
+- **Hình thức đơn hàng, email xác nhận:** định dạng ổn định → few-shot hoặc fine-tune.
+- **Gợi ý sản phẩm theo lịch sử:** cần mô hình gợi ý riêng, không phải LLM đơn thuần.
+
+### Liên hệ phỏng vấn
+Các câu hay gặp: "Khi nào chọn RAG, khi nào chọn fine-tune?", "Fine-tune bổ sung kiến thức mới cho model không?", "LoRA khác fine-tune truyền thống như thế nào?", "Chi phí vận hành của RAG so với few-shot như thế nào?", "Khi nào không nên fine-tune?". Trả lời gọn: kiến thức mới đổi liên tục chọn RAG; định dạng/phong cách ổn định chọn few-shot (mẫu ít) hoặc fine-tune (mẫu nhiều, tiết kiệm token); dữ liệu nhạy cảm fine-tune nội bộ; fine-tune dạy phong cách không phải fact, kiến thức đổi phải train lại nên không đáng nếu kiến thức mới liên tục; LoRA cập nhật tham số nhỏ, nhanh hơn và ít VRAM hơn full fine-tune; không fine-tune khi dữ liệu ít, không có đánh giá, hoặc chỉ cần đổi định dạng.
+
+> Senior tip: Trước khi fine-tune, hãy thử RAG với dữ liệu riêng và few-shot prompt. Hầu hết các doanh nghiệp không cần fine-tune; fine-tune chỉ đáng khi bạn đã thử hết các cách rẻ hơn và vẫn cần ổn định hóa phong cách hoặc giảm token mỗi lần gọi.`,
+  exercises: [
+    {
+      title: 'AiDatChon: hàm đưa ra quyết định Prompt / RAG / Fine-tune',
+      prompt: `Viết class AiDatChon với phương thức static:
+
+static String chon(boolean knowledgeChangesFrequently, boolean stableFormatOrStyle, int sampleCount, boolean sensitiveData)
+
+Quy tắc:
+1. Nếu knowledgeChangesFrequently là true → trả về "RAG".
+2. Nếu knowledgeChangesFrequently là false và stableFormatOrStyle là true:
+   - Nếu sensitiveData là true → trả về "Fine-tune nội bộ".
+   - Nếu sensitiveData là false:
+     - Nếu sampleCount >= 100 → trả về "Fine-tune".
+     - Nếu sampleCount < 100 → trả về "Few-shot prompt".
+3. Nếu knowledgeChangesFrequently là false và stableFormatOrStyle là false → trả về "Prompt thông thường".
+
+Ví dụ:
+- knowledgeChangesFrequently=true, bất kỳ giá trị khác → "RAG"
+- false, true, 50, false → "Few-shot prompt"
+- false, true, 200, false → "Fine-tune"
+- false, true, 50, true → "Fine-tune nội bộ"
+- false, false, bất kỳ → "Prompt thông thường"`,
+      starter: `class AiDatChon {
+    static String chon(boolean knowledgeChangesFrequently, boolean stableFormatOrStyle, int sampleCount, boolean sensitiveData) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed=0,total=0;
+    static void check(String n, String expected, String actual){ total++; if(expected.equals(actual)){passed++;System.out.println("PASS "+n);}else{System.out.println("FAIL "+n+": expected "+expected+" got "+actual);} }
+    public static void main(String[] a){
+        check("knowledgeChangesFrequently=true → RAG", "RAG", AiDatChon.chon(true,false,50,false));
+        check("knowledgeChangesFrequently=true, stable=true → RAG", "RAG", AiDatChon.chon(true,true,200,false));
+        check("false, stable=true, sample<100, not sensitive → Few-shot", "Few-shot prompt", AiDatChon.chon(false,true,50,false));
+        check("false, stable=true, sample>=100, not sensitive → Fine-tune", "Fine-tune", AiDatChon.chon(false,true,100,false));
+        check("false, stable=true, sample>=100, sensitive → Fine-tune nội bộ", "Fine-tune nội bộ", AiDatChon.chon(false,true,100,true));
+        check("false, stable=true, sample<100, sensitive → Fine-tune nội bộ", "Fine-tune nội bộ", AiDatChon.chon(false,true,50,true));
+        check("false, stable=false → Prompt thông thường", "Prompt thông thường", AiDatChon.chon(false,false,50,false));
+        check("false, stable=false, sensitive → Prompt thông thường", "Prompt thông thường", AiDatChon.chon(false,false,50,true));
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+      reference: `class AiDatChon {
+    static String chon(boolean knowledgeChangesFrequently, boolean stableFormatOrStyle, int sampleCount, boolean sensitiveData) {
+        if (knowledgeChangesFrequently) return "RAG";
+        if (stableFormatOrStyle) {
+            if (sensitiveData) return "Fine-tune nội bộ";
+            if (sampleCount >= 100) return "Fine-tune";
+            return "Few-shot prompt";
+        }
+        return "Prompt thông thường";
+    }
+}`,
+      hints: [
+        'Kiểm tra knowledgeChangesFrequently trước: nếu đúng, luôn RAG bất kể điều kiện khác.',
+        'Khi không đổi kiến thức nhưng định dạng ổn định: sensitiveData trước, rồi sampleCount.',
+        'sampleCount >= 100 là ngưỡng chọn Fine-tune, dưới 100 là few-shot.',
+      ],
+      explain: `Hàm suy theo cây quyết định: kiến thức mới đổi liên tục chọn RAG (luôn lấy tài liệu mới nhất). Khi kiến thức ổn định và mục tiêu là định dạng/phong cách, dữ liệu nhạy cảm dẫn đến fine-tune nội bộ, mẫu nhiều (≥100) chọn fine-tune, mẫu ít chọn few-shot prompt. Còn lại dùng prompt thông thường.`,
+    },
+  ],
+  check: [
+    { q: 'Khi kiến thức thay đổi liên tục, chọn phương án nào?', options: ['Fine-tune', 'RAG', 'Few-shot prompt', 'Prompt thông thường'], answer: 1, explain: 'RAG lấy tài liệu mới nhất vào prompt mỗi lần, phù hợp kiến thức đổi liên tục.' },
+    { q: 'Fine-tune dạy model gì principalmente?', options: ['Fact mới liên tục', 'Định dạng, phong cách và hành vi ổn định', 'Truy xuất tài liệu ngoài', 'Giảm chi phí server'], answer: 1, explain: 'Fine-tune dạy model định dạng và phong cách, không phải bổ sung fact mới.' },
+    { q: 'LoRA khác fine-tune truyền thống như thế nào?', options: ['Cập nhật tất cả tham số', 'Chỉ cập nhật tham số nhỏ bổ sung, giữ nguyên tham số gốc', 'Không cần dữ liệu huấn luyện', 'Chỉ dùng cho văn bản tiếng Anh'], answer: 1, explain: 'LoRA cập nhật bộ tham số nhỏ bổ sung, nhanh hơn và tốn ít VRAM hơn full fine-tune.' },
+    { q: 'Khi nào không nên fine-tune?', options: ['Dữ liệu ít (dưới vài trăm cặp)', 'Kiến thức ổn định', 'Cần định dạng ổn định', 'Có mẫu trên 1000 cặp'], answer: 0, explain: 'Dữ liệu ít khiến model overfit và không tổng quát được, không nên fine-tune.' },
+  ],
+  related: [],
+  tags: ['ai', 'rag', 'fine-tune', 'prompt', 'decision-tree'],
 }
 );
