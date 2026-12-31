@@ -38,11 +38,14 @@ next_task() {
   done
   # logs/only-extra: ids added without restarting workers (read once per call, not once per task file)
   local extra=""; [ -n "$ONLY" ] && extra=" $ONLY $(tr '\r\n' '  ' < logs/only-extra 2>/dev/null) "
+  # logs/focus (user 2026-12-31 "tạm dừng các nội dung khác, tập trung mục này"): while the file exists, take ONLY
+  # the ids listed in it (one per line or space-separated), whatever ONLY says; an empty file pauses the worker
+  local focus=0; [ -f logs/focus ] && { focus=1; extra=" $(tr '\r\n' '  ' < logs/focus) "; }
   # translation (i18n) tasks go last: user "phần dịch để xuống cuối"
   for f in $pri $(grep -L 'js/i18n/' $all 2>/dev/null) $(grep -l 'js/i18n/' $all 2>/dev/null); do
     id=${f##*/}; id=${id%%-*}
     case "$id" in *R) continue ;; esac                       # review tasks belong to autopilot
-    [ -n "$ONLY" ] && [[ $extra != *" $id "* ]] && continue
+    { [ -n "$ONLY" ] || [ "$focus" = 1 ]; } && [[ $extra != *" $id "* ]] && continue
     [ -n "${SKIP:-}" ] && echo "$f" | grep -qE "$SKIP" && continue   # e.g. SKIP=-en- keeps content workers off translations
     # one pass over the task file: every "Agent:" line (like grep -qi '^Agent: *x') and the first "After:" line (like
     # grep -m1 '^After:' | awk '{print $2}')
