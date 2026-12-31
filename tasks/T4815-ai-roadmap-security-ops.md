@@ -1,7 +1,7 @@
 # T4815 — 2 bài học (ai) vào lessons-ai.js: bảo mật LLM (OWASP) + observability/LLMOps
 
-Status: TODO
-Agent: kilo
+Status: DONE
+Agent: claude
 Owns: `js/data/lessons-ai.js`
 After: T4814
 
@@ -26,3 +26,4 @@ Mỗi bài theo AGENTS.md mục 12: goals, body ≥ 2500 ký tự (kết bằng 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+- Reviewed-by: claude (writer + adversarial fact-check subagent + integrator check), 2027-01-01. lesson-ai-033 Bảo mật ứng dụng LLM theo OWASP Top 10 for LLM Apps 2025 (injection trực tiếp/gián tiếp, excessive agency, output handling…; bài tập ToolGuard allowlist + tham số + chặn ghi khi nguồn không tin cậy); lesson-ai-034 Observability & LLMOps (OTel GenAI semconv, error.type, chi phí theo tính năng/prompt version, LLM-as-judge, p50/p95). Review sửa 7 điểm (lọc tag lồng nhau, binder JSON và field lạ, endsWith domain, thứ tự đối số lạ, số % 58).

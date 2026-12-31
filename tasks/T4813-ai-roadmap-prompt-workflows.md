@@ -1,7 +1,7 @@
 # T4813 — 2 bài học (ai) vào lessons-ai.js: prompt engineering có hệ thống + workflow patterns
 
-Status: TODO
-Agent: kilo
+Status: DONE
+Agent: claude
 Owns: `js/data/lessons-ai.js`
 After: T4812
 
@@ -26,3 +26,4 @@ Mỗi bài theo AGENTS.md mục 12: goals, body ≥ 2500 ký tự (kết bằng 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+- Reviewed-by: claude (writer + adversarial fact-check subagent + integrator check), 2027-01-01. lesson-ai-029 Prompt engineering có hệ thống (system vs user, delimiter + escape, dynamic few-shot Jaccard, template có version + hash trong log, eval gate CI; bài tập PromptTemplate 11 test, FewShot 10 test); lesson-ai-030 Workflow hay agent: 5 pattern theo Building effective agents (routing, chaining có gate, voting song song với CyclicBarrier, orchestrator-workers, evaluator-optimizer; bài tập 11 + 7 test). Review sửa: test vote chặn đếm chuỗi rỗng/null, tên test bỏ dấu ':', phương án nhiễu check không còn lộ đáp án theo độ dài, ví dụ escape </ticket>, ghi chú prompt caching.

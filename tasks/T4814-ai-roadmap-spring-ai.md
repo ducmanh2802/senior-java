@@ -1,7 +1,7 @@
 # T4814 — 2 bài học (ai) vào lessons-ai.js: Spring AI + LangChain4j
 
-Status: TODO
-Agent: kilo
+Status: DONE
+Agent: claude
 Owns: `js/data/lessons-ai.js`
 After: T4813
 
@@ -26,3 +26,4 @@ Mỗi bài theo AGENTS.md mục 12: goals, body ≥ 2500 ký tự (kết bằng 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+- Reviewed-by: claude (writer + adversarial fact-check subagent + integrator check), 2027-01-01. lesson-ai-031 Spring AI thực chiến (ChatClient, chuỗi Advisor + thứ tự mặc định memory/RAG, @Tool, VectorStore, structured output, MCP starter; ghi rõ 1.0/1.1/2.0 khác nhau, internalToolExecutionEnabled bị bỏ ở 2.0, Streamable HTTP từ 1.1); lesson-ai-032 LangChain4j AI Services vs Spring AI (proxy, @SystemMessage/@UserMessage, memory lưu trước khi gọi model, bẫy @AiService autowiring; bài tập java.lang.reflect.Proxy). Review sửa 11 điểm (phiên bản, số liệu sự cố, test bắt lỗi field index).
