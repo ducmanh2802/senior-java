@@ -55,4 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Đã sửa 27 câu hỏi: qz-spring-006, qz-jpa-001, qz-jpa-002, qz-jpa-003, qz-jpa-004, qz-jpa-005, qz-jpa-006, qz-db-002, qz-db-003, qz-db-004, qz-db-006, qz-microservices-001, qz-microservices-002, qz-microservices-003, qz-microservices-004, qz-microservices-005, qz-microservices-006, qz-design-001, qz-design-003, qz-design-004, qz-design-005, qz-design-006, qz-architecture-001, qz-architecture-003, qz-architecture-004. Tất cả options sai đã được viết lại dài tương đương options đúng, có dấu tiếng Việt đầy đủ, explain ≥300 ký tự tham chiếu nội dung options chứ không dùng chữ cái A/B/C/D. Không có lỗi validate cho quiz.js.Reviewed-by: kilo (T3316R)
+- validate.js OK; no ids changed.

@@ -56,6 +56,10 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-## Notes
-- quiz-ops.js syntax OK; build-light-index.js cannot run because quiz-ccdv-1.js has a syntax error (not owned by this task).
-- validate.js reports the same syntax error in quiz-ccdv-1.js (outside ownership).
+Đã sửa 25/25 id (chỉ field `options`, `answer`/nội dung đúng giữ nguyên; `explain` không bịa lại vì nội dung phương án vẫn khớp và explain đã không nhắc chữ cái, ≥300 ký tự, có dấu đầy đủ):
+
+- Độ dài: qz-security-024, 025, 026, 027, 028, 029, 030, 033, 035; qz-devops-074, 075, 076, 078, 079, 080, 082, 083, 085, 086, 088, 089, 090, 091, 092, 093.
+- Cách làm: viết lại phương án SAI cho dài tương đương (thêm chi tiết/bẫy cụ thể), rút gọn phương án ĐÚNG khi dài quá; sau khi sửa mọi cặp nằm trong 1.05–1.35× (trung bình phương án khác), dưới ngưỡng lint 1.5×; không đổi thứ tự/đáp án, không thêm field.
+- Đã kiểm tra: `node --check`, `node scripts/qtool.js check` → OK, `node scripts/check-owned.js tasks/T3299-...md` → OK, `node scripts/validate.js` → `OK — không có lỗi.`, `node scripts/build-light-index.js` đã chạy lại.
+- Bỏ qua: không có id nào trong danh sách đã đạt sẵn tại HEAD (025/079/082 đang ở đúng ngưỡng 1.5× nên vẫn được đưa về ~1.1–1.25).
+- Không sửa file nguồn khác; `js/data/index-light.js` (sinh ra) được rebuild theo yêu cầu nghiệm thu. Không commit/push/branch.
