@@ -9008,7 +9008,7 @@ Tôi nhận team Payment 6 dev (velocity 22 pts/sprint, cycle time 9 ngày, chan
 - Result: release weekly, escape rate 8%, team morale tăng.
 
 ### Trả lời mẫu khi phỏng vấn
-"Đo lường phải phục vụ học hỏi, không phải trừng phạt. Tôi đo ở cấp team: DORA bốn chỉ số, bug escape rate (bug lọt production / tổng bug), cycle time. Tôi không ranking cá nhân vì sẽ gaming. Mỗi sprint retrospective blameless: nhìn metric, hỏi 'điều gì trong quy trình gây ra?' rồi chọn 1-2 experiment. Kết quả: release từ monthly lên weekly, escape rate 35%→8%, MTTR 2h→20 phút. Quan trọng: metric chỉ là tín hiệu, phải pairing với qualitative (morale, review quality)."
+"Đo lường phải phục vụ học hỏi, không phải trừng phạt. Tôi đo ở cấp team: DORA bốn chỉ số, bug escape rate (bug lọt production / tổng bug), cycle time. Tôi không ranking cá nhân vì sẽ gaming. Mỗi sprint retrospective blameless: nhìn metric, hỏi 'điều gì trong quy trình gây ra?' rồi chọn 1-2 experiment. Kết quả: release từ monthly lên weekly, escape rate 35%→8%, MTTR 2h→20 phút. Quan trọng: metric chỉ là tín hiệu, phải pairing với qualitative (morale, review quality). Tôi cũng chốt một nguyên tắc là mỗi metric phải đi kèm một hành động cụ thể, nếu không đo thì thôi. Ví dụ khi deployment frequency tăng nhưng change failure rate cũng tăng, chúng tôi dừng việc tăng tốc và quay lại siết kiểm thử tự động cùng quy trình review. Tôi còn lấy phản hồi ẩn danh của team mỗi quý để kiểm tra xem metric có đang tạo áp lực ngầm hay không. Nhờ vậy mọi người tin số liệu hơn và chủ động đề xuất cải tiến thay vì né tránh."
 
 ### Câu trả lời yếu thường gặp
 - **Dùng story points/dev để ranking** → gaming, văn hóa độc hại.
@@ -9050,7 +9050,7 @@ DORA không đo giá trị sản phẩm: team có thể release liên tục như
 - Result: 0 incident sau, trust repaired.
 
 ### Trả lời mẫu khi phỏng vấn
-"Ba năm trước tôi chọn cache Redis không TTL cho price list, nghĩ data thay đổi ít. Sau 2 tháng, sale cập nhật giá nhưng cache stale → bán sai giá 12 giờ, mất ~40 triệu VND. Tôi thừa nhận ngay trong standup, không đổ lỗi. RCA: thiếu TTL + không monitoring staleness. Fix: TTL 5 phút + cache-aside với event invalidation + alert age > 10 phút. Postmortem chia sẻ toàn team. Sau đó 18 tháng không incident tương tự. Bài học: mọi quyết định cache phải có TTL và invalidation strategy từ đầu."
+"Ba năm trước tôi chọn cache Redis không TTL cho price list, nghĩ data thay đổi ít. Sau 2 tháng, sale cập nhật giá nhưng cache stale → bán sai giá 12 giờ, mất ~40 triệu VND. Tôi thừa nhận ngay trong standup, không đổ lỗi. RCA: thiếu TTL + không monitoring staleness. Fix: TTL 5 phút + cache-aside với event invalidation + alert age > 10 phút. Postmortem chia sẻ toàn team. Sau đó 18 tháng không incident tương tự. Bài học: mọi quyết định cache phải có TTL và invalidation strategy từ đầu. Sau sự cố đó tôi còn bổ sung checklist trước khi merge cho mọi thay đổi liên quan đến cache, gồm câu hỏi về thời gian hết hạn, cách cache bị vô hiệu hóa khi dữ liệu gốc thay đổi và cảnh báo nào sẽ kêu khi dữ liệu quá cũ. Tôi cũng tổ chức buổi chia sẻ nội bộ về lỗi này để các bạn mới không lặp lại, và biến bài học thành quy ước mặc định của team thay vì chỉ dựa vào trí nhớ cá nhân. Khi có người mới vào nhóm, họ đọc ngay tài liệu này trong tuần đầu tiên."
 
 ### Câu trả lời yếu thường gặp
 - **Đổ lỗi infra/vendor** → thiếu ownership.
@@ -9092,7 +9092,7 @@ Ba năm trước tôi chọn Redis không TTL cho bảng giá sản phẩm, vì 
 - Result: chọn option B, on-time.
 
 ### Trả lời mẫu khi phỏng vấn
-"Với khách Nhật, tôi không nói 'không' trực tiếp vì văn hóa indirect. Tôi chuẩn bị 3 options: (A) thêm feature, trễ 3 tuần; (B) thêm feature, cắt feature Y; (C) giữ scope, feature vào sprint sau. Mỗi option có số liệu cost và rủi ro. Tôi gửi trước meeting để họ consensus nội bộ, rồi meeting chỉ confirm. Kết quả: chọn B, on-time, khách hài lòng. Nguyên tắc: không blanket no, luôn offer alternatives với trade-off rõ ràng, tôn trọng quy trình consensus."
+"Với khách Nhật, tôi không nói 'không' trực tiếp vì văn hóa indirect. Tôi chuẩn bị 3 options: (A) thêm feature, trễ 3 tuần; (B) thêm feature, cắt feature Y; (C) giữ scope, feature vào sprint sau. Mỗi option có số liệu cost và rủi ro. Tôi gửi trước meeting để họ consensus nội bộ, rồi meeting chỉ confirm. Kết quả: chọn B, on-time, khách hài lòng. Nguyên tắc: không blanket no, luôn offer alternatives với trade-off rõ ràng, tôn trọng quy trình consensus. Tôi luôn để khách hàng là người chọn phương án, nhiệm vụ của tôi là làm rõ chi phí của từng lựa chọn bằng số liệu cụ thể như số tuần phát triển, rủi ro kiểm thử và ảnh hưởng đến đợt phát hành đã cam kết. Nếu khách vẫn muốn thêm tính năng mà không đổi mốc thời gian, tôi sẽ nêu rõ phần nào phải cắt hoặc hoãn thay vì âm thầm nhận thêm việc rồi trễ hạn về sau. Cách làm này giữ được sự tin cậy vì mọi thay đổi đều được thống nhất trước khi bắt đầu, không ai bị đặt vào thế đã rồi."
 
 ### Câu trả lời yếu thường gặp
 - **Nói không thẳng thừng** → khách mất mặt, quan hệ xấu.
@@ -9134,7 +9134,7 @@ Nói không thẳng thừng có thể làm khách mất mặt và quan hệ xấ
 - Result: throughput tăng, team grow.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi code khoảng 30% thời gian: critical path (auth, payment), prototyping cho task mới, và code review. 40% mentoring/unblock, 20% planning/stakeholder, 10% ops/incident. Code để giữ credibility và hiểu pain của team, nhưng tôi không assign task chính cho mình để tránh bottleneck. Nếu tôi là critical path của mọi PR, team không grow. Pair programming với junior vừa code vừa dạy."
+"Tôi code khoảng 30% thời gian: critical path (auth, payment), prototyping cho task mới, và code review. 40% mentoring/unblock, 20% planning/stakeholder, 10% ops/incident. Code để giữ credibility và hiểu pain của team, nhưng tôi không assign task chính cho mình để tránh bottleneck. Nếu tôi là critical path của mọi PR, team không grow. Pair programming với junior vừa code vừa dạy. Tuần nào có sự cố nghiêm trọng thì tỉ lệ này thay đổi ngay, tôi có thể dành phần lớn thời gian để xử lý và phối hợp các bên liên quan, còn việc mentoring sẽ tạm lùi lại. Ngược lại trong tuần ổn định, tôi chủ động nhận thêm phần việc khó để làm mẫu cho các bạn trẻ, đồng thời dành thời gian đọc lại kiến trúc và nợ kỹ thuật của hệ thống. Tôi cũng định kỳ tự đánh giá cùng quản lý trực tiếp xem tỉ lệ phân bổ này có còn phù hợp với mục tiêu của team hay không, vì một lead code quá nhiều sẽ vô tình giữ kiến thức trong đầu mình và khiến team phụ thuộc vào một người duy nhất."
 
 ### Câu trả lời yếu thường gặp
 - **Code 80%** → không lead, bottleneck.
@@ -9176,7 +9176,7 @@ Code tám mươi phần trăm thì không phải lead, bạn là nút cổ chai.
 - Result: team delivery tăng.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi muốn lead vì leverage: impact của tôi qua 6-8 người lớn hơn code của tôi. Tôi thích mentoring và thấy junior grow. Điểm yếu: tôi impatient, đôi khi làm thay junior thay vì coaching. Mitigation: tôi đặt rule 'không touch keyboard trong 1:1', chỉ hỏi guiding questions; sau mỗi sprint retro hỏi team 'tôi có làm thay bạn không?'. Tôi cũng seek feedback từ manager. Kết quả: 2 junior lên mid trong 1 năm, team delivery tăng 40%."
+"Tôi muốn lead vì leverage: impact của tôi qua 6-8 người lớn hơn code của tôi. Tôi thích mentoring và thấy junior grow. Điểm yếu: tôi impatient, đôi khi làm thay junior thay vì coaching. Mitigation: tôi đặt rule 'không touch keyboard trong 1:1', chỉ hỏi guiding questions; sau mỗi sprint retro hỏi team 'tôi có làm thay bạn không?'. Tôi cũng seek feedback từ manager. Kết quả: 2 junior lên mid trong 1 năm, team delivery tăng 40%. Tôi nhận ra điểm yếu này rõ nhất khi một bạn junior kể rằng bạn ấy chưa kịp tự suy nghĩ thì tôi đã đưa ra đáp án, khiến buổi làm việc giống như đang nghe giảng hơn là được kèm cặp. Từ đó tôi tập thói quen đợi thêm vài giây, đặt câu hỏi gợi mở và để bạn tự trình bày hướng giải quyết trước, chỉ can thiệp khi bạn thực sự bế tắc. Thói quen này ban đầu khiến công việc chậm hơn một chút, nhưng chỉ sau vài tháng các bạn tự tin hơn hẳn và tôi không còn là điểm nghẽn khi có việc gấp xảy ra."
 
 ### Câu trả lời yếu thường gặp
 - **Muốn title/money** → red flag.
@@ -12423,7 +12423,7 @@ Line 48: removed call to Math::round              SURVIVED
 ### Trả lời mẫu khi phỏng vấn
  Testcontainers Kafka KRaft trong CI: broker khởi động 10–20 giây do election, tôi dùng singleton static dùng chung suite, chờ broker sẵn sàng bằng {{waitingFor}} log {{broker started}}, mỗi test topic và consumer group id UUID để isolation. Schema Registry container riêng chờ HTTP 200. Resource limits (CPU 1 core, RAM 512MB) ngăn broker OOM runner nhỏ. CI tắt reuse ({{.withReuse(false)}}) để môi trường sạch, local bật reuse cho nhanh. Runner có Docker dùng Testcontainers (code test nhất quán), không có Docker dùng service containers. EmbeddedKafka chỉ dùng cho unit test serialize logic, không test broker behavior. Ví dụ thực tế: 120 test Kafka, CI 14 phút fail 30%; sau fix waitingFor, UUID topic/group, resource limits, CI 5 phút 30 giây, 0% flaky.
  
- > Senior tip: Kafka KRaft **không sẵn sàng khi cổng mở** — phải chờ log {{broker started}} hoặc {{describeCluster()}} thành công. Dòng {{waitingFor(Wait.forLogMessage(".*broker started.*\\n", 1))}} trong Testcontainers loại bỏ hầu hết flaky do gửi message quá sớm. EmbeddedKafka không tái hiện được KRaft election, nên không thay thế được Testcontainers cho integration test.`,
+> Senior tip: Kafka KRaft **không sẵn sàng khi cổng mở** — phải chờ log {{broker started}} hoặc {{describeCluster()}} thành công. Dòng {{waitingFor(Wait.forLogMessage(".*broker started.*\\n", 1))}} trong Testcontainers loại bỏ hầu hết flaky do gửi message quá sớm. EmbeddedKafka không tái hiện được KRaft election, nên không thay thế được Testcontainers cho integration test.`,
   follow: [
     'Bạn test multi-broker Kafka cluster trong Testcontainers như thế nào (replication factor, partition leadership)?',
     'Với Schema Registry, bạn verify backward/forward compatibility trong test như thế nào?',
@@ -12536,7 +12536,7 @@ Line 48: removed call to Math::round              SURVIVED
 ### Trả lời mẫu khi phỏng vấn
  Slice test (@WebMvcTest, @DataJpaTest) nhanh và đủ cho controller, validation, repository, nhưng chỉ nạp một phần ApplicationContext nên không kiểm chứng được cơ chế hạ tầng thật. @MockitoBean mặc định reset sau mỗi test method — test sau không thấy stub của test trước; nếu không cấu hình lại sẽ nhận null. @DataJpaTest cần @AutoConfigureTestDatabase(replace=Replace.NONE) mới dùng được Testcontainers PostgreSQL, nếu không Spring Boot vẫn nhúng H2. Tôi dùng @SpringBootTest khi cần kiểm tra Security filter chain thật (JWT/CORS filter), AOP aspect (@Transactional/@Retryable/@Cacheable), và @Async event listener — những thứ slice test bỏ sót vì service bị mock hoặc context không đủ. Ví dụ thực tế: 200 test @WebMvcTest mock service tất cả xanh, nhưng sau deploy đơn lỗi vẫn bị ghi vì transaction rollback không hoạt động. Tôi bổ sung 3 test @SpringBootTest cho rollback, sự kiện async, và filter JWT, bắt được lỗi mà 200 test slice bỏ sót, với chi phí thêm chỉ 15 giây mỗi lần chạy. Nguyên tắc: slice cho nghiệp vụ, full context cho infra và wiring, chỉ một vài test khói.
  
- > Senior tip: Hãy giữ full context test ở lượng nhỏ (1–3 test khói cho luồng quan trọng) chứ không phải toàn bộ suite. Mỗi test @SpringBootTest tốn 10–30 giây, nên 200 test full context sẽ giết CI, còn 3 test full context cộng 200 test slice thì cả nhanh vừa đáng tin.`,
+> Senior tip: Hãy giữ full context test ở lượng nhỏ (1–3 test khói cho luồng quan trọng) chứ không phải toàn bộ suite. Mỗi test @SpringBootTest tốn 10–30 giây, nên 200 test full context sẽ giết CI, còn 3 test full context cộng 200 test slice thì cả nhanh vừa đáng tin.`,
   follow: [
     '@DataJpaTest mặc định dùng H2; khi nào bạn buộc nó chạy trên Postgres thật qua Testcontainers?',
     'Bạn kiểm tra @Transactional rollback thế nào mà không làm test phụ thuộc dữ liệu cũ?',
@@ -12634,7 +12634,7 @@ Line 48: removed call to Math::round              SURVIVED
 ### Trả lời mẫu khi phỏng vấn
  Khi hai team giao tiếp bằng Kafka event hoặc gRPC, tôi dùng contract testing tập trung vào Schema Registry: producer đăng ký schema Avro/Protobuf, CI chạy compatibility check (BACKWARD mặc định). Nếu producer đổi kiểu trường hoặc xoá trường bắt buộc, build đỏ chặn merge ngay. Deprecation window: field cũ giữ 1–2 version, đánh dấu deprecated, thêm field mới có default. gRPC dùng Protobuf + buf để lint/breaking check. CI pipeline: producer register schema → Registry check → deploy producer → consumer pull schema → generate code → compile → deploy consumer. Ví dụ thực tế: order-service đổi {{amount}} từ long sang string, payment-service deserialize lỗi. Tôi setup Schema Registry, CI check BACKWARD, chặn 2 breaking change trong tháng đầu. Trade-off là phải quản lý schema version, subject naming strategy, và default value cho field mới — nhưng đổi lấy bắt được lỗi thay đổi sự kiện ở CI chứ không đợi deploy production.
  
- > Senior tip: Event/gRPC contract có giá trị nhất khi chạy trong CI của **cả hai bên** và failure thật chặn deploy. BACKWARD compatibility + default value cho field mới = quy tắc vàng cho evolution an toàn. gRPC + buf breaking check bắt breaking change ngay tại compile time, mạnh hơn runtime check.`,
+> Senior tip: Event/gRPC contract có giá trị nhất khi chạy trong CI của **cả hai bên** và failure thật chặn deploy. BACKWARD compatibility + default value cho field mới = quy tắc vàng cho evolution an toàn. gRPC + buf breaking check bắt breaking change ngay tại compile time, mạnh hơn runtime check.`,
   follow: [
     'Bạn xử lý thế nào khi consumer cần producer thêm trường vào sự kiện ngay nhưng producer sprint đã kín?',
     'Với Kafka, bạn version schema như thế nào và consumer biết khi nào phải nâng schema version?',
@@ -12721,7 +12721,7 @@ Line 48: removed call to Math::round              SURVIVED
 ### Trả lời mẫu khi phỏng vấn
  Flaky Testcontainers đến từ DB state bẩn, port conflict, container chưa ready, resource contention, offset chia sẻ. Tôi sửa gốc: DB isolation bằng @Transactional rollback hoặc schema-per-test + UUID data; waitingFor log/HTTP thay sleep cho container startup; dynamic port + resource limits (CPU/RAM) cho container; UUID topic/consumer group cho Kafka isolation; @ResourceLock/@Isolated cho parallel execution an toàn. Debug bằng JFR (lock contention, GC) và structured log với traceId. Không che bằng retry. Ví dụ: 1.200 test flaky 4%; random order lộ 9 test chung bảng, 6 test broker chưa ready, 3 test OOM; sau lock, waitingFor, RAM limit, flaky 0,2% vẫn giữ parallel, còn bắt 2 race thật. Nguyên tắc: flaky là bug thật, sửa tận gốc, không che bằng retry.
  
- > Senior tip: đừng tắt parallel để "cho hết flaky" — đánh đổi tốc độ lấy sự ổn định giả. Dùng @ResourceLock đúng tài nguyên và @Isolated đúng test không chia sẻ được; suite vẫn nhanh mà hết chập chờn. Và luôn in seed/thứ tự khi random order fail, nếu không bạn sẽ không tái hiện được ở máy mình. JFR là kính hiển vi cho race condition — hãy bật nó khi flaky khó tái hiện.`,
+> Senior tip: đừng tắt parallel để "cho hết flaky" — đánh đổi tốc độ lấy sự ổn định giả. Dùng @ResourceLock đúng tài nguyên và @Isolated đúng test không chia sẻ được; suite vẫn nhanh mà hết chập chờn. Và luôn in seed/thứ tự khi random order fail, nếu không bạn sẽ không tái hiện được ở máy mình. JFR là kính hiển vi cho race condition — hãy bật nó khi flaky khó tái hiện.`,
   follow: [
     'Bạn chọn schema-per-test hay transaction rollback khi nào, và trade-off hiệu năng ra sao?',
     'Làm sao cấu hình JFR trong CI pipeline để tự động dump khi test fail?',
@@ -13655,6 +13655,7 @@ Một module đặt hàng có khoảng 180 unit test, trung bình 7 mock mỗi t
 ### Trả lời mẫu khi phỏng vấn
 "Mock là bản giả lập hành vi của một phụ thuộc và ghi lại cách nó được gọi, nên test kiểm chứng được cả kết quả lẫn lời gọi. Tôi chỉ mock ở ranh giới hệ thống, tức thứ ngoài tầm kiểm soát như cổng thanh toán hay đồng hồ, vì gọi thật trong unit test thì chậm và không ổn định. Dữ liệu thuần như tiền hay voucher và logic của chính chương trình thì tôi dùng thật hoặc fake. Nếu mock cả những thứ đó, test chỉ trả lại đáp án người viết tự dặn, nên đổi logic sai vẫn xanh. Dấu hiệu mock quá nhiều là mỗi test vài mock, hàng chục dòng setup, và refactor không đổi hành vi cũng đỏ hàng loạt. Lúc đó tôi thay bằng object thật hoặc fake, và chuyển kiểm chứng query xuống integration test với database thật."
 
+Với repository, tôi luôn kiểm chứng query bằng integration test trên PostgreSQL thật, vì mock repository chỉ chứng minh code gọi đúng phương thức chứ không chứng minh câu SQL đúng.
 > Senior tip: quy tắc "chỉ mock ở ranh giới, bên trong dùng thật/fake" là nền cho **testing-003** (stub/mock/spy/fake) và **testing-057** (quyết định mock gì trong Spring Boot). Thêm một ý nữa là điểm cộng: test tự dặn đáp án thì không bắt được lỗi, và mutation testing đo được điều đó.`,
   follow: [
     'Stub và mock khác nhau ở chỗ nào khi dùng Mockito?',
@@ -13717,6 +13718,7 @@ Một suite khoảng 900 test đặt tên {{test-order-12}}, {{test2}}, mỗi te
 ### Trả lời mẫu khi phỏng vấn
 "Tôi viết test theo ba nhịp Given, When, Then. Given là chuẩn bị đầu vào rõ ràng, When là một hành động chính duy nhất, Then là assertion vào kết quả quan sát được, càng cụ thể càng tốt. Tôi tránh assert mơ hồ như chỉ kiểm tra không null, vì code tính sai vẫn xanh; tôi assert đúng giá trị kỳ vọng, ví dụ phí bằng 0 khi đơn vừa đúng ngưỡng. Tên test tôi đặt theo kiểu hành động, khi điều kiện nào, thì kết quả gì, để test đỏ là biết ngay chuyện gì hỏng. Mỗi test chỉ một When, vì assertion đầu đỏ sẽ che các hành vi còn lại. Test như vậy vừa là lưới an toàn khi refactor, vừa là tài liệu nghiệp vụ đọc được."
 
+Tôi cũng tránh assert vào chi tiết cài đặt như đã gọi hàm nào bao nhiêu lần, vì refactor sẽ làm test đỏ dù hành vi không đổi.
 > Senior tip: assertion cụ thể là nền cho **mutation testing** (testing-035, testing-053): mutant là bản code bị cấy lỗi nhỏ, chỉ test có assertion đủ mạnh mới giết được mutant — test mơ hồ để mutant sống sót dù coverage cao.`,
   follow: [
     'Vì sao mỗi test chỉ nên có một hành động chính (một When)?',
@@ -13786,6 +13788,7 @@ Tính năng chọn quà ngẫu nhiên ghi nhận khoảng 1 trên 40 lần chạ
 ### Trả lời mẫu khi phỏng vấn
 "Vấn đề cốt lõi là ngẫu nhiên trong Java là dãy giả ngẫu nhiên suy ra được từ seed. Nếu code tự new Random bên trong, seed mỗi lần chạy một kiểu nên test đỏ ngẫu nhiên và không tái hiện được lỗi. Cách làm của tôi là tiêm Random qua constructor: production để hệ thống tự cấp seed, dùng SecureRandom cho thứ cần bảo mật như mã khuyến mãi, còn test tôi truyền seed cố định để dãy xác định. Tôi cũng assert theo tính chất, ví dụ kết quả luôn nằm trong danh sách cho phép, để test bền khi đổi cách lấy số. Cùng tư duy với Clock: thứ không kiểm soát được thì tiêm vào, đừng gọi trực tiếp."
 
+Với phần chọn cần bảo mật như mã khuyến mãi, production phải dùng SecureRandom với seed hệ thống cấp, và tôi không bao giờ mang seed cố định lên production.
 > Senior tip: ghi seed khi fail là nền của **flaky test** (testing-036, testing-055) và **property-based testing** (testing-015): framework sinh hàng nghìn dữ liệu từ seed, thu nhỏ ca lỗi rồi in seed để chạy lại đúng ca đó.`,
   follow: [
     'Cùng seed thì ra cùng dãy — điều đó nguy hiểm thế nào nếu dùng cho mã khuyến mãi?',
@@ -16287,9 +16290,9 @@ Khi một test chạy lẻ xanh nhưng chạy suite đỏ, nguyên nhân đầu 
 
 > Senior tip: flaky test do trạng thái chia sẻ là loại flaky nguy hiểm nhất vì lỗi không nằm ở test bị thất bại. Khi sửa, hãy sửa ở chỗ tạo ra trạng thái (bean singleton, trường static, dữ liệu chung), không chỉ sửa ở test bị thất bại.`,
   follow: [
-    'Ban xu ly the nhi neu bean singleton can trang thai de kiem thu, nhung lai gay flaky cho cac test khac?',
-    'Lam sao phan biet flaky do trang thai chia su dung voi flaky do thoi gian hoac mang thuc te?',
-    'Ban co cho phep dung {{@DirtiesContext}} trong team khong, va trong truong hop nao?'
+    'Bạn xử lý thế nào nếu bean singleton cần trạng thái để kiểm thử, nhưng lại gây flaky cho các test khác?',
+    'Làm sao phân biệt flaky do trạng thái chia sẻ với flaky do thời gian hoặc mạng thực tế?',
+    'Bạn có cho phép dùng {{@DirtiesContext}} trong team không, và trong trường hợp nào?'
   ],
   tags: ['flaky-test', 'Spring', 'singleton-bean', 'shared-state', 'determinism'],
 },
