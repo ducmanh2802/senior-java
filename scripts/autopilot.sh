@@ -71,7 +71,11 @@ PARALLEL=${PARALLEL:-3}
 PUSH_EVERY=${PUSH_EVERY:-1800}
 REVIEW_FILES=${REVIEW_FILES:-js/data/(q-|lessons-|labs-|glossary-|sd-problems|quiz|drills-|path)|js/i18n/}   # files whose content needs an LLM fact-check
 REVIEW_POOL=${REVIEW_POOL:-nemotron-3-ultra|glm|deepseek|mimo|minimax|inkling:free|north|xing|gemini-3-flash}   # with REVIEW_MODELS=auto; small models only translate
-REVIEW_MODELS=(${REVIEW_MODELS:-opencode/glm-5.3-flash-free openrouter/nvidia/nemotron-3-ultra-550b-a55b:free openrouter/thinkingmachines/inkling:free})
+# REVIEW_MODELS stays an exported STRING and the array gets its own name: bash never exports an array, so after a
+# self re-exec the setting was gone and reviews fell back to a broken default (T4680R failed every 4 min, 2026-12-31).
+# glm-5.3-flash-free returns "Unexpected server error" since 2026-12-30, so deepseek comes first.
+export REVIEW_MODELS=${REVIEW_MODELS:-opencode/deepseek-v4.1-flash-free openrouter/nvidia/nemotron-3-ultra-550b-a55b:free openrouter/thinkingmachines/inkling:free}
+RMODELS=($REVIEW_MODELS)
 fresh() { [ -f "$1" ] && [ $(( $(date +%s) - $(date -r "$1" +%s) )) -lt "$2" ]; }
 free_slot() {   # prints a free slot number; the legacy single lock (logs/review.lock) still counts as busy
   local n busy=0; fresh logs/review.lock 7200 && busy=1
@@ -252,11 +256,11 @@ while true; do
       echo "Reviewed-by: ${REVIEWER} (${id}R)" >> "$f"
       commit_task "$f" "$id"
     elif ! review_running "$id" && slot=$(free_slot); then
-      if [ "${REVIEW_MODELS[0]}" = auto ]; then   # a random live model big enough to fact-check (scripts/live-models.sh)
+      if [ "${RMODELS[0]}" = auto ]; then   # a random live model big enough to fact-check (scripts/live-models.sh)
         model=$(scripts/live-models.sh "$REVIEW_POOL" | shuf -n1)
         [ -z "$model" ] && { log "no live review model — waiting"; continue; }
       else
-        model=${REVIEW_MODELS[$(( (slot - 1) % ${#REVIEW_MODELS[@]} ))]}
+        model=${RMODELS[$(( (slot - 1) % ${#RMODELS[@]} ))]}
       fi
       make_review "$f" "$id"
       echo "$id" > "logs/review-$slot.lock"
