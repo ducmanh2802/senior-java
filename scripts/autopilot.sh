@@ -256,7 +256,11 @@ while true; do
       echo "Reviewed-by: ${REVIEWER} (${id}R)" >> "$f"
       commit_task "$f" "$id"
     elif ! review_running "$id" && slot=$(free_slot); then
-      if [ "${RMODELS[0]}" = auto ]; then   # a random live model big enough to fact-check (scripts/live-models.sh)
+      # logs/reviewer (one word, e.g. "kilo") overrides the review runner at runtime without a restart
+      # (2026-12-31: every opencode free model answered "Unexpected server error", 7 reviews jammed)
+      rv=$REVIEWER; [ -s logs/reviewer ] && read -r rv < logs/reviewer
+      if [ "$rv" != "$REVIEWER" ]; then model="$rv"
+      elif [ "${RMODELS[0]}" = auto ]; then   # a random live model big enough to fact-check (scripts/live-models.sh)
         model=$(scripts/live-models.sh "$REVIEW_POOL" | shuf -n1)
         [ -z "$model" ] && { log "no live review model — waiting"; continue; }
       else
@@ -265,7 +269,7 @@ while true; do
       make_review "$f" "$id"
       echo "$id" > "logs/review-$slot.lock"
       log "review ${id}R in slot $slot ($model)"
-      ( OPENCODE_MODEL="$model" scripts/agent-cli.sh "${id}R" "$REVIEWER" >> logs-runner.txt 2>&1; rm -f "logs/review-$slot.lock" ) &
+      ( OPENCODE_MODEL="$model" scripts/agent-cli.sh "${id}R" "$rv" >> logs-runner.txt 2>&1; rm -f "logs/review-$slot.lock" ) &
       sleep 5
     fi
   done
