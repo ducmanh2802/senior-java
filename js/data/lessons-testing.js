@@ -11586,24 +11586,24 @@ Mọi pattern đều có timeout, test kết quả xác định và không phụ
     'Tự viết được fake repository lưu trong HashMap và spy ghi lại lời gọi bằng Java thuần, không cần Mockito',
     'Đếm số lần gọi repository để phát hiện khi service gọi database quá nhiều lần'
   ],
-  body: `**Tóm tắt:** Test double là đối tượng giả lập thay cho một phụ thuộc thật (database, email, cổng thanh toán…) trong unit test. Có bốn loại phổ biến khác nhau ở mục đích: stub trả lời câu hỏi bằng dữ liệu định trước, mock kiểm tra xem service đã gọi method nào bao nhiêu lần, fake là cài đặt đơn giản nhưng chạy đúng logic (ví dụ lưu trong HashMap), spy ghi lại mọi lời gọi để test kiểm tra sau. Bài học này dạy bạn viết tay fake repository và spy bằng Java thuần, không cần Mockito, rồi dùng số lần gọi repository để nhận ra khi service đang gọi database quá nhiều lần.
+  body: `**Tóm tắt:** Test double (đối tượng giả lập) là một đối tượng thay thế cho một phụ thuộc thật (database, email, cổng thanh toán…) trong unit test. Có bốn loại phổ biến, khác nhau ở mục đích: stub trả lời câu hỏi bằng dữ liệu định trước, mock kiểm tra xem service đã gọi method nào bao nhiêu lần, fake là cài đặt đơn giản nhưng chạy đúng logic (ví dụ lưu trong HashMap), spy ghi lại mọi lời gọi để test kiểm tra sau. Bài học này dạy bạn viết tay fake repository và spy bằng Java thuần, không cần Mockito, rồi dùng số lần gọi repository để nhận ra khi service đang gọi database quá nhiều lần.
 
-### Tai sao can test double
-Mot unit test chi nen kiem tra mot don vi logic, vi du class tinh phi don hang. Nhung don vi do thuong goi ra ngoai: doc database, gui email, goi API thanh toan. Neu test thuc su goi Postgres hay SMTP thi test se cham, de loi va khong chay duoc tren may khong co co so ha tang. Test double la object thay the cho collaborator thap, tao rieng cho muc dich kiem thu.
+### Tại sao cần test double
+Một unit test chỉ cần kiểm tra một đơn vị logic, ví dụ class tính phí đơn hàng. Nhưng đơn vị đó thường gọi ra ngoài: đọc database, gửi email, gọi API thanh toán. Nếu test thật sự gọi Postgres hay SMTP thì test sẽ chậm, dễ lỗi và không chạy được trên máy không có cơ sở hạ tầng. Test double là đối tượng thay thế cho collaborator (bên phối hợp — thành phần mà unit test gọi để hoàn thành công việc), được tạo riêng cho mục đích kiểm thử.
 
-Bon loai pho bien, khac nhau o muc dich chua phai cach viet:
+Bốn loại phổ biến, khác nhau ở mục đích chứ không phải ở cách viết:
 
-| Loai | Nhiem vu | Vi du |
+| Loại | Nhiệm vụ | Ví dụ |
 |---|---|---|
-| Stub | Tra ve du lieu dinh truoc cho loi goi | Cong thanh toan luon tra ve thanh cong |
-| Mock | Dat ky mong tuong tac, kiem tra so lan goi | Khac dinh email gui dung mot lan |
-| Fake | Cai dat thap nhung don gian hon | Repository luu trong HashMap |
-| Spy | Ghi lai loi goi de test kiem tra sau | Luu danh sach email da gui |
+| Stub | Trả về dữ liệu định trước cho lời gọi | Cổng thanh toán luôn trả về thành công |
+| Mock | Đặt kỳ vọng tương tác, kiểm tra số lần gọi | Khác định email gửi đúng một lần |
+| Fake | Cài đặt thậm nhưng đơn giản hơn | Repository lưu trong HashMap |
+| Spy | Ghi lại lời gọi để test kiểm tra sau | Lưu danh sách email đã gửi |
 
-Stub va mock thuong duoc nham: stub tra loi cau hoi, mock kiem tra hanh vi. Spy gan mock nhung nhẹ hon: no chi ghi lai, test tu quyet dinh khong gi nao sau khi chay. Fake thay ca mot cai dat, thich hop cho repository co trang thai.
+Stub và mock thường bị nhầm: stub trả lời câu hỏi, mock kiểm tra hành vi. Spy gắn với mock nhưng nhẹ hơn: nó chỉ ghi lại, test tự quyết định không có gì sau khi chạy. Fake thay cả một cấu trúc, phù hợp cho repository có trạng thái.
 
-### Vi du minh hoa: service dat hang
-Xet OrderService dat hang: can kiem tra ton kho san pham, tinh tien va gui email xac nhan.
+### Ví dụ minh hoạ: service đặt hàng
+Xét OrderService đặt hàng: cần kiểm tra tồn kho sản phẩm, tính tiền và gửi email xác nhận.
 
 ~~~java
 interface ProductRepository {
@@ -11625,29 +11625,31 @@ class OrderService {
     }
     void placeOrder(String productId, int qty, String email) {
         Product p = repo.findById(productId)
-                .orElseThrow(() -> new IllegalArgumentException("khong tim thay san pham " + productId));
-        if (p.stock() < qty) throw new IllegalStateException("het hang");
+                .orElseThrow(() -> new IllegalArgumentException("không tìm thấy sản phẩm " + productId));
+        if (p.stock() < qty) throw new IllegalStateException("hết hàng");
         repo.reduceStock(productId, qty);
-        notifier.send(email, "Don hang xac nhan", "Da xac nhan don hang " + productId);
+        notifier.send(email, "Đơn hàng xác nhận", "Đã xác nhận đơn hàng " + productId);
     }
 }
 ~~~
 
-### Stub: chi can mot cau tra loi
-Stub dung khi test can collaborator tra ve mot gia tri cu the, khong quan tam no bi goi the nao:
+{{Optional<Product>}} là lớp của JDK để biểu thị "có hoặc không có giá trị", dùng thay vì trả về null. {{record}} là cách viết ngắn của một lớp chỉ chứa dữ liệu (id, tên, tồn kho, giá) với các getter tự động. {{reduceStock}} giảm tồn kho; {{notifier.send}} gửi email.
+
+### Stub: chỉ cần một câu trả lời
+Stub dùng khi test cần collaborator trả về một giá trị cụ thể, không quan tâm nó bị gọi thế nào:
 
 ~~~java
 class FixedPriceGateway implements PriceGateway {
     private final long price;
     FixedPriceGateway(long price) { this.price = price; }
-    public long priceFor(String productId) { return price; } // luon 15.000.000
+    public long priceFor(String productId) { return price; } // luôn 15.000.000
 }
 ~~~
 
-Stubs rat re va khong can verify. Nhung neu ban stub qua nhieu method de "chay duoc", do la dau hieu object phu thuoc qua nhieu thu.
+Stub rất rẻ và không cần verify. Nhưng nếu bạn stub quá nhiều method để "chạy được", đó là dấu hiệu đối tượng phụ thuộc quá nhiều thứ.
 
-### Fake repository: thay ca mot cai dat
-Fake khong phai "tra du lieu gia" don thuan. No cung cung interface voi cai dat thap, nhung bang cau truc du lieu don gian va giu dung nghia nghiep vu:
+### Fake repository: thay cả một cấu trúc
+Fake không phải "trả dữ liệu giả" đơn thuần. Nó cũng implements cùng interface với cơ sở dữ liệu thật, nhưng bằng cấu trúc dữ liệu đơn giản và giữ đúng nghĩa nghiệp vụ:
 
 ~~~java
 class CountingProductRepository implements ProductRepository {
@@ -11671,12 +11673,12 @@ class CountingProductRepository implements ProductRepository {
 }
 ~~~
 
-Vi fake luu thuc trong bo nho, ban test duoc ca chuoi doc-sua-ghi: them san pham, goi dat hang, roi doc lai so luong ton. Test khong biet service goi findById hay reduceStock bao nhieu lan, nen refactor trong service khong lam test do. Fake dac biet hop voi repository, gateway, cache — nhung collaborator co han vi co trang thai.
+{{HashMap}} là cấu trúc dữ liệu của JDK lưu cặp khóa–giá trị, tra theo khóa gần như O(1). Vì fake lưu trong bộ nhớ, test được cả chuỗi đọc–sửa–ghi: thêm sản phẩm, gọi đặt hàng, rồi đọc lại số lượng tồn. Test không biết service gọi findById hay reduceStock bao nhiêu lần, nên refactor trong service không làm hỏng test đó. Fake đặc biệt hợp với repository, gateway, cache — những collaborator có trạng thái.
 
-Cai gia: fake la code phai bao tri. Neu fake xu ly khac thuc (giam ton khong co rang buoc am) thi test xanh ma production do. Giu fake nho, chi mo phong han vi test thuc su duoc den.
+Chi phí: fake là code phải bảo trì. Nếu fake xử lý khác thực tế (giảm tồn kho không có ràng buộc âm) thì test xanh mà production lại sai. Giữ fake nhỏ, chỉ mô phỏng hành vi test thực tế được đến.
 
-### Spy: ghi lai de kiem tra sau
-Khi tac vu phu khong quan sinh duoc qua state, dung spy hoac mock de kiem tra interaction. Mot spy viet tay rat don gian:
+### Spy: ghi lại để kiểm tra sau
+Khi tác vụ phụ không quan sát được qua trạng thái, dùng spy hoặc mock để kiểm tra tương tác. Một spy viết tay rất đơn giản:
 
 ~~~java
 class RecordingEmailNotifier implements EmailNotifier {
@@ -11688,39 +11690,45 @@ class RecordingEmailNotifier implements EmailNotifier {
 }
 ~~~
 
-Sau khi chay service, test khac dinh sent co 1 phan tu va chua email nguoi mua. Day la interaction verification khong thuoc thu vien, de doc va de debug hon verify(notifier).send(...).
+Sau khi chạy service, test khẳng định {{sent}} có 1 phần tử và không có email của người mua. Đây là interaction verification (kiểm tra tương tác) — không thuộc tư duy state verification (kiểm tra trạng thái cuối), nên dễ đọc và dễ debug hơn verify(notifier).send(...).
 
-Dem lan goi de phat hien loi: fake repository co bien dem findByIdCalls va reduceStockCalls. Neu service goi findById hai lan cho cung mot san pham (mot trong validate, mot trong xu ly), test se bat duoc qua assertions findByIdCalls == 1. Day la cach nhe de chuyen "khong biet service goi database nhieu lan" thanh "test xac dinh so lan goi".
+Đếm lần gọi để phát hiện lỗi: fake repository có biến đếm findByIdCalls và reduceStockCalls. Nếu service gọi findById hai lần cho cùng một sản phẩm (một trong validate, một trong xử lý), test sẽ bắt được qua assertion findByIdCalls == 1. Đây là cách nhẹ để chuyển "không biết service gọi database nhiều lần" thành "test xác định số lần gọi".
 
-### Ket luan chon cai nao
-| Tinh huong | Nen dung | Ly do |
+### Lỗi hay gặp
+- Quên tăng biến đếm trong fake, nên test không bao giờ thấy lần gọi thật.
+- Trả collection nội bộ (như {{sent}} trực tiếp) thay vì bản sao, khiến test có thể sửa dữ liệu của fake.
+- Trong OrderService vẫn gọi reduceStock sau khi đã kiểm tra hết hàng, nên fake không phát hiện được lỗi thứ tự.
+- Dùng mock cho mọi thứ, kể cả logic thuần, rồi test vỡ mỗi khi refactor nội bộ.
+
+### Kết luận: chọn cái nào
+| Tình huống | Nên dùng | Lý do |
 |---|---|---|
-| Can du lieu vao co dinh | Stub | Mot gia tri co dinh la du |
-| Xac minh gui email thanh toan | Mock hoac spy | Tac vu phu khong quan sinh qua state |
-| Test chuoi doc-ghi repository | Fake | Test du trang thai cuoi, khong khoa so lan goi |
-| Value object, DTO | Khong double | Tao object thap rat re va dung hon |
+| Cần dữ liệu vào cố định | Stub | Một giá trị cố định là đủ |
+| Xác minh gửi email thanh toán | Mock hoặc spy | Tác vụ phụ không quan sát được qua trạng thái |
+| Test chuỗi đọc–ghi repository | Fake | Test được trạng thái cuối, không khoá số lần gọi |
+| Value object, DTO | Không double | Tạo object thừa rất rẻ và dùng đúng |
 
-Quy tac thuc duy: mock o bien he thong, fake o bien tang, logic thuan thi khong can double nao. Neu mot class can mock 6 dependency, van de khong o test ma o thiet ke class dang om qua nhieu trach nhiem.
+Quy tắc thực dụng: mock ở bề hệ thống (system boundary — chỗ service tiếp xúc thế giới bên ngoài), fake ở bề tầng (tầng — lớp trong ứng dụng), logic thuần thì không cần double nào. Nếu một class cần mock 6 dependency, vấn đề không ở test mà ở thiết kế: class đang ôm quá nhiều trách nhiệm.
 
-### Vi du thuc viet: don hang het hang khong gui email
-Mot team viet OrderService. Ban dau test chi kiem tra ket qua dat hang thanh cong. Sau them loi het hang, dev sua service ngan giam ton khi het hang nhung quang xoa notifier.send. Test cu van xanh vi chi kiem tra khoang tra ve, khong kiem tra so lan goi notifier. Sau them spy RecordingEmailNotifier va assert sent.size() == 0 cho truong het hang, loi duoc bat truoc khi deploy. Ket qua: test nhin ca ket qua (state) va ca tac vu phu (interaction), khong bo loi o mot ben.
+### Ví dụ thực tế: đơn hàng hết hàng không gửi email
+Một team viết OrderService. Ban đầu test chỉ kiểm tra kết quả đặt hàng thành công. Sau khi thêm lỗi hết hàng, dev sửa service nhầm giảm tồn kho khi hết hàng nhưng quên xoá notifier.send. Test cũ vẫn xanh vì chỉ kiểm tra kết quả trả về, không kiểm tra số lần gọi notifier. Sau khi thêm spy RecordingEmailNotifier và assert sent.size() == 0 cho trường hợp hết hàng, lỗi được bắt trước khi deploy. Kết quả: test nhìn cả kết quả (state) và cả tác vụ phụ (interaction), không bỏ lỗi ở một bên.
 
-> Senior tip: khi review test, hoi "neu ngay mai toi doi cach cai dat ben trong service, test co do khong?". Neu co ma hanh vi nghiep vu khong doi, test dang kiem tra implementation chua kiem tra hop tac. Doi tuong tot giu ti le verify interaction thap, chi o nhung bien nhu thanh toan, thong bao va su kien.
+> Senior tip: khi review test, hỏi "ngày mai nếu tôi đổi cách cài đặt bên trong service, test có vỡ không?". Nếu có mà hành vi nghiệp vụ không đổi, test đang kiểm tra implementation chứ không kiểm tra hợp tác. Đối tượng tốt giữ tỉ lệ verify interaction thấp, chỉ ở những biện pháp như thanh toán, thông báo và sự kiện.
 
-### Tra loi mau khi phong van
-"Khi interviewer hoi phan biet stub, mock, fake va spy, toi se noi: stub la nguoi tra loi cau hoi — chi cung du lieu dinh truoc cho mot loi goi cu the, khong kiem tra cach duoc goi. Mock la nguoi kiem tra hanh vi — dat ky mong method nao duoc goi, bao nhieu lan, voi tham so gi. Fake la cai dat don gian nhung chay dung logic — vi du repository luu trong HashMap, giu nghia nghiep vu. Spy ghi lai loi goi de test kiem tra sau, nhan hon mock vi khong dat ky mong truoc, test tu quyet dinh khong gi nao sau khi chay. Toi chon fake cho repository vi no cho phep test ca chuoi doc-sua-ghi ma khong khoa vao so lan goi method, nen refactor trong service khong lam test do. Mock chi dung cho tac vu phu khong quan sinh qua state, nhan gui email hoac thanh toan. Quy tac thuc duy: mock o bien he thong, fake o bien tang, logic thuan thi khong can double nao."
+### Trả lời mẫu khi phỏng vấn
+"Khi interviewer hỏi phân biệt stub, mock, fake và spy, tôi sẽ nói: stub là người trả lời câu hỏi — chỉ có dữ liệu định trước cho một lời gọi cụ thể, không kiểm tra cách được gọi. Mock là người kiểm tra hành vi — đặt kỳ vọng method nào được gọi, bao nhiêu lần, với tham số nào. Fake là cấu trúc đơn giản nhưng chạy đúng logic — ví dụ repository lưu trong HashMap, giữ nghĩa nghiệp vụ. Spy ghi lại lời gọi để test kiểm tra sau, nhẹ hơn mock vì không đặt kỳ vọng trước, test tự quyết định không có gì sau khi chạy. Tôi chọn fake cho repository vì nó cho phép test cả chuỗi đọc–sửa–ghi mà không khoá vào số lần gọi method, nên refactor trong service không làm hỏng test. Mock chỉ dùng cho tác vụ phụ không quan sát được qua trạng thái, như gửi email hoặc thanh toán. Quy tắc thực dụng: mock ở bề hệ thống, fake ở bề tầng, logic thuần thì không cần double nào."
 
-### Lien he phong van
-Interviewer hay hoi: "Stub khac mock o dau?", "Fake khac mock nhu the nao?", "Vi sao mock qua nhieu la code smell", va "mot class co 6 dependency, ban test nhu the nao?". Cau tra loi tot khong phai liet ke dinh nghia ma la noi rang ban dang kiem chun state hay interaction, va tai sao chon cach do. Bai tap duoi day bat ban tu viet fake repository va spy de thay ro khac biet thay vi hoc thuoc.`,
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Stub khác mock ở đâu?", "Fake khác mock như thế nào?", "Vì sao mock quá nhiều là code smell", và "một class có 6 dependency, bạn test như thế nào?". Câu trả lời tốt không liệt kê định nghĩa mà nói rõ bạn đang kiểm tra state hay interaction, và vì sao chọn cách đó. Bài tập dưới đây bắt bạn tự viết fake repository và spy thay vì học thuộc.`,
   exercises: [
     {
-      title: 'Viet fake repository va spy email cho OrderService',
-      prompt: `Cho OrderRepository, EmailNotifier, Product va OrderService khung. Hoan thien hai test double:
+      title: 'Viết fake repository và spy email cho OrderService',
+      prompt: `Cho ProductRepository, EmailNotifier, Product và OrderService khung. Hoàn thiện hai test double:
 
-1. CountingProductRepository: luu san pham trong HashMap theo id. findById(id) tra Optional.empty() neu chua co, nguoc lai tra san pham da luu, va tang findByIdCalls. reduceStock(id, qty) giam so luong ton kho va tang reduceStockCalls. totalCalls() tra tong hai bien dem.
-2. RecordingEmailNotifier: moi lan send(to, subject, body) duoc goi thi them chuoi to + "||" + subject vao danh sach; sent() tra danh sach do de test kiem tra.
+1. CountingProductRepository: lưu sản phẩm trong HashMap theo id. findById(id) trả Optional.empty() nếu chưa có, ngược lại trả sản phẩm đã lưu, và tăng findByIdCalls. reduceStock(id, qty) giảm số lượng tồn kho và tăng reduceStockCalls. totalCalls() trả tổng hai biến đếm.
+2. RecordingEmailNotifier: mỗi lần send(to, subject, body) được gọi thì thêm chuỗi to + "||" + subject vào danh sách; sent() trả danh sách đó để test kiểm tra.
 
-Khong can Mockito. Test se kiem tra: fake giam ton dung, tai sao khong giam ton va khong gui email khi het hang, va so lan goi repository.`,
+Không cần Mockito. Test sẽ kiểm tra: fake giảm tồn kho đúng, khi hết hàng thì không giảm tồn kho và không gửi email, và số lần gọi repository.`,
       starter: `import java.util.*;
 
 interface ProductRepository {
@@ -11896,51 +11904,52 @@ class OrderService {
     }
 }`,
       hints: [
-        'Fake repository: findById tang findByIdCalls++ roi tra Optional.ofNullable(products.get(id)); reduceStock tang reduceStockCalls++ roi cap nhat san pham trong map.',
-        'Spy: send them chuoi to + "||" + subject vao list; sent() tra danh sach.',
-        'OrderService: kiem tra ton kho truoc khi giam ton, neu het hang ngan buoc khong giam ton va khong gui email.'
+        'Fake repository: findById tăng findByIdCalls++ rồi trả Optional.ofNullable(products.get(id)); reduceStock tăng reduceStockCalls++ rồi cập nhật sản phẩm trong map.',
+        'Spy: send thêm chuỗi to + "||" + subject vào list; sent() trả danh sách.',
+        'OrderService: kiểm tra tồn kho trước khi giảm tồn kho, nếu hết hàng thì ngăn chặn không giảm tồn kho và không gửi email.'
       ],
-      explain: `Fake repository cung cap du lieu dung (de service tao don hang chinh xac) cung cung quan sat hanh vi (dem so lan goi).
-- Dat hang thanh cong: findById 1 lan, reduceStock 1 lan, gui 1 email.
-- Het hang: findById 1 lan, reduceStock 0 lan, gui 0 email.
-- San pham khong co: findById 1 lan, reduceStock 0 lan, gui 0 email.
+      explain: `Fake repository cung cấp dữ liệu dùng (để service tạo đơn hàng chính xác) cùng lúc quan sát hành vi (đếm số lần gọi).
+- Đặt hàng thành công: service gọi findById 1 lần, reduceStock 1 lần, gửi 1 email.
+- Hết hàng: service gọi findById 1 lần, reduceStock 0 lần, gửi 0 email.
+- Sản phẩm không có: service gọi findById 1 lần, reduceStock 0 lần, gửi 0 email.
+Lưu ý: một số test tự gọi repo.findById(...) để đọc kết quả, mỗi lần đó cũng tăng findByIdCalls; đếm nên hiểu là số lần gọi từ service cộng với lần tự kiểm tra của test.
 
-Loi hay gap: quang tang bien dem, tra ve collection noi bo thay vi ban sao, hoac trong OrderService van goi reduceStock sau khi da kiem tra het hang.`,
+Lỗi hay gặp: quên tăng biến đếm, trả collection nội bộ thay vì bản sao, hoặc trong OrderService vẫn gọi reduceStock sau khi đã kiểm tra hết hàng.`,
     },
   ],
   check: [
     {
-      q: 'Loai test double nao nen dung khi can test ca chuoi doc-sua-ghi repository ma khong muon phu thuoc so lan goi?',
+      q: 'Loại test double nào nên dùng khi cần test cả chuỗi đọc–ghi repository mà không muốn phụ thuộc số lần gọi?',
       options: [
-        'Stub chi tra gia tri dinh truoc',
-        'Mock kiem tra tuong tac theo ky mong',
-        'Fake luu thap trong bo nho, test du trang thai cuoi',
-        'Spy chi ghi lai loi goi khong co du lieu'
+        'Stub chỉ trả giá trị định trước',
+        'Mock kiểm tra tương tác theo kỳ vọng',
+        'Fake lưu trong bộ nhớ, test được trạng thái cuối',
+        'Spy chỉ ghi lại lời gọi mà không có dữ liệu'
       ],
       answer: 2,
-      explain: `Fake luu thap trong bo nho (HashMap) va chay dung logic, nen test duoc ca chuoi doc-sua-ghi voi trang thai cuoi chua can verify so lan goi. Stub chi tra gia tri, mock kiem tra tuong tac, spy chi ghi lai loi goi va khong cung cap du lieu repository chinh xac.`
+      explain: 'Fake lưu trong bộ nhớ (HashMap) và chạy đúng logic, nên test được cả chuỗi đọc–ghi với trạng thái cuối mà không cần verify số lần gọi. Stub chỉ trả giá trị, mock kiểm tra tương tác, spy chỉ ghi lại lời gọi và không cung cấp dữ liệu repository chính xác.'
     },
     {
-      q: 'Vi sao mock verify so lan goi co the lam test de gay khi refactor?',
+      q: 'Vì sao mock verify số lần gọi có thể làm test dễ vỡ khi refactor?',
       options: [
-        'Vì mock chay cham hon fake',
-        'Vì verify khoa test vao so lan goi noi bo, refactor hop ly cung lam test do',
-        'Vì Java khong cho verify tren mock',
-        'Vì mock can database thap'
+        'Vì mock chạy chậm hơn fake',
+        'Vì verify khoá test vào số lần gọi nội bộ, refactor hợp lý cũng làm test đổ',
+        'Vì Java không cho verify trên mock',
+        'Vì mock cần database thật'
       ],
       answer: 1,
-      explain: `So lan goi noi bo la chi tiet cai dat. Neu doi hai lan save thanh mot lan saveAll de gom, hanh vi nghiep vu khong doi nhung test verify so lan goi se do. Do do quy tac thuc duy la ưu tien state verification khi co the, chi verify interaction o bien nhu thanh toan va thong bao.`
+      explain: 'Số lần gọi nội bộ là chi tiết cài đặt. Nếu đổi hai lần save thành một lần saveAll để gộp, hành vi nghiệp vụ không đổi nhưng test verify số lần gọi sẽ đổ. Do đó quy tắc thực dụng là ưu tiên state verification khi có thể, chỉ verify interaction ở biện pháp như thanh toán và thông báo.'
     },
     {
-      q: 'Spy khac mock o diem nao?',
+      q: 'Spy khác mock ở điểm nào?',
       options: [
-        'Spy can Mockito, mock khong can',
-        'Spy chi ghi lai loi goi, test tu quyet dinh khong gi nao sau khi chay; mock dat ky mong truoc',
-        'Spy chay cham hon mock',
-        'Khong co khac biet'
+        'Spy cần Mockito, mock không cần',
+        'Spy chỉ ghi lại lời gọi, test tự quyết định không có gì sau khi chạy; mock đặt kỳ vọng trước',
+        'Spy chạy chậm hơn mock',
+        'Không có khác biệt'
       ],
       answer: 1,
-      explain: `Spy khong dat ky mong truoc, no chi luu loi goi va test doc danh sach sau khi service chay xong. Mock dat ky mong (vi du verify(email).send(...)) va test se do neu ky mong khong duoc thoa.`
+      explain: 'Spy không đặt kỳ vọng trước, nó chỉ lưu lời gọi và test đọc danh sách sau khi service chạy xong. Mock đặt kỳ vọng (ví dụ verify(email).send(...)) và test sẽ đổ nếu kỳ vọng không thoả.'
     },
   ],
   related: ['testing-003', 'testing-033'],
@@ -11950,134 +11959,136 @@ Loi hay gap: quang tang bien dem, tra ve collection noi bo thay vi ban sao, hoac
   id: 'lesson-testing-034',
   track: 'testing',
   order: 34,
-  title: 'Tinh phi tre han theo ngay voi Clock.fixed — kiem soat thoi gian trong test',
+  title: 'Tính phí trễ hạn theo ngày với Clock.fixed — kiểm soát thời gian trong test',
   level: 'mid',
   minutes: 25,
   goals: [
-    'Hieu vi sao goi thoi gian he thong truc tiep (LocalDate.now(), Instant.now()) lam test phu thoc thoi gian va khong on dinh',
-    'Dung java.time.Clock de tiem thoi gian vao vao service va kiem soat moc hien tai',
-    'Viet test xac dinh cho dich vu tinh phi tre han theo ngay bang Clock.fixed'
+    'Hiểu vì sao gọi thời gian hệ thống trực tiếp (LocalDate.now(), Instant.now()) làm test phụ thuộc thời gian và không ổn định',
+    'Dùng java.time.Clock để tiêm thời gian vào service và kiểm soát mốc hiện tại',
+    'Viết test xác định cho dịch vụ tính phí trễ hạn theo ngày bằng Clock.fixed'
   ],
-  body: `**Tom tat:** Thoi gian la mot dependency an: LocalDate.now() va Instant.now() doc dong ho thuc nen test khong kiem soat duoc cac moc (truoc han, dung han, sau han). Gia phep la tiem java.time.Clock vao service, dung Clock.fixed() de dong bang thoi gian tai mot moc co dinh, tu do test duoc phi tre han theo ngay trong vay miligiay ma khong can Thread.sleep. Bai hoc nay di goc khac voi bai trial expiry truoc: tap trung vao tinh phi phat moi ngay tre han, voi moc han duy nhat va so sanh ngay qua clock.
+  body: `**Tóm tắt:** Thời gian là một dependency ẩn: LocalDate.now() và Instant.now() đọc đồng hồ thực tế nên test không kiểm soát được các mốc (trước hạn, đúng hạn, sau hạn). Giải pháp là tiêm java.time.Clock vào service và dùng Clock.fixed() trong test để "đóng băng" thời gian tại một mốc cố định, từ đó test được phí trễ hạn theo ngày mà không cần Thread.sleep. Bài này khác bài trial expiry trước ở chỗ tập trung vào phí phạt mỗi ngày trễ hạn, với một hạn duy nhất và so sánh ngày qua clock.
 
-### Van de: code phu thoc thoi gian thuc khong kiem thu duoc
-Khi kiem tra "hoa don da qua han chua", cach viet tu nhien la so sanh ngay het han voi ngay hien tai:
+### Vấn đề: code phụ thuộc thời gian thực không kiểm thử được
+Khi kiểm tra "hoá đơn đã quá hạn chưa", cách viết tự nhiên là so ngày hết hạn với ngày hiện tại:
 
 ~~~java
 boolean isOverdue(LocalDate dueDate) {
-    return LocalDate.now().isAfter(dueDate); // doc dong ho thuc
+    return LocalDate.now().isAfter(dueDate); // đọc đồng hồ thực
 }
 ~~~
 
-Tai sao khong test duoc? Ban khong dieu khien duoc LocalDate.now(). Muon test "phi tra thue 10 ngay" ban phai cho thuc 10 ngay (khong chap nhan duoc), hoac dung Thread.sleep (cham, flaky). Muon test "dung tai thoi diem het han" thi gay khong the canh chinh chinh xac.
+Vì sao không test được? Bạn không điều khiển được LocalDate.now(). Muốn test "phạt phí 10 ngày" phải chờ thật 10 ngày (không chấp nhận được), hoặc dùng Thread.sleep (chậm, flaky). Muốn test "đúng tại thời điểm hết hạn" thì không thể canh chính xác.
 
-Thuat ngu: flaky test (test khong on dinh) la test co luc pass luc fail deu code khong doi, thuong do phu thoc thoi gian thuc, mang hoac thu tu thuc thi.
+Thuật ngữ: flaky test (test không ổn định) là test lúc pass lúc fail dù code không đổi, thường do phụ thuộc thời gian thực, mạng hoặc thứ tự thực thi.
 
-### Gia phep: tiem Clock
-Dependency injection (tiem phu thuoc — dua doi tuong can dung tu ngoai vao thay vi tu tao trong) ap duoc ca cho thoi gian. JDK cung cap java.time.Clock — lop tuong tuong dai "nguon thoi gian hien tai".
+### Giải pháp: tiêm Clock
+Dependency injection (tiêm phụ thuộc — đưa đối tượng cần dùng từ bên ngoài vào thay vì tự tạo bên trong) áp dụng được cho cả thời gian. JDK cung cấp java.time.Clock — lớp đại diện cho "nguồn thời gian hiện tại".
 
-- Trong production: dung Clock.systemUTC() hoac Clock.systemDefaultZone() de lay thoi gian thuc.
-- Trong test: dung Clock.fixed(instant, zone) de "dong bang" thoi gian tai mot moc co dinh.
+- Trong production: dùng Clock.systemUTC() hoặc Clock.systemDefaultZone() để lấy thời gian thực.
+- Trong test: dùng Clock.fixed(instant, zone) để "đóng băng" thời gian tại một mốc cố định.
 
 ~~~java
 import java.time.*;
 
 class LateFeeService {
     private final Clock clock;
-    private final long feePerDay; // phi phat moi ngay tre han
+    private final long feePerDay; // phí phạt mỗi ngày trễ hạn
 
     LateFeeService(Clock clock, long feePerDay) {
         this.clock = clock;
         this.feePerDay = feePerDay;
     }
 
-    // Ngay "hom nay" theo clock da tiem
+    // Ngày "hôm nay" theo clock đã tiêm
     LocalDate today() {
         return LocalDate.now(clock);
     }
 
-    // So ngay tre han: neu paidAt sau dueDate thi tra so ngay chenh lech, nguoc lai 0
+    // Số ngày trễ hạn: nếu paidAt sau dueDate thì trả số ngày chênh lệch, ngược lại 0
     long overdueDays(LocalDate dueDate, LocalDate paidAt) {
         if (paidAt == null) paidAt = today();
         if (!paidAt.isAfter(dueDate)) return 0;
         return java.time.temporal.ChronoUnit.DAYS.between(dueDate, paidAt);
     }
 
-    // Phi phat = so ngay tre * phi moi ngay
+    // Phí phạt = số ngày trễ * phí mỗi ngày
     long lateFee(LocalDate dueDate) {
         return overdueDays(dueDate, null) * feePerDay;
     }
 }
 ~~~
 
-Hoat dong the nao:
-1. clock.instant() tra Instant (moc thoi gian tuyet doi tren truc UTC).
-2. LocalDate.now(clock) chuyen Instant thanh LocalDate theo mui gio cua clock.
-3. Clock.fixed(fixedInstant, ZoneOffset.UTC) luon tra cung mot fixedInstant dua goi bao nhieu lan — thoi gian "dung yen".
+Hoạt động thế nào:
+1. clock.instant() trả Instant (mốc thời gian tuyệt đối trên trục UTC).
+2. LocalDate.now(clock) chuyển Instant thành LocalDate theo múi giờ của clock.
+3. Clock.fixed(fixedInstant, ZoneOffset.UTC) luôn trả cùng một fixedInstant dù gọi bao nhiêu lần — thời gian "đứng yên".
 
-Vi du cu the: test dich vu phi tre han
+Ví dụ cụ thể: test dịch vụ phí trễ hạn
 ~~~java
 LocalDate due = LocalDate.parse("2026-03-01");
 Clock onDue = Clock.fixed(due.atStartOfDay(ZoneOffset.UTC).toInstant(), ZoneOffset.UTC);
 LateFeeService svcOnDue = new LateFeeService(onDue, 10_000);
-// Ngay hom nay bang ngay han -> tre 0 ngay, phi 0
+// Hôm nay đúng hạn -> trễ 0 ngày, phí 0
 // svcOnDue.lateFee(due) == 0
 
 Clock oneDayAfter = Clock.fixed(due.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant(), ZoneOffset.UTC);
 LateFeeService svcAfter = new LateFeeService(oneDayAfter, 10_000);
-// Ngay hom nay la ngay sau han -> tre 1 ngay, phi 10.000
+// Hôm nay là ngày sau hạn -> trễ 1 ngày, phí 10.000
 // svcAfter.lateFee(due) == 10_000
 
 Clock fiveDaysAfter = Clock.fixed(due.plusDays(5).atStartOfDay(ZoneOffset.UTC).toInstant(), ZoneOffset.UTC);
-// Tre 5 ngay -> phi 50.000
+// Trễ 5 ngày -> phí 50.000
 // svcFive.lateFee(due) == 50_000
 ~~~
 
-Tai sao xac dinh? Moi moc thoi gian deu duoc ban kiem soat qua clock, khong phu thoc dong ho may hoac toc do chay test. Cung input luon cho cung output.
+Vì sao xác định? Mọi mốc thời gian đều do bạn kiểm soát qua clock, không phụ thuộc đồng hồ máy hay tốc độ chạy test. Cùng input luôn cho cùng output.
 
-### Bien (boundary) can test
-Voi logic phi tre han, cac bien quan trong:
+### Biên (boundary) cần test
+Với logic phí trễ hạn, các biên quan trọng:
 
 ~~~flow
-title: Ba moc bien khi kiem tra phi tre han bang Clock
+title: Ba mốc biên khi kiểm tra phí trễ hạn bằng Clock
 dir: TB
-due[Ngay han dueDate] -> cmp{Ngay hom nay so voi han?}
-cmp -> onTime((Tre 0 ngay, phi 0)): truoc hoac bang han
-cmp -> late((Tre N ngay, phi N * fee)): sau han
+due[Ngày hạn dueDate] -> cmp{Ngày hôm nay so với hạn?}
+cmp -> onTime[Trễ 0 ngày, phí 0]: trước hoặc bằng hạn
+cmp -> late[Trễ N ngày, phí N * fee]: sau hạn
 ~~~
 
-- Truoc hoac bang han: tre 0 ngay, phi 0. Ngay bang han khong tinh tre (khoang [dueDate, paidAt) rong).
-- 1 ngay sau han: tre 1 ngay, phi = feePerDay.
-- N ngay sau han: tre N ngay, phi = N * feePerDay.
+- Trước hoặc bằng hạn: trễ 0 ngày, phí 0. Ngày đúng hạn không tính trễ (khoảng [dueDate, paidAt) rỗng).
+- 1 ngày sau hạn: trễ 1 ngày, phí = feePerDay.
+- N ngày sau hạn: trễ N ngày, phí = N * feePerDay.
 
-Clock.fixed dat ngay hom nay dung tai tung moc nen test duoc tat ca bien, thay vi phai cho thuc hoac canh Thread.sleep khong chinh xac.
+Clock.fixed đặt ngày hôm nay đúng tại từng mốc nên test được cả biên, thay vì phải chờ thật hoặc canh Thread.sleep không chính xác.
 
-### Loi hay gap
-- Tao LocalDate.now() hoac Instant.now() trong method thay vi dung clock da tiem: test van phu thoc thoi gian thuc.
-- Dung new Date() / System.currentTimeMillis() trong service: kho thay the. Nen gom vao mot nguon thoi gian (clock) duy the.
-- Sai phep tinh ngay tre: dung ChronoUnit.DAYS.between de tinh khoang cach ngay, khong cong tru miligiay tay.
-- paidAt null: phai mac dinh la today() theo clock, de test co the kiem soat ngay "hom nay".
-- So sanh ngay bang equals sau doc database: ngay trong database co the mat phan lale. Dung clock co dinh trong test hoac truncate truoc khi so.
+### Lỗi hay gặp
+- Tạo LocalDate.now() hoặc Instant.now() trong method thay vì dùng clock đã tiêm: test vẫn phụ thuộc thời gian thực.
+- Dùng new Date() / System.currentTimeMillis() trong service: khó thay thế. Nên gom vào một nguồn thời gian (clock) duy nhất.
+- Sai phép tính số ngày trễ: dùng ChronoUnit.DAYS.between để tính khoảng cách ngày, không cộng trừ miligiây tay.
+- paidAt null: phải mặc định là today() theo clock, để test có thể kiểm soát ngày "hôm nay".
+- So sánh ngày bằng equals sau khi đọc database: ngày trong database có thể mất phần lẻ. Dùng clock cố định trong test hoặc cắt giờ trước khi so.
 
-### Vi du doi thuc: hoa dien tu phat sinh phi tre han 10.000 dong/ngay
-Mot dich vu hoa dien tu: hoa don co ngay han, neu khach thanh toan mu sot ngay thi phat 10.000 dong moi ngay tre. Ban dau dev viet LocalDate.now() trong service, test dung LocalDate co dinh nen van xanh. Len production, server chay mui gio khac nhau o tung vung, hoa don sang het han som muon hon du kien, khach phat phat sinh sai. Sau khi doi sang Clock injection va test bang Clock.fixed o ba moc (truoc han, dung han, sau han), loi khong lai xuat hien. Test chay duoi 10 miligiay va bat duoc bien "bang han" duoc ro rang.
+### Ví dụ đời thực: hoá đơn điện tử phát sinh phí trễ hạn 10.000 đồng/ngày
+Một dịch vụ hoá đơn điện tử: hoá đơn có ngày hạn, nếu khách thanh toán muộn thì phạt 10.000 đồng mỗi ngày trễ. Ban đầu dev viết LocalDate.now() trong service, test dùng ngày cố định nên vẫn xanh. Khi lên production, server chạy múi giờ khác nhau ở từng vùng, hoá đơn đến hạn sớm hơn dự kiến, khách phát sinh phí sai. Sau khi đổi sang Clock injection và test với Clock.fixed ở ba mốc (trước hạn, đúng hạn, sau hạn), lỗi không còn xuất hiện. Test chạy dưới 10 miligiây và bắt được biên "đúng hạn" một cách rõ ràng.
 
-### Tra loi mau khi phong van
-"Khi hoi lam sao test code phu thoc thoi gian, toi noi: dau tien nhan ra LocalDate.now() va Instant.now() la dependency an — test khong dieu khien duoc no. Gia phep la tiem java.time.Clock vao service: production truyen Clock.systemUTC(), test truyen Clock.fixed() de dong bang tai mot moc co dinh. Voi phi tre han, toi test ba bien: truoc han (phi 0), dung han (phi 0), 1 ngay sau han (phi = feePerDay) va N ngay sau han (phi = N * feePerDay). Toi dung LocalDate qua clock de moc ngay "hom nay" co the kiem soat, va khong bao dung Thread.sleep trong unit test vi no lam suite cham van flaky khi tai CAO. Trong Spring Boot 3, khai bao @Bean Clock clock() va tiem vao service; trong test thay bang clock co dinh."
+> Senior tip: hãy trích xuất thời gian thành một dependency duy nhất thay vì gọi đồng hồ ở nhiều nơi. Khi mọi chỗ dùng cùng một Clock, test chỉ cần thay một cục Clock.fixed là kiểm soát được toàn bộ mốc thời gian, và production không phải sửa code riêng cho test.
 
-### Lien he phong van
-Interviewer hay hoi: "Lam sao test code phu thoc thoi gian?", "Tai sao khong dung Thread.sleep trong unit test?", "Clock.fixed khac Clock.offset o dau?". Cau tra loi tot: trich xuat thoi gian thanh dependency (Clock), tiem Clock.fixed trong test de kiem soat moc thoi gian, bao phu cac bien (truoc/dung/sau het han). Nhia them: trong Spring Boot 3 co the khai bao @Bean Clock clock() va tiem vao service; trong test thay bang clock co dinh. Bai tap duoi day bat ban viet LateFeeService tinh phi tre han theo ngay bang Clock.fixed.`,
+### Trả lời mẫu khi phỏng vấn
+"Khi hỏi cách test code phụ thuộc thời gian, tôi nói: trước hết nhận ra LocalDate.now() và Instant.now() là dependency ẩn — test không điều khiển được nó. Giải pháp là tiêm java.time.Clock vào service: production truyền Clock.systemUTC(), test truyền Clock.fixed() để đóng băng tại một mốc cố định. Với phí trễ hạn, tôi test ba biên: trước hạn (phí 0), đúng hạn (phí 0), 1 ngày sau hạn (phí = feePerDay) và N ngày sau hạn (phí = N * feePerDay). Tôi dùng LocalDate qua clock để mô phỏng ngày 'hôm nay' có thể kiểm soát, và không bao giờ dùng Thread.sleep trong unit test vì nó làm suite chậm và flaky khi tải cao. Trong Spring Boot 3, khai báo @Bean Clock clock() và tiêm vào service; trong test thay bằng clock cố định."
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Làm sao test code phụ thuộc thời gian?", "Tại sao không dùng Thread.sleep trong unit test?", "Clock.fixed khác Clock.offset ở đâu?". Câu trả lời tốt: trích xuất thời gian thành dependency (Clock), tiêm Clock.fixed trong test để kiểm soát mốc thời gian, bao phủ cả biên (trước/đúng/sau hạn). Nhắc thêm: trong Spring Boot 3 có thể khai báo @Bean Clock clock() và tiêm vào service; trong test thay bằng clock cố định. Bài tập dưới đây bắt bạn viết LateFeeService tính phí trễ hạn theo ngày bằng Clock.fixed.`,
   exercises: [
     {
-      title: 'Viet LateFeeService tinh phi tre han theo ngay bang Clock',
-      prompt: `Cho class khung LateFeeService. Hoan thien:
+      title: 'Viết LateFeeService tính phí trễ hạn theo ngày bằng Clock',
+      prompt: `Cho class khung LateFeeService. Hoàn thiện:
 
-- Constructor nhan Clock clock va long feePerDay.
-- LocalDate today(): tra ngay hien tai theo clock (LocalDate.now(clock)).
-- long overdueDays(LocalDate dueDate, LocalDate paidAt): tra so ngay tre han. Neu paidAt == null dung today(). Neu paidAt khong sau dueDate tra 0. Nguoc lai tra ChronoUnit.DAYS.between(dueDate, paidAt).
-- long lateFee(LocalDate dueDate): tra overdueDays(dueDate, null) * feePerDay.
+- Constructor nhận Clock clock và long feePerDay.
+- LocalDate today(): trả ngày hiện tại theo clock (LocalDate.now(clock)).
+- long overdueDays(LocalDate dueDate, LocalDate paidAt): trả số ngày trễ hạn. Nếu paidAt == null dùng today(). Nếu paidAt không sau dueDate trả 0. Ngược lại trả ChronoUnit.DAYS.between(dueDate, paidAt).
+- long lateFee(LocalDate dueDate): trả overdueDays(dueDate, null) * feePerDay.
 
-Test se dung Clock.fixed o cac moc co dinh, nen ket qua khong phu thoc thoi gian chay thuc.`,
+Test sẽ dùng Clock.fixed ở các mốc cố định, nên kết quả không phụ thuộc thời gian chạy thực.`,
       starter: `import java.time.*;
 import java.time.temporal.ChronoUnit;
 
@@ -12189,51 +12200,51 @@ class LateFeeService {
     }
 }`,
       hints: [
-        'today() chi can return LocalDate.now(clock).',
-        'overdueDays: neu paidAt == null thi paidAt = today(); neu !paidAt.isAfter(dueDate) tra 0; nguoc lai tra ChronoUnit.DAYS.between(dueDate, paidAt).',
+        'today() chỉ có thể return LocalDate.now(clock).',
+        'overdueDays: nếu paidAt == null thì paidAt = today(); nếu !paidAt.isAfter(dueDate) trả 0; ngược lại trả ChronoUnit.DAYS.between(dueDate, paidAt).',
         'lateFee: return overdueDays(dueDate, null) * feePerDay.'
       ],
-      explain: `LateFeeService doc thoi gian hien tai duy nhat qua clock, nen hoan toan kiem soat duoc trong test.
-- today() tra ngay theo clock (LocalDate.now(clock)).
-- overdueDays chuan nghia "tre han" la paidAt sau dueDate, tinh khoang cach ngay bang ChronoUnit.DAYS.between.
-- lateFee = so ngay tre * phi moi ngay.
+      explain: `LateFeeService lấy thời gian hiện tại duy nhất qua clock, nên hoàn toàn kiểm soát được trong test.
+- today() trả ngày theo clock (LocalDate.now(clock)).
+- overdueDays định nghĩa "trễ hạn" là paidAt sau dueDate, tính khoảng cách ngày bằng ChronoUnit.DAYS.between.
+- lateFee = số ngày trễ * phí mỗi ngày.
 
-Loi hay gap: dung paidAt.isAfter(dueDate) de bo qua truoc va bang han, hoac goi LocalDate.now() khong qua clock lam test khong xac dinh.`,
+Lỗi hay gặp: dùng paidAt.isAfter(dueDate) để bỏ qua trước và bằng hạn, hoặc gọi LocalDate.now() không qua clock làm test không xác định.`,
     },
   ],
   check: [
     {
-      q: 'Vi sao LocalDate.now() trong service lam test khong viet duoc?',
+      q: 'Vì sao LocalDate.now() trong service làm test không viết được?',
       options: [
-        'Vi LocalDate.now() chay cham hon Clock.instant()',
-        'Vi thoi gian thuc thay doi lien tuc nen khong kiem soat duoc moc "hom nay" trong test, lam test phu thoc thoi gian va co the khong on dinh',
-        'Vi LocalDate.now() khong hoat dong tren Java 17',
-        'Vi LocalDate khong so sanh duoc voi nhau'
+        'Vì LocalDate.now() chạy chậm hơn Clock.instant()',
+        'Vì thời gian thực thay đổi liên tục nên không kiểm soát được mốc "hôm nay" trong test, làm test phụ thuộc thời gian và có thể không ổn định',
+        'Vì LocalDate.now() không hoạt động trên Java 17',
+        'Vì LocalDate không so sánh được với nhau'
       ],
       answer: 1,
-      explain: `LocalDate.now() doc dong ho he thong thuc — moi lan goi co the tra gia tri khac. Test khong the "dong bang" hoac tua thoi gian de kiem tra bien het han, nen phai dung Thread.sleep (cham, flaky) hoac chap nhan test yeu. Tiem Clock cho phep thay bang Clock.fixed/offset de kiem soat toan bo.`
+      explain: 'LocalDate.now() đọc đồng hồ hệ thống thực — mỗi lần gọi có thể trả giá trị khác. Test không thể "đóng băng" hoặc tua thời gian để kiểm tra biên hết hạn, nên phải dùng Thread.sleep (chậm, flaky) hoặc chấp nhận test yếu. Tiêm Clock cho phép thay bằng Clock.fixed/offset để kiểm soát toàn bộ.'
     },
     {
-      q: 'Clock.fixed giup gi trong test tinh phi tre han?',
+      q: 'Clock.fixed giúp gì trong test phí trễ hạn?',
       options: [
-        'Vi Clock.fixed chay nhanh hon LocalDate.now()',
-        'Vi Dong bang thoi gian tai moc co dinh, test duoc cac bien truoc/dung/sau han khong can cho thuc',
-        'Vi Java bat buoc dung Clock.fixed trong test',
-        'Vi Clock.fixed tu chay theo thoi gian thuc'
+        'Vì Clock.fixed chạy nhanh hơn LocalDate.now()',
+        'Vì nó đóng băng thời gian tại mốc cố định, test được các biên trước/đúng/sau hạn mà không phải chờ thật',
+        'Vì Java bắt buộc dùng Clock.fixed trong test',
+        'Vì Clock.fixed tự chạy theo thời gian thực'
       ],
       answer: 1,
-      explain: `Clock.fixed luon tra cung mot Instant, nen ban co dat "hom nay" dung tai tung moc muon kiem tra (truoc han, dung han, sau han). Test chay tac luc va xac dinh. Clock.fixed khong tu chay — do la tinh chat cua Clock.systemUTC.`
+      explain: 'Clock.fixed luôn trả cùng một Instant, nên bạn có thể đặt "hôm nay" đúng ở từng mốc muốn kiểm tra (trước hạn, đúng hạn, sau hạn). Test chạy tắc lược và xác định. Clock.fixed không tự chạy — đó là tính chất của Clock.systemUTC.'
     },
     {
-      q: 'overdueDays tra 0 o truong hop nao?',
+      q: 'overdueDays trả 0 trong trường hợp nào?',
       options: [
         'Khi paidAt sau dueDate',
-        'Khi paidAt bang null',
-        'Khi paidAt truoc hoac bang dueDate',
-        'Khi feePerDay bang 0'
+        'Khi paidAt bằng null',
+        'Khi paidAt trước hoặc bằng dueDate',
+        'Khi feePerDay bằng 0'
       ],
       answer: 2,
-      explain: `Neu paidAt khong sau dueDate (truoc hoac bang) thi khong co ngay tre, tra 0. Chi khi paidAt sau dueDate moi tinh khoang cach ngay. paidAt null mac dinh la today() theo clock, khong tu dong tra 0. feePerDay 0 chi lam phi bang 0 khong anh huong so ngay tre.`
+      explain: 'Nếu paidAt không sau dueDate (trước hoặc bằng) thì không có ngày trễ, trả 0. Chỉ khi paidAt sau dueDate mới tính khoảng cách ngày. paidAt null mặc định là today() theo clock, không tự động trả 0. feePerDay 0 chỉ làm phí bằng 0, không ảnh hưởng số ngày trễ.'
     },
   ],
   related: ['testing-002', 'testing-047'],
