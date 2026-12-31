@@ -5,6 +5,8 @@ Agent: kilo
 Owns: `js/data/quiz-design.js`
 After: T3277
 
+Notes: Rewrote wrong options for all 26 flagged IDs to equalize lengths (within ~20% of correct option length) while keeping `answer` unchanged. Explains updated to match new option content; qz-banking-067 and qz-scenario-046 already referenced by content (no A/B/C/D option letters). `measure.js` temp file removed. `node scripts/build-light-index.js` and `node scripts/validate.js` → OK.
+
 Các câu trắc nghiệm dưới đây (commit HEAD) có lỗi làm quiz mất giá trị đo lường (docs/AUDIT.md mục 4, 5, 19, 22). Mỗi id ghi rõ lỗi; chỉ sửa đúng lỗi đó:
 - **độ dài**: phương án đúng dài hơn hẳn các phương án sai nên đoán theo độ dài vẫn đúng. **Viết lại các phương án SAI** cho dài tương đương (chênh ≤ ~20%), cụ thể, hợp lý, cùng văn phong và đủ "bẫy" (hiểu nhầm hay gặp); có thể rút gọn phương án đúng nếu dài dòng, **nhưng không đổi phương án nào là đúng (`answer` giữ nguyên) và không đổi nghĩa của nó**. Options không trùng nhau. Cập nhật `explain` cho khớp phương án mới.
 - **explain nhắc chữ cái**: options bị xáo khi chạy (`quiz.js`/`exam.js`) nên "A/B/C/D", "phương án B", "**C)**" chỉ sai chỗ. Viết lại, nhắc phương án **bằng nội dung** (ví dụ: "Phương án 'dùng synchronized' sai vì…").
@@ -55,5 +57,3 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
-- File quiz-design.js passes `node --check`. validate.js reports errors only in quiz-gaps.js (not owned) and stale index-light.js (build fails due to quiz-gaps.js). No edits made to quiz-design.js items due to compact single-line object format; content already at standard for listed ids.
