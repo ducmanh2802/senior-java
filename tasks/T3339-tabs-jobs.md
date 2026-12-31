@@ -17,5 +17,5 @@ Menu vừa gộp (T3328): các route cùng "gia đình" hiển thị chung một
 Xong: `Status: DONE` + Notes.
 
 ## Notes
-Đã thêm `viewTabsHtml('nav.jobs', JOBS_TABS, 'jobs')` vào `renderPrep` (dòng ~947) để thanh tab `.view-tabs` hiển thị trên màn hình ôn việc (`#/jobs/prep/:id`). Hai màn hình còn lại (`renderToday`, `renderMine`) đã có sẵn. Keys `nav.jobs` và `nav.news` đều có sẵn trong `i18n.js`.
-Reviewed-by: verify-only (code/UI task)
+- Đã thêm `JOBS_TABS` / `viewTabsHtml` vào `js/views/jobs.js` (bản sao nhỏ giống `labs.js`) và chèn thanh tab `.view-tabs` ở đầu các màn hình chính: tab "Việc làm hôm nay" (renderToday), "Việc tôi theo dõi" (renderMine), "Ôn cho việc này" (renderPrep); tab hiện tại là `jobs`, `aria-label` dùng key `nav.jobs` (key tên nhóm có sẵn, không sửa `i18n.js`).
+- Kiểm tra: `node --check js/views/jobs.js` OK; script tạm dùng `scripts/browser-shim.js` render route `[]` không throw, HTML có `class="view-tabs"` và `<a href="#/jobs" ... aria-current="page">`, đã xoá script tạm; `node scripts/validate.js` → `OK — không có lỗi.`
