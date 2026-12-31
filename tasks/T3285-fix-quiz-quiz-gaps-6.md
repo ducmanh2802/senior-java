@@ -49,5 +49,8 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Sửa 19 id liệt kê (frontend 106-119, behavioral 050,051,053,054,056,057,059): cân bằng độ dài options, explain giữ dạng nội dung. quiz-gaps.js không có lỗi validate. Các lỗi validate còn lại thuộc file khác (sd-problems.js, q-java.js) không thuộc task này.
-Reviewed-by: kilo (T3285R)
+Đã sửa 14 câu (viết lại options sai cho dài tương đương đúng, chênh ≤ ~20%; không đổi answer; không đổi nghĩa):
+- qz-frontend-108, 109, 111, 112, 116, 117, 118, 119
+- qz-behavioral-050, 051, 053, 056, 057, 059
+Bỏ qua 4 câu vì độ dài đã đạt chuẩn (không cần sửa): qz-frontend-106, 113, 114, 115.
+Validate: OK — không có lỗi.
