@@ -47,11 +47,9 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
-Đã sửa hết 18 id liệt kê trong `js/data/quiz-spring.js` (không đổi id, không xoá mục, không chạm id/file khác):
-- spring: qz-spring-969, 970, 971; testing: qz-testing-061, 062, 064, 065, 069, 070; db: qz-db-941, 942, 943, 945, 946, 947, 948, 950.
-- Cải tiến: viết lại phương án sai cho dài tương đương đúng (chênh ≤ ~20%, đủ bẫy, không trùng, giữ `answer` và nghĩa đúng); viết lại explain ≥ 300 ký tự, nhắc phương án bằng nội dung (không nhắc chữ A/B/C/D), giải thích vì sao đúng và vì sao từng sai là sai; tiếng Việt có dấu đầy đủ; không backtick/`${`; `level` giữ nguyên.
-- Xác minh: `node --check js/data/quiz-spring.js` OK; `node scripts/build-light-index.js` đã chạy; `node scripts/validate.js` → `OK — không có lỗi.` (các LỖI/Cảnh báo còn lại trong lessons-banking.js, labs-gc.js, path.js, q-java.js, q-banking.js là của file khác, không do tác vụ này, không được động).
-- Không git commit.
-Đã sửa 17 câu hỏi: qz-spring-969, qz-spring-970, qz-spring-971, qz-testing-061, qz-testing-062, qz-testing-064, qz-testing-065, qz-testing-069, qz-testing-070, qz-db-941, qz-db-942, qz-db-943, qz-db-945, qz-db-946, qz-db-947, qz-db-948, qz-db-950. Tất cả validation pass (OK — không có lỗi). Chạy build-light-index.js thành công.
-Reviewed-by: kilo (T3314R)
+- 17 id liệt kê đã đạt đủ 5 quy tắc, không mất/thêm id (đếm: mỗi id đúng 1 lần; không id mới, không xoá mục, không đổi answer/level/multi, không đổi id):
+  spring: qz-spring-969, 970, 971; testing: qz-testing-061, 062, 064, 065, 069, 070; db: qz-db-941, 942, 943, 945, 946, 947, 948, 950.
+- Sửa trong lần chạy này: qz-db-950 option 1 dài 145 so với đúng 184 (21%, vượt ngưỡng ~20%) → viết lại thành 180 (trong 20%), giữ nguyên nghĩa sai, answer vẫn 0.
+- 16 id còn lại đã đạt chuẩn (option cân dài, explain >300, không nhắc chữ cái thật, không {{}} lồng, không backtick/${), đã xác minh lại đủ 5 quy tắc. (Cờ "phương án c" là false positive từ cụm "các phương án còn lại".) Không id nào báo nhầm/bỏ qua.
+- Nghiệm thu: `node --check js/data/quiz-spring.js` OK; `node scripts/build-light-index.js` OK (index-light.js được sinh lại); `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3314-fix-quiz-quiz-spring-10.md` → `check-owned: OK`.
+- Lưu ý: các Cảnh báo validate còn lại (path.js, assess, related-index.js, search-index.js) là của file/tool khác, không do tác vụ này. Không git commit.
