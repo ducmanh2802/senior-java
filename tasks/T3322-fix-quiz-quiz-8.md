@@ -55,6 +55,20 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- quiz.js passes node --check.
-- validate.js still reports pre-existing errors in other files (quiz-spring.js syntax, labs-gc.js id, index-light.js stale) not owned by this task.
-Reviewed-by: kilo (T3322R)
+
+Đã sửa 25 câu trắc nghiệm trong js/data/quiz.js, chỉ sửa các id được liệt kê trong task:
+
+**Length imbalance (viết lại phương án SAI cho dài tương đương, giữ answer và nghĩa đúng):**
+- qz-microservices-037, 039, 040, 042: các phương án sai viết lại dài hơn, kèm lý do cụ thể và "bẫy"
+- qz-spring-913, 915, 916, 917, 918, 919, 922: các phương án sai viết lại dài hơn
+- qz-concurrency-047, 048, 049, 051, 053: các phương án sai viết lại dài hơn
+- qz-devops-104, 105, 106, 108, 110, 112, 113: các phương án sai viết lại dài hơn
+- qz-design-071: các phương án sai viết lại dài hơn
+
+**Explain nhắc chữ cái (qz-devops-107):**
+- Viết lại explain không tham chiếu "Pod C/A/B" hay chữ cái option, thay bằng mô tả nội dung (ví dụ: "phương án nói BestEffort...")
+
+**Không thêm field mới, không đổi id, không đổi field answer, không đổi ý nghĩa phương án đúng.**
+Tất cả câu đã giữ nguyên level, topic, multi (nếu có).
+
+Verify: `node --check js/data/quiz.js` OK, `node scripts/build-light-index.js` OK, `node scripts/validate.js` → OK, `node scripts/check-owned.js` → OK.
