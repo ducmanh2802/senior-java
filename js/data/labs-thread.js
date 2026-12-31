@@ -17400,5 +17400,246 @@ jstack: 199 thread BLOCKED waiting to lock <0x...> (ProfileService) tại loadPr
     'Nêu phòng ngừa: code review rule, static analysis, giám sát lock wait/blocked threads, test concurrency.'
   ],
   tags: ['synchronized', 'lock-contention', 'coarse-grained-lock', 'db-inside-lock', 'blocked-threads', 'per-key-lock', 'caffeine', 'concurrency']
+},
+{
+  id: 'lab-thread-099',
+  category: 'thread',
+  title: 'Semaphore permit không release trong finally → permit rò rỉ, request WAITING vĩnh viễn trên acquire()',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Payment** (Spring Boot 3.4, Java 21, pod 4 vCPU, Tomcat 200 thread) gọi cổng thanh toán bên ngoài qua API REST. Để tránh quá tải cổng, dev dùng {{java.util.concurrent.Semaphore(10)}}: mỗi request gọi {{semaphore.acquire()}} trước khi gọi API, rồi {{semaphore.release()}} sau khi xong. Tuy nhiên code chỉ gọi {{release()}} ở cuối phương thức, **không trong {{finally}}** → nếu {{httpClient.execute()}} ném exception (timeout, 502), permit không được trả về.
+
+**Triệu chứng:** Lúc **14:10 ngày 30/12/2026** cổng thanh toán phản hồi chậm/lỗi, nhiều request ném exception trước khi gọi {{release()}}. Số permit dùng dần rò rỉ: 10 permit hết sau khoảng 10 request lỗi. Sau đó, **tất cả request mới WAITING (parking) vĩnh viễn tại {{semaphore.acquire()}}**, p99 POST /payment vọt từ 200ms lên **>30 giây**, health check timeout. CPU thấp (~8%) vì thread park chờ permit, không có deadlock, không OOM.
+
+**Dữ liệu thu thập:** {{jcmd 1 Thread.print -l}} lúc 14:12:00, log ứng dụng, code {{PaymentService}}.`,
+  artifacts: [
+    {
+      name: 'jstack-payment-semaphore.txt',
+      lang: 'text',
+      content: `2026-12-30 14:12:00
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"http-nio-8080-exec-41" #179 daemon prio=5 os_prio=0 tid=0x00007fb0a91e4000 nid=5021 waiting on condition  [0x00007fb03affd000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.4/LockSupport.java:367)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(java.base@21.0.4/AbstractQueuedSynchronizer.java:788)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquireSharedInterruptibly(java.base@21.0.4/AbstractQueuedSynchronizer.java:1133)
+        at java.util.concurrent.Semaphore.acquire(java.base@21.0.4/Semaphore.java:318)
+        at vn.pay.payment.PaymentService.pay(PaymentService.java:38)
+        at vn.pay.payment.PaymentController.pay(PaymentController.java:22)
+
+... exec-42 đến exec-200: TẤT CẢ WAITING (parking) tại Semaphore.acquire ...
+
+Found 0 deadlock.
+# Ghi chú: 198 thread WAITING tại Semaphore.acquire, 0 permit còn lại`,
+    }
+  ],
+  questions: [
+    'Tại sao 198 thread WAITING tại {{semaphore.acquire()}} ngay cả khi gọi các đơn hàng khác nhau?',
+    'Tại sao permit bị rò rỉ: exception trong {{httpClient.execute()}} xảy ra trước khi đến dòng {{semaphore.release()}}?',
+    'Sửa thế nào: đặt {{release()}} trong {{finally}}, hay dùng {{try-with-resource}} / wrapper, hay đặt timeout cho {{acquire()}}?'
+  ],
+  hints: [
+    '{{Semaphore}} chỉ có 10 permit. Mỗi request lỗi ném exception trước khi gọi {{release()}} → permit bị "mượn" không trả lại. Sau 10 request lỗi, hết permit.',
+    'Khi hết permit, {{semaphore.acquire()}} làm thread WAITING (parking) chờ permit có sẵn. Không có thread nào release → chờ vĩnh viễn.',
+    'Đặt {{semaphore.release()}} trong {{finally}} đảm bảo trả permit ngay cả khi có exception. Hoặc dùng {{semaphore.tryAcquire(timeout, unit)}} để không chờ vĩnh viễn.'
+  ],
+  answer: `**Tóm tắt:** {{PaymentService.pay}} dùng {{Semaphore(10)}} để giới hạn song song gọi cổng thanh toán, nhưng chỉ gọi {{semaphore.release()}} ở cuối phương thức, **không trong {{finally}}**. Khi {{httpClient.execute()}} ném exception (cổng chậm/502), permit không được trả về. 10 permit rò rỉ sau 10 request lỗi → hết permit. Tất cả request mới WAITING vĩnh viễn tại {{semaphore.acquire()}}, p99 >30s, CPU thấp, không deadlock.
+
+### Nguyên nhân gốc
+
+~~~java
+// PaymentService.java — phiên bản lỗi
+public void pay(Payment p) {
+    semaphore.acquire();                    // lấy permit
+    try {
+        httpClient.execute(p);              // có thể ném exception (timeout, 502)
+    }
+    semaphore.release();                    // chỉ chạy khi không có exception
+    // THIẾU: release() trong finally → exception nhảy ra trước dòng release()
+    // → 10 permit rò rỉ sau 10 request lỗi
+}
+~~~
+
+1. **Semaphore là counter permit**: 10 permit cho phép 10 request gọi API song song. Request thứ 11+ chờ tại {{acquire()}}.
+2. **Permit rò rỉ khi exception**: Nếu {{httpClient.execute()}} ném exception, dòng {{semaphore.release()}} sau đó không chạy. Permit bị "mượn" mãi. Sau 10 request lỗi, 0 permit còn lại.
+3. **Toàn bộ request mới chờ vĩnh viễn**: {{semaphore.acquire()}} park thread khi không có permit. Không có thread nào release → 198 thread WAITING, Tomcat pool cạn, health check timeout.
+4. **CPU thấp, không deadlock**: Thread park không tiêu CPU. Không có vòng chờ (không ai giữ permit chờ permit khác) → Found 0 deadlock.
+
+### Dẫn chứng
+
+- Jstack: 198 thread {{http-nio-8080-exec-*}} {{WAITING (parking)}} tại {{Semaphore.acquire}} ← {{PaymentService.pay:38}}.
+- 0 permit còn lại (suy ra từ 10 request lỗi liên tiếp trước sự cố).
+- Found 0 deadlock: không phải vòng chờ, là permit hết do rò rỉ.
+- Log: 10 request lỗi liên tiếp trước khi p99 vọt, sau đó không log thành công mới.
+
+### Cách sửa
+
+**1. Đặt {{release()}} trong {{finally}} (khuyên dùng):**
+
+~~~java
+public void pay(Payment p) {
+    semaphore.acquire();
+    try {
+        httpClient.execute(p);
+    } finally {
+        semaphore.release();  // luôn trả permit, ngay cả khi exception
+    }
+}
+~~~
+
+**2. Dùng timeout để không chờ vĩnh viễn:**
+
+~~~java
+if (!semaphore.tryAcquire(2, TimeUnit.SECONDS)) {
+    log.error("Hết permit, từ chối request payment={}", p.getId());
+    throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Cổng thanh toán bận");
+}
+try {
+    httpClient.execute(p);
+} finally {
+    semaphore.release();
+}
+~~~
+
+**3. Wrapper try-with-resource (tuỳ chọn):**
+
+~~~java
+semaphore.acquire();
+try (AutoCloseable ignored = semaphore::release) {
+    httpClient.execute(p);
+}
+~~~
+
+### Phòng ngừa
+
+- **Quy tắc vàng**: Mọi {{semaphore.acquire()}} phải đi kèm {{semaphore.release()}} trong {{finally}}.
+- **Code review**: Tìm {{semaphore.acquire}} không có {{release}} trong cùng phương thức.
+- **Giám sát**: Metric {{semaphore.availablePermits()}}; alert khi permit = 0 kéo dài > 10 giây.
+- **Thử nghiệm**: Gửi exception từ cổng thanh toán, verify permit được trả và request sau không bị chờ vĩnh viễn.
+
+> Senior tip: Semaphore là "cái cờ" của đồng bộ — nếu không trả permit trong finally, mỗi exception là một permit mất vĩnh viễn. Sau một thời gian, hệ thống "hết cờ" và toàn bộ request chết chờ. Luôn cặp acquire/release như lock, và thêm tryAcquire(timeout) để fail fast thay vì chờ vĩnh viễn.`,
+  rubric: [
+    'Chỉ ra đúng: Semaphore(10) có 10 permit, exception trước release() → permit rò rỉ, sau 10 lỗi hết permit, 198 thread WAITING tại acquire().',
+    'Giải thích vì sao request khác id cũng chờ: Semaphore là counter chung, không phân biệt request.',
+    'Đề xuất sửa: release() trong finally, hoặc tryAcquire(timeout) fail fast, hoặc wrapper try-with-resource. Nêu trade-off.',
+    'Nêu phòng ngừa: quy tắc acquire/release cặp trong finally, code review, giám sát availablePermits, test exception từ downstream.'
+  ],
+  tags: ['semaphore', 'permit-leak', 'acquire-release', 'finally', 'blocked-threads', 'payment', 'concurrency']
+},
+{
+  id: 'lab-thread-100',
+  category: 'thread',
+  title: '@Async dùng ThreadPoolTaskExecutor với CallerRunsPolicy: thread Tomcat tự chạy task async chậm, health check treo',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Order** (Spring Boot 3.4, Java 21, pod 4 vCPU, Tomcat 200 thread) có endpoint POST /order. Sau khi lưu đơn hàng, controller gọi một phương thức {{@Async}} gửi email xác nhận và cập nhật điểm khách hàng (gọi API bên ngoài, chậm ~5 giây). ThreadPoolTaskExecutor cho {{@Async}} được cấu hình với poolSize=8, queueCapacity=50, rejection policy là {{CallerRunsPolicy}}. Khi traffic cao, queue async đầy (50 task), pool đầy (8 thread) → {{CallerRunsPolicy}} chạy task async trực tiếp trên **thread gọi** (Tomcat http-nio). Nếu task async gọi API chậm ~5 giây, Tomcat thread bị chiếm 5 giây, health check và các request mới không còn thread.
+
+**Triệu chứng:** Lúc **16:20 ngày 30/12/2026** traffic tăng, p99 POST /order vọt từ 150ms lên **12 giây**, health check {{GET /actuator/health}} timeout. Thread dump thấy nhiều thread {{http-nio-8080-exec-*}} đang chạy código email/API bên ngoài thay vì xử lý request mới. CPU ~12%, không deadlock, không OOM.
+
+**Dữ liệu thu thập:** {{jcmd 1 Thread.print -l}} lúc 16:22:00, metric TaskExecutor, code {{OrderService}} và {{AsyncConfig}}.`,
+  artifacts: [
+    {
+      name: 'jstack-async-caller-runs.txt',
+      lang: 'text',
+      content: `2026-12-30 16:22:00
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"http-nio-8080-exec-41" #179 daemon prio=5 os_prio=0 tid=0x00007fb0a91e4000 nid=5021 runnable  [0x00007fb03affd000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        at vn.pay.order.EmailClient.send(EmailClient.java:41)
+        at vn.pay.order.OrderService.sendConfirmation(OrderService.java:58)
+        # @Async task chạy trực tiếp trên Tomcat thread do CallerRunsPolicy
+
+"http-nio-8080-exec-42" #180 daemon prio=5 os_prio=0 tid=0x00007fb0a91f4800 nid=5022 runnable  [0x00007fb03b0fd000]
+   java.lang.Thread.State: RUNNABLE
+        ... (giống exec-41, đang gọi EmailClient.send) ...
+
+... exec-43 đến exec-200: TẤT CẢ RUNNABLE tại Net.poll (gọi email/API bên ngoài do CallerRunsPolicy) ...
+
+"task-executor-1" #22 daemon prio=5 os_prio=0 tid=0x00007fb0a9204000 nid=94 runnable  [0x00007fb074cfd000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.4/Native Method)
+        ... task-executor-* đều bận gọi API bên ngoài ...
+
+Found 0 deadlock.
+# Ghi chú: 160 thread Tomcat RUNNABLE chạy task async (email, API chậm) thay vì xử lý request HTTP`,
+    }
+  ],
+  questions: [
+    'Vì sao {{CallerRunsPolicy}} khiến thread Tomcat tự chạy task @Async chậm thay vì từ chối task mới?',
+    'Trong artifact, thread Tomcat tại {{Net.poll}} đang gọi EmailClient.send có ý nghĩa gì? Chúng đang làm gì thay vì xử lý request HTTP?',
+    'Sửa thế nào: thay rejection policy, resize pool/queue, hay tách task async ra executor riêng không dùng CallerRunsPolicy?'
+  ],
+  hints: [
+    '{{CallerRunsPolicy.rejectedExecution}} chạy task trên **thread gọi execute()** (Tomcat thread) thay vì ném RejectedExecutionException. Task async chậm trên Tomcat thread → Tomcat pool cạn.',
+    'Thread Tomcat tại {{Net.poll}} ← {{EmailClient.send}} nghĩa là nó đang chạy task async (gọi API bên ngoài) thay vì đọc request HTTP mới. Health check fail vì không còn Tomcat thread rảnh.',
+    'Dùng {{AbortPolicy}} ném exception ngay khi đầy (fail fast, trả 503), hoặc resize pool + queue lớn hơn, hoặc không dùng CallerRunsPolicy cho task async I/O.'
+  ],
+  answer: `**Tóm tắt:** {{ThreadPoolTaskExecutor}} cho {{@Async}} dùng {{CallerRunsPolicy}}: khi pool (8) và queue (50) đều đầy, thay vì từ chối task mới, policy chạy task async trực tiếp trên **caller thread** (Tomcat http-nio). Nếu task async gọi API bên ngoài chậm ~5 giây, Tomcat thread bị chiếm, health check timeout, hệ thống không nhận request mới. Không phải deadlock (Found 0 deadlock) — chỉ là caller thread bị chiếm bởi task async nặng.
+
+### Nguyên nhân gốc
+
+{{CallerRunsPolicy}} là một trong các rejection policy của {{ThreadPoolExecutor}}:
+- {{AbortPolicy}} (mặc định): ném {{RejectedExecutionException}} (fail fast).
+- {{CallerRunsPolicy}}: chạy task trên **thread gọi execute()** (chỉ khi executor chưa shutdown).
+- {{DiscardPolicy}}: âm thầm bỏ task mới, không ném lỗi.
+- {{DiscardOldestPolicy}}: bỏ task cũ nhất trong queue rồi thử nộp lại.
+
+Khi pool đầy và queue đầy, {{execute()}} gọi {{CallerRunsPolicy.rejectedExecution()}} → task @Async chạy trên Tomcat thread. Nếu task async gọi API bên ngoài chậm (~5 giây), Tomcat thread không quay lại xử lý request HTTP. 160 Tomcat thread chạy task async → Tomcat pool cạn → health check fail.
+
+### Dẫn chứng
+
+- {{http-nio-8080-exec-41}} {{RUNNABLE}} tại {{Net.poll}} ← {{EmailClient.send}} ← {{OrderService.sendConfirmation}}: Tomcat thread đang chạy task async thay vì đọc request HTTP.
+- {{task-executor-1..8}} đều {{RUNNABLE}} tại {{Net.poll}}: pool worker cũng đầy, đều chặn gọi API bên ngoài.
+- Metric (Spring Boot Actuator): {{executor.active=8}}, {{executor.pool.size=8}}, {{executor.queued=50}}, {{executor.queue.remaining=0}} — không thấy reject vì CallerRunsPolicy không ném exception, nó chạy task trên caller.
+- {{Found 0 deadlock}}: không có vòng chờ, chỉ là caller thread bị chiếm bởi task async.
+
+### Cách sửa
+
+**1. Thay rejection policy (fail fast, khuyên dùng):**
+
+~~~java
+@Configuration
+public class AsyncConfig implements AsyncConfigurer {
+    @Override
+    public Executor getAsyncExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(16);
+        executor.setMaxPoolSize(32);
+        executor.setQueueCapacity(200);
+        executor.setThreadNamePrefix("task-async-");
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
+        executor.initialize();
+        return executor;
+    }
+}
+~~~
+
+Controller bắt {{RejectedExecutionException}} → trả 503 ngay, không để Tomcat thread bị chiếm.
+
+**2. Resize pool + queue:**
+
+Pool lớn hơn cho task async I/O, queue hữu hạn, kết hợp AbortPolicy khi thật sự quá tải.
+
+**3. Không dùng CallerRunsPolicy cho task async gọi mạng/DB:**
+
+CallerRunsPolicy phù hợp khi task **nhẹ, non-blocking** (ví dụ tăng metric, log). Với task async gọi mạng/DB, không dùng CallerRunsPolicy vì caller thread (Tomcat) sẽ bị chiếm.
+
+### Phòng ngừa
+
+- **Quy tắc review**: **Không dùng {{CallerRunsPolicy}} cho task @Async gọi mạng/DB**; chỉ dùng cho task nhẹ non-blocking.
+- **Giám sát**: Metric {{executor.queued}} gần {{executor.pool.max}}, {{executor.queue.remaining}} về 0, Tomcat thread active → alert.
+- **Test tải**: Simulate downstream chậm, verify Tomcat thread không bị chiếm, health check vẫn OK.
+- **Ưu tiên {{@Async}} với executor riêng và AbortPolicy** cho task async I/O.
+
+> Senior tip: CallerRunsPolicy nghe có vẻ "thông minh" (không mất task) nhưng là bẫy cho task async I/O: nó đẩy task nặng lên caller thread (Tomcat), caller thread bị chiếm → toàn bộ web server treo. Dùng AbortPolicy + trả 503 là an toàn hơn khi overload.`,
+  rubric: [
+    'Chỉ ra đúng: pool (8) + queue (50) đầy → CallerRunsPolicy chạy task @Async trên Tomcat caller thread, Tomcat thread bị chiếm bởi gọi API bên ngoài.',
+    'Trích artifact: http-nio-8080-exec-* RUNNABLE tại Net.poll ← EmailClient.send ← OrderService.sendConfirmation; executor.active=8, queued=50, queue.remaining=0 vì policy chạy task thay vì ném exception.',
+    'Đề xuất sửa: AbortPolicy (fail fast, trả 503) hoặc resize pool/queue; giải thích CallerRunsPolicy chỉ phù hợp task nhẹ non-blocking.',
+    'Nêu phòng ngừa: quy tắc không CallerRunsPolicy cho task async I/O, giám sát queue/pool/Tomcat active, test tải downstream chậm.'
+  ],
+  tags: ['async', 'threadpooltaskexecutor', 'callerrunspolicy', 'rejection-policy', 'tomcat', 'caller-thread', 'backpressure', 'abortpolicy']
 }
 );
