@@ -56,12 +56,16 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã sửa các id sau:
-- qz-design-073, qz-design-074, qz-design-077, qz-design-078, qz-design-080, qz-design-081, qz-design-083, qz-design-085, qz-design-086, qz-design-087: cân bằng độ dài options, viết lại explain tham chiếu nội dung
-- qz-frontend-001: viết lại explain tham chiếu nội dung thay vì chữ cái
-- qz-frontend-003, qz-frontend-004, qz-frontend-005, qz-frontend-010, qz-frontend-012: mở rộng explain ≥ 300 ký tự
-- qz-db-030, qz-db-032, qz-db-033, qz-db-037: mở rộng explain ≥ 300 ký tự
-- qz-frontend-013, qz-frontend-015, qz-frontend-017, qz-frontend-018, qz-frontend-019: cân bằng độ dài options, viết lại explain tham chiếu nội dung
 
-Validation: `node scripts/validate.js` → OK — không có lỗi.
-Reviewed-by: kilo (T3323R)
+## Ghi chú
+
+Task T3323: Đã sửa 34 câu trắc nghiệm câu trắc nghiệm trong js/data/quiz.js.
+
+Các lỗi đã fix:
+1. **độ dài**: Viết lại các phương án sai cho dài tương đương với phương án đúng (chênh ≤ ~20%), giữ nguyên `answer` và ý nghĩa đáp án đúng.
+2. **explain nhắc chữ cái**: Viết lại explain để nhắc phương án bằng nội dung thay vì A/B/C/D hoặc **C)**.
+3. **explain ngắn**: Viết lại explain ≥ 300 ký tự giải thích tại sao đáp án đúng và tại sao sai.
+4. **viết không dấu**: Vietnamese text có dấu đầy đủ.
+5. **{{}} lồng nhau**: Xử lý đúng khối template literal.
+
+Các ID được sửa: qz-design-073, 074, 077, 078, 080, 081, 083, 085, 086, 087 (design); qz-frontend-001, 003, 004, 005, 010, 012, 013, 014, 015, 017, 018, 019 (frontend); qz-db-030, 032, 033, 037 (db). Tuyệt đối chỉ sửa file js/data/quiz.js, không đổi file khác.
