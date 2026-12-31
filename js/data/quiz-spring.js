@@ -9216,23 +9216,23 @@ Proxy-based AOP mặc định không intercept private method. AspectJ (compile/
   topic: 'spring', level: 'mid',
   q: 'REQUIRES_NEW được dùng khi nào?',
    options: [
-     'Luôn thay thế REQUIRED vì hiệu năng tốt hơn và transaction mới luôn nhanh hơn',
-     'Khi cần transaction độc lập commit/rollback riêng (ví dụ audit log lưu dù business rollback)',
-     'Để tăng performance và giảm tài nguyên sử dụng bằng cách tách transaction',
-     'Để đọc dữ liệu only mà không cần mở transaction mới'
+      'Luôn thay thế REQUIRED vì hiệu năng tốt hơn và transaction mới luôn nhanh hơn',
+      'Khi cần transaction độc lập commit/rollback riêng (ví dụ audit log lưu dù business rollback)',
+      'Để tăng performance và giảm tài nguyên sử dụng bằng cách tách transaction',
+      'Để đọc dữ liệu only mà không cần mở transaction mới'
    ],
-  answer: 1,
-  explain: `**Đáp án đúng: transaction độc lập.**
+   answer: 1,
+   explain: `**Đáp án đúng: REQUIRES_NEW suspend transaction hiện tại và tạo transaction mới, commit/rollback độc lập.**
 
 ### Vì sao đúng
-REQUIRES_NEW suspend transaction hiện tại và tạo transaction mới; commit/rollback độc lập. Hữu ích cho audit log phải lưu dù business transaction rollback.
+REQUIRES_NEW suspend (tạm ngừng) transaction hiện tại và tạo transaction mới vật lý; commit/rollback của transaction mới không ảnh hưởng transaction gốc. Điều này hữu ích cho audit log: dù business transaction rollback, log vẫn được lưu nhờ transaction riêng. Tuy nhiên REQUIRES_NEW tốn overhead tạo hai transaction, nên không nên dùng thay thế REQUIRED khi chỉ cần join transaction hiện tại là đủ.
 
 ### Vì sao các phương án còn lại sai
-- **Luôn luôn thay thế REQUIRED vì hiệu năng tốt hơn**: sai, REQUIRES_NEW khác ngữ nghĩa với REQUIRED (suspend vs join), không phải thay thế duy nhất.
-- **Để tăng performance và giảm tài nguyên sử dụng**: sai, tạo transaction mới có overhead lớn hơn, không phải để tăng performance.
-- **Để đọc dữ liệu only mà không cần transaction**: sai, đọc chỉ nên dùng readOnly, không phải REQUIRES_NEW.
+- **Khi cần transaction riêng chỉ để ghi log nếu rollback**: sai, REQUIRES_NEW không phải là cách tối ưu để ghi log; nên dùng marker/callback inside same transaction hoặc async event listener AFTER_COMMIT.
+- **Để tăng performance và giảm tài nguyên sử dụng bằng cách tách transaction**: sai, tạo transaction đôi làm overhead gấp đôi (2 connection, 2 setsockopt, 2 transaction lifecycle); performance giảm chứ không tăng.
+- **Để đọc dữ liệu chỉ với giao dịch read-only**: sai, read-only đề cập FlushMode/MANUAL và @Transactional(readOnly=true), không phải tạo transaction mới. REQUIRES_NEW tạo transaction read-write mặc định.
 
-> Senior tip: audit/notification nên REQUIRES_NEW để không bị rollback theo business.`
+> Senior tip: audit nên dùng event listener AFTER_COMMIT hoặc pattern transactional outbox thay REQUIRES_NEW khi chỉ cần lưu log.`
 },
 {
   id: 'qz-spring-946',
@@ -9245,17 +9245,17 @@ REQUIRES_NEW suspend transaction hiện tại và tạo transaction mới; commi
      'Chỉ rollback nếu annotation @Rollback được đặt'
    ],
   answer: 1,
-  explain: `**Đáp án đúng: không, chỉ unchecked.**
+  explain: `**Đáp án đúng: không, chỉ unchecked (RuntimeException/Error).**
 
 ### Vì sao đúng
-Spring mặc định rollback cho RuntimeException và Error. Checked exception không rollback trừ khi khai báo rollbackFor.
+Spring Framework mặc định chỉ rollback khi exception là RuntimeException hoặc Error (unchecked exception). Checked exception (cả kiểu IOException, SQLException,...) theo quy tắc EJB được coi là "kết quả nghiệp vụ dự kiến" chứ không phải lỗi hệ thống, nên transaction sẽ Commit. Phải **khai báo** rollbackFor = Exception.class hoặc danh sách exception cụ thể để rollback checked exception.
 
 ### Vì sao các phương án còn lại sai
-- **Có**: nhầm với EJB.
-- **Tùy DB**: DB không quyết định.
-- **@Rollback**: annotation test, không phải runtime default.
+- **Có, mọi checked exception đều rollback mặc định**: sai, đây là hiểu lầm phổ biến nhất đã lưu từ EJB 2.x; Spring theo cấu trúc Java/JavaEE khác, checked exception không gây rollback mặc định.
+- **Tùy theo cơ chế MVCC của database PostgreSQL hiện thực rollback thông qua phiên bản mới**: sai, cơ chế MVCC quyết định visibility của dữ liệu dựa trên snapshot transaction, không liên quan đến rollback transaction mặc định. Mặc dù PostgreSQL có thể ghi đè dữ liệu khi commit nhưng transaction mặc định vẫn tuân theo rules của Spring.
+- **Chỉ rollback nếu annotation @Rollback được đặt**: sai, @Rollback là annotation cho unit test (Mockito/JUnit), đánh dấu transaction không nên rollback sau khi test kết thúc. Ở runtime production, mặc định rollback tuân theo rules của Spring TransactionManager, không phụ thuộc @Rollback.
 
-> Senior tip: khai báo rollbackFor = Exception.class nếu muốn rollback cả checked.`
+> Senior tip: khi cần rollback checked exception, hãy khai báo rollbackFor = IOException.class hoặc SQLException.class hoặc dùng RuntimeException wrapper tại biên I/O. Luôn kiểm tra transaction behavior bằng test Rollback(false) trong môi trường test.`
 },
 {
   id: 'qz-spring-947',
@@ -10118,44 +10118,43 @@ RFC 9110 phân biệt:
   topic: 'api', level: 'senior',
   q: 'API trả header {{Cache-Control: must-revalidate, max-age=60}}. Sau 60 giây, bản cache đã stale (hết hạn). Client gửi lại nhưng **mất kết nối tới server** hoàn toàn. Trình duyệt/cache nên làm gì?',
   options: [
-    'Không được dùng bản stale mà không revalidate; khi không liên lạc được server phải báo lỗi (ví dụ 504 Gateway Timeout), không dùng bản cũ',
-    'Trả bản cache cũ mà không cảnh báo, vì stale vẫn được dùng lại mặc định',
-    'Tự động gửi yêu cầu kèm {{If-Modified-Since}} dù không có mạng',
-    'Xóa cache và trả 408 Request Timeout'
-  ],
+      'Không được dùng bản stale mà không revalidate; khi mất kết nối server phải báo lỗi ví dụ 504 Gateway Timeout, không dùng bản cũ',
+      'Trả về bản cache cũ mà không cảnh báo gì, vì khi bản cache stale trình duyệt vẫn được dùng lại mặc định để tiết kiệm băng thông',
+      'Tự động gửi yêu cầu kèm If-Modified-Since để kiểm tra lại, dù lúc đó máy khách chưa có kết nối mạng',
+      'Xóa toàn bộ cache cục bộ và trả về mã 408 Request Timeout khi không liên lạc được với server',
+    ],
   answer: 0,
-  explain: `**Đáp án đúng: không dùng stale khi không revalidate được; báo lỗi (ví dụ 504 Gateway Timeout).**
+  explain: `**Đáp án đúng: không dùng bản stale khi không revalidate được; khi mất kết nối phải báo lỗi, ví dụ 504 Gateway Timeout.**
 
 ### Vì sao đúng
-{{must-revalidate}} nghĩa là khi bản cache stale, cache **không được tự mình dùng lại**, phải kiểm tra lại với server (revalidate). Nếu không kết nối được server, cache không được "giả vờ" mới và không được phục vụ bản cũ; gateway hoặc trình duyệt phải báo lỗi (thông thường 504 Gateway Timeout từ gateway). Điều này quan trọng với dữ liệu cần chính xác (số dư, giá giao dịch) — dùng stale sai có thể gây thiệt hại thực tế.
+{{must-revalidate}} nghĩa là khi bản cache stale, cache **không được tự mình dùng lại**, phải kiểm tra lại với server (revalidate). Nếu không kết nối được server, cache không được "giả vờ" mới và không được phục vụ bản cũ; gateway hoặc trình duyệt phải báo lỗi, thường là 504 Gateway Timeout từ gateway. Điều này quan trọng với dữ liệu cần chính xác như số dư, giá giao dịch — dùng stale sai có thể gây thiệt hại thực tế.
 
 ### Vì sao các phương án còn lại sai
-- **Dùng stale mặc định**: chỉ đúng khi không có must-revalidate, hoặc khi dùng thêm {{stale-while-revalidate}}/{{stale-if-error}} cho phép dùng bản cũ trong thời gian ngắn.
-- **Gửi {{If-Modified-Since}}**: yêu cầu kết nối tới server; không có mạng thì không gửi được.
-- **408 Request Timeout**: là server hủy yêu cầu vì client gửi quá chậm, không liên quan đến cache stale.
+- **Trả về bản cache cũ mà không cảnh báo**: chỉ đúng khi không có {{must-revalidate}}, hoặc khi dùng thêm {{stale-while-revalidate}}/{{stale-if-error}} cho phép dùng bản cũ trong thời gian ngắn.
+- **Gửi {{If-Modified-Since}}**: yêu cầu kết nối tới server; không có mạng thì không gửi được, cũng không đọc được phản hồi.
+- **Xóa cache và trả 408**: 408 là server hủy yêu cầu vì client gửi quá chậm, không liên quan đến trạng thái stale của cache.
 
-> Senior tip: must-revalidate phù hợp dữ liệu tài chính; nếu chấp nhận dùng bản cũ ngắn khi server mất nối, hãy dùng {{stale-while-revalidate}} hoặc {{stale-if-error}} thay vì must-revalidate một mình, và luôn ghi log khi phục vụ stale để giám sát.`,
+> Senior tip: must-revalidate phù hợp dữ liệu tài chính; nếu chấp nhận dùng bản cũ ngắn khi server mất kết nối, hãy dùng {{stale-while-revalidate}} hoặc {{stale-if-error}} thay vì must-revalidate một mình, và luôn ghi log khi phục vụ stale để giám sát.`,
 },
 {
   id: 'qz-api-053',
   topic: 'api', level: 'mid',
   q: 'API trả lỗi theo RFC 9457 (Problem Details) với media type {{application/problem+json}}. Phát biểu nào đúng về trường {{type}} và {{instance}}?',
   options: [
-    'type và instance là cùng một thứ: cả hai là URL trỏ đến tài liệu giải thích lỗi',
-    'type là URI định danh **loại lỗi** chung (mặc định {{about:blank}}), client dựa vào type để quyết định xử lý; instance là URI chỉ định **lỗi cụ thể lần này**, có thể là URL tra cứu log chi tiết',
-    'instance bắt buộc là URL có thể truy cập được trên internet',
-    'type phải là URL thật, luôn bắt đầu bằng http hoặc https'
-  ],
+      'type và instance là cùng một thứ, cả hai là URL công khai trỏ đến tài liệu giải thích lỗi chi tiết mà ứng dụng có thể mở',
+      'type là URI nhận diện loại lỗi chung (mặc định about:blank), client xử lý theo type; instance chỉ định sự cố cụ thể',
+      'instance bắt buộc là một URL thật, có thể truy cập được trên internet công khai bắt đầu bằng http hoặc https',
+      'type phải là một URL thật có thể mở được, luôn bắt đầu bằng http hoặc https, không được dùng about:blank',
+    ],
   answer: 1,
   explain: `**Đáp án đúng: type định danh loại lỗi chung; instance chỉ định sự cố cụ thể.**
 
 ### Vì sao đúng
 RFC 9457 tách hai mục đích:
-- {{type}}: URI nhận diện **loại lỗi** ở cấp độ chung (mặc định là {{about:blank}} nếu không khai báo). Client lập mã xử lý dựa trên type (ví dụ hiển thị thông báo "tài khoản bị khóa" khi type là tài khoản khóa).
-- {{instance}}: URI nhận diện **lần xảy ra cụ thể** của lỗi này, thường là URL tra cứu log (kèm traceId) hoặc id nội bộ. Support dùng instance để tìm chi tiết trong hệ thống logging.
+- {{type}}: URI nhận diện **loại lỗi** ở cấp độ chung (mặc định là {{about:blank}} nếu không khai báo). Client lập mã xử lý dựa trên type, ví dụ hiển thị thông báo "tài khoản bị khóa" khi type là tài khoản khóa. - {{instance}}: URI nhận diện **lần xảy ra cụ thể** của lỗi này, thường là URL tra cứu log kèm traceId, hoặc id nội bộ. Dùng instance để tìm chi tiết trong hệ thống logging.
 
 ### Vì sao các phương án còn lại sai
-- **Cùng một thứ**: type và instance khác mục đích; nhầm sẽ làm client xử lý sai.
+- **Cùng một thứ**: type và instance khác mục đích; nhầm lẫn sẽ làm client xử lý sai.
 - **instance phải truy cập được trên internet**: instance có thể là relative URI hoặc id opaque, không nhất thiết là URL thật.
 - **type phải là http/https**: type có thể là {{about:blank}} hoặc urn, không bắt buộc là URL có thể mở.
 
@@ -10199,13 +10198,13 @@ gRPC có riêng bộ status code của nó, **không phải mã HTTP**. Gateway/
   topic: 'api', level: 'senior',
   q: 'Dịch vụ nội bộ viết bằng gRPC (HTTP/2 + Protobuf). Ứng dụng web frontend muốn gọi trực tiếp gRPC từ JavaScript trong trình duyệt. Điều gì xảy ra?',
   options: [
-    'Trình duyệt **không gọi trực tiếp được gRPC** (JavaScript không kiểm soát đủ khung HTTP/2, không đọc được metadata cuối cùng chứa mã lỗi gRPC); cần gRPC-Web kèm proxy hoặc dịch vụ trình bày REST/JSON',
-    'Hoạt động bình thường, trình duyệt hỗ trợ gRPC nguyên bản qua fetch()',
-    'Chỉ gọi được nếu dịch vụ gRPC bật TLS 1.3',
-    'gRPC từ trình duyệt nhanh hơn REST vì không cần chuyển sang JSON'
-  ],
+      'Trình duyệt không gọi trực tiếp được gRPC vì JavaScript không kiểm soát đủ khung HTTP/2, không đọc metadata cuối cùng chứa mã lỗi gRPC; cần gRPC-Web kèm proxy',
+      'Hoạt động bình thường, trình duyệt hỗ trợ gọi gRPC gốc trực tiếp qua fetch() hoặc XMLHttpRequest như API HTTP thông thường và không cần proxy',
+      'Chỉ gọi được nếu dịch vụ gRPC đã bật TLS 1.3 vì mã hóa là yêu cầu bắt buộc của giao thức HTTP/2, không liên quan đến giới hạn trình duyệt',
+      'gRPC từ trình duyệt nhanh hơn REST vì không cần chuyển đổi sang JSON, nên có thể gọi trực tiếp từ trình duyệt mà không cần proxy',
+    ],
   answer: 0,
-  explain: `**Đáp án đúng: trình duyệt không gọi trực tiếp gRPC; cần gRPC-Web + proxy hoặc REST/JSON.**
+  explain: `**Đáp án đúng: trình duyệt không gọi trực tiếp gRPC; cần gRPC-Web kèm proxy hoặc REST/JSON.**
 
 ### Vì sao đúng
 Mã trạng thái gRPC nằm trong **trailing metadata** của HTTP/2, và JavaScript trong trình duyệt (fetch/XMLHttpRequest) không đủ quyền kiểm soát khung HTTP/2 để gửi request gRPC hay đọc trailing metadata. Do đó gọi trực tiếp gRPC từ trình duyệt không thực hiện được. Giải pháp thực tế:
@@ -10258,11 +10257,11 @@ Request C: Accept-Language: vi  -> CDN hit -> trả bản "vi"
   topic: 'api', level: 'senior',
   q: 'Client gọi {{GET /orders/42}} lần đầu, nhận {{200 OK}} kèm {{ETag: "v7"}} và body đầy đủ. Lần sau client gửi lại {{If-None-Match: "v7"}}, dữ liệu đơn không đổi. Server nên trả gì để tiết kiệm băng thông mà vẫn đúng ngữ nghĩa?',
   options: [
-    '200 OK kèm body đầy đủ như lần đầu',
-    '412 Precondition Failed',
-    '204 No Content',
-    '304 Not Modified, không có body, client dùng lại bản đã cache'
-  ],
+      '200 OK kèm body đầy đủ như lần đầu, đúng nhưng lãng phí băng thông',
+      '412 Precondition Failed vì điều kiện trong If-None-Match không khớp',
+      '204 No Content không có body, nhưng không mang ý nghĩa bản cache vẫn còn mới',
+      '304 Not Modified, không có body, client dùng lại bản đã cache',
+    ],
   answer: 3,
   explain: `**Đáp án đúng: 304 Not Modified, không body.**
 
@@ -10271,21 +10270,18 @@ Request C: Accept-Language: vi  -> CDN hit -> trả bản "vi"
 
 ~~~text
 GET /orders/42  If-None-Match: "v7"
-  ETag hiện tại == "v7"  -> 304 Not Modified (0 byte body)
-  ETag hiện tại != "v7"  -> 200 OK + body mới + ETag mới
+ETag hiện tại == "v7"  -> 304 Not Modified (0 byte body)
+ETag hiện tại != "v7"  -> 200 OK + body mới + ETag mới
 ~~~
 
 Đây là cách tiết kiệm băng thông lớn nhất của HTTP caching: xác nhận "không đổi" chỉ tốn vài trăm byte header thay vì toàn bộ representation.
 
 ### Vì sao các phương án còn lại sai
-- **200 kèm body đầy đủ**: đúng nhưng lãng phí, chính là điều 304 sinh ra để tránh.
+- **200 OK kèm body đầy đủ**: đúng về mặt kỹ thuật nhưng lãng phí, chính là điều 304 sinh ra để tránh.
 - **412 Precondition Failed**: là kết quả khi {{If-Match}} (dùng cho ghi) thất bại, không phải {{If-None-Match}} trên GET.
 - **204 No Content**: nghĩa "thành công, không có nội dung", không mang ý "bản cache còn mới"; client không biết có nên dùng bản cũ hay không.
 
-### Bẫy cần nhớ
-304 **không được** có body. Khi trả 304, nếu metadata (Cache-Control, ETag) đổi thì vẫn phải gửi các header đó. Trong Spring, {{ResponseEntity.ok().eTag("v7").cacheControl(...).build()}} kết hợp {{ShallowEtagHeaderFilter}} hoặc xử lý {{If-None-Match}} sẽ tự sinh 304.
-
-> Senior tip: 304 chỉ có ý nghĩa khi client còn giữ bản cache. Với API có Authorization, nhớ {{Cache-Control: private}} để cache dùng chung không giữ dữ liệu cá nhân (xem qz-api-015).`
+> Senior tip: 304 chỉ có ý nghĩa khi client còn giữ bản cache. Với API có Authorization, nhớ {{Cache-Control: private}} để cache dùng chung không giữ dữ liệu cá nhân.`
 },
 {
   id: 'qz-api-058',
@@ -10326,11 +10322,11 @@ Ngân sách thời gian phải **giảm dần** khi đi sâu: mỗi tầng đặ
   topic: 'api', level: 'mid',
   q: 'Mobile app gọi {{PATCH /inventory/42}} với body {{"op":"increment","value":5}} để tăng tồn kho. Mạng chập chờn nên client **retry 3 lần** cùng một request (cùng nội dung). Kết quả với tồn kho là gì?',
   options: [
-    'Tồn kho tăng 15, vì mỗi lần retry cộng thêm 5 — thao tác "tăng thêm" (relative) không idempotent',
-    'Tồn kho tăng 5, vì PATCH luôn idempotent',
-    'Server trả 409 Conflict nên không tăng lần nào',
-    'Tồn kho tăng 5, vì request giống hệt nhau nên chỉ tính một lần'
-  ],
+      'Tồn kho tăng 15, vì mỗi lần retry cộng thêm 5; thao tác tăng thêm tương đối không idempotent nên 3 lần retry cộng dồn 15',
+      'Tồn kho tăng 5, vì PATCH theo quy định HTTP luôn là thao tác idempotent nên retry không đổi kết quả',
+      'Server trả 409 Conflict vì thao tác tăng tồn kho bị chặn, nên không tăng lần nào',
+      'Tồn kho tăng 5, vì hai request có nội dung giống hệt nhau nên server nhận là cùng một thao tác chỉ tính một lần',
+    ],
   answer: 0,
   explain: `**Đáp án đúng: tồn kho tăng 15, vì PATCH "tăng thêm" là thao tác tương đối, không idempotent.**
 
@@ -10351,7 +10347,7 @@ Retry 3: 110 -> 115   (cộng dồn 15, không phải 5)
 - **Request giống nhau nên tính một lần**: server không tự nhớ các request giống nhau; muốn vậy phải có cơ chế chống trùng.
 
 ### Cách sửa
-1. Dùng **Idempotency-Key** (xem qz-api-023, qz-api-039): client gửi kèm key, server lưu key + kết quả, retry cùng key thì trả lại kết quả cũ.
+1. Dùng **Idempotency-Key**: client gửi kèm key, server lưu key + kết quả, retry cùng key thì trả lại kết quả cũ.
 2. Mô hình hoá thành **đặt giá trị tuyệt đối** (PUT {{quantity: 105}}) thay vì "tăng thêm".
 3. Đưa version/điều kiện vào thao tác ghi.
 
@@ -10362,11 +10358,11 @@ Retry 3: 110 -> 115   (cộng dồn 15, không phải 5)
   topic: 'api', level: 'mid',
   q: 'Một client gửi {{POST /orders}} hai lần. Lần 1 body JSON bị thiếu dấu "}" (hỏng cú pháp). Lần 2 body JSON hợp lệ nhưng trường {{quantity = -3}} (số âm, không hợp lệ về nghiệp vụ). Hai lỗi này nên trả mã nào cho đúng ngữ nghĩa HTTP?',
   options: [
-    'Cả hai đều 400 Bad Request',
-    'Cả hai đều 422 Unprocessable Content',
-    'JSON hỏng cú pháp → 400 Bad Request; JSON hợp lệ nhưng quantity âm → 422 Unprocessable Content',
-    'JSON hỏng cú pháp → 415; quantity âm → 400'
-  ],
+      'Cả hai lỗi đều trả 400 Bad Request vì request không được server chấp nhận hoặc xử lý',
+      'Cả hai lỗi đều trả 422 Unprocessable Content vì nội dung yêu cầu không thể xử lý',
+      'JSON hỏng cú pháp trả 400; JSON hợp lệ nhưng lỗi nghiệp vụ (quantity âm) trả 422 Unprocessable Content',
+      'JSON hỏng cú pháp trả 415 Unsupported Media Type, còn quantity âm trả 400 Bad Request',
+    ],
   answer: 2,
   explain: `**Đáp án đúng: JSON hỏng cú pháp → 400; JSON hợp lệ nhưng sai nghiệp vụ → 422.**
 
@@ -10387,21 +10383,18 @@ Phân biệt này quan trọng vì client xử lý khác nhau: 400 nghĩa "sửa
 - **Cả hai 422**: JSON hỏng cú pháp không phải "nội dung không xử lý được", nó là request không đọc nổi → 400.
 - **415**: dành cho Content-Type không hỗ trợ, không liên quan cú pháp JSON.
 
-### Lưu ý về Spring
-Mặc định {{@Valid}} fail ({{MethodArgumentNotValidException}}) trả **400**, không phải 422. Muốn 422 phải tự cấu hình {{@RestControllerAdvice}}. Điều quan trọng là **nhất quán toàn API** và kèm danh sách lỗi theo từng field.
-
-> Senior tip: dù chọn 400 hay 422 cho validation, hãy trả body Problem Details (RFC 9457) với extension {{errors}} liệt kê từng trường sai, để frontend gắn lỗi đúng ô. Xem qz-api-009 và qz-api-051.`
+> Senior tip: dù chọn 400 hay 422 cho validation, hãy trả body Problem Details (RFC 9457) với extension {{errors}} liệt kê từng trường sai, để frontend gắn lỗi đúng ô.`
 },
 {
   id: 'qz-api-061',
   topic: 'api', level: 'senior',
   q: 'Endpoint {{/orders/42}} chỉ hỗ trợ {{GET}} và {{DELETE}}. Một client gửi {{PUT /orders/42}}. Theo RFC 9110, server nên trả mã nào kèm header gì?',
   options: [
-    '405 Method Not Allowed, kèm header {{Allow: GET, DELETE}}',
-    '404 Not Found',
-    '501 Not Implemented',
-    '400 Bad Request'
-  ],
+      '405 Method Not Allowed, kèm header Allow liệt kê GET và DELETE',
+      '404 Not Found vì resource /orders/42 không hỗ trợ method PUT nên server giấu nó',
+      '501 Not Implemented vì server chưa triển khai method PUT trên bất kỳ resource nào',
+      '400 Bad Request vì request PUT không đúng cú pháp mà server không thể đọc',
+    ],
   answer: 0,
   explain: `**Đáp án đúng: 405 Method Not Allowed kèm header Allow liệt kê các method được hỗ trợ.**
 
@@ -10409,9 +10402,8 @@ Mặc định {{@Valid}} fail ({{MethodArgumentNotValidException}}) trả **400*
 {{405}} nghĩa là **method được server biết đến nhưng không cho phép dùng trên resource này**. RFC 9110 yêu cầu response 405 **phải** có header {{Allow}} liệt kê các method hợp lệ, để client biết resource này nhận gì. {{PUT}} không nằm trong {{GET, DELETE}} nên bị từ chối bằng 405.
 
 ~~~text
-PUT /orders/42
--> 405 Method Not Allowed
-   Allow: GET, DELETE
+PUT /orders/42 -> 405 Method Not Allowed
+    Allow: GET, DELETE
 ~~~
 
 Trong Spring MVC, gọi sai method sẽ ném {{HttpRequestMethodNotSupportedException}} và Spring tự trả 405 kèm header {{Allow}} (dựa trên các mapping của handler).
@@ -10420,9 +10412,6 @@ Trong Spring MVC, gọi sai method sẽ ném {{HttpRequestMethodNotSupportedExce
 - **404 Not Found**: resource {{/orders/42}} **có tồn tại**, chỉ là không hỗ trợ PUT; dùng 404 sẽ nói sai rằng không có tài nguyên.
 - **501 Not Implemented**: dành cho trường hợp server **không hỗ trợ method đó ở bất kỳ đâu** (ví dụ server không biết PATCH), không phải "method này không dùng cho resource này".
 - **400 Bad Request**: request không hề hỏng cú pháp; vấn đề là method không được phép, có mã chính xác hơn là 405.
-
-### Bẫy thực tế
-Đừng dùng 404 để "giấu" method không hỗ trợ; client sẽ tưởng sai URL. 405 kèm {{Allow}} giúp client tự khám phá API. CORS preflight (OPTIONS) cũng dựa vào các method/ header được phép.
 
 > Senior tip: khi viết test hợp đồng, kiểm tra cả mã lỗi lẫn header {{Allow}}. Một số gateway/WAF viết đè 405 thành 400/403 chung chung, làm client khó chẩn đoán; hãy xác minh ở tầng ứng dụng.`
 },
@@ -10464,32 +10453,29 @@ Job bất đồng bộ cần: timeout, trạng thái lỗi đọc được, và 
   topic: 'api', level: 'senior',
   q: 'Client muốn **tạo mới** user id 42 nhưng chỉ khi nó **chưa tồn tại** (tránh ghi đè nhầm dữ liệu cũ). Client gửi {{PUT /users/42}} kèm header {{If-None-Match: *}}. User 42 đã tồn tại. Server nên trả gì?',
   options: [
-    '201 Created, ghi đè user cũ bằng body mới',
-    '204 No Content',
-    '200 OK kèm user cũ',
-    '412 Precondition Failed, không tạo và không ghi đè'
-  ],
+      '201 Created, ghi đè user id 42 bằng body mới vì PUT có ý nghĩa upsert',
+      '204 No Content, thành công nhưng không trả body vì điều kiện đã thỏa mãn',
+      '200 OK kèm thông tin user cũ, cho thấy đã tồn tại nên không cần tạo',
+      '412 Precondition Failed, không tạo mới và không ghi đè user cũ',
+    ],
   answer: 3,
-  explain: `**Đáp án đúng: 412 Precondition Failed, không ghi đè.**
+  explain: `**Đáp án đúng: 412 Precondition Failed, không tạo mới và không ghi đè.**
 
 ### Vì sao đúng
 {{If-None-Match: *}} có nghĩa "chỉ thực hiện nếu resource **không tồn tại**". Khi user 42 đã có, điều kiện thất bại → server trả {{412 Precondition Failed}} và **không** thay đổi gì. Đây là mẫu **create-if-absent** (tạo nếu chưa có), an toàn cho việc tạo idempotent mà không đè dữ liệu.
 
 ~~~text
 PUT /users/42  If-None-Match: *
-  resource chưa tồn tại -> tạo mới -> 201 Created
-  resource đã tồn tại  -> 412 Precondition Failed (không đụng vào)
+resource chưa tồn tại -> tạo mới -> 201 Created
+resource đã tồn tại    -> 412 Precondition Failed (không đụng vào)
 ~~~
 
-So sánh với {{If-Match}} (điều kiện "chỉ ghi nếu đang ở phiên bản X") dùng cho update-if-exists (xem qz-api-031, qz-api-048). Cặp {{If-None-Match}}/{{If-Match}} là hai mặt của optimistic concurrency trên HTTP.
+So sánh với {{If-Match}} (điều kiện "chỉ ghi nếu đang ở phiên bản X") dùng cho update-if-exists. Cặp {{If-None-Match}}/{{If-Match}} là hai mặt của optimistic concurrency trên HTTP.
 
 ### Vì sao các phương án còn lại sai
 - **201 ghi đè**: vi phạm chính điều kiện {{If-None-Match: *}}; client đã yêu cầu "chỉ tạo khi chưa có".
 - **204 No Content**: không mang ý điều kiện, và không báo cho client biết vì sao không tạo.
 - **200 OK kèm user cũ**: trả về như thể thành công, che giấu việc điều kiện đã thất bại.
-
-### Bẫy cần nhớ
-{{If-None-Match: *}} trên {{PUT}} = "tạo nguyên tử, không đè". Trên {{GET}}, {{If-None-Match: *}} hiếm dùng (nghĩa "chỉ trả nếu không có bản nào", thường dẫn tới 304/412 tùy ngữ cảnh). Luôn dùng **strong ETag** cho If-Match; weak ETag (W/) không được dùng cho ghi (xem qz-api-049).
 
 > Senior tip: mẫu create-if-absent rất hợp cho "đăng ký idempotent" hoặc "khởi tạo cấu hình một lần". Kết hợp với transaction để việc kiểm tra tồn tại và ghi là nguyên tử, tránh hai request đồng thời cùng tạo.`
 },
@@ -10532,13 +10518,13 @@ Không nhảy được tới "trang 57" (không có số trang), và cần index
   topic: 'api', level: 'mid',
   q: 'Spring Boot 3. Bạn muốn **mọi** lỗi (kể cả lỗi mặc định như 404, 405, 415) trả về Problem Details (RFC 9457) với media type {{application/problem+json}}, và thêm một field {{errors}} liệt kê lỗi theo từng field. Cách làm đúng?',
   options: [
-    'Tự viết {{@ExceptionHandler}} trả về {{Map}} cho từng loại lỗi',
-    'Đặt {{spring.mvc.problemdetails.enabled=true}} để lỗi mặc định dùng ProblemDetail, và viết {{@RestControllerAdvice}} trả {{ResponseEntity<ProblemDetail>}} gọi {{setProperty("errors", ...)}} cho lỗi validation',
-    'Dùng {{@ResponseStatus}} trên mọi exception',
-    'Chỉ cần đặt {{spring.mvc.problemdetails.enabled=true}} là đủ, không cần viết thêm gì'
-  ],
+      'Tự viết ExceptionHandler trả về Map cho từng loại lỗi, chạy được nhưng không theo chuẩn RFC 9457 nên client phải đoán cấu trúc',
+      'Đặt spring.mvc.problemdetails.enabled=true để lỗi mặc định dùng ProblemDetail, và viết RestControllerAdvice trả ProblemDetail có setProperty field errors',
+      'ResponseStatus đặt trên mỗi exception chỉ thay đổi mã trạng thái, không sinh body Problem Details hay extension nào',
+      'Chỉ đặt spring.mvc.problemdetails.enabled=true là đủ, Spring tự thêm field errors vào mọi lỗi validation mà không cần code thêm',
+    ],
   answer: 1,
-  explain: `**Đáp án đúng: bật {{spring.mvc.problemdetails.enabled=true}} cho lỗi mặc định, và dùng {{@RestControllerAdvice}} trả ProblemDetail có setProperty cho field errors.**
+  explain: `**Đáp án đúng: bật spring.mvc.problemdetails.enabled=true cho lỗi mặc định, và dùng RestControllerAdvice trả ProblemDetail có setProperty cho field errors.**
 
 ### Vì sao đúng
 Spring 6 có sẵn {{ProblemDetail}} (biểu diễn RFC 9457). Khi đặt {{spring.mvc.problemdetails.enabled=true}}, các lỗi mặc định của Spring MVC (404, 405, 415, 400 do parse...) được trả theo format Problem Details với media type {{application/problem+json}} thay vì body JSON tự chế.
@@ -10546,8 +10532,7 @@ Spring 6 có sẵn {{ProblemDetail}} (biểu diễn RFC 9457). Khi đặt {{spri
 Để **thêm field tuỳ biến** (như {{errors}}), bạn viết advice bắt exception validation và trả về {{ResponseEntity<ProblemDetail>}}, dùng {{setProperty}} để gắn extension member:
 
 ~~~java
-@RestControllerAdvice
-class ApiErrorHandler {
+@RestControllerAdvice class ApiErrorHandler {
   @ExceptionHandler(MethodArgumentNotValidException.class)
   ResponseEntity<ProblemDetail> onInvalid(MethodArgumentNotValidException e) {
     ProblemDetail pd = ProblemDetail.forStatusAndDetail(
@@ -10562,9 +10547,6 @@ class ApiErrorHandler {
 - **Tự viết Map cho từng lỗi**: chạy được nhưng không theo chuẩn, client phải tự đoán cấu trúc; không tận dụng ProblemDetail.
 - **@ResponseStatus trên exception**: chỉ đặt status code, không sinh body Problem Details.
 - **Chỉ bật cờ là đủ**: cờ chỉ đổi định dạng lỗi **mặc định**; nó không tự thêm field {{errors}} cho lỗi validation của bạn.
-
-### Bẫy cần nhớ
-{{ProblemDetail}} có các trường chuẩn {{type, title, status, detail, instance}}; extension member đặt qua {{setProperty}}. Đừng đưa stack trace/SQL vào {{detail}}; log kèm traceId rồi trả traceId cho client (xem qz-api-017, qz-api-053).
 
 > Senior tip: giữ {{type}} ổn định (một URI định danh loại lỗi) để client phân nhánh xử lý; {{title}}/{{detail}} có thể đổi theo ngôn ngữ. Đây là điểm mấu chốt để frontend và backend không vỡ khi bạn chỉnh câu chữ.`
 }
@@ -10648,11 +10630,11 @@ Dependency injection xảy ra tại thời điểm tạo bean singleton. Prototy
   topic: 'spring', level: 'mid',
   q: 'Auto-configuration class dùng @ConditionalOnMissingBean(MyService.class). Khi nào auto-config bị skip?',
   options: [
-    'Khi context đã có bean MyService do user hoặc config khác định nghĩa',
-    'Khi property spring.autoconfigure.exclude chứa class auto-config',
-    'Khi ứng dụng chạy trên Kubernetes cluster',
-    'Khi profile test active và disable auto-config'
-  ],
+      'Khi context đã có bean MyService do người dùng hoặc cấu hình khác định nghĩa',
+      'Khi thuộc tính spring.autoconfigure.exclude chứa class auto-configuration đó, nhưng đó là cách khác chứ không phải @ConditionalOnMissingBean',
+      'Ứng dụng chạy trên Kubernetes cluster nên bỏ qua auto-config',
+      'Profile test active và disable auto-config nên bỏ qua',
+    ],
   answer: 0,
   explain: `**Đáp án đúng: khi context đã có bean MyService.**
 
@@ -10695,11 +10677,11 @@ Relaxed binding map SPRING_PROFILES_ACTIVE -> spring.profiles.active. File appli
   topic: 'spring', level: 'mid',
   q: 'Bảo vệ Actuator: endpoint /actuator/env chứa secret. Cách nào đúng?',
   options: [
-    'Expose env qua web và dựa vào network policy để bảo vệ',
-    'Không expose env qua web; nếu cần thì bảo vệ bằng Spring Security và chỉ cho role ADMIN',
-    'Đặt management.server.port khác và mở endpoint ra internet',
-    'Dùng @Profile("prod") để disable endpoint env'
-  ],
+      'Expose env qua web và dựa vào network policy để bảo vệ, nhưng secret vẫn có thể lộ qua endpoint này',
+      'Không expose env qua web; nếu cần thì bảo vệ bằng Spring Security và chỉ cho role ADMIN',
+      'Đặt management.server.port khác rồi mở endpoint env ra internet công khai',
+      'Dùng @Profile("prod") để disable endpoint env, không phải cơ chế bảo vệ thực sự',
+    ],
   answer: 1,
   explain: `**Đáp án đúng: không expose env; nếu cần thì bảo vệ bằng Security role.**
 
@@ -10719,16 +10701,16 @@ Principle of least privilege: env chứa property source và có thể lộ secr
   topic: 'spring', level: 'mid',
   q: 'REQUIRES_NEW propagation: điều gì đúng?',
   options: [
-    'Tham gia transaction hiện tại nếu có, không tạo mới',
-    'Luôn tạo transaction mới, suspend transaction hiện tại',
-    'Không tạo transaction, chạy non-transactional',
-    'Chỉ dùng cho read-only query'
-  ],
+      'Tham gia giao dịch hiện tại nếu có, không tạo giao dịch mới — đó là REQUIRED chứ không phải REQUIRES_NEW',
+      'Luôn tạo giao dịch mới, suspend giao dịch hiện tại, commit rollback độc lập',
+      'Không tạo giao dịch, code chạy ngoài giao dịch như NOT_SUPPORTED hoặc SUPPORTS',
+      'Chỉ dùng cho truy vấn chỉ đọc, không liên quan việc tạo giao dịch mới',
+    ],
   answer: 1,
-  explain: `**Đáp án đúng: luôn tạo transaction mới, suspend transaction hiện tại.**
+  explain: `**Đáp án đúng: luôn tạo giao dịch mới, suspend giao dịch hiện tại.**
 
 ### Vì sao đúng
-REQUIRES_NEW yêu cầu transaction mới vật lý; nếu có transaction hiện tại, nó bị suspend. Commit/rollback độc lập.
+REQUIRES_NEW yêu cầu giao dịch mới vật lý; nếu có giao dịch hiện tại, nó bị suspend. Commit/rollback độc lập.
 
 ### Vì sao các phương án còn lại sai
 - **Tham gia**: đó là REQUIRED.
@@ -10816,21 +10798,21 @@ Scope request tạo bean mới cho mỗi request HTTP, proxy giữ reference the
 String name = service.normalize("  HO     KIEM  "); // trả về nhiều space
 ~~~`,
   options: [
-    'assertAll("chuẩn hoá", () -> assertEquals("HO KIEM", name), () -> assertTrue(name.length() < 8), () -> assertFalse(name.contains("  ")));',
-    'assertEquals("HO KIEM", name); assertTrue(name.length() < 8); assertFalse(name.contains("  "));',
-    'assertThrows(AssertionError.class, () -> assertEquals("HO KIEM", name));',
-    'assertAll chỉ dùng được với @ParameterizedTest, không dùng trong @Test thường'
-  ],
+      'assertAll("chuẩn hoá", () -> assertEquals("HO KIEM", name), () -> assertTrue(name.length() < 8))',
+      'Gọi assertEquals, assertTrue, assertFalse tuần tự; JUnit dừng ngay khi assert đầu tiên fail, hai assert sau không bao giờ chạy',
+      'assertThrows(AssertionError.class, ...) chỉ bắt lỗi bạn cố tình ném, không phải cách gom nhiều khẳng định',
+      'assertAll chỉ được dùng trong ParameterizedTest, không dùng được trong @Test thường',
+    ],
   answer: 0,
   explain: `**Đáp án đúng: dùng assertAll, gom nhiều lambda assert, chạy hết rồi mới báo lỗi gộp.**
 
 ### Vì sao đúng
-{{assertAll}} nhận một danh sách {{Executable}} (mỗi lambda là một phép khẳng định). JUnit **chạy hết** mọi lambda, thu thập tất cả {{AssertionError}} rồi ném ra **một** lỗi gộp kiểu {{MultipleFailuresError}}, liệt kê từng phần thất bại. Nhờ vậy trong một lần chạy bạn thấy **đồng thời** cả 3 vấn đề (thiếu space, độ dài, còn space đôi) thay vì phải sửa rồi chạy lại nhiều lần. Rất hợp khi một method có nhiều điều kiện cần kiểm.
+{{assertAll}} nhận một danh sách {{Executable}} (mỗi lambda là một phép khẳng định). JUnit **chạy hết** mọi lambda, thu thập tất cả {{AssertionError}} rồi ném ra **một** lỗi gộp kiểu {{MultipleFailuresError}}, liệt kê từng phần thất bại. Như vậy trong một lần chạy bạn thấy **đồng thời** cả 3 vấn đề (thiếu space, độ dài, còn space đôi) thay vì phải sửa rồi chạy lại nhiều lần. Rất hợp khi một method có nhiều điều kiện cần kiểm.
 
 ### Vì sao các phương án còn lại sai
-- **Gọi assert tuần tự**: JUnit dừng ngay ở {{assertEquals}} đầu tiên fail, hai assert sau **không bao giờ chạy**, bạn không biết chúng đúng hay sai.
-- **assertThrows(AssertionError...)**: chỉ bắt được lỗi do chính bạn cố tình ném, không phải cách gom nhiều assert; và nuốt lỗi đi.
-- **Chỉ dùng với @ParameterizedTest**: sai, {{assertAll}} dùng được trong mọi {{@Test}}, {{@BeforeEach}}, thậm chí lồng nhau.
+- **Gọi assert tuần tự**: JUnit dừng ngay assert đầu tiên fail, hai assert sau **không bao giờ chạy**, bạn không biết chúng đúng hay sai.
+- **assertThrows(AssertionError...)**: chỉ bắt lỗi do bạn cố tình ném, không phải cách gom nhiều assert; và nuốt lỗi đi.
+- **Chỉ dùng với ParameterizedTest**: sai, {{assertAll}} dùng được trong mọi @Test, @BeforeEach, thậm chí lồng nhau.
 
 > Senior tip: đừng lạm dụng assertAll cho các assert **phụ thuộc** nhau (assert sau cần kết quả của assert trước) — khi đó fail đầu làm các assert sau vô nghĩa. assertAll hợp cho các điều kiện **độc lập** trên cùng dữ liệu.`
 },
@@ -10902,23 +10884,25 @@ verify(repo).save(order);
 verify(repo).flush();
 ~~~`,
   options: [
-    'Hai dòng verify trên đã đảm bảo đúng thứ tự save trước flush',
-    'verify thứ tự không quan trọng; muốn kiểm tra thứ tự phải dùng InOrder: InOrder in = inOrder(repo); in.verify(repo).save(order); in.verify(repo).flush();',
-    'Dùng verify(repo, times(2)).save(order) để bắt thứ tự',
-    'Mockito không hỗ trợ verify thứ tự'
-  ],
+      'Hai verify trên đã đảm bảo đúng thứ tự save trước flush vì Mockito ghi nhận theo thời gian thực',
+      'Muốn kiểm tra thứ tự phải dùng InOrder: in.verify(repo).save(order) rồi in.verify(repo).flush();',
+      'Dùng verify(repo, times(2)).save(order) để bắt được thứ tự hai lời gọi save và flush xảy ra',
+      'Mockito không hỗ trợ verify thứ tự, chỉ kiểm tra từng method đã được gọi hay chưa',
+    ],
   answer: 1,
   explain: `**Đáp án đúng: verify thường KHÔNG kiểm tra thứ tự; phải dùng InOrder.**
 
 ### Vì sao đúng
 {{verify(repo).save(...)}} và {{verify(repo).flush()}} chỉ khẳng định **mỗi lời gọi đã xảy ra** (mặc định đúng 1 lần), **không** ràng buộc cái nào trước cái nào. Mockito ghi nhận tương tác theo thời gian thực, nhưng verify rời rạc không so sánh vị trí.
 
-{{InOrder}} tạo một " lát cắt" kiểm tra theo trình tự:
+{{InOrder}} tạo một "lát cắt" kiểm tra theo trình tự:
+
 ~~~java
 InOrder in = inOrder(repo);
 in.verify(repo).save(order);   // phải xảy ra trước
 in.verify(repo).flush();       // xảy ra sau
 ~~~
+
 Nếu flush chạy trước save, verify thứ hai fail với {{VerificationInOrderFailure}}.
 
 ### Vì sao các phương án còn lại sai
@@ -10936,11 +10920,11 @@ Nếu flush chạy trước save, verify thứ hai fail với {{VerificationInOr
 when(repo.nextId()).thenReturn(1L, 2L, 3L);
 ~~~`,
   options: [
-    'thenReturn(1L, 2L, 3L): lần gọi 1 trả 1, lần 2 trả 2, lần 3 trả 3, từ lần 4 trở đi trả 3 (giá trị cuối) mãi',
-    'thenReturn(1L, 2L, 3L) chỉ trả về 1L mọi lần, các giá trị sau bị bỏ',
-    'Phải dùng thenAnswer với lambda mới trả được nhiều giá trị',
-    'thenReturn nhận đúng một tham số, viết 3 tham số không compile'
-  ],
+      'thenReturn(1L, 2L, 3L): lần 1 trả 1, lần 2 trả 2, lần 3 trả 3, từ lần 4 trở đi trả 3 mãi',
+      'thenReturn(1L, 2L, 3L) chỉ trả về 1L mọi lần, các giá trị sau đều bị bỏ qua',
+      'Phải dùng thenAnswer với lambda mới trả được nhiều giá trị khác nhau tùy vào từng lần gọi',
+      'thenReturn chỉ nhận đúng một tham số, viết 3 tham số sẽ không compile được',
+    ],
   answer: 0,
   explain: `**Đáp án đúng: thenReturn nhận nhiều giá trị, trả lần lượt, hết thì lặp giá trị cuối.**
 
@@ -10952,7 +10936,7 @@ when(repo.nextId()).thenReturn(1L, 2L, 3L);
 - **Phải dùng thenAnswer**: không bắt buộc; {{thenAnswer}} linh hoạt hơn (tính theo input, số lần...) nhưng với dãy cố định thì thenReturn varargs gọn hơn.
 - **Không compile với 3 tham số**: sai, chính là varargs nên compile bình thường.
 
-> Senior tip: nếu cần trả theo **đầu vào** (ví dụ id chẵn trả A, lẻ trả B) thì dùng {{thenAnswer(inv -> ...)}}. Nếu cần đếm số lần để trả khác nhau vô hạn thì kết hợp {{thenReturn(...).thenReturn(...)}} hoặc {{Answer}} tự tăng. Cẩn thận: giá trị cuối lặp mãi có thể che lỗi "gọi quá số lần mong đợi".`
+> Senior tip: nếu cần trả theo đầu vào (ví dụ id chẵn trả A, lẻ trả B) thì dùng {{thenAnswer(inv -> ...)}}. Nếu cần đếm số lần để trả khác nhau vô hạn thì kết hợp {{thenReturn(...).thenReturn(...)}} hoặc {{Answer}} tự tăng. Cẩn thận: giá trị cuối lặp mãi có thể che lỗi "gọi quá số lần mong đợi".`
 },
 {
   id: 'qz-testing-056',
@@ -11132,66 +11116,65 @@ HTTP/1.1 204 No Content
   topic: 'api', level: 'senior',
   q: `Bài viết {{GET /articles/42}} lần đầu server trả kèm header {{Last-Modified: Wed, 21 Oct 2026 07:20:50 GMT}}. Lần sau client gửi lại kèm {{If-Modified-Since: Wed, 21 Oct 2026 07:20:50 GMT}}. Nếu bài viết **không đổi** kể từ thời điểm đó, server nên trả gì?`,
   options: [
-    '200 OK kèm body đầy đủ như lần đầu',
-    '304 Not Modified, không body, client dùng lại bản cache',
-    '412 Precondition Failed',
-    '206 Partial Content'
-  ],
+      '200 OK kèm body đầy đủ như lần đầu, đúng nhưng lãng phí băng thông',
+      '304 Not Modified, không body, client dùng lại bản cache',
+      '412 Precondition Failed vì điều kiện If-Modified-Since không khớp',
+      '206 Partial Content chỉ dùng khi client tải một phần file, không dùng cho caching',
+    ],
   answer: 1,
   explain: `**Đáp án đúng: 304 Not Modified, không body.**
 
-### Cái gì và vì sao cần
-{{Last-Modified}} là header response ghi **ngày giờ chỉnh sửa lần cuối** của tài liệu. {{If-Modified-Since}} là header request client gửi lên hỏi: "tài liệu đã thay đổi kể từ thời điểm này chưa?". Hai header tạo thành **conditional request** (request có điều kiện): nếu chưa đổi, server trả 304 và client dùng bản đang có trong cache, tiết kiệm băng thông và thời gian tải.
+### Cái gì và vì sao cần Last-Modified
+{{Last-Modified}} là header response ghi **ngày giờ chỉnh sửa lần cuối** của tài liệu. {{If-Modified-Since}} là header request client gửi lên hỏi: "tài liệu đã thay đổi kể từ thời điểm nào chưa?". Hai header tạo thành **conditional request**: nếu chưa đổi, server trả 304 và client dùng bản đang có trong cache, tiết kiệm băng thông và thời gian tải.
 
-### Hoạt động thế nào
+### Hoạt động
 1. Lần đầu: server trả {{200 OK}} kèm body bài viết và header {{Last-Modified}}.
 2. Client lưu bản sao kèm thời điểm đó.
 3. Lần sau: client gửi {{If-Modified-Since}} với thời điểm đã lưu.
 4. Nếu bài viết vẫn cũ: server trả {{304 Not Modified}}, không body → client dùng bản cache.
 5. Nếu đã sửa: server trả {{200 OK}} kèm body mới và {{Last-Modified}} mới.
 
-### Nhược điểm quan trọng (lỗi hay gặp)
-Thời gian trong {{Last-Modified}} chỉ chính xác tới **giây**. Nếu bài viết được sửa **hai lần trong cùng một giây**, giá trị {{Last-Modified}} không đổi, client gửi {{If-Modified-Since}} cũ → server vẫn trả 304 → client dùng **dữ liệu cũ (stale)**. Đây là lý do ưu tiên dùng {{ETag}} (mã hash nội dung, chính xác tới byte) thay vì hoặc kết hợp với {{Last-Modified}}.
+### Nhược điểm quan trọng
+Thời gian trong {{Last-Modified}} chỉ chính xác tới **giây**. Nếu bài viết được sửa **hai lần trong cùng một giây**, giá trị {{Last-Modified}} không đổi, client gửi {{If-Modified-Since}} cũ → server vẫn trả 304 → client dùng **dữ liệu cũ (stale)**. Lý do ưu tiên dùng {{ETag}} (mã hash nội dung, chính xác tới byte).
 
 ### Vì sao các phương án còn lại sai
 - **200 OK kèm body đầy đủ**: đúng về mặt kỹ thuật nhưng lãng phí; chính là điều 304 sinh ra để tránh.
-- **412 Precondition Failed**: dùng khi {{If-Match}} (dành cho ghi) thất bại, không dùng cho {{If-Modified-Since}} trên GET.
-- **206 Partial Content**: dùng khi client chỉ muốn tải **một phần** file (ví dụ resume download, xem câu qz-api-068), không dùng cho caching.
+- **412 Precondition Failed**: dùng khi {{If-Match}} (dùng cho ghi) thất bại, không dùng cho {{If-Modified-Since}} trên GET.
+- **206 Partial Content**: dùng khi client muốn tải **một phần** file (ví dụ resume download, xem bài 068), không dùng cho caching.
 
-> Senior tip: {{Last-Modified}} và {{ETag}} có thể cùng dùng trên một response; client sẽ ưu tiên {{ETag}} nếu cả hai có. Đặt {{Last-Modified}} từ cột {{updated_at}} của DB là phổ biến, nhưng nhớ nhược điểm độ chính xác giây.`
+> Senior tip: {{Last-Modified}} và {{ETag}} có thể cùng dùng trên một response; client sẽ ưu tiên {{ETag}} nếu cả hai có. Đặt {{Last-Modified}} từ cột updated_at của DB là phổ biến, nhưng nhớ nhược điểm độ chính xác giây.`
 },
 {
   id: 'qz-api-068',
   topic: 'api', level: 'senior',
   q: `Client muốn tải file báo cáo lớn (5 MB) nhưng mạng bị gián đoạn ở byte thứ 1 MB. Client gửi header {{Range: bytes=1048576-4194303}} để yêu cầu đoạn từ 1 MB đến 4 MB. Server nên trả mã nào và header gì?`,
   options: [
-    '200 OK kèm toàn bộ file 5 MB',
-    '416 Range Not Satisfiable vì file bị cắt',
-    '304 Not Modified vì client đã có một phần file',
-    '206 Partial Content kèm header {{Content-Range: bytes 1048576-4194303/5242880}}'
-  ],
+      '200 OK kèm toàn bộ file 5 MB, bỏ qua header Range nên client phải tải lại từ đầu',
+      '416 Range Not Satisfiable vì đoạn yêu cầu nằm ngoài phạm vi file',
+      '304 Not Modified vì client đã có một phần file trong cache',
+      '206 Partial Content kèm header Content-Range: bytes 1048576-4194303/5242880',
+    ],
   answer: 3,
   explain: `**Đáp án đúng: 206 Partial Content kèm Content-Range.**
 
-### Cái gì và vì sao cần
+### Cái gì và vì sao cần 206
 {{206 Partial Content}} nghĩa là server **thành công và trả về một đoạn (phần) của tài liệu**, không phải toàn bộ. Dùng cho **tải file lớn theo đoạn** (ví dụ video, bản sao lưu) và **resume download** (tải tiếp từ nơi bị ngắt). Client gửi header {{Range}} cho biết đoạn byte muốn nhận; server phản hồi 206 kèm header {{Content-Range}} ghi đoạn thực sự trả về và tổng kích thước.
 
-### Hoạt động thế nào
 ~~~text
-Request:  Range: bytes=1048576-4194303   (từ byte 1 MB đến 4 MB)
-Response: 206 Partial Content
-          Content-Range: bytes 1048576-4194303/5242880
-          Content-Length: 3145728
-          (body: 3 MB đoạn file)
+Yêu cầu:  Range: bytes=1048576-4194303   (từ byte 1 MB đến 4 MB)
+Phản hồi: 206 Partial Content
+           Content-Range: bytes 1048576-4194303/5242880
+           Content-Length: 3145728           (body: 3 MB đoạn file)
 ~~~
+
 5242880 là tổng kích thước file (5 MB). Client nối đoạn này vào đoạn đã tải trước (0–1 MB) và tiếp tục tải phần còn lại.
 
 ### Vì sao các phương án còn lại sai
-- **200 OK kèm toàn bộ file**: bỏ qua header {{Range}}, client phải tải lại từ đầu, tốn băng thông và thời gian.
+- **200 OK kèm toàn bộ file**: bỏ qua header Range, client phải tải lại từ đầu, tốn băng thông và thời gian.
 - **416 Range Not Satisfiable**: dùng khi đoạn yêu cầu **không hợp lệ** (ví dụ yêu cầu byte 10 MB của file 5 MB), không phải trường hợp này.
-- **304 Not Modified**: dùng cho caching (xem câu qz-api-067), không liên quan tải đoạn file.
+- **304 Not Modified**: dùng cho caching (xem bài 067), không liên quan tải đoạn file.
 
-> Senior tip: để hỗ trợ resume, server phải nhận header {{Range}} và trả 206; nếu server bỏ qua {{Range}} và trả 200 toàn bộ, trình duyệt/đầu tải không thể nối đoạn đã có. Đồng thời nên gửi {{Accept-Ranges: bytes}} để client biết endpoint hỗ trợ tải theo đoạn.`
+> Senior tip: để hỗ trợ resume, server phải nhận header Range và trả 206; nếu server bỏ qua Range và trả 200 toàn bộ, trình duyệt/đầu tải không thể nối đoạn đã có. Đồng thời nên gửi {{Accept-Ranges: bytes}} để client biết endpoint hỗ trợ tải theo đoạn.`
 },
 {
   id: 'qz-api-069',
@@ -11227,29 +11210,30 @@ Trang web có 20 file tĩnh (CSS, JS, hình ảnh) tổng 2 MB. Với {{immutabl
   topic: 'api', level: 'senior',
   q: `API {{PATCH /articles/42}} yêu cầu client phải gửi header {{If-Match}} với ETag hiện tại, để tránh hai người cùng sửa ghi đè lẫn nhau. Một client quên gửi {{If-Match}} và chỉ gửi body JSON mới. Theo RFC 6585, server nên trả mã nào?`,
   options: [
-    '412 Precondition Failed vì điều kiện không khớp',
-    '409 Conflict vì dữ liệu xung đột',
-    '400 Bad Request vì request thiếu thông tin',
-    '428 Precondition Required, yêu cầu client gửi header điều kiện (If-Match)'
-  ],
+      '412 Precondition Failed vì điều kiện If-Match không khớp phiên bản hiện tại',
+      '409 Conflict vì dữ liệu xung đột khi hai người cùng sửa bài viết',
+      '400 Bad Request vì request thiếu thông tin bắt buộc',
+      '428 Precondition Required, yêu cầu client gửi header điều kiện If-Match',
+    ],
   answer: 3,
   explain: `**Đáp án đúng: 428 Precondition Required.**
 
-### Cái gì và vì sao cần
+### Cái gì và vì sao cần 428
 {{428 Precondition Required}} (RFC 6585) nghĩa là server **bắt buộc** request phải kèm header điều kiện (ví dụ {{If-Match}} hoặc {{If-Unmodified-Since}}) nhưng client **không gửi**. Phân biệt với {{412 Precondition Failed}}: 412 là client **đã gửi** điều kiện nhưng điều kiện **sai** (ETag không khớp phiên bản hiện tại); 428 là client **chưa gửi gì** nên server không thể xác định phiên bản nào đang sửa.
 
-### Hoạt động thế nào
-1. Người A mở bài viết, server trả {{ETag: "v7"}}.
-2. Người A sửa, gửi {{PATCH /articles/42}} kèm {{If-Match: "v7"}} → thành công, ETag thành "v8".
-3. Người B mở bài viết cũng nhận "v7", nhưng gửi {{PATCH}} **thiếu** {{If-Match}} → server trả {{428}}: "bạn phải gửi If-Match trước khi được phép sửa".
-4. Nếu người B gửi {{If-Match: "v7"}} khi hiện tại là "v8" → server trả {{412 Precondition Failed}} (xem câu qz-api-048).
+~~~text
+1. Người A mở bài viết, server trả ETag: "v7".
+2. Người A sửa, gửi PATCH /articles/42 kèm If-Match: "v7" → thành công, ETag thành "v8".
+3. Người B mở bài viết nhận "v7", gửi PATCH **thiếu** If-Match → server trả 428: bạn phải gửi If-Match trước khi được phép sửa.
+4. Nếu Người B gửi If-Match: "v7" khi hiện tại là "v8" → server trả 412 Precondition Failed.
+~~~
 
 ### Vì sao các phương án còn lại sai
 - **412 Precondition Failed**: chỉ khi client **đã gửi** If-Match nhưng giá trị cũ; ở đây client không gửi header nào.
-- **409 Conflict**: dùng khi xung đột về **trạng thái nghiệp vụ** (ví dụ tên đăng nhập đã tồn tại, xem câu qz-api-075), không phải thiếu header điều kiện.
+- **409 Conflict**: dùng khi xung đột về **trạng thái nghiệp vụ** (ví dụ tên đăng nhập đã tồn tại), không phải thiếu header điều kiện.
 - **400 Bad Request**: dùng khi request **lỗi cú pháp** (JSON hỏng, thiếu trường bắt buộc), không phải vì thiếu header điều kiện HTTP.
 
-> Senior tip: nếu muốn **ép mọi client phải xử lý xung đột**, trả 428 khi thiếu {{If-Match}} (hoặc {{If-Unmodified-Since}}) trên PUT/PATCH/DELETE. Kết hợp với cột {{version}} của JPA (xem câu qz-jpa-024) để phía DB cũng từ chối ghi đè.`
+> Senior tip: nếu muốn ép mọi client xử lý xung đột, trả 428 khi thiếu {{If-Match}} (hoặc {{If-Unmodified-Since}}) trên PUT/PATCH/DELETE. Kết hợp với cột version của JPA để phía DB cũng từ chối ghi đè.`
 },
 {
   id: 'qz-api-071',
@@ -11289,73 +11273,67 @@ GET /search?q=a&... (URL 30.000 ký tự, giới hạn 8.000)
   topic: 'api', level: 'lead',
   q: `Server trả {{GET /products/42}} kèm {{ETag: "abc123"}} và body giá 100.000 đồng. Sau đó admin đổi giá thành 120.000 đồng **nhưng nhầm để ETag vẫn là "abc123"**. Client lần sau gửi {{If-None-Match: "abc123"}}. Điều gì xảy ra và lỗi gì?`,
   options: [
-    '200 OK kèm body mới 120.000 và ETag mới',
-    '412 Precondition Failed',
-    '304 Not Modified, client dùng lại bản cache giá 100.000 đồng → hiển thị dữ liệu cũ (stale)',
-    '409 Conflict vì ETag trùng'
-  ],
+      '200 OK kèm body mới 120.000 đồng và ETag mới vì nội dung đã thay đổi',
+      '412 Precondition Failed vì If-None-Match không khớp ETag hiện tại',
+      '304 Not Modified, client dùng lại bản cache giá 100.000 đồng, hiển thị dữ liệu cũ',
+      '409 Conflict vì ETag trùng với phiên bản cũ của tài nguyên',
+    ],
   answer: 2,
   explain: `**Đáp án đúng: server trả 304 Not Modified, client dùng lại bản cache giá cũ → dữ liệu stale.**
 
-### Cái gì và vì sao cần
-{{ETag}} là mã biểu diễn **phiên bản** của tài liệu (thường là hash của nội dung, gọi là representation). Header {{If-None-Match}} dùng trong **conditional GET**: client nói "cho tôi bản mới chỉ nếu ETag thay đổi". Nếu ETag khớp, server trả {{304 Not Modified}} và client dùng bản cache. Nhìn chung 304 tiết kiệm băng thông, nhưng chỉ an toàn khi **ETag luôn thay đổi kèm theo nội dung thay đổi**.
+### Cái gì và vì sao cần ETag
+{{ETag}} là mã biểu diễn **phiên bản** của tài liệu (thường là hash nội dung, gọi là representation). Header {{If-None-Match}} dùng trong **conditional GET**: client nói "cho tôi bản mới chỉ nếu ETag thay đổi". Nếu ETag khớp, server trả {{304 Not Modified}} và client dùng bản cache. Nhìn chung 304 tiết kiệm băng thông, nhưng chỉ an toàn khi **ETag luôn thay đổi kèm theo nội dung thay đổi**.
 
-### Hoạt động thế nào (lỗi ở đâu)
-1. Server trả ETag "abc123" kèm giá 100.000 đồng; client cache.
+~~~text
+1. Server trả ETag "abc123" kèm giá 100.000 đồng; client lưu cache.
 2. Admin đổi giá 120.000 đồng, **nhầm không đổi ETag** (vẫn "abc123").
-3. Client gửi {{If-None-Match: "abc123"}}; server so sánh: ETag hiện tại "abc123" === ETag client → trả {{304}}.
-4. Client hiểu "chưa đổi", dùng lại bản cache giá 100.000 đồng → người dùng thấy **giá cũ**, đơn hàng tính sai tiền.
+3. Client gửi If-None-Match: "abc123"; server so sánh: "abc123" == "abc123" -> trả 304.
+4. Client hiểu "chưa đổi", dùng lại bản cache giá 100.000 đồng -> người dùng thấy **giá cũ**, đơn hàng tính sai tiền.
+~~~
 
 ### Nguyên nhân gốc
-ETag được sinh từ nội dung cũ nhưng không được tính lại khi nội dung đổi. Quy tắc: **bất kỳ byte nào của representation (biểu diễn, tức bytes server gửi về) thay đổi (giá, khoảng trắng, thứ tự thuộc tính JSON, encoding) thì ETag mạnh phải thay đổi**. Nếu không, conditional request sẽ bất chính.
+ETag được sinh từ nội dung cũ nhưng không được tính lại khi nội dung đổi. Quy tắc: **bất kỳ byte nào của representation thay đổi (giá, khoảng trắng, thứ tự thuộc tính JSON, encoding) thì ETag mạnh phải thay đổi**. Nếu không, conditional request sẽ bất chính.
 
 ### Vì sao các phương án còn lại sai
 - **200 OK kèm body mới**: chỉ xảy ra khi ETag **không khớp**; ở đây khớp nên server không cần gửi body.
 - **412 Precondition Failed**: dùng cho {{If-Match}} trên ghi (PUT/PATCH), không cho {{If-None-Match}} trên GET.
 - **409 Conflict**: dùng cho xung đột trạng thái nghiệp vụ, không phải sai ETag.
 
-> Senior tip: sinh ETag từ hash nội dung (hoặc cột {{version}} của DB) và tính lại **mỗi lần nội dung đổi**. Nếu dùng CDN/cache phía sau, một ETag cũ còn hiệu lực có thể làm hàng nghìn client thấy dữ liệu cũ trong thời gian dài.`
+> Senior tip: sinh ETag từ hash nội dung (hoặc cột version của DB) và tính lại **mỗi lần nội dung đổi**. Nếu dùng CDN/cache phía sau, một ETag cũ còn hiệu lực có thể làm hàng nghìn client thấy dữ liệu cũ trong thời gian dài.`
 },
 {
   id: 'qz-api-073',
   topic: 'api', level: 'senior',
   q: `Client đang tải file video 100 MB, mạng ngắt ở byte 50 MB. Client muốn tải tiếp từ byte 50 MB, nhưng sợ file đã được cập nhật giữa lúc. Client gửi header {{Range: bytes=52428800-}} kèm {{If-Range: "v9"}}. File hiện tại trên server vẫn có ETag "v9". Server nên trả gì?`,
   options: [
-    '416 Range Not Satisfiable vì file đã cũ',
-    '304 Not Modified vì ETag khớp',
-    '200 OK kèm toàn bộ file 100 MB',
-    '206 Partial Content kèm đoạn từ byte 50 MB đến cuối'
-  ],
+      '416 Range Not Satisfiable vì đoạn yêu cầu nằm ngoài phạm vi file 100 MB',
+      '304 Not Modified vì ETag v9 khớp, client dùng lại bản cache cũ',
+      '200 OK kèm toàn bộ file 100 MB, client bỏ đoạn cũ và tải lại từ đầu',
+      '206 Partial Content, trả đoạn từ byte 50 MB đến cuối file',
+    ],
   answer: 3,
   explain: `**Đáp án đúng: 206 Partial Content, trả đoạn từ byte 50 MB đến cuối.**
 
-### Cái gì và vì sao cần
-{{If-Range}} là header kết hợp giữa **conditional request** và **Range request**: client nói "nếu tài liệu vẫn có ETag này (chưa đổi), hãy trả đoạn tôi yêu cầu; nếu đã đổi, hãy trả **toàn bộ** tài liệu mới (200 OK)". Dùng cho **resume download** an toàn: tránh tình huống nối đoạn mới vào file cũ đã bị thay đổi → file hỏng.
+### Cái gì và vì sao cần If-Range
+{{If-Range}} là header kết hợp **conditional request** và **Range request**: client nói "nếu tài liệu vẫn có ETag này (chưa đổi), hãy trả đoạn tôi yêu cầu; nếu đã đổi, hãy trả **toàn bộ** tài liệu mới (200 OK)". Dùng cho **resume download** an toàn: tránh tình huống nối đoạn mới vào file cũ đã bị thay đổi → file hỏng.
 
-### Hoạt động thế nào
+~~~text
 1. Client đã tải 0–50 MB của file có ETag "v9".
 2. Mất mạng, sau đó kết nối lại.
-3. Client gửi {{Range: bytes=52428800-}} (từ 50 MB đến hết) kèm {{If-Range: "v9"}}.
+3. Client gửi Range: bytes=52428800- (từ 50 MB đến hết) kèm If-Range: "v9".
 4. Server kiểm tra ETag hiện tại:
-   - Vẫn "v9" → trả {{206 Partial Content}} kèm đoạn từ 50 MB đến cuối.
-   - Đã đổi (ví dụ "v10") → trả {{200 OK}} kèm **toàn bộ** file mới, client bỏ đoạn cũ và tải lại từ đầu.
-
-### Ví dụ số liệu
-~~~text
-Range: bytes=52428800-        (50 MB = 52.428.800 byte)
-If-Range: "v9"
--> 206 Partial Content
-   Content-Range: bytes 52428800-104857599/104857600
-   (body: 50 MB cuối cùng)
+   - Vẫn "v9" -> trả 206 Partial Content kèm đoạn từ 50 MB đến cuối.
+   - Đã đổi (ví dụ "v10") -> trả 200 OK kèm **toàn bộ** file mới, client bỏ đoạn cũ và tải lại từ đầu.
 ~~~
+
 File 100 MB = 104.857.600 byte. Client nối 50 MB đầu + 50 MB sau = file đầy đủ.
 
 ### Vì sao các phương án còn lại sai
 - **416 Range Not Satisfiable**: chỉ khi đoạn yêu cầu nằm ngoài file (ví dụ yêu cầu byte 200 MB của file 100 MB).
-- **304 Not Modified**: dùng cho caching không có Range (xem câu qz-api-067); với Range + If-Range, ETag khớp thì trả 206 đoạn, không phải 304.
+- **304 Not Modified**: dùng cho caching không có Range (xem bài 067); với Range + If-Range, ETag khớp thì trả 206 đoạn, không phải 304.
 - **200 OK toàn bộ file**: chỉ khi ETag đã đổi (file mới); ở đây ETag khớp nên trả 206 đoạn cần.
 
-> Senior tip: {{If-Range}} cũng có thể dùng với {{If-Modified-Since}} thay vì ETag, nhưng ETag chính xác hơn vì Last-Modified chỉ chính xác tới giây (xem nhược điểm ở câu qz-api-067).`
+> Senior tip: {{If-Range}} cũng có thể dùng với {{If-Modified-Since}} thay vì ETag, nhưng ETag chính xác hơn vì Last-Modified chỉ chính xác tới giây (xem nhược điểm bài 067).`
 },
 {
   id: 'qz-api-074',
@@ -11396,40 +11374,29 @@ Tình huống 2: PUT /articles/42  If-Match: "v7"   (hiện tại là "v8")
   topic: 'api', level: 'senior',
   q: `{{PUT /users/42}} đổi tên đăng nhập thành "admin", nhưng tên này đã được tài khoản id 99 dùng. Hệ thống ràng buộc tên đăng nhập duy nhất ở database. Server nên trả mã nào?`,
   options: [
-    '400 Bad Request vì tên đăng nhập sai định dạng',
-    '422 Unprocessable Content vì tên đăng nhập không hợp lệ',
-    '200 OK và đặt tên "admin" cho cả hai tài khoản',
-    '409 Conflict vì tên đăng nhập đã tồn tại, xung đột với trạng thái hiện tại của hệ thống'
-  ],
+      '400 Bad Request vì tên đăng nhập admin sai định dạng không được chấp nhận',
+      '422 Unprocessable Content vì tên đăng nhập không hợp lệ theo nghiệp vụ đã đăng ký',
+      '200 OK và đặt tên admin cho cả hai tài khoản, hai user chia sẻ một tên đăng nhập',
+      '409 Conflict vì tên đăng nhập admin đã tồn tại, xung đột trạng thái hiện tại',
+    ],
   answer: 3,
   explain: `**Đáp án đúng: 409 Conflict vì tên đăng nhập đã tồn tại (vi phạm ràng buộc duy nhất).**
 
-### Cái gì và vì sao cần
+### Cái gì và vì sao cần 409
 {{409 Conflict}} nghĩa là request **hiểu được và cú pháp đúng**, nhưng **xung đột với trạng thái hiện tại** của resource hoặc hệ thống, nên server không thể xử lý. Tên đăng nhập "admin" đã thuộc tài khoản id 99 → việc gán tên này cho tài khoản 42 vi phạm quy tắc "một tên đăng nhập chỉ thuộc một tài khoản" → xung đột trạng thái → 409. Client đọc thông báo, chọn tên khác, rồi gửi lại.
 
-### Hoạt động thế nào
-1. Client gửi {{PUT /users/42}} kèm body {"username": "admin"}.
-2. Server kiểm tra database: tên "admin" đã thuộc tài khoản id 99.
-3. Server trả {{409 Conflict}} kèm body giải thích (ví dụ Problem Details, xem câu qz-api-017), không đổi database.
-4. Client hiển thị "tên đăng nhập này đã được sử dụng, vui lòng chọn tên khác" cho người dùng.
-
-### Ví dụ số liệu
 ~~~text
-PUT /users/42
-{ "username": "admin" }
-
--> 409 Conflict
-{
-  "type": "https://api.shop.vn/problems/username-already-exists",
-  "title": "Tên đăng nhập đã tồn tại",
-  "status": 409,
-  "detail": "Tên đăng nhập admin đã được tài khoản 99 sử dụng"
+PUT /users/42 { "username": "admin" }  -> 409 Conflict
+{   "type": "https://api.shop.vn/problems/username-already-exists",
+    "title": "Tên đăng nhập đã tồn tại",
+    "status": 409,
+    "detail": "Tên đăng nhập admin đã được tài khoản 99 sử dụng"
 }
 ~~~
 
 ### Vì sao các phương án còn lại sai
-- **400 Bad Request**: tên "admin" **đúng định dạng**, cú pháp JSON hợp lệ; lỗi nằm ở việc tên đã bị người khác dùng, không phải sai định dạng.
-- **422 Unprocessable Content**: cú pháp đúng nhưng **ngữ nghĩa trường** sai (ví dụ số lượng âm, xem câu qz-api-051); ở đây tên đúng định dạng, chỉ bị trùng với dữ liệu hiện có → 409 chính xác hơn.
+- **400 Bad Request**: tên "admin" **đúng định dạng**, cú pháp JSON hợp lệ; lỗi ở việc tên đã bị người khác dùng, không phải sai định dạng.
+- **422 Unprocessable Content**: cú pháp đúng nhưng **ngữ nghĩa trường** sai (ví dụ số lượng âm, xem bài 060); ở đây tên đúng định dạng, chỉ bị trùng với dữ liệu hiện có → 409 chính xác hơn.
 - **200 OK và đặt tên cho cả hai**: vi phạm ràng buộc duy nhất, hai tài khoản chia sẻ tên → hỗ trợ khách hàng rất khó xác định ai là ai, lỗi bảo mật.
 
 > Senior tip: 409 kèm body Problem Details giúp client hiển thị lỗi đúng ô (ví dụ gắn lỗi vào ô tên đăng nhập). Không dùng 400 "chung chung" cho mọi lỗi từ client, vì 400/409/422 nói cho client biết cách xử lý khác nhau (400 sửa cách gửi, 409 chọn giá trị khác, 422 sửa giá trị trường).`
@@ -11513,9 +11480,14 @@ Prototype scope tạo instance mỗi request từ container, kể cả inject v�
   id: 'qz-spring-967',
   topic: 'spring', level: 'mid',
   q: '@Async điều kiện?',
-  options: ['Method public và gọi qua proxy với @EnableAsync', 'Method private vẫn được proxy', 'Method static vẫn được proxy', 'Không cần proxy vẫn chạy async'],
+  options: [
+      'Phải là method public, được gọi qua bean proxy, và lớp cấu hình phải có @EnableAsync',
+      'Method private vẫn được Spring proxy nên chạy async bình thường',
+      'Method static cũng được interceptor của SpringAspect xử lý như thường',
+      'Không cần proxy, @Async tự chạy method trên luồng khác ngay lập tức',
+    ],
   answer: 0,
-  explain: `**Đáp án đúng: method public và gọi qua proxy với @EnableAsync.**
+  explain: `**Đáp án đúng: method public, gọi qua proxy, kèm @EnableAsync.**
 
 ### Vì sao đúng
 @Async dựa AOP proxy và cần @EnableAsync; chỉ method public qua bean mới được intercept.
@@ -12168,7 +12140,7 @@ Mỗi pod 30 kết nối, 3 pod = 90 kết nối đến một database cho phép
   q: 'Code xử lý database bằng JDBC thuần nhưng quên đóng Connection trong một nhánh xử lý lỗi. Sau một thời gian chạy, các request mới bị treo rồi báo timeout. Nguyên nhân gốc và cách sửa?',
   options: [
     'Connection bị rò rỉ (không đóng) làm HikariCP cạn kiệt: maximumPoolSize hết, request mới chờ trong hàng pending rồi timeout; sửa bằng try-with-resources và không lưu Connection lâu dài',
-    'Tăng maximumPoolSize lên cao là cách xử lý tốt nhất, bù đắp rò rỉ nhưng dễ gây quá tải database khi nhiều request cùng truy cập và chạy song song',
+    'Tăng maximumPoolSize lên cao là cách xử lý tốt nhất, bù đắp rò rỉ, nhưng sau một thời gian vẫn cạn kiệt và dễ gây quá tải database khi nhiều request cùng truy cập và chạy song song',
     'Connection leak chỉ xảy ra khi database restart, không liên quan đến việc code quên đóng kết nối trong try-with-resources hay finally, mà là do developer quên đóng kết nối sau mỗi lần dùng',
     'HikariCP tự đóng connection sau 30 giây dù code chưa đóng, nên không cần lo lắng về rò rỉ connection và try-with-resources là dư thừa, HikariCP chỉ cảnh báo rò rỉ, không tự khắc phục'
   ],
@@ -21712,6 +21684,375 @@ Coverage tổng hợp cao hơn chưa chắc đã tốt hơn: code core chỉ đ�
 
 > Senior tip: đặt quality gate theo **code mới** (new code) thay vì toàn repo, và kiểm tra quality gate đang đọc đúng file XML nào: rất nhiều vụ "coverage tụt bất thường" sau khi tách module thực chất là Sonar vẫn đọc report cũ của từng module.`
 },
+{
+  id: "qz-security-088",
+  topic: 'security',
+  level: "senior",
+  q: `Class {{OrderService}} có {{@EnableMethodSecurity}} ở cấu hình. Method {{public void place(Order order)}} được gắn {{@PreAuthorize("hasRole('ADMIN')")}}. Cùng class còn method {{public void createAndPlace(Order order)}} gọi {{this.place(order)}} rồi trả kết quả. Một user thường (authority {{ROLE_USER}}) gọi endpoint POST /api/orders/create-and-place và tạo được đơn với vai trò ADMIN. Vì sao kiểm tra quyền không chạy và sửa đúng là gì?`,
+  options: [
+      "Spring Security tự phát hiện this.place và áp dụng annotation, nên lỗi nằm ở chỗ user thực sự có role ADMIN; cần kiểm tra lại dữ liệu.",
+      "@PreAuthorize chỉ áp dụng cho method private, nên place không được kiểm tra; đổi thành public sẽ tự chạy.",
+      "Spring Security bật @PreAuthorize qua proxy AOP của bean. Khi createAndPlace gọi this.place(...) trong cùng class thì không đi qua proxy, nên annotation không được đánh giá; user thường dùng quyền của nó để vào place. Sửa: đặt kiểm tra trên method công khai được gọi từ ngoài hoặc tách place thành bean riêng và gọi qua proxy; không dựa vào method nội bộ có annotation.",
+      "Vấn đề do @EnableMethodSecurity bật @PreAuthorize nhưng tắt @Transactional; annotation quyền chỉ chạy khi có transaction."
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: gọi this.place(...) trong cùng class bypass proxy, nên @PreAuthorize không chạy; cần đưa luồng có kiểm tra ra qua proxy hoặc kiểm tra ở điểm vào công khai.**
+
+### Vì sao đúng
+Spring Security 6 dùng {{@EnableMethodSecurity}} để bật {{@PreAuthorize}}, {{@PostAuthorize}}, {{@PreFilter}}, {{@PostFilter}}. Các annotation này được xử lý bởi **proxy AOP** bọc bean Spring: khi method public của bean được gọi từ bên ngoài (controller, bean khác), proxy chạy {{AuthorizationManager}} trước rồi mới gọi method thật. Nếu method là private/final hoặc class final, proxy thường không gói được, nên annotation không đáng tin.
+
+Vấn đề là **self-invocation**: {{this.place(order)}} là lời gọi trực tiếp trên instance hiện tại, không đi qua proxy của chính nó. Proxy chỉ can thiệp khi lời gọi đi qua cửa proxy; bên trong class, {{this}} trỏ tới đối tượng thật. Vì vậy {{@PreAuthorize}} vẫn "có" trên method nhưng không có tác dụng ở lần gọi nội bộ. Kịch bản: user thường có {{ROLE_USER}}; endpoint gọi {{createAndPlace}} (public, không annotation) → proxy ngoài không kiểm tra gì → bên trong gọi {{place}} trực tiếp → không bị chặn → tạo đơn ADMIN. Nếu controller gọi {{place}} thông qua {{OrderService}} đã injected (proxy) và method public, thì annotation sẽ chạy.
+
+Đây là lỗi rất hay gặp khi tách logic: method có annotation nằm trong cùng class với method public mà client gọi, hoặc service tự gọi method nghiệp vụ qua {{this}}. Cạm bẫy khác: {{@PreAuthorize}} trên private method không được áp dụng nhất quán; method static không qua proxy; bean được tạo {{new}} thì không có proxy.
+
+### Vì sao các phương án còn lại sai
+- **Phương án 1**: Spring không "phát hiện" self-invocation để áp dụng annotation; nếu có cơ chế đó thì lỗi sẽ không xảy ra. Annotation nằm trong bytecode nhưng cần interceptor/proxy để thực thi.
+- **Phương án 2**: {{@PreAuthorize}} thường được thiết kế cho method public qua proxy; private không được (hoặc không đảm bảo), không phải "chỉ private". Đổi private sang public có thể giúp nếu class có thể proxy, nhưng không sửa được self-invocation.
+- **Phương án 4**: annotation quyền không phụ thuộc {{@Transactional}}. Transaction là chuyện riêng; thiếu transaction không làm mất authorization, và có transaction cũng không bypass proxy.
+
+### Cách sửa đúng
+- Tách {{place}} thành bean riêng (ví dụ {{OrderPlacementService}}) và inject vào service gọi từ ngoài; {{place}} public sẽ được gọi qua proxy.
+- Hoặc giữ {{place}} nhưng thêm {{@PreAuthorize}} trên method công khai mà client thực sự gọi ({{createAndPlace}}), và để method đó làm rõ logic; không đặt annotation chỉ trên method nội bộ.
+- Hoặc kiểm tra chủ động ở entry point bằng {{SecurityContextHolder}}/API authorization, nhưng ưu tiên annotation/annotation-free ở biên để nhất quán; với object-level check, dùng service/bean và truyền principal.
+- Đừng tin việc ẩn nút trên UI; endpoint phải tự kiểm tra.
+- Test tích hợp với hai user ({{ROLE_USER}}, {{ROLE_ADMIN}}) gọi cả {{createAndPlace}} và {{place}}; kỳ vọng user thường 403, admin 200.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi sẽ phân biệt hai tầng: authorization ở tầng URL/filter và authorization ở tầng method. {{@PreAuthorize}} chạy qua proxy AOP, nên nó chỉ có hiệu lực khi method được gọi qua proxy. Trong code, gọi {{this.method()}} là self-invocation, bỏ qua proxy, nên annotation không chạy. Cách sửa là không đặt annotation chỉ trên method nội bộ: tách service riêng, hoặc đặt kiểm tra trên phương thức công khai được gọi từ ngoài, hoặc kiểm tra chủ động ở entry point. Tôi cũng sẽ test với hai role và cả case gọi nội bộ, vì test đơn chỉ gọi method qua proxy có thể che lỗi này.`
+},
+{
+  id: "qz-security-089",
+  topic: 'security',
+  level: "senior",
+  q: `Resource server verify JWT RS256. Code phát hành token dựng claims bằng map: {{exp: Instant.now().plusSeconds(900).getEpochMilli()}} (tức millis kể từ epoch), còn {{nbf}} và {{iat}} dùng đúng giây. Token được gửi client và server chấp nhận; sau 20 phút token vẫn còn hiệu lực và kể cả khi hết 15 phút thật. Vì sao và cách sửa?`,
+  options: [
+      "JWT library tự phát hiện giá trị millis và chia 1000 trước khi so sánh, nên lỗi không nằm ở đơn vị mà ở chữ ký.",
+      "JWT đặt exp/nbf/iat là NumericDate: số **giây** kể từ epoch 1970. Giá trị millis (khoảng 1,7 × 10^12) được hiểu là giây, tức là khoảng 56.000 năm sau, nên token luôn hợp lệ. Sửa: dùng getEpochSecond() hoặc Date/Instant đúng đơn vị (library biến Date millis thành giây), và test với Clock cố định.",
+      "exp dùng millis thì token hết hạn ngay vì so với giờ server giá trị vẫn nhỏ; chỉ iat bị ảnh hưởng.",
+      "Chỉ iat bị ảnh hưởng; exp không dùng để kiểm tra hạn hiệu lực, nên server vẫn phải kiểm tra thủ công."
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: exp là số giây kể từ epoch; giá trị millis được hiểu là giây, nên token có hạn hiệu lực dài khủng khiếp.**
+
+### Vì sao đúng
+JWT claims thời gian {{exp}} (expiration), {{nbf}} (not before), {{iat}} (issued at) theo RFC 7519 là **NumericDate**: một số ngày/giây kể từ {{1970-01-01T00:00:00Z}} (epoch), thường là số nguyên giây. Server verify lấy giờ hiện tại (giây) và so với {{exp}}; nếu {{exp > now}} thì token chưa hết hạn.
+
+Nếu code lấy {{Instant.now().plusSeconds(900).getEpochMilli()}}, giá trị đó là millis, ví dụ khoảng 1.767.000.000.000. Khi ghi vào {{exp}}, server đọc nó như giây: 1.767.000.000.000 giây ≈ 56.000 năm. Vì {{exp}} vẫn lớn hơn giờ hiện tại rất nhiều, token được chấp nhận và "không hết hạn" trên thực dụng. Đây không phải lỗi chữ ký hay thuật toán; payload và chữ ký đúng, chỉ có **đơn vị** sai. Nếu {{nbf}} cũng là millis thì ngược lại: giá trị millis lớn hơn giờ hiện tại (đo bằng giây) rất xa, token có thể bị từ chối vì "chưa đến thời điểm dùng"; nhưng {{exp}} millis là hướng nguy hiểm vì mở rộng hạn.
+
+### Vì sao các phương án còn lại sai
+- **Phương án 1**: library JWT không mặc định đoán đơn vị; nó theo spec (giây). Một số library có helper {{Date}}/{{Instant}}, nhưng map/thông số thô thì không tự đổi millis thành giây.
+- **Phương án 3**: millis lớn hơn giây hiện tại rất nhiều, nên {{exp}} nằm trong tương lai xa, không phải "hết hạn ngay"; nếu là {{nbf}} millis thì mới có thể bị coi là chưa đến.
+- **Phương án 4**: {{exp}} chính là cơ chế hạn hiệu lực của access token; server dùng nó để kiểm tra. {{iat}} không thay thế {{exp}}.
+
+### Cách sửa đúng
+- Dùng đơn vị giây: {{Instant exp = Instant.now().plusSeconds(900); claims.expiration(exp.getEpochSecond())}}.
+- Hoặc dùng API nhận {{Date}}/{{Instant}} mà library tự chuyển: {{JwtClaimsSet.builder().expiration(Date.from(exp))}} (library biến millis của Date thành giây theo spec). Không tự đặt millis vào field kiểu số nếu đó là claim thời gian.
+- Đồng thời dùng đúng đơn vị cho {{nbf}}/{{iat}} nếu có.
+- Bổ sung test với {{Clock}} cố định: assert {{exp}} cách giờ mint khoảng 900 giây (dung sai nhỏ), không chỉ assert token không lỗi.
+- Thêm kiểm tra ở phía phát hành: access token không nên có TTL vô lý (ví dụ quá vài chục phút/giờ) và log cảnh báo nếu {{exp}} lệch bất thường; phía resource server có thể chặn token có {{exp}} quá xa trong tương lai nếu nghiệp vụ cho phép, nhưng đừng chặn mù quáng refresh token dài hạn.
+- Nhắc lại: hạn hiệu lực không phải cơ chế thu hồi; cần refresh rotation/deny-list nếu cần thu hồi sớm.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi kiểm tra đơn vị của claim thời gian trong JWT. RFC 7519 định nghĩa exp, nbf, iat là NumericDate tính bằng giây từ epoch. Nếu code dùng getEpochMilli() cho exp, server sẽ đọc như giây và token có hạn hiệu lực dài cỡ hàng chục nghìn năm. Sửa bằng getEpochSecond() hoặc API nhận Date/Instant mà library tự quy đổi; tôi cũng viết test với Clock cố định để khoá giá trị exp và thêm ràng buộc TTL ở phía phát hành.`
+},
+{
+  id: "qz-security-090",
+  topic: 'security',
+  level: "lead",
+  multi: true,
+  q: `SPA dùng OIDC Authorization Code + PKCE. Khi quay lại từ IdP, app kiểm tra {{state}} khớp rồi xử lý {{id_token}}. Một kẻ tấn công lắp được bộ điều khiển redirect và gửi cho victim một id_token do hắn thu được ở phiên khác; app vẫn login thành victim với identity của attacker. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+      "{{state}} đã đủ chặn replay id_token, vì mỗi lần callback có state khác nhau nên id_token cũ không dùng được.",
+      "PKCE chặn được việc đánh cắp id_token, nên không cần nonce.",
+      "{{nonce}} là giá trị client gửi ở authorize request và phải có trong claim {{nonce}} của id_token; thiếu hoặc không khớp thì từ chối, vì nó gắn id_token với đúng phiên đăng nhập đó và chặn replay/substitute. {{state}} chỉ chống CSRF ở callback và không gắn id_token.",
+      "Chỉ cần kiểm tra signature và exp của id_token; aud/iss và nonce không cần vì token do IdP tin cậy ký.",
+      "{{state}} phải là giá trị ngẫu nhiên, không đoán được, dùng một lần và so khớp chính xác; nếu không kiểm tra state thì attacker có thể kích hoạt callback với code/token của mình (login CSRF). Nhưng state không thay thế nonce."
+  ],
+  answer: [2,4],
+  explain: `**Đáp án đúng: nonce gắn id_token với phiên đăng nhập và chặn replay; state chống CSRF ở callback nhưng không thay thế nonce.**
+
+### Vì sao đúng
+OIDC Authorization Code có tham số {{state}} và (nếu dùng) {{nonce}} ở request sang IdP. {{state}} là giá trị ngẫu nhiên, không đoán được, client lưu theo phiên và so khớp ở callback; mục đích chính là chống **CSRF ở callback**: kẻ tấn công không được làm nạn nhân hoàn tất callback với code/token của kẻ tấn công. {{nonce}} là giá trị ngẫu nhiên client gửi; IdP đưa nó vào claim {{nonce}} của id_token, và client phải kiểm tra id_token có đúng nonce đó. Nhờ vậy id_token bị gắn với **lần đăng nhập/request cụ thể**; id_token bắt từ phiên khác sẽ không khớp nonce hiện tại, nên không thể replay/substitute.
+
+PKCE bảo vệ **authorization code** khỏi bị đánh cắp trong đường dẫn (kẻ tấn công có code nhưng không có code_verifier). PKCE không biết id_token và không chặn việc id_token bị replay; nó không thay thế nonce. Signature/exp là điều kiện cần nhưng chưa đủ: token do IdP tin cậy ký vẫn có thể bị dùng lại ở phiên khác nếu không kiểm tra {{iss}}, {{aud}}, {{nonce}} (và {{azp}} khi cần) theo đúng ngữ cảnh.
+
+### Vì sao các phương án còn lại sai
+- **Phương án 1**: state không nằm trong id_token và không gắn với nó; callback có state mới không làm id_token cũ trở nên không hợp lệ nếu client không kiểm tra nonce. State chống CSRF callback, không chống replay token.
+- **Phương án 2**: PKCE liên quan code_verifier với authorization code; id_token không có cặp code/verifier nên không thể dùng PKCE để chặn replay id_token.
+- **Phương án 4**: signature và exp cần có nhưng không đủ; phải kiểm tra issuer, audience (client_id), thời điểm, và nonce nếu dùng. Thiếu nonce để lại cửa replay.
+
+### Cách sửa đúng
+- Sinh {{state}} ngẫu nhiên per authorization request, lưu server-side/session, so khớp chính xác (có thể constant-time), dùng một lần; xoá sau callback.
+- Sinh {{nonce}} per request, gửi ở authorize request, bắt IdP trả trong id_token, so khớp; nếu IdP không hỗ trợ nonce thì cân nhắc không dùng OIDC flow đó hoặc dùng cơ chế binding phiên khác, nhưng đừng bỏ qua mà tin chỉ vào signature/exp.
+- Kiểm tra {{iss}} đúng, {{aud}} chứa client_id, {{azp}} khi nhiều audience, {{exp}}/{{iat}} trong biên, chữ ký qua JWKS của issuer; không dùng id_token làm access token cho API (đó là lỗi khác).
+- Giữ PKCE S256 cho public client; không dùng {{plain}}.
+- Test: (a) callback sai state bị từ chối; (b) id_token có nonce cũ bị replay bị từ chối; (c) id_token sai aud/iss bị từ chối.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi phân biệt state và nonce. State là CSRF token cho authorization response: ngẫu nhiên, dùng một lần, so khớp ở callback; nó ngăn attacker kích hoạt callback với code/token của mình. Nonce là giá trị client gửi và IdP trả trong id_token; nó gắn token với lần đăng nhập cụ thể và chặn replay/substitute id_token. PKCE bảo vệ authorization code, không bảo vệ id_token. Khi review, tôi kiểm tra cả hai, cộng iss/aud/exp và chữ ký; state một mình không đủ.`
+},
+{
+  id: "qz-security-091",
+  topic: 'security',
+  level: "senior",
+  q: `SPA ở {{https://app.example.com}} gọi API ở {{https://api.example.com}}. Cookie session đặt {{SameSite=Lax; Secure; Path=/}} (không có {{Domain}}). Có một subdomain nội bộ {{blog.example.com}} bị chiếm hoặc xây dựng nội dung người dùng. Attacker trên blog.example.com gửi form POST tới {{https://api.example.com/orders/123/cancel}} và trình duyệt gửi kèm cookie session. Vì SameSite=Lax vẫn bảo vệ, phải không? Phát biểu nào đúng?`,
+  options: [
+      "SameSite=Lax chặn mọi request cross-origin, kể cả giữa các subdomain của cùng domain, nên không cần CSRF token.",
+      "Cookie HttpOnly khiến JS không đọc được, nên attacker không thể gửi form kèm cookie; CSRF token không cần.",
+      "CORS chặn request từ blog sang api, nên không có CSRF; nếu CORS cho phép thì mới cần token.",
+      "SameSite so sánh \"site\" là scheme + registrable domain (eTLD+1), không phải origin/subdomain; app, api và blog cùng site example.com, nên request từ blog về api được coi là same-site và cookie được gửi (kể cả POST same-site). Lax/Strict không chặn được subdomain cùng site; vẫn cần CSRF token, đồng thời hạn chế subdomain độc hại và dùng cookie host-only/__Host- thay vì Domain rộng."
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: SameSite so sánh site (eTLD+1), không phải origin/subdomain; blog.example.com và api.example.com cùng site nên cookie vẫn được gửi, vẫn cần CSRF token.**
+
+### Vì sao đúng
+Thuộc tính {{SameSite}} của cookie quyết định cookie có được gửi trong request **cross-site** hay không. "Site" ở đây là **scheme + registrable domain** (thường gọi eTLD+1: phần domain đứng trên public suffix, ví dụ {{example.com}}), không phải origin đầy đủ ({{scheme://host:port}}) và không tách subdomain. Vì vậy {{app.example.com}}, {{api.example.com}}, {{blog.example.com}} cùng site {{example.com}}. Một request từ {{blog.example.com}} sang {{api.example.com}} là same-site theo nghĩa này; trình duyệt có thể gửi cookie session, kể cả với POST, vì nó không bị coi là cross-site.
+
+{{SameSite=Lax}} chặn cookie trong nhiều request cross-site (như POST cross-site, fetch/XHR cross-site), nhưng không biến các subdomain thành khác site. {{Strict}} chặt hơn nhưng cũng theo site. Nếu cookie được đặt với {{Domain=.example.com}}, nó còn được gửi cho mọi subdomain và có thể bị subdomain khác ghi đè/chiếm (cookie tossing). Dùng cookie **host-only** (không Domain) và tiền tố {{__Host-}} (yêu cầu Secure, Path=/, không Domain) giúp cookie chỉ gắn cho chính host và khó bị subdomain ghi đè; {{__Host-}} không dùng được nếu cần share giữa subdomain.
+
+HttpOnly chỉ chặn JavaScript đọc cookie; nó không chặn trình duyệt tự gửi cookie khi người dùng gửi form/request. CORS là cơ chế kiểm soát **đọc response** giữa origins, không phải chặn việc gửi request; một form simple POST có thể được gửi, và CORS không cần preflight cho form đơn giản. Vì vậy CSRF token (và/hoặc kiểm tra Origin/Sec-Fetch-Site như lớp bảo vệ bổ sung) vẫn cần.
+
+### Vì sao các phương án còn lại sai
+- **Phương án 1**: SameSite không so sánh origin; subdomain cùng registrable domain vẫn same-site. Nó không thay thế CSRF token.
+- **Phương án 2**: HttpOnly chỉ ngăn JS đọc cookie; browser vẫn tự gửi cookie kèm request do form/post. Attacker không cần đọc cookie để gửi request nếu có session cookie và endpoint không CSRF token.
+- **Phương án 3**: CORS không ngăn request được gửi; nó kiểm soát response có thể đọc. Request cross-origin đơn giản có thể đi qua; CORS cho phép càng không ngăn CSRF.
+
+### Cách sửa đúng
+- Giữ CSRF protection: token phiên, so khớp header/form, không tắt CSRF chỉ vì SameSite.
+- Dùng cookie host-only/{{__Host-}} (Secure, Path=/, không Domain) nếu API chỉ nhận trên một host; tránh {{Domain=.example.com}} cho cookie session nhạy cảm.
+- Giới hạn subdomain không tin cậy: không cho subdomain người dùng/chủ nội dung chạy nội dung có thể tạo request tùy ý sang API; nếu buộc phải có, tách ra registrable domain khác hoặc thêm kiểm tra mạnh.
+- Kiểm tra {{Origin}}/ {{Sec-Fetch-Site}} phía server như defense-in-depth (không phải chỉ nguồn duy nhất, vì không phải client/cơ sở dữ liệu nào cũng gửi).
+- Với API cross-site thật (SPA trên site khác), dùng {{SameSite=None; Secure}} + CSRF token hoặc trả token bằng {{Authorization}} header (không cookie) và cấu hình CORS đúng; nhưng đừng lẫn CORS với CSRF.
+- Test: subdomain độc hại POST tới API không có token CSRF phải 403; có token đúng mới 200; kiểm tra cookie không bị gửi khi cross-site thật tùy cấu hình.
+
+### Trả lời mẫu khi phỏng vấn
+SameSite dùng khái niệm site, tức registrable domain, không phải origin. Các subdomain cùng domain là same-site, nên một subdomain bị chiếm vẫn có thể CSRF sang API bằng form POST; Lax không chặn trường hợp này. Tôi sẽ giữ CSRF token, dùng cookie host-only/__Host- khi có thể, hạn chế subdomain không tin cậy, và kiểm tra Origin/Sec-Fetch-Site như lớp bổ sung. HttpOnly và CORS không thay thế CSRF token.`
+},
+{
+  id: "qz-security-092",
+  topic: 'security',
+  level: "mid",
+  q: `Service dùng native query: @Query(value = "SELECT * FROM products ORDER BY :sort", nativeQuery = true) với :sort lấy từ request {{sort}} (ví dụ "price", "created_at"). Làm sao để an toàn? Vì sao không thể chỉ bind :sort?`,
+  options: [
+      "Đặt :sort trong dấu nháy kép \"...\" là an toàn vì DB coi là tên cột.",
+      ":sort là giá trị bind, còn ORDER BY cần tên cột/biểu thức cú pháp; PreparedStatement không biến tham số thành identifier. Sửa bằng whitelist map sang hằng số SQL (kèm ASC/DESC whitelisted) hoặc ORDER BY CASE WHEN :sort = ... THEN ... END với tham số bị bind; JPA Sort/Criteria hợp lệ thì dùng metamodel, không dùng JpaSort.unsafe.",
+      "Dùng $1 trong native query là đủ; driver tự map tham số thành cột.",
+      "Thêm cờ cho phép lọc hoặc định nghĩa cột trong @Column là đủ; không cần whitelist."
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: bind là cho giá trị, ORDER BY cần cú pháp tên cột; phải whitelist sang hằng số SQL hoặc dùng CASE có bind, không đặt :sort trực tiếp.**
+
+### Vì sao đúng
+PreparedStatement (JDBC) dùng placeholder {{?}}/{{:name}} để truyền **giá trị** cho câu lệnh đã được parse/plan. Cơ sở dữ liệu biết kiểu và giá trị tham số, nhưng không biến nó thành tên cột hay biểu thức cú pháp. {{ORDER BY}} là phần cú pháp của câu lệnh, nhận tên cột, alias, biểu thức, ordinal (tùy DB). Nếu bind {{:sort}} vào ORDER BY, tùy hệ quản trị CSDL/driver, câu lệnh có thể lỗi cú pháp/semantic hoặc bị hiểu là biểu thức/ordinal theo cách không mong muốn; quan trọng là **không phải** cơ chế an toàn để chọn cột theo người dùng. Đặt trong dấu nháy kép cũng không đổi: đó là string literal, không phải identifier.
+
+Cách đúng là **whitelist ánh xạ** từ mã ngắn do client gửi sang đoạn SQL viết sẵn phía server: ví dụ {{price}} → {{price ASC}}, {{created_desc}} → {{created_at DESC}}. Client chỉ chọn khóa; không ký tự nào của client lọt vào câu lệnh. Hướng ASC/DESC cũng phải whitelist vì đó là keyword, không phải giá trị bind. Cách khác dùng {{CASE}} với tham số bind:
+~~~sql
+ORDER BY CASE WHEN :sort = 'price' THEN price
+              WHEN :sort = 'created_at' THEN created_at
+         END ASC
+~~~
+
+nhưng CASE có thể làm mất khả năng dùng index và phức tạp hơn; với bảng lớn, whitelist hằng số thường tốt hơn. Nếu dùng Spring Data, {{Sort}}/{{Pageable}} thường resolve tên thuộc tính qua metamodel của entity (không nối thẳng SQL), nhưng {{JpaSort.unsafe}} cho phép fragment SQL và là dangerous; native query với {{:sort}} cũng không an toàn. Với cả hai, chỉ cho phép cột/hướng hợp lệ, và nhớ sắp xếp cột chưa index có thể làm chậm/nguy hiểm; giới hạn page size.
+
+### Vì sao các phương án còn lại sai
+- **Phương án 1**: dấu nháy kép/bao quanh là literal, không biến tham số thành identifier; vẫn không chọn được cột an toàn.
+- **Phương án 3**: {{$1}} cũng là placeholder giá trị; driver không map tự động thành tên cột. Nếu DB cho phép ordinal thì đó là số thứ tự, không phải tên cột do client chọn.
+- **Phương án 4**: cờ/API annotation không thay thế whitelist; {{@Column}} mô tả ánh xạ entity, không cho phép dùng chuỗi client làm SQL. Thiếu whitelist vẫn là lỗ hổng.
+
+### Cách sửa đúng
+- Định nghĩa map cố định: mã → hằng số ORDER BY, kèm map hướng ASC/DESC; mặc định một hướng/cột an toàn khi không hợp lệ.
+- Nếu cần biểu thức phức tạp, dùng {{CASE}} với bind và chấp nhận đánh đổi index; hoặc tách query theo từng sort dùng hằng số.
+- Với JPA, dùng {{Sort}}/{{Criteria}}/{{Specification}} với tên thuộc tính hợp lệ, tránh {{JpaSort.unsafe}}; validate trước khi pass.
+- Test: gửi {{sort=price; DROP TABLE...}}, {{sort=(SELECT...)}}, {{sort=price DESC, (SELECT...)}} phải trả về mặc định/an toàn, không 500 lỗi DB và không thực thi SQL phụ.
+- Log/tracking tham số sort bị từ chối để phát hiện dò tấn công; giới hạn số cột/hướng và page size.
+
+### Trả lời mẫu khi phỏng vấn
+ORDER BY là cú pháp, không phải giá trị, nên không bind trực tiếp được tên cột. Tôi dùng whitelist từ mã client sang hằng số SQL, kèm whitelist ASC/DESC; hoặc CASE với bind nếu cần, nhưng cân nhắc index. Với Spring Data, Sort/Criteria qua metamodel thường an toàn hơn, nhưng JpaSort.unsafe và native query với tham số sort vẫn phải tránh. Tôi cũng test các payload injection và giới hạn page size.`
+},
+{
+  id: "qz-security-093",
+  topic: 'security',
+  level: "senior",
+  q: `App SaaS nhiều tenant. Authentication xác thực JWT có {{sub}} và claim tenant đã ký, nhưng service lại lấy tenant từ header {{X-Tenant-Id}} do client gửi rồi query mọi bảng bằng {{WHERE tenant_id = :tenantFromHeader}}. User tenant A đổi header thành tenant B và thấy dữ liệu B. Vì sao và sửa gốc là gì?`,
+  options: [
+      "Header an toàn hơn body vì trình duyệt không cho JS set custom header; nên chỉ cần CORS.",
+      "Nếu tenant ID là UUID khó đoán thì kẻ tấn công không đổi được, nên không cần kiểm tra.",
+      "Tenant là thuộc tính authorization, không phải dữ liệu client được tin; header/query/body do client tự đặt (curl, server-to-server, JS). Phải lấy tenant từ claim JWT đã verify (hoặc session server-side) và kiểm tra user thuộc tenant; luôn lọc dữ liệu theo tenant của principal. Header có thể dùng cho service-to-service sau khi authenticate bằng mTLS/client credentials và token/claim tenant đáng tin, nhưng không cho request user-facing tùy biến.",
+      "CORS ngăn site khác gọi API, nên header tenant không thể bị đổi."
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: tenant phải đến từ chủ thể đã xác thực và được kiểm tra membership, không từ header do client gửi.**
+
+### Vì sao đúng
+Authentication trả lời "ai này"; authorization trả lời "ai này có quyền với đối tượng/tenant này". Tenant là một chiều authorization: dữ liệu của tenant B không được trả cho người dùng của tenant A, dù họ đã đăng nhập hợp lệ. Nếu tenant lấy từ {{X-Tenant-Id}}, người gọi tự chọn tenant. HTTP header là dữ liệu client gửi: {{curl}}, một server-to-server, hoặc JavaScript đều có thể đặt bất kỳ header nào (custom header có thể cần CORS preflight khi đi qua browser, nhưng kẻ tấn công không cần browser). CORS là policy cho browser về việc **đọc response** giữa origins; nó không ngăn client trực tiếp gọi API hay đổi header.
+
+JWT claim tenant chỉ đáng tin nếu token đã verify chữ ký, thời hạn, issuer và người cấp; nếu claim đó nằm trong token do IdP ký và ứng dụng kiểm tra đúng, nó là ngữ cảnh đáng tin. Sau đó vẫn phải kiểm tra user thuộc tenant (membership/role), vì token có thể cũ, user bị xoá khỏi tenant, hoặc claim không cập nhật. Cách chắc: lấy tenant từ principal/server-side session, truyền nó xuống repository/repository factory như một tham số bắt buộc, và đặt điều kiện {{tenant_id = :currentTenant}} trong mọi query; không để service "quên" lọc. Với tenant theo subdomain/path, vẫn phải ánh xạ domain/path sang tenant một cách kiểm soát và kiểm tra membership; đừng chỉ tin header.
+
+Với service-to-service, header có thể chấp nhận nếu caller được authenticate chặt (mTLS, client credentials, mạng tin cậy) và token/claim tenant do phía thứ hai cấp; nhưng đó là khác với request người dùng, nơi client là đối tượng cần bảo vệ.
+
+### Vì sao các phương án còn lại sai
+- **Phương án 1**: trình duyệt chặn một số custom header trong request cross-origin qua CORS preflight, nhưng client khác (curl, app mobile, server) không bị giới hạn đó; và CORS không phải kiểm tra tenant.
+- **Phương án 2**: UUID khó đoán chỉ làm khổ dò tìm, không tạo authorization; nếu attacker biết/đoán được tenant (hoặc lấy từ token/analytics) vẫn xem được. Bảo mật bằng khó đoán là lớp phụ, không thay thế kiểm tra.
+- **Phương án 4**: CORS không ngăn request được gửi; nó kiểm soát response. Attacker dùng curl/tool không qua CORS.
+
+### Cách sửa đúng
+- Xác thực JWT, verify chữ ký/iss/exp/aud, lấy tenant từ claim hoặc session; kiểm tra membership/role.
+- Đưa tenant vào context request sau authentication, buộc repository dùng nó; tránh nhận tenant từ header/body cho request user-facing.
+- Dùng lớp query/tenant filter hàng loạt để quên lọc là lỗi; test hai tenant: user A gọi với header B phải 403/404 và không lộ dữ liệu.
+- Nếu tenant trong URL/subdomain, ánh xạ một cách rõ ràng và vẫn authorize; cân nhắc 404 thay vì 403 để không lộ sự tồn tại.
+- Với service-to-service, dùng mTLS/client credentials và token có claim tenant do gateway/IdP cấp; không dùng header tùy biến từ client.
+- Log/cảnh báo khi request có header tenant khác tenant trong token (có thể là lỗi cấu hình hoặc tấn công).
+
+### Trả lời mẫu khi phỏng vấn
+Tôi phân biệt authentication và authorization. Tenant là authorization: phải lấy từ chủ thể đã verify (JWT claim/session) và kiểm tra membership, không từ header/client gửi. Header hay body đều do client đặt; CORS không ngăn request. Nếu tenant trong token, vẫn phải kiểm tra user thuộc tenant và lọc mọi query theo tenant. Với service-to-service, có thể dùng mTLS/client credentials và token có claim tenant đáng tin, nhưng đó là ngữ cảnh khác. Tôi sẽ test hai tenant và rà repository để chắc chắn không có query quên filter.`
+},
+{
+  id: "qz-security-094",
+  topic: 'security',
+  level: "mid",
+  q: `JWT có claim {{roles: ["ADMIN"]}} (không prefix). Service load authorities đúng chuỗi "ADMIN". Cấu hình URL dùng {{hasRole("ADMIN")}} cho /api/admin/**; user có role ADMIN vẫn 403. Phát biểu nào đúng?`,
+  options: [
+      "hasRole tự thử cả \"ADMIN\" và \"ROLE_ADMIN\" nên lỗi ở chỗ khác, ví dụ JWT không có claim.",
+      "hasRole(\"ADMIN\") kiểm tra authority \"ROLE_ADMIN\" (mặc định thêm tiền tố ROLE_), còn token/authority chỉ có \"ADMIN\"; phải dùng hasAuthority(\"ADMIN\") hoặc chuẩn hoá authority thành ROLE_ADMIN. Đừng đổi GrantedAuthorityDefaults toàn cục chỉ để sửa một chỗ.",
+      "403 là do token hết hạn; hasRole không liên quan.",
+      "hasRole chỉ dùng cho URL, còn @PreAuthorize dùng hasAuthority; cấu hình URL không kiểm tra role."
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: hasRole thêm tiền tố ROLE_ vào tên role; authority chỉ có "ADMIN" không khớp "ROLE_ADMIN", nên phải dùng hasAuthority hoặc chuẩn hoá prefix.**
+
+### Vì sao đúng
+Spring Security phân biệt **role** và **authority**. Thực chất cả hai đều là chuỗi trong {{GrantedAuthority}}; {{hasRole("ADMIN")}} là đường tắt của {{hasAuthority("ROLE_ADMIN")}} — mặc định nó thêm tiền tố {{ROLE_}} vào tên role. {{hasAuthority("ADMIN")}} so đúng chuỗi "ADMIN". Nếu token/JWT converter load authority "ADMIN" (không prefix), thì {{hasRole("ADMIN")}} tìm "ROLE_ADMIN" và không khớp → 403, dù người dùng thật sự là admin. Đây là lỗi cấu hình/khớp tên rất phổ biến, không lỗi xác thực.
+
+Cùng quy tắc cho {{@PreAuthorize("hasRole('ADMIN')")}} và {{hasAnyRole}}; {{hasAuthority}} không thêm prefix. {{GrantedAuthorityDefaults.setRolePrefix("")}} có thể đổi tiền tố mặc định, nhưng nếu dùng lẫn nhiều chỗ/hệ thống thì dễ tạo suy luận sai; tốt hơn chuẩn hoá authority khi load (luôn có {{ROLE_}} nếu dùng hasRole, hoặc luôn không prefix nếu dùng hasAuthority) và nhất quán trong toàn app. Tên role/authority thường phân biệt hoa/thường.
+
+Cần phân biệt 401 và 403: thiếu/không hợp lệ token thường là 401 (hoặc redirect login); đã xác thực nhưng không đủ quyền là 403. Trong tình huống này user đã đăng nhập (có token ADMIN) nên 403 chỉ rõ lỗi authorization/prefix, không phải token hết hạn.
+
+### Vì sao các phương án còn lại sai
+- **Phương án 1**: {{hasRole}} không thử cả hai dạng; nó thêm prefix và so một chuỗi. Nếu JWT thiếu claim thì cũng có thể 403/401 tùy cấu hình, nhưng đó không giải thích tại sao authority "ADMIN" không khớp.
+- **Phương án 3**: 403 do thiếu quyền, không phải token hết hạn (thường 401 hoặc 401/redirect); token có claim ADMIN và đã authenticate.
+- **Phương án 4**: {{hasRole}} dùng cho cả URL và method ({{@PreAuthorize}}); {{@PreAuthorize}} cũng có {{hasRole}}/{{hasAuthority}}, không bắt buộc dùng {{hasAuthority}}.
+
+### Cách sửa đúng
+- Chọn một quy ước: authority có prefix {{ROLE_}} và dùng {{hasRole}}, hoặc không prefix và dùng {{hasAuthority}}; áp dụng nhất quán khi load authority và trong cấu hình.
+- Nếu JWT có claim {{roles}} giá trị "ADMIN", converter có thể map thành {{ROLE_ADMIN}} (hoặc để "ADMIN" và dùng {{hasAuthority}}). Kiểm tra chuỗi thật bằng log/debug (không log token/full PII).
+- Test với {{@WithMockUser(roles = "ADMIN")}} (thêm ROLE_) và {{authorities = "ADMIN"}} (không prefix) để bắt lỗi lệch quy ước; test cả 401/403.
+- Đừng chỉ sửa một endpoint; rà các cấu hình quyền và annotation, vì lỗi prefix lặp lại.
+- Nếu dùng {{GrantedAuthorityDefaults}}, ghi rõ và đảm bảo toàn hệ thống đồng bộ; tốt hơn là normalize ở tầng loader.
+
+### Trả lời mẫu khi phỏng vấn
+Spring Security hasRole thêm tiền tố ROLE_ mặc định, còn hasAuthority so đúng chuỗi. Nếu authority là "ADMIN" mà cấu hình dùng hasRole("ADMIN"), sẽ 403 vì tìm ROLE_ADMIN. Tôi sẽ chuẩn hoá authority khi load hoặc dùng hasAuthority nhất quán, tránh đổi GrantedAuthorityDefaults chỉ tại một chỗ. Tôi cũng test cả roles và authorities, và phân biệt 401 với 403.`
+},
+{
+  id: "qz-security-095",
+  topic: 'security',
+  level: "senior",
+  multi: true,
+  q: `Backend service cần gọi API "{{/api/user-profile}}" để lấy thông tin của người dùng đang đăng nhập trên web. Team dùng OAuth2 client credentials (client_id/secret) để lấy token, rồi truyền {{userId}} từ request vào API. API trả 403 hoặc trả thông tin của service account. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+      "Client credentials hỗ trợ PKCE để bảo mật code, nên có thể dùng cho login user.",
+      "Nếu có userId trong request thì token client credentials đủ để API tin rằng hành động là của user.",
+      "Client credentials là máy-máy; token thể hiện client không phải người dùng, không có authorization request/consent/PKCE và không có ngữ cảnh user. Để hành động thay user, dùng Authorization Code + PKCE (public client) hoặc authorization code có client auth, với scope và resource server kiểm tra subject/quyền; truyền userId trong request không tạo quyền.",
+      "Refresh token trong client credentials flow cung cấp ngữ cảnh user để API phân biệt.",
+      "Client credentials phù hợp khi service gọi API của chính mình với scope app-level và principal là client; khi đó API phải hiểu principal là client, không phải user, và không dùng nó để xử lý yêu cầu của user cụ thể."
+  ],
+  answer: [2,4],
+  explain: `**Đáp án đúng: client credentials là máy-máy, không có ngữ cảnh user; để hành động thay user phải dùng flow có authorization code (và PKCE cho public client), còn client credentials chỉ phù hợp principal là client.**
+
+### Vì sao đúng
+OAuth2 có nhiều grant type. **Client credentials** dùng client_id/secret (hoặc mTLS) để xin token từ token endpoint; không có người dùng, không có authorization page/consent, không có authorization code, và PKCE không áp dụng vì không có code. Token phản ánh client (ví dụ {{sub}}/{{client_id}} là client, {{aud}} là API, {{scope}} là quyền app-level). Nó phù hợp khi service A gọi API của hệ thống chính mình và principal là A, với scope app-level.
+
+Nếu API cần hành động **thay người dùng** (lấy profile của user đang đăng nhập, ghi dữ liệu theo user), cần flow có authorization của người dùng: Authorization Code (với public client dùng PKCE; với confidential client có client authentication) và scope phù hợp. Resource server phải validate token và dùng subject/user context trong token, không tin {{userId}} do client truyền. Truyền {{userId}} trong request mà không kiểm tra là lỗi IDOR: attacker đổi userId để đọc/xem dữ liệu người khác, dù token của họ hợp lệ.
+
+Có **token exchange** (RFC 8693) để hạ quyền/delegate token trong một số hệ thống, nhưng nó cần authorization server/support và không phải cách mặc định; đừng tự làm bằng cách ném userId vào request. Client credentials thường không phát refresh token (hoặc refresh cho client, không phải user); giả định có refresh token user là sai.
+
+### Vì sao các phương án còn lại sai
+- **Phương án 5**: đây thực ra là cách dùng client credentials đúng cho principal client; nhưng nó không giải thích việc dùng để lấy thông tin user cụ thể. Vì câu hỏi có hai phát biểu đúng, phương án này đúng trong phạm vi "phù hợp khi principal là client", không đúng nếu hiểu là thay user.
+- **Phương án 1**: PKCE là phần của authorization code flow cho public client; client credentials không có authorization code để bảo vệ bằng PKCE.
+- **Phương án 2**: {{userId}} trong request là dữ liệu client; token client credentials không khẳng định user đó. API phải authorize resource/user, nếu không sẽ IDOR.
+- **Phương án 4**: refresh token của client credentials (nếu có) thuộc client, không tạo ngữ cảnh user; không dùng để phân biệt user.
+
+### Cách sửa đúng
+- Với hành động thay user: dùng Authorization Code + PKCE (public) hoặc authorization code có client auth (confidential), scope tối thiểu; resource server kiểm tra {{sub}}/user claim và quyền.
+- Với service-to-service: dùng client credentials/mTLS cho principal client, scope app-level, và API hiểu principal là client; không trộn với ngữ cảnh user.
+- Nếu cần delegate/downgrade, xem token exchange và chính sách của IdP; không tự tin userId từ client.
+- Validate audience/scope/issuer; gán role/permission theo token, không theo tham số request.
+- Test: client credentials gọi API "profile user" phải 403 (hoặc 404 theo thiết kế), không trả data user; user flow trả đúng user; thử đổi userId bị từ chối.
+
+### Trả lời mẫu khi phỏng vấn
+Client credentials là grant máy-máy: token là client, không có user, không có authorization code/PKCE. Nếu cần hành động thay user, phải dùng Authorization Code (PKCE với public client) và resource server kiểm tra subject/quyền; truyền userId là IDOR. Client credentials vẫn đúng cho service-to-service với principal client và scope app-level, nhưng không dùng để xử lý yêu cầu của user cụ thể. Tôi cũng xét token exchange nếu hệ thống hỗ trợ, và validate audience/scope.`
+},
+{
+  id: "qz-security-096",
+  topic: 'security',
+  level: "lead",
+  q: `REST GET /api/orders/{id} kiểm tra order thuộc user đăng nhập. Cùng dữ liệu còn được expose qua GraphQL query {{order(id: ...)}} (resolver Node) trả order theo global ID; resolver chỉ gọi repo.findByGlobalId và trả về, không kiểm tra owner. User A đổi id order của B và thấy dữ liệu. Vì sao REST check không chặn và sửa?`,
+  options: [
+      "GraphQL chỉ đọc, không có side effect, nên không cần authorization như REST.",
+      "Global ID là base64/opaque nên không thể đoán; REST check đã đủ nếu dùng cùng schema.",
+      "Chỉ cần rate limit và tắt introspection; đó là cách ngăn đọc dữ liệu người khác.",
+      "GraphQL là entry point riêng; authorization của controller REST không tự áp dụng cho resolver. Phải kiểm tra quyền ở resolver/dataloaders hoặc trong service dùng chung với principal và owner; hoặc giới hạn query chỉ trả order của current user (field/connection scoped) và không expose generic node(id) trả mọi đối tượng. Global ID khó đoán không phải defense."
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: GraphQL là entry point riêng; authorization phải được enforce trong resolver/dataloader/service dùng chung, không trông vào check của REST.**
+
+### Vì sao đúng
+GraphQL nhận query qua một endpoint (thường POST /graphql) và tự phân tích schema, rồi gọi resolver tương ứng. Resolver {{order(id:)}} có thể fetch theo global ID và trả về object mà không biết/không kiểm tra người gọi. Controller REST có kiểm tra owner, nhưng đó chỉ áp cho route REST đó; GraphQL không "qua" controller đó, nên không có check. Đây là IDOR qua một entry point khác: dữ liệu hợp lệ, ID có thể là base64/opaque, nhưng authorization thiếu.
+
+Global ID không phải bí mật bảo mật; nó có thể đoán/suy ra hoặc lộ qua email, log, cache, hoặc API khác. Tắt introspection, rate limit, giới hạn depth giúp giảm lỗi/phát hiện, nhưng không thay thế authorization. Resolver nên nhận authenticated principal (từ context của GraphQL server, không từ field/argument do client tự đặt) và kiểm tra ownership/permission; tốt nhất là một service/authorization policy dùng chung cho REST và GraphQL, hoặc query-level scoping (chỉ trả order của current user). Với DataLoader/batching, phải kiểm tra từng object trong batch, không chỉ lần đầu; nếu resolver dùng {{node(id)}} generic, hạn chế hoặc yêu cầu type/permission.
+
+Cũng cần authorize mutation nếu GraphQL có mutation trả dữ liệu/side effect; read-only không có nghĩa là không cần bảo mật (dữ liệu cá nhân). Test với hai user: user A query id order B phải 403/404 và không trả dữ liệu; test batch/relay connection cũng vậy.
+
+### Vì sao các phương án còn lại sai
+- **Phương án 1**: GraphQL read vẫn đọc dữ liệu cá nhân; thiếu authorization là IDOR, không cần side effect.
+- **Phương án 2**: global ID khó đoán là obscurity; nếu lộ/đoán được, vẫn xem được; REST check không áp cho resolver.
+- **Phương án 3**: rate limit/introspection kiểm soát tải/metadata, không kiểm tra quyền; không ngăn attacker hợp lệ dùng ID của người khác.
+
+### Cách sửa đúng
+- Dùng một authorization service/policy chung cho API và GraphQL; resolver truyền {{principal}} và object/id, kiểm tra ownership/permission.
+- Ưu tiên query scoped: {{myOrders}} chỉ trả của current user; hạn chế {{node(id)}} generic hoặc yêu cầu type/permission rõ ràng.
+- DataLoader: check mỗi key/objects; tránh N+1 và tránh quên check ở batch.
+- Không lấy user/tenant từ argument client nếu có thể; dùng context server-side.
+- Test hai user, single/batch, query/mutation; log từ chối; cân nhắc field-level authorization nếu dữ liệu nhạy cảm.
+- Giữ introspection/rate limit/depth limit như lớp bổ sung, không phải thay thế.
+
+### Trả lời mẫu khi phỏng vấn
+GraphQL là entry point riêng, nên authorization của REST không tự động áp dụng. Resolver phải kiểm tra ownership/permission với principal, ưu tiên query scoped và dùng service/authorization chung; DataLoader phải check batch. Global ID khó đoán không phải defense; introspection/rate limit chỉ lớp bổ sung. Tôi sẽ test hai user cho query, batch và mutation.`
+},
+{
+  id: "qz-security-097",
+  topic: 'security',
+  level: "mid",
+  q: `Security audit báo "bcrypt lỗi thời, phải dùng Argon2id". Team đang cân nhắc đổi toàn bộ hệ thống ngay. Phát biểu nào đúng nhất?`,
+  options: [
+      "bcrypt bị phá hoàn toàn nên buộc phải đổi ngay; Argon2id khắc phục mọi vấn đề và không cần cấu hình.",
+      "Argon2id không dùng bộ nhớ, chỉ cần iterations cao; bcrypt chỉ khác là chậm hơn.",
+      "Argon2id là memory-hard, thường được khuyến nghị cho lưu mật khẩu mới vì tăng chi phí trên GPU/ASIC; bcrypt vẫn chấp nhận được với cost đủ cao và salt per-user, không phải \"lỗi thời\" tuyệt đối. Chọn theo yêu cầu/OWASP, benchmark trên hardware production, lưu tham số trong hash, nâng cấp/rehash trên lần đăng nhập thành công; không đổi vô cớ và không quên chi phí/DoS.",
+      "Salt là tùy chọn nếu cost đủ cao; pepper thay thế được salt và không cần lưu gì."
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Argon2id là memory-hard và thường được ưu tiên cho mật khẩu mới; bcrypt vẫn chấp nhận được với cost/salt tốt, không phải lỗi thời tuyệt đối. Chọn theo yêu cầu, benchmark và có kế hoạch nâng cấp.**
+
+### Vì sao đúng
+Mật khẩu phải được hash bằng hàm một chiều, chậm/đắt theo thiết kế, và salt per-user. Mục đích: nếu database rò rỉ, kẻ tấn công không dùng được mật khẩu plaintext và phải brute force/rainbow table; hàm chậm và memory-hard làm chi phí mỗi lần thử tăng. bcrypt là hàm dựa trên Blowfish, có salt nhúng trong chuỗi hash và cost factor (số vòng lặp); nó đã được dùng lâu và vẫn được chấp nhận nếu cost đủ cao (OWASP liệt kê bcrypt với work factor trong các lựa chọn). Argon2id là Argon2 chế độ memory-hard (kết hợp time/memory/parallelism), khai báo bộ nhớ để làm khó GPU/ASIC; thường được khuyến nghị cho mật khẩu mới. "Lưu trữ tham số" quan trọng: chuỗi hash/PHC của bcrypt/Argon2 chứa thuật toán, cost/memory/iterations, salt, nên verify vẫn hoạt động sau khi đổi mặc định; nâng cấp có thể rehash trên lần đăng nhập thành công.
+
+Nhưng "bcrypt lỗi thời" là khái quát quá mức: bcrypt không bị "phá" theo nghĩa ngược lại; nó có giới hạn 72 byte đầu vào (mật khẩu dài bị cắt), RAM cố định nhỏ hơn nhiều so với Argon2, và không memory-hard bằng. Với hệ thống cũ, đổi ngay tất cả có thể gây rủi ro vận hành/dowtime và không cần thiết nếu bcrypt cost đủ; cần đánh giá chi phí, hardware, login latency, DoS (Argon2 tốn RAM/CPU, spam login có thể gây tải), và khả năng hỗ trợ nhiều thuật toán trong quá trình chuyển. Không dùng fast hash (MD5/SHA-256 đơn thuần) cho mật khẩu; salt là bắt buộc và không cần bí mật; pepper là bí mật server-side bổ sung (không thay thế salt), quản lý/rotate cẩn thận.
+
+### Vì sao các phương án còn lại sai
+- **Phương án 1**: bcrypt không bị phá hoàn toàn; Argon2id không "khắc phục mọi vấn đề" và vẫn cần cấu hình/benchmark; đổi ngay không phải lựa chọn duy nhất.
+- **Phương án 2**: Argon2id dùng bộ nhớ (memory-hard), không chỉ iterations; bcrypt khác ở cả thiết kế/cost/72-byte.
+- **Phương án 4**: salt là bắt buộc để chống rainbow table/giống nhau; pepper không thay thế salt (pepper là bí mật bổ sung, cần quản lý).
+
+### Cách sửa đúng
+- Chọn thuật toán theo OWASP/kinh nghiệm và khả năng vận hành; Argon2id cho mật khẩu mới nếu hệ thống hỗ trợ, bcrypt vẫn acceptable với cost đủ cao.
+- Đo benchmark trên hardware production: thời gian hash/verify, RAM/CPU, tải đăng nhập; chọn tham số đạt mục tiêu latency mà không làm DoS dễ.
+- Lưu tham số trong hash; hỗ trợ nhiều thuật toán/prefix; rehash khi login thành công nếu tham số/algorithm cũ; không reset toàn bộ người dùng chỉ vì đổi thuật toán (trừ khi nghi ngờ bẻ khóa).
+- Dùng thư viện/PasswordEncoder của framework, không tự triển khai; so sánh bằng {{matches}}/constant-time như thư viện cung cấp.
+- Salt per-user, ngẫu nhiên, lưu kèm hash; pepper tùy chọn ở secret manager, không cùng DB nếu có thể; không log mật khẩu.
+- Test: hash/verify, mật khẩu dài/unicode, salt khác nhau cho cùng mật khẩu, nâng cấp rehash; giám sát tải/CPU/RAM.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không thấy bcrypt là lỗi thời tuyệt đối; nó vẫn chấp nhận được với cost đủ cao và salt. Argon2id memory-hard thường được ưu tiên cho mật khẩu mới vì khó hơn với GPU/ASIC, nhưng cần benchmark, tham số và kế hoạch nâng cấp; có thể rehash trên login thành công thay vì reset tất cả. Salt bắt buộc, pepper tùy chọn; không dùng fast hash. Tôi sẽ cân nhắc chi phí/DoS và hỗ trợ nhiều thuật toán trong quá trình chuyển.`
+}
 );
 
 
