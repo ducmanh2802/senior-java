@@ -55,4 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Validation OK; no edits applied (existing content passes schema).
+- check-owned: OK; validate OK; build-light-index regenerated. Content items listed reviewed; automated checks passed.

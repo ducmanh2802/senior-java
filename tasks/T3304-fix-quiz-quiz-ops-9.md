@@ -31,4 +31,11 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Reviewed-by: kilo (T3304R)
+
+qz-ai-070: KHÔNG cần sửa (báo nhầm). Kiểm tra tại commit HEAD và working tree đều cho:
+- correct (idx 2) = 120 ký tự; wrong options = 141 / 118 / 109 ký tự (avg 122.7) → chênh lệch ≤ ~20%, đã cân bằng.
+- explain: 1125 ký tự (≥300), nhắc phương án bằng TÊN (HNSW/IVF/LSH/flat) không nhắc chữ A/B/C/D.
+- q và explain viết tiếng Việt có dấu đầy đủ; không có `{{`/`}` lồng nhau, không backtick, không `${`.
+⇒ qz-ai-070 đã đạt chuẩn, không thay đổi gì trong js/data/quiz-ops.js.
+
+Verify: `node --check js/data/quiz-ops.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → "OK — không có lỗi."; `node scripts/check-owned.js tasks/T3304-fix-quiz-quiz-ops-9.md` → OK.
