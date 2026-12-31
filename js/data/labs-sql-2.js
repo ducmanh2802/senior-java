@@ -14099,4 +14099,68 @@ UPDATE doctor_slot SET booked = booked + 1
   ],
   tags: ['postgresql', 'serializable', 'ssi', 'predicate-lock', 'sireadlock', 'serialization-failure', '40001', 'write-skew', 'seq-scan', 'index', 'retry', 'hikaricp', 'booking'],
 }
+,
+{
+  id: 'lab-sql-139',
+  category: 'sql',
+  title: 'Báo cáo chậm do thống kê lỗi thời',
+  level: 'senior',
+  scenario: `**Tóm tắt:** PostgreSQL chọn Nested Loop vì thống kê cũ cho rằng bảng chỉ có 120 dòng trong khi thực tế 1.800.000 dòng; ANALYZE cập nhật thống kê và autovacuum_analyze_scale_factor theo bảng sửa kế hoạch.
+
+Bối cảnh: hệ thống báo cáo doanh thu, bảng orders 1.800.000 bản ghi. Query báo cáo chạy 45 giây. EXPLAIN ANALYZE cho thấy Nested Loop với rows ước lượng 120 nhưng thực tế 1.800.000.`,
+  artifacts: [{ name: 'explain.txt', lang: 'text', content: `EXPLAIN ANALYZE SELECT ... FROM orders o JOIN customers c ON o.customer_id = c.id WHERE o.created_at > '2025-01-01';
+Nested Loop  (cost=... rows=120 actual rows=1800000 time=45s)
+  -> Seq Scan on orders o (rows=120 actual rows=1800000)
+  -> Index Scan on customers c (rows=1 actual rows=1)` }],
+  questions: ['Nguyên nhân gốc là gì? Dẫn chứng từ artifact.', 'Bạn sẽ sửa thế nào, ngắn hạn và dài hạn?'],
+  hints: ['Thống kê pg_class/pg_stat_user_tables bị cũ.', 'Chạy ANALYZE và điều chỉnh autovacuum_analyze_scale_factor.'],
+  answer: `### Nguyên nhân gốc
+Thống kê lỗi thời làm planner ước lượng sai.
+
+### Dẫn chứng
+EXPLAIN ANALYZE rows=120 actual rows=1800000.
+
+### Cách sửa
+ANALYZE orders; ALTER TABLE orders SET (autovacuum_analyze_scale_factor = 0.01).
+
+### Phòng ngừa
+Giám sát pg_stat_user_tables.last_analyze; cảnh báo khi stale.`,
+  rubric: ['Nhận diện thống kê cũ', 'Chứng minh rows lệch', 'Đề xuất ANALYZE + autovacuum scale factor', 'Phòng ngừa monitoring'],
+  tags: ['postgresql', 'explain', 'analyze', 'autovacuum', 'statistics'],
+},
+{
+  id: 'lab-sql-140',
+  category: 'sql',
+  title: 'Bảng bị bloat do transaction mở lâu',
+  level: 'senior',
+  scenario: `**Tóm tắt:** Session idle in transaction 6 giờ giữ snapshot, n_dead_tup tăng, query chậm dần; đặt idle_in_transaction_session_timeout và sửa code giữ transaction.
+
+Bối cảnh: pg_stat_activity có session idle in transaction 6 giờ. n_dead_tup tăng. Query chậm dần.`,
+  artifacts: [{ name: 'pg_stat_activity.txt', lang: 'text', content: `state: idle in transaction
+duration: 6 hours
+n_dead_tup: 500000
+query: SELECT ... FROM orders
+backend_start: 2025-12-31 09:00:00
+xact_start: 2025-12-31 09:00:00
+state_change: 2025-12-31 09:00:05
+wait_event: none
+idle since 6 hours, holding snapshot
+dead tuples accumulated 500000
+vacuum cannot reclaim` }],
+  questions: ['Nguyên nhân gốc là gì? Dẫn chứng từ artifact.', 'Bạn sẽ sửa thế nào, ngắn hạn và dài hạn?'],
+  hints: ['Transaction giữ snapshot.', 'idle_in_transaction_session_timeout.'],
+  answer: `### Nguyên nhân gốc
+Transaction mở lâu giữ snapshot, gây bloat.
+
+### Dẫn chứng
+idle in transaction 6 giờ, n_dead_tup 500000.
+
+### Cách sửa
+SET idle_in_transaction_session_timeout = '5min'; sửa code không giữ transaction.
+
+### Phòng ngừa
+Giám sát long-running transactions; alert.`,
+  rubric: ['Nhận diện idle in transaction', 'Chứng minh n_dead_tup', 'Đề xuất timeout + sửa code', 'Phòng ngừa monitoring'],
+  tags: ['postgresql', 'bloat', 'idle-in-transaction', 'vacuum'],
+}
 );

@@ -5473,6 +5473,8 @@ window.DATA_INDEX = {
     ["lab-sql-136","sql","Python fetch 50 triệu dòng Oracle với arraysize 100: 500 nghìn lượt đi-về, tkprof cho thấy fetch chiếm 95%","senior"],
     ["lab-sql-137","sql","Tìm vận đơn theo đầu mã từ 0,08 ms lên 11 giây sau khi chuyển cụm PostgreSQL 12 sang 16: database mới dùng collation en_US.UTF-8, B-tree không còn phục vụ LIKE tiền tố","senior"],
     ["lab-sql-138","sql","Bật SERIALIZABLE để chống đặt trùng lịch khám: 31% request lỗi 40001 lúc 07:00 vì Seq Scan giữ SIReadLock cả bảng và code không retry","senior"],
+    ["lab-sql-139","sql","Báo cáo chậm do thống kê lỗi thời","senior"],
+    ["lab-sql-140","sql","Bảng bị bloat do transaction mở lâu","senior"],
     ["lab-incident-001","incident","Ngân hàng đối tác chậm, cả luồng thanh toán sập và khách bị trừ tiền hai lần","senior"],
     ["lab-incident-002","incident","Flash sale 12:00: retry không backoff biến 2,400 request thành 27,000 request mỗi giây","senior"],
     ["lab-incident-003","incident","Consumer hạch toán đứng hình: lag Kafka 1.6 triệu, rebalance liên tục","senior"],
