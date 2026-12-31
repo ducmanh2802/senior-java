@@ -15846,5 +15846,1266 @@ class ProductService {
 - Test tự động: gọi @Cacheable method, sửa kết quả trả về, gọi lại, kiểm tra dữ liệu không bị thay đổi.`,
   related: ['spring-001'],
   tags: ['spring', 'cacheable', 'cache', 'mutable', 'bug']
+},
+{
+  id: 'bug-079',
+  title: 'Đổi điểm thưởng: batch Kafka chạy quá max.poll.interval.ms, pod khác xử lý lại, dedup chỉ nằm trong RAM nên khách bị trừ điểm hai lần',
+  domain: 'Bán lẻ / Loyalty (Kafka consumer)',
+  level: 'senior',
+  severity: 'P1',
+  minutes: 35,
+  story: `**Bối cảnh dự án:** Chuỗi điện máy hư cấu Sao Việt có app thành viên 3,2 triệu khách. Khi khách bấm "Đổi 2.000 điểm lấy voucher 100.000đ", app gửi một sự kiện vào topic {{points-redeem-requested}} (12 partition); mỗi sự kiện có {{eventId}} do app sinh đúng một lần. Service {{loyalty-redeem}} (4 pod, consumer group {{loyalty-redeem}}, vòng poll tự viết bằng KafkaConsumer, Kafka client 3.6) xử lý từng record: gọi {{risk-service}} chấm điểm gian lận (chỉ đọc, bình thường 40 ms), rồi trong một transaction trừ điểm ở {{customer_points}} và ghi một dòng {{points_ledger}}. Offset chỉ được commit sau khi xử lý xong **cả batch** ({{max-poll-records: 200}}). Để "chống trùng", mỗi pod nhớ các {{eventId}} đã xử lý trong một cache Caffeine **nằm trong RAM của pod đó**.
+
+**Sự cố:** Tối 20/12, chương trình "đổi điểm x2" làm {{risk-service}} chậm, trung bình 1,6 giây mỗi lần gọi. Một batch 200 record cần khoảng 320 giây, vượt {{max.poll.interval.ms}} = 300.000 ms (5 phút, giá trị mặc định). Từ 19:07 đến 19:54 consumer group rebalance liên tục, lag toàn group tăng từ khoảng 2.400 lên 41.210. Đối soát lúc 21:30: **1.284 sự kiện bị trừ điểm 2 lần, 97 sự kiện bị trừ 3 lần**, tổng 2.956.000 điểm trừ thừa và 1.478 voucher phát thừa; tổng đài nhận hơn 600 cuộc gọi phản ánh.
+
+**Nhiệm vụ của bạn:**
+1. Đọc log hai pod, output {{kafka-consumer-groups.sh}}, kết quả đối soát và code {{RedeemWorker}}: vì sao pod-c xử lý lại các record mà pod-a đã trừ điểm, và vì sao cache chống trùng không chặn được?
+2. Sửa {{RedeemWorker}} (không sửa phần hạ tầng): (a) chống trùng **bền vững và nguyên tử** bằng bảng {{processed_event}}: gọi {{tx.insertProcessedEvent}} (mô phỏng {{INSERT ... ON CONFLICT DO NOTHING}}) **trong cùng transaction** với việc trừ điểm; (b) một batch không được giữ consumer quá {{max.poll.interval.ms}}: hết ngân sách thời gian thì dừng, {{seek}} về record chưa xử lý, commit phần đã xong rồi poll lại.
+3. Bấm **Chạy test**: broker, group coordinator và đồng hồ đều là đồ giả, rebalance được kích hoạt tường minh nên kết quả luôn giống nhau giữa các lần chạy.`,
+  artifacts: [
+    { name: 'loyalty-redeem-pod-a.log', lang: 'text', content: `2026-12-20 19:07:12.481 INFO  [redeem-loop] o.a.k.c.c.internals.ConsumerCoordinator : [Consumer clientId=consumer-loyalty-redeem-1, groupId=loyalty-redeem] Adding newly assigned partitions: points-redeem-requested-7
+2026-12-20 19:07:12.503 INFO  [redeem-loop] vn.saoviet.loyalty.RedeemWorker : polled 200 records partition=7 offsets=884200..884399
+2026-12-20 19:07:14.109 INFO  [redeem-loop] vn.saoviet.loyalty.RedeemWorker : REDEEM ok offset=884200 event=RDM-0418811 customer=C-0318842 points=2000 risk=1601ms
+2026-12-20 19:07:15.783 INFO  [redeem-loop] vn.saoviet.loyalty.RedeemWorker : REDEEM ok offset=884201 event=RDM-0418812 customer=C-1177205 points=2000 risk=1672ms
+2026-12-20 19:07:17.351 INFO  [redeem-loop] vn.saoviet.loyalty.RedeemWorker : REDEEM ok offset=884202 event=RDM-0418813 customer=C-0904417 points=2000 risk=1566ms
+...
+2026-12-20 19:12:11.274 INFO  [redeem-loop] vn.saoviet.loyalty.RedeemWorker : REDEEM ok offset=884386 event=RDM-0418997 customer=C-2210934 points=2000 risk=1590ms
+2026-12-20 19:12:12.507 WARN  [kafka-coordinator-heartbeat-thread | loyalty-redeem] o.a.k.c.c.internals.ConsumerCoordinator : [Consumer clientId=consumer-loyalty-redeem-1, groupId=loyalty-redeem] consumer poll timeout has expired. This means the time between subsequent calls to poll() was longer than the configured max.poll.interval.ms, which typically implies that the poll loop is spending too much time processing messages. You can address this either by increasing max.poll.interval.ms or by reducing the maximum size of batches returned in poll() with max.poll.records.
+2026-12-20 19:12:12.508 INFO  [kafka-coordinator-heartbeat-thread | loyalty-redeem] o.a.k.c.c.internals.ConsumerCoordinator : [Consumer clientId=consumer-loyalty-redeem-1, groupId=loyalty-redeem] Member consumer-loyalty-redeem-1-0b7d41c2-6f1e-4c55-9a43-2d8f0e7c1b90 sending LeaveGroup request to coordinator kafka-2:9092 (id: 2147483645 rack: null) due to consumer poll timeout has expired.
+2026-12-20 19:12:12.869 INFO  [redeem-loop] vn.saoviet.loyalty.RedeemWorker : REDEEM ok offset=884387 event=RDM-0418998 customer=C-0077312 points=2000 risk=1593ms
+...
+2026-12-20 19:12:32.950 INFO  [redeem-loop] vn.saoviet.loyalty.RedeemWorker : REDEEM ok offset=884399 event=RDM-0419010 customer=C-1532208 points=2000 risk=1612ms
+2026-12-20 19:12:32.958 INFO  [redeem-loop] o.a.k.c.c.internals.ConsumerCoordinator : [Consumer clientId=consumer-loyalty-redeem-1, groupId=loyalty-redeem] Failing OffsetCommit request since the consumer is not part of an active group
+2026-12-20 19:12:32.961 WARN  [redeem-loop] vn.saoviet.loyalty.RedeemWorker : commit failed, records will be redelivered: org.apache.kafka.clients.consumer.CommitFailedException: Offset commit cannot be completed since the consumer is not part of an active group for auto partition assignment; it is likely that the consumer was kicked out of the group.
+2026-12-20 19:12:32.977 INFO  [redeem-loop] o.a.k.c.c.internals.ConsumerCoordinator : [Consumer clientId=consumer-loyalty-redeem-1, groupId=loyalty-redeem] Lost previously assigned partitions points-redeem-requested-7
+2026-12-20 19:12:35.640 INFO  [redeem-loop] o.a.k.c.c.internals.ConsumerCoordinator : [Consumer clientId=consumer-loyalty-redeem-1, groupId=loyalty-redeem] Adding newly assigned partitions: points-redeem-requested-3` },
+    { name: 'loyalty-redeem-pod-c.log', lang: 'text', content: `2026-12-20 19:12:15.233 INFO  [redeem-loop] o.a.k.c.c.internals.ConsumerCoordinator : [Consumer clientId=consumer-loyalty-redeem-1, groupId=loyalty-redeem] Adding newly assigned partitions: points-redeem-requested-7
+2026-12-20 19:12:15.241 INFO  [redeem-loop] o.a.k.c.c.internals.ConsumerCoordinator : [Consumer clientId=consumer-loyalty-redeem-1, groupId=loyalty-redeem] Setting offset for partition points-redeem-requested-7 to the committed offset FetchPosition{offset=884200, offsetEpoch=Optional[41], currentLeader=LeaderAndEpoch{leader=Optional[kafka-1:9092 (id: 1 rack: null)], epoch=41}}
+2026-12-20 19:12:15.250 INFO  [redeem-loop] vn.saoviet.loyalty.RedeemWorker : polled 200 records partition=7 offsets=884200..884399
+2026-12-20 19:12:15.251 DEBUG [redeem-loop] vn.saoviet.loyalty.DedupCache : miss event=RDM-0418811 (cache size=0)
+2026-12-20 19:12:16.873 INFO  [redeem-loop] vn.saoviet.loyalty.RedeemWorker : REDEEM ok offset=884200 event=RDM-0418811 customer=C-0318842 points=2000 risk=1619ms
+2026-12-20 19:12:16.874 DEBUG [redeem-loop] vn.saoviet.loyalty.DedupCache : miss event=RDM-0418812 (cache size=1)
+2026-12-20 19:12:18.551 INFO  [redeem-loop] vn.saoviet.loyalty.RedeemWorker : REDEEM ok offset=884201 event=RDM-0418812 customer=C-1177205 points=2000 risk=1676ms
+...
+2026-12-20 19:17:13.402 INFO  [redeem-loop] vn.saoviet.loyalty.RedeemWorker : REDEEM ok offset=884386 event=RDM-0418997 customer=C-2210934 points=2000 risk=1604ms
+2026-12-20 19:17:15.254 WARN  [kafka-coordinator-heartbeat-thread | loyalty-redeem] o.a.k.c.c.internals.ConsumerCoordinator : [Consumer clientId=consumer-loyalty-redeem-1, groupId=loyalty-redeem] consumer poll timeout has expired. This means the time between subsequent calls to poll() was longer than the configured max.poll.interval.ms, which typically implies that the poll loop is spending too much time processing messages. You can address this either by increasing max.poll.interval.ms or by reducing the maximum size of batches returned in poll() with max.poll.records.
+2026-12-20 19:17:15.255 INFO  [kafka-coordinator-heartbeat-thread | loyalty-redeem] o.a.k.c.c.internals.ConsumerCoordinator : [Consumer clientId=consumer-loyalty-redeem-1, groupId=loyalty-redeem] Member consumer-loyalty-redeem-1-7a90e3d4-1c2b-4f8e-b6d1-55e0c9a1f342 sending LeaveGroup request to coordinator kafka-2:9092 (id: 2147483645 rack: null) due to consumer poll timeout has expired.` },
+    { name: 'kafka-consumer-groups-19h54.txt', lang: 'bash', content: `$ kafka-consumer-groups.sh --bootstrap-server kafka-1:9092 --describe --group loyalty-redeem
+
+GROUP           TOPIC                    PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG   CONSUMER-ID                                                    HOST          CLIENT-ID
+loyalty-redeem  points-redeem-requested  0          903118          906240          3122  consumer-loyalty-redeem-1-5e0a2c71-88d4-4b0e-a1f9-0c3d7b2e9a11  /10.42.2.31   consumer-loyalty-redeem-1
+loyalty-redeem  points-redeem-requested  1          899874          903466          3592  consumer-loyalty-redeem-1-5e0a2c71-88d4-4b0e-a1f9-0c3d7b2e9a11  /10.42.2.31   consumer-loyalty-redeem-1
+loyalty-redeem  points-redeem-requested  2          901552          904937          3385  consumer-loyalty-redeem-1-5e0a2c71-88d4-4b0e-a1f9-0c3d7b2e9a11  /10.42.2.31   consumer-loyalty-redeem-1
+loyalty-redeem  points-redeem-requested  3          900310          903880          3570  consumer-loyalty-redeem-1-c41f0b62-3a7e-4d19-9e85-6b2a1d0f7c33  /10.42.1.23   consumer-loyalty-redeem-1
+loyalty-redeem  points-redeem-requested  4          902047          905358          3311  consumer-loyalty-redeem-1-c41f0b62-3a7e-4d19-9e85-6b2a1d0f7c33  /10.42.1.23   consumer-loyalty-redeem-1
+loyalty-redeem  points-redeem-requested  5          898761          902229          3468  consumer-loyalty-redeem-1-c41f0b62-3a7e-4d19-9e85-6b2a1d0f7c33  /10.42.1.23   consumer-loyalty-redeem-1
+loyalty-redeem  points-redeem-requested  6          901903          905110          3207  -                                                              -             -
+loyalty-redeem  points-redeem-requested  7          885000          888655          3655  -                                                              -             -
+loyalty-redeem  points-redeem-requested  8          900486          903985          3499  -                                                              -             -
+loyalty-redeem  points-redeem-requested  9          902655          905895          3240  consumer-loyalty-redeem-1-e8b37d15-0f4c-4a62-8d2e-91c5f6a0b7d4  /10.42.4.40   consumer-loyalty-redeem-1
+loyalty-redeem  points-redeem-requested  10         899120          902518          3398  consumer-loyalty-redeem-1-e8b37d15-0f4c-4a62-8d2e-91c5f6a0b7d4  /10.42.4.40   consumer-loyalty-redeem-1
+loyalty-redeem  points-redeem-requested  11         901377          905140          3763  consumer-loyalty-redeem-1-e8b37d15-0f4c-4a62-8d2e-91c5f6a0b7d4  /10.42.4.40   consumer-loyalty-redeem-1
+
+# Ghi chú của SRE: partition 7 lúc 19:07 có CURRENT-OFFSET 884200; sau 47 phút chỉ tiến 800 offset.
+# Partition 6, 7, 8 đang chuyển chủ (member cũ vừa bị đá vì poll timeout). Tổng LAG 12 partition = 41210.` },
+    { name: 'doi-soat-diem-2026-12-20.sql', lang: 'sql', content: `-- Đối soát lúc 21:30 ngày 20/12: sự kiện đổi điểm bị trừ nhiều hơn một lần
+-- points_ledger.event_id chỉ có index thường (idx_points_ledger_event), KHÔNG có UNIQUE
+SELECT so_lan_tru, count(*) AS so_su_kien, sum(diem_tru_thua) AS diem_tru_thua
+FROM (
+    SELECT event_id, count(*) AS so_lan_tru, (count(*) - 1) * min(points) AS diem_tru_thua
+    FROM points_ledger
+    WHERE type = 'REDEEM' AND created_at >= '2026-12-20 19:00:00+07'
+    GROUP BY event_id
+    HAVING count(*) > 1
+) d
+GROUP BY so_lan_tru
+ORDER BY so_lan_tru;
+
+--  so_lan_tru | so_su_kien | diem_tru_thua
+-- ------------+------------+---------------
+--           2 |       1284 |       2568000
+--           3 |         97 |        388000
+-- (2 rows)
+-- Tổng điểm trừ thừa: 2.956.000. Voucher phát thừa: 1.284 + 97 x 2 = 1.478
+
+-- Một sự kiện bị trừ 2 lần: hai pod khác nhau, cách nhau 5 phút
+SELECT event_id, customer_id, points, created_at, processed_by
+FROM points_ledger WHERE event_id = 'RDM-0418811';
+
+--   event_id   | customer_id | points |         created_at         |   processed_by
+-- -------------+-------------+--------+----------------------------+------------------
+--  RDM-0418811 | C-0318842   |   2000 | 2026-12-20 19:07:14.102+07 | loyalty-redeem-a
+--  RDM-0418811 | C-0318842   |   2000 | 2026-12-20 19:12:16.866+07 | loyalty-redeem-c
+-- (2 rows)` },
+    { name: 'application.yml', lang: 'yaml', content: `spring:
+  kafka:
+    bootstrap-servers: kafka-1:9092,kafka-2:9092,kafka-3:9092
+    consumer:
+      group-id: loyalty-redeem
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+      max-poll-records: 200            # lúc bình thường: 200 record x 40 ms = 8 giây mỗi batch
+      properties:
+        max.poll.interval.ms: 300000   # mặc định của Kafka client: tối đa 5 phút giữa hai lần poll()
+        session.timeout.ms: 45000      # mặc định từ Kafka 3.0
+
+loyalty:
+  dedup-cache:                         # Caffeine, mỗi pod một cache riêng trong RAM
+    maximum-size: 500000
+    expire-after-write: 30m
+
+risk-client:
+  base-url: http://risk-service:8080
+  read-timeout: 5s` },
+  ],
+  starter: `// ===== Hạ tầng mô phỏng Kafka + PostgreSQL (đã có sẵn trong dự án, KHÔNG cần sửa) =====
+
+/** Đồng hồ giả: "risk-service chậm 1 giây" chỉ cộng 1000 vào đồng hồ, không chờ thật. */
+final class FakeClock {
+    private long now;
+    private final List<Runnable> onTick = new ArrayList<>();
+    long millis() { return now; }
+    void advance(long ms) {
+        now += ms;
+        for (Runnable r : new ArrayList<>(onTick)) r.run();
+    }
+    void onTick(Runnable r) { onTick.add(r); }
+}
+
+/** Một record trên topic points-redeem-requested: khách đổi điểm lấy voucher. */
+final class RedeemEvent {
+    final long offset;
+    final String eventId;     // app sinh MỘT lần cho mỗi yêu cầu đổi điểm; giao lại vẫn giữ nguyên
+    final String customerId;
+    final long points;
+    RedeemEvent(long offset, String eventId, String customerId, long points) {
+        this.offset = offset; this.eventId = eventId; this.customerId = customerId; this.points = points;
+    }
+}
+
+class CommitFailedException extends RuntimeException {
+    CommitFailedException() {
+        super("Offset commit cannot be completed since the consumer is not part of an active group for auto partition assignment; it is likely that the consumer was kicked out of the group.");
+    }
+}
+
+/** Broker + group coordinator giả: topic 1 partition, consumer group loyalty-redeem. */
+final class FakeBroker {
+    final FakeClock clock;
+    final long maxPollIntervalMs;
+    final List<RedeemEvent> log = new ArrayList<>();
+    final List<String> journal = new ArrayList<>();          // nhật ký group, in ra khi test FAIL
+    final LinkedHashSet<String> members = new LinkedHashSet<>();
+    final Map<String, Long> batchStartedAt = new HashMap<>(); // member đang xử lý batch: lúc poll trả record
+    long committed = 0;        // offset group đã commit (= record tiếp theo cần đọc)
+    String owner;              // member đang giữ partition
+    int generation = 0;
+    int pollTimeouts = 0;      // số lần member bị đá vì quá max.poll.interval.ms
+    int commitFailures = 0;    // số lần commitSync ném CommitFailedException
+
+    FakeBroker(FakeClock clock, long maxPollIntervalMs) {
+        this.clock = clock;
+        this.maxPollIntervalMs = maxPollIntervalMs;
+        clock.onTick(this::heartbeatThread);
+    }
+
+    void append(String eventId, String customerId, long points) {
+        log.add(new RedeemEvent(log.size(), eventId, customerId, points));
+    }
+
+    FakeConsumer consumer(String member) { return new FakeConsumer(this, member); }
+
+    /** Giống heartbeat thread của KafkaConsumer: quá max.poll.interval.ms chưa gọi poll() lại thì rời group. */
+    private void heartbeatThread() {
+        if (owner == null) return;
+        Long started = batchStartedAt.get(owner);
+        if (started != null && clock.millis() - started > maxPollIntervalMs) {
+            pollTimeouts++;
+            journal.add("t=" + clock.millis() + " " + owner + " consumer poll timeout has expired, LeaveGroup");
+            leave(owner);
+        }
+    }
+
+    /** Member rời group (poll timeout, pod chết, mất mạng...). Partition chuyển cho member còn lại. */
+    void leave(String member) {
+        members.remove(member);
+        batchStartedAt.remove(member);
+        if (member.equals(owner)) rebalance();
+    }
+
+    void join(String member) {
+        if (members.add(member) && owner == null) rebalance();
+    }
+
+    private void rebalance() {
+        generation++;
+        owner = members.isEmpty() ? null : members.iterator().next();
+        journal.add("t=" + clock.millis() + " rebalance gen=" + generation + " partition giao cho " + (owner == null ? "(chưa có ai)" : owner));
+    }
+}
+
+/** API tối giản giống KafkaConsumer: poll, commitSync, seek. */
+final class FakeConsumer {
+    private final FakeBroker b;
+    final String name;
+    private int generation = -1;
+    private long position;
+
+    FakeConsumer(FakeBroker b, String name) { this.b = b; this.name = name; }
+
+    List<RedeemEvent> poll(int maxRecords) {
+        b.batchStartedAt.remove(name);
+        b.join(name);                                   // bị đá khỏi group thì poll() sẽ join lại
+        if (!name.equals(b.owner)) { generation = -1; return new ArrayList<>(); }
+        if (generation != b.generation) {               // vừa được giao partition
+            generation = b.generation;
+            position = b.committed;                     // đọc tiếp từ offset đã commit
+            b.journal.add("t=" + b.clock.millis() + " " + name + " đọc từ committed offset " + position);
+        }
+        int from = (int) position, to = (int) Math.min(b.log.size(), position + maxRecords);
+        position = to;
+        if (from < to) b.batchStartedAt.put(name, b.clock.millis());
+        return new ArrayList<>(b.log.subList(from, to));
+    }
+
+    /** Commit offset của record TIẾP THEO cần đọc. Ném CommitFailedException nếu đã mất partition. */
+    void commitSync(long nextOffset) {
+        if (!name.equals(b.owner) || generation != b.generation) {
+            b.commitFailures++;
+            b.journal.add("t=" + b.clock.millis() + " " + name + " commitSync(" + nextOffset + ") ném CommitFailedException");
+            throw new CommitFailedException();
+        }
+        b.committed = nextOffset;
+    }
+
+    /** Lần poll() sau đọc từ offset này (dùng khi dừng batch giữa chừng). */
+    void seek(long offset) { position = offset; }
+}
+
+/** risk-service (chấm điểm gian lận, CHỈ ĐỌC). Mỗi lần gọi tốn latencyMs trên đồng hồ giả. */
+final class RiskClient {
+    private final FakeClock clock;
+    final long latencyMs;
+    int calls = 0;
+    /** Test dùng: chạy trong lúc một lời gọi risk-service đang chờ (tham số = customerId), để cho việc khác xen vào giữa. */
+    Consumer<String> duringCheck = c -> { };
+    RiskClient(FakeClock clock, long latencyMs) { this.clock = clock; this.latencyMs = latencyMs; }
+    void check(String customerId) { calls++; duringCheck.accept(customerId); clock.advance(latencyMs); }
+}
+
+/** PostgreSQL giả: customer_points, points_ledger và bảng processed_event(event_id PRIMARY KEY). */
+final class PointsDb {
+    private record Deduct(String eventId, String customerId, long points) { }
+    private final Map<String, Long> balance = new HashMap<>();
+    private final Set<String> processedEvent = new HashSet<>();
+    private final Map<String, Integer> ledgerRows = new HashMap<>();   // số dòng REDEEM trong points_ledger theo event_id
+    /** Test dùng: chạy ngay SAU khi một transaction COMMIT, một lần cho mỗi event_id mà transaction đó đã ghi
+     *  (vào processed_event hoặc points_ledger). */
+    Consumer<String> afterCommit = id -> { };
+
+    void open(String customerId, long points) { balance.put(customerId, points); }
+    long balance(String customerId) { return balance.getOrDefault(customerId, 0L); }
+    int deductions(String eventId) { return ledgerRows.getOrDefault(eventId, 0); }
+
+    /** SELECT 1 FROM processed_event WHERE event_id = ? (chỉ thấy dữ liệu đã commit). */
+    boolean isProcessed(String eventId) { return processedEvent.contains(eventId); }
+
+    /** BEGIN; work; COMMIT. Nếu work ném exception thì ROLLBACK: không thay đổi nào được ghi. */
+    void inTransaction(Consumer<Tx> work) {
+        Tx tx = new Tx();
+        work.accept(tx);
+        processedEvent.addAll(tx.processed);                         // COMMIT
+        for (Deduct d : tx.deducts) {
+            balance.merge(d.customerId(), -d.points(), Long::sum);
+            ledgerRows.merge(d.eventId(), 1, Integer::sum);
+        }
+        Set<String> written = new LinkedHashSet<>(tx.processed);
+        for (Deduct d : tx.deducts) written.add(d.eventId());
+        for (String id : written) afterCommit.accept(id);
+    }
+
+    final class Tx {
+        private final Set<String> processed = new LinkedHashSet<>();
+        private final List<Deduct> deducts = new ArrayList<>();
+
+        /** INSERT INTO processed_event(event_id) VALUES (?) ON CONFLICT (event_id) DO NOTHING.
+         *  Trả true nếu chèn được 1 dòng, false nếu event_id đã có (đã xử lý rồi). */
+        boolean insertProcessedEvent(String eventId) {
+            if (processedEvent.contains(eventId) || processed.contains(eventId)) return false;
+            processed.add(eventId);
+            return true;
+        }
+
+        /** UPDATE customer_points SET balance = balance - ?; INSERT INTO points_ledger(event_id, type, ...) VALUES (?, 'REDEEM', ...).
+         *  points_ledger.event_id KHÔNG có UNIQUE: gọi 2 lần là trừ 2 lần. */
+        void deductPoints(String eventId, String customerId, long points) {
+            deducts.add(new Deduct(eventId, customerId, points));
+        }
+    }
+}
+
+// ===== Code cần sửa =====
+class RedeemWorker {
+    static final int MAX_POLL_RECORDS = 5;            // production: max-poll-records 200
+    static final long MAX_POLL_INTERVAL_MS = 3_000;   // production: max.poll.interval.ms 300000 (test dùng 3000)
+
+    private final FakeConsumer consumer;
+    private final RiskClient risk;
+    private final PointsDb db;
+    private final FakeClock clock;
+    // "Idempotency" hiện tại: nhớ eventId đã xử lý trong RAM của pod (production: Caffeine, TTL 30 phút)
+    private final Set<String> processedIds = new HashSet<>();
+
+    RedeemWorker(FakeConsumer consumer, RiskClient risk, PointsDb db, FakeClock clock) {
+        this.consumer = consumer; this.risk = risk; this.db = db; this.clock = clock;
+    }
+
+    /** Một vòng của poll loop: poll, xử lý từng record, commit. */
+    void runOnce() {
+        List<RedeemEvent> batch = consumer.poll(MAX_POLL_RECORDS);
+        if (batch.isEmpty()) return;
+        for (RedeemEvent e : batch) {
+            handle(e);
+        }
+        long next = batch.get(batch.size() - 1).offset + 1;
+        try {
+            consumer.commitSync(next);                    // xử lý xong CẢ batch mới commit
+        } catch (CommitFailedException ex) {
+            // log.warn("commit failed, records will be redelivered"): batch sẽ được giao lại
+        }
+    }
+
+    private void handle(RedeemEvent e) {
+        if (processedIds.contains(e.eventId)) return;     // pod này đã xử lý event này rồi
+        risk.check(e.customerId);                         // gọi risk-service, bình thường 40 ms
+        db.inTransaction(tx -> tx.deductPoints(e.eventId, e.customerId, e.points));
+        processedIds.add(e.eventId);
+    }
+}`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+
+    /** Pod bị kill (OOMKilled, node chết) ngay sau khi một transaction đã COMMIT. Là Error để code không "nuốt" được. */
+    static class PodKilled extends Error {
+        PodKilled() { super("pod bị kill ngay sau COMMIT"); }
+    }
+
+    /** 10 dòng đầu nhật ký group, đủ để thấy chuỗi rebalance. */
+    static String journal(FakeBroker b) {
+        List<String> j = b.journal;
+        return String.join(" | ", j.subList(0, Math.min(10, j.size()))) + (j.size() > 10 ? " | ..." : "");
+    }
+
+    static final class Env {
+        final FakeClock clock = new FakeClock();
+        final FakeBroker broker = new FakeBroker(clock, 3_000);   // max.poll.interval.ms của consumer
+        final PointsDb db = new PointsDb();
+        final RiskClient risk;
+        final int events;
+
+        Env(int events, long riskLatencyMs) {
+            this.events = events;
+            risk = new RiskClient(clock, riskLatencyMs);
+            for (int i = 0; i < events; i++) {
+                String customer = "C-" + (100 + i);
+                db.open(customer, 10_000);
+                broker.append("RDM-" + i, customer, 2_000);
+            }
+        }
+
+        RedeemWorker worker(String pod) { return new RedeemWorker(broker.consumer(pod), risk, db, clock); }
+
+        /** Các pod chạy poll loop xen kẽ cho tới khi group commit hết topic (tối đa 40 vòng). */
+        void drain(RedeemWorker... workers) {
+            for (int round = 0; round < 40 && broker.committed < broker.log.size(); round++)
+                for (RedeemWorker w : workers) w.runOnce();
+        }
+
+        /** Mỗi event bị trừ đúng 1 lần, số dư đúng 8000, và group đã commit hết topic. */
+        boolean exactlyOnce() {
+            for (int i = 0; i < events; i++)
+                if (db.deductions("RDM-" + i) != 1 || db.balance("C-" + (100 + i)) != 8_000) return false;
+            return broker.committed == events;
+        }
+
+        String report() {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < events; i++) {
+                int n = db.deductions("RDM-" + i);
+                if (n != 1) sb.append("RDM-").append(i).append(" bị trừ ").append(n).append(" lần; ");
+            }
+            sb.append("committed=").append(broker.committed).append("/").append(events);
+            sb.append(" | nhật ký group: ").append(journal(broker));
+            return sb.toString();
+        }
+    }
+
+    public static void main(String[] args) {
+        // 1. Bình thường: risk-service 40 ms, một pod
+        Env e1 = new Env(6, 40);
+        e1.drain(e1.worker("pod-a"));
+        check("binh_thuong_moi_su_kien_tru_1_lan", e1.exactlyOnce(), e1.report());
+
+        // 2 + 3. Đúng như sự cố: risk-service chậm 1000 ms/lần, 2 pod cùng group
+        Env e2 = new Env(10, 1_000);
+        e2.drain(e2.worker("pod-a"), e2.worker("pod-b"));
+        check("risk_cham_khong_bi_da_khoi_group", e2.broker.pollTimeouts == 0 && e2.broker.commitFailures == 0,
+            "pollTimeouts=" + e2.broker.pollTimeouts + ", commitFailures=" + e2.broker.commitFailures
+            + " (batch xử lý lâu hơn max.poll.interval.ms 3000) | " + journal(e2.broker));
+        check("risk_cham_khong_tru_diem_hai_lan", e2.exactlyOnce(), e2.report());
+
+        // 4. Rebalance giữa batch (pod-a GC pause dài, mất mạng...): pod-b đọc lại từ offset đã commit
+        Env e4 = new Env(5, 40);
+        RedeemWorker a4 = e4.worker("pod-a"), b4 = e4.worker("pod-b");
+        AtomicBoolean kicked = new AtomicBoolean();
+        e4.db.afterCommit = id -> { if (id.equals("RDM-1") && kicked.compareAndSet(false, true)) e4.broker.leave("pod-a"); };
+        e4.drain(a4, b4);
+        check("rebalance_giua_batch_khong_tru_trung", kicked.get() && e4.exactlyOnce(), e4.report());
+
+        // 5. Pod chết ngay sau transaction ĐẦU TIÊN có ghi cho RDM-2 (processed_event hoặc trừ điểm) COMMIT; pod mới thay thế
+        Env e5 = new Env(5, 40);
+        RedeemWorker a5 = e5.worker("pod-a");
+        e5.db.afterCommit = id -> { if (id.equals("RDM-2")) throw new PodKilled(); };
+        boolean killed = false;
+        for (int i = 0; i < 10 && !killed; i++) {
+            try { a5.runOnce(); } catch (PodKilled k) { killed = true; }   // JVM chết: mọi thứ trong RAM của pod-a mất
+        }
+        e5.broker.leave("pod-a");                        // session timeout: coordinator xoá pod-a khỏi group
+        e5.db.afterCommit = id -> { };
+        e5.drain(e5.worker("pod-a-2"));
+        check("pod_chet_ngay_sau_commit_db_khong_tru_trung", killed && e5.exactlyOnce(),
+            (killed ? "" : "pod-a không chạy tới lúc ghi RDM-2 vào DB; ") + e5.report());
+
+        // 6. Zombie và pod mới xử lý CÙNG LÚC một record: pod-a đang chờ risk-service cho RDM-2 thì bị đá,
+        //    pod-b nhận partition và chạy trọn một vòng poll trước khi pod-a chạy tiếp
+        Env e6 = new Env(5, 40);
+        RedeemWorker a6 = e6.worker("pod-a"), b6 = e6.worker("pod-b");
+        AtomicBoolean overlapped = new AtomicBoolean();
+        e6.risk.duringCheck = c -> {
+            if (c.equals("C-102") && overlapped.compareAndSet(false, true)) {
+                e6.broker.leave("pod-a");     // heartbeat thread đá pod-a, thread xử lý của pod-a vẫn đang chờ risk-service
+                b6.runOnce();                 // pod-b đọc lại từ offset đã commit và xử lý xong cả batch
+            }
+        };
+        e6.drain(a6, b6);
+        check("zombie_va_pod_moi_cung_xu_ly_mot_record", overlapped.get() && e6.exactlyOnce(),
+            (overlapped.get() ? "" : "pod-a không gọi risk-service cho RDM-2; ") + e6.report());
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference: `// ===== Hạ tầng mô phỏng Kafka + PostgreSQL (đã có sẵn trong dự án, KHÔNG cần sửa) =====
+
+/** Đồng hồ giả: "risk-service chậm 1 giây" chỉ cộng 1000 vào đồng hồ, không chờ thật. */
+final class FakeClock {
+    private long now;
+    private final List<Runnable> onTick = new ArrayList<>();
+    long millis() { return now; }
+    void advance(long ms) {
+        now += ms;
+        for (Runnable r : new ArrayList<>(onTick)) r.run();
+    }
+    void onTick(Runnable r) { onTick.add(r); }
+}
+
+/** Một record trên topic points-redeem-requested: khách đổi điểm lấy voucher. */
+final class RedeemEvent {
+    final long offset;
+    final String eventId;     // app sinh MỘT lần cho mỗi yêu cầu đổi điểm; giao lại vẫn giữ nguyên
+    final String customerId;
+    final long points;
+    RedeemEvent(long offset, String eventId, String customerId, long points) {
+        this.offset = offset; this.eventId = eventId; this.customerId = customerId; this.points = points;
+    }
+}
+
+class CommitFailedException extends RuntimeException {
+    CommitFailedException() {
+        super("Offset commit cannot be completed since the consumer is not part of an active group for auto partition assignment; it is likely that the consumer was kicked out of the group.");
+    }
+}
+
+/** Broker + group coordinator giả: topic 1 partition, consumer group loyalty-redeem. */
+final class FakeBroker {
+    final FakeClock clock;
+    final long maxPollIntervalMs;
+    final List<RedeemEvent> log = new ArrayList<>();
+    final List<String> journal = new ArrayList<>();          // nhật ký group, in ra khi test FAIL
+    final LinkedHashSet<String> members = new LinkedHashSet<>();
+    final Map<String, Long> batchStartedAt = new HashMap<>(); // member đang xử lý batch: lúc poll trả record
+    long committed = 0;        // offset group đã commit (= record tiếp theo cần đọc)
+    String owner;              // member đang giữ partition
+    int generation = 0;
+    int pollTimeouts = 0;      // số lần member bị đá vì quá max.poll.interval.ms
+    int commitFailures = 0;    // số lần commitSync ném CommitFailedException
+
+    FakeBroker(FakeClock clock, long maxPollIntervalMs) {
+        this.clock = clock;
+        this.maxPollIntervalMs = maxPollIntervalMs;
+        clock.onTick(this::heartbeatThread);
+    }
+
+    void append(String eventId, String customerId, long points) {
+        log.add(new RedeemEvent(log.size(), eventId, customerId, points));
+    }
+
+    FakeConsumer consumer(String member) { return new FakeConsumer(this, member); }
+
+    /** Giống heartbeat thread của KafkaConsumer: quá max.poll.interval.ms chưa gọi poll() lại thì rời group. */
+    private void heartbeatThread() {
+        if (owner == null) return;
+        Long started = batchStartedAt.get(owner);
+        if (started != null && clock.millis() - started > maxPollIntervalMs) {
+            pollTimeouts++;
+            journal.add("t=" + clock.millis() + " " + owner + " consumer poll timeout has expired, LeaveGroup");
+            leave(owner);
+        }
+    }
+
+    /** Member rời group (poll timeout, pod chết, mất mạng...). Partition chuyển cho member còn lại. */
+    void leave(String member) {
+        members.remove(member);
+        batchStartedAt.remove(member);
+        if (member.equals(owner)) rebalance();
+    }
+
+    void join(String member) {
+        if (members.add(member) && owner == null) rebalance();
+    }
+
+    private void rebalance() {
+        generation++;
+        owner = members.isEmpty() ? null : members.iterator().next();
+        journal.add("t=" + clock.millis() + " rebalance gen=" + generation + " partition giao cho " + (owner == null ? "(chưa có ai)" : owner));
+    }
+}
+
+/** API tối giản giống KafkaConsumer: poll, commitSync, seek. */
+final class FakeConsumer {
+    private final FakeBroker b;
+    final String name;
+    private int generation = -1;
+    private long position;
+
+    FakeConsumer(FakeBroker b, String name) { this.b = b; this.name = name; }
+
+    List<RedeemEvent> poll(int maxRecords) {
+        b.batchStartedAt.remove(name);
+        b.join(name);                                   // bị đá khỏi group thì poll() sẽ join lại
+        if (!name.equals(b.owner)) { generation = -1; return new ArrayList<>(); }
+        if (generation != b.generation) {               // vừa được giao partition
+            generation = b.generation;
+            position = b.committed;                     // đọc tiếp từ offset đã commit
+            b.journal.add("t=" + b.clock.millis() + " " + name + " đọc từ committed offset " + position);
+        }
+        int from = (int) position, to = (int) Math.min(b.log.size(), position + maxRecords);
+        position = to;
+        if (from < to) b.batchStartedAt.put(name, b.clock.millis());
+        return new ArrayList<>(b.log.subList(from, to));
+    }
+
+    /** Commit offset của record TIẾP THEO cần đọc. Ném CommitFailedException nếu đã mất partition. */
+    void commitSync(long nextOffset) {
+        if (!name.equals(b.owner) || generation != b.generation) {
+            b.commitFailures++;
+            b.journal.add("t=" + b.clock.millis() + " " + name + " commitSync(" + nextOffset + ") ném CommitFailedException");
+            throw new CommitFailedException();
+        }
+        b.committed = nextOffset;
+    }
+
+    /** Lần poll() sau đọc từ offset này (dùng khi dừng batch giữa chừng). */
+    void seek(long offset) { position = offset; }
+}
+
+/** risk-service (chấm điểm gian lận, CHỈ ĐỌC). Mỗi lần gọi tốn latencyMs trên đồng hồ giả. */
+final class RiskClient {
+    private final FakeClock clock;
+    final long latencyMs;
+    int calls = 0;
+    /** Test dùng: chạy trong lúc một lời gọi risk-service đang chờ (tham số = customerId), để cho việc khác xen vào giữa. */
+    Consumer<String> duringCheck = c -> { };
+    RiskClient(FakeClock clock, long latencyMs) { this.clock = clock; this.latencyMs = latencyMs; }
+    void check(String customerId) { calls++; duringCheck.accept(customerId); clock.advance(latencyMs); }
+}
+
+/** PostgreSQL giả: customer_points, points_ledger và bảng processed_event(event_id PRIMARY KEY). */
+final class PointsDb {
+    private record Deduct(String eventId, String customerId, long points) { }
+    private final Map<String, Long> balance = new HashMap<>();
+    private final Set<String> processedEvent = new HashSet<>();
+    private final Map<String, Integer> ledgerRows = new HashMap<>();   // số dòng REDEEM trong points_ledger theo event_id
+    /** Test dùng: chạy ngay SAU khi một transaction COMMIT, một lần cho mỗi event_id mà transaction đó đã ghi
+     *  (vào processed_event hoặc points_ledger). */
+    Consumer<String> afterCommit = id -> { };
+
+    void open(String customerId, long points) { balance.put(customerId, points); }
+    long balance(String customerId) { return balance.getOrDefault(customerId, 0L); }
+    int deductions(String eventId) { return ledgerRows.getOrDefault(eventId, 0); }
+
+    /** SELECT 1 FROM processed_event WHERE event_id = ? (chỉ thấy dữ liệu đã commit). */
+    boolean isProcessed(String eventId) { return processedEvent.contains(eventId); }
+
+    /** BEGIN; work; COMMIT. Nếu work ném exception thì ROLLBACK: không thay đổi nào được ghi. */
+    void inTransaction(Consumer<Tx> work) {
+        Tx tx = new Tx();
+        work.accept(tx);
+        processedEvent.addAll(tx.processed);                         // COMMIT
+        for (Deduct d : tx.deducts) {
+            balance.merge(d.customerId(), -d.points(), Long::sum);
+            ledgerRows.merge(d.eventId(), 1, Integer::sum);
+        }
+        Set<String> written = new LinkedHashSet<>(tx.processed);
+        for (Deduct d : tx.deducts) written.add(d.eventId());
+        for (String id : written) afterCommit.accept(id);
+    }
+
+    final class Tx {
+        private final Set<String> processed = new LinkedHashSet<>();
+        private final List<Deduct> deducts = new ArrayList<>();
+
+        /** INSERT INTO processed_event(event_id) VALUES (?) ON CONFLICT (event_id) DO NOTHING.
+         *  Trả true nếu chèn được 1 dòng, false nếu event_id đã có (đã xử lý rồi). */
+        boolean insertProcessedEvent(String eventId) {
+            if (processedEvent.contains(eventId) || processed.contains(eventId)) return false;
+            processed.add(eventId);
+            return true;
+        }
+
+        /** UPDATE customer_points SET balance = balance - ?; INSERT INTO points_ledger(event_id, type, ...) VALUES (?, 'REDEEM', ...).
+         *  points_ledger.event_id KHÔNG có UNIQUE: gọi 2 lần là trừ 2 lần. */
+        void deductPoints(String eventId, String customerId, long points) {
+            deducts.add(new Deduct(eventId, customerId, points));
+        }
+    }
+}
+
+// ===== Code đã sửa =====
+class RedeemWorker {
+    static final int MAX_POLL_RECORDS = 5;
+    static final long MAX_POLL_INTERVAL_MS = 3_000;
+    // Ngân sách thời gian của một batch: hết ngân sách thì dừng, commit phần đã xong rồi poll lại.
+    // Lâu nhất giữa hai lần poll = ngân sách + một record đang chạy dở, vẫn dưới max.poll.interval.ms
+    // với điều kiện một record không bao giờ chạy quá nửa hạn (production: risk-client có timeout ngắn).
+    static final long BATCH_BUDGET_MS = MAX_POLL_INTERVAL_MS / 2;
+
+    private final FakeConsumer consumer;
+    private final RiskClient risk;
+    private final PointsDb db;
+    private final FakeClock clock;
+
+    RedeemWorker(FakeConsumer consumer, RiskClient risk, PointsDb db, FakeClock clock) {
+        this.consumer = consumer; this.risk = risk; this.db = db; this.clock = clock;
+    }
+
+    void runOnce() {
+        List<RedeemEvent> batch = consumer.poll(MAX_POLL_RECORDS);
+        if (batch.isEmpty()) return;
+        long polledAt = clock.millis();
+        long next = batch.get(0).offset;                          // offset đầu tiên CHƯA xử lý
+        for (RedeemEvent e : batch) {
+            if (clock.millis() - polledAt >= BATCH_BUDGET_MS) break;   // phần còn lại để lần poll sau
+            handle(e);
+            next = e.offset + 1;
+        }
+        consumer.seek(next);                                      // record chưa xử lý sẽ được poll lại
+        try {
+            consumer.commitSync(next);                            // chỉ commit những record đã xong
+        } catch (CommitFailedException ex) {
+            // Đã mất partition: member mới đọc lại từ offset cũ, processed_event chặn việc trừ trùng
+        }
+    }
+
+    private void handle(RedeemEvent e) {
+        if (db.isProcessed(e.eventId)) return;                    // bỏ qua sớm, đỡ gọi risk-service (chỉ là tối ưu)
+        risk.check(e.customerId);                                 // chậm nhưng chỉ đọc: gọi lại không hại gì
+        db.inTransaction(tx -> {
+            // Chốt chặn thật: đánh dấu đã xử lý và trừ điểm trong CÙNG một transaction
+            if (!tx.insertProcessedEvent(e.eventId)) return;      // ON CONFLICT DO NOTHING: 0 dòng = đã xử lý
+            tx.deductPoints(e.eventId, e.customerId, e.points);
+        });
+    }
+}`,
+  hints: [
+    'So log pod-a và pod-c: pod-a poll 200 record lúc 19:07:12.503 và cảnh báo "consumer poll timeout has expired" xuất hiện đúng 5 phút sau. pod-c bắt đầu đọc từ offset nào? Offset đó đã từng được commit chưa?',
+    'pod-a bị đá khỏi group nhưng vẫn chạy nốt batch (zombie) rồi commit thất bại. Cache chống trùng của pod-c rỗng (cache size=0). Dấu "đã xử lý" phải nằm ở đâu để mọi pod cùng thấy, và phải được ghi cùng lúc với việc trừ điểm?',
+    'Trong db.inTransaction: if (!tx.insertProcessedEvent(e.eventId)) return; rồi mới tx.deductPoints(...). Trong runOnce: lưu thời điểm poll, trước mỗi record kiểm tra đã quá MAX_POLL_INTERVAL_MS / 2 chưa; quá thì dừng, consumer.seek(offset chưa xử lý) và commitSync(offset đó).',
+  ],
+  rootCause: `**Hai lỗi chồng lên nhau: batch chạy quá {{max.poll.interval.ms}} nên partition bị chuyển cho pod khác giữa chừng, và dấu "đã xử lý" chỉ nằm trong RAM của từng pod.**
+
+1. **Consumer bị đá khỏi group giữa batch, nhưng vẫn chạy tiếp (zombie).** {{max.poll.interval.ms}} là thời gian tối đa giữa hai lần gọi {{poll()}}, không phải timeout của một record. pod-a poll 200 record lúc 19:07:12.503; đúng 5 phút sau (19:12:12.507) heartbeat thread ghi {{consumer poll timeout has expired}} và gửi LeaveGroup. Thread xử lý của pod-a không hề biết: nó vẫn trừ điểm offset 884387..884399 tới 19:12:32.950, rồi {{commitSync}} ném {{CommitFailedException}} với lời nhắn {{it is likely that the consumer was kicked out of the group}}.
+2. **Offset chưa từng được commit, nên pod mới đọc lại cả batch.** pod-c nhận partition 7 lúc 19:12:15.233 và ghi {{Setting offset for partition points-redeem-requested-7 to the committed offset}} với {{offset=884200}}: chính là đầu batch mà pod-a đã xử lý gần hết.
+3. **Chống trùng trong RAM không có tác dụng giữa các pod.** Cache của pod-c rỗng ({{miss event=RDM-0418811 (cache size=0)}}) nên trừ điểm lần hai: ledger có hai dòng cho RDM-0418811, lúc 19:07:14.102 bởi {{loyalty-redeem-a}} và lúc 19:12:16.866 bởi {{loyalty-redeem-c}}. Cache còn không nguyên tử với transaction: pod chết sau COMMIT nhưng trước khi thêm vào cache thì pod thay thế cũng trừ lại. {{points_ledger.event_id}} không có UNIQUE nên DB cũng không chặn.
+4. **Vòng lặp tự duy trì.** pod-c cũng cần khoảng 320 giây cho batch nên bị đá lúc 19:17:15.254, partition lại đổi chủ. Partition chỉ tiến lên khi về tay một pod có sẵn batch cũ trong cache (bỏ qua nhanh, commit kịp), nên sau 47 phút partition 7 chỉ tiến từ 884200 lên 885000. Sự kiện bị trừ 3 lần là những record đi qua 3 pod có cache chưa chứa nó.`,
+  fix: `### Cách sửa trong bài
+1. **Chốt chặn trùng trong DB, cùng transaction với việc trừ điểm.** Trong {{db.inTransaction}}, gọi {{tx.insertProcessedEvent(eventId)}} trước: trả {{false}} (event đã có) thì bỏ qua, ngược lại mới {{deductPoints}}. Dấu "đã xử lý" và việc trừ điểm cùng commit hoặc cùng rollback, nên record bị giao lại bao nhiêu lần, cho pod nào, vào lúc nào thì điểm cũng chỉ bị trừ một lần. {{db.isProcessed}} trước khi gọi risk-service chỉ là tối ưu để bỏ qua nhanh, không phải chốt chặn. Hai cách sửa nửa vời hay gặp đều trượt test: kiểm tra {{isProcessed}} rồi mới trừ điểm mà bỏ qua kết quả của INSERT (zombie và pod mới cùng qua được bước kiểm tra, test 6), hoặc ghi {{processed_event}} và trừ điểm ở hai transaction riêng (pod chết giữa hai lần COMMIT làm mất hoặc trùng điểm, test 5).
+2. **Batch có ngân sách thời gian.** Ghi lại lúc poll; trước mỗi record kiểm tra đã dùng quá {{MAX_POLL_INTERVAL_MS / 2}} chưa; quá thì dừng, {{seek}} về offset chưa xử lý và commit phần đã xong. Consumer luôn quay lại {{poll()}} trước hạn nên không bị đá, không sinh zombie, không rebalance dây chuyền.
+
+~~~java
+db.inTransaction(tx -> {
+    if (!tx.insertProcessedEvent(e.eventId)) return;   // đã xử lý ở lần giao trước, pod nào cũng vậy
+    tx.deductPoints(e.eventId, e.customerId, e.points);
+});
+~~~
+
+### Trên production thật
+~~~sql
+CREATE TABLE processed_event (
+    event_id     varchar(64) PRIMARY KEY,
+    processed_at timestamptz NOT NULL DEFAULT now()
+);
+-- Trong CÙNG transaction với UPDATE customer_points và INSERT points_ledger:
+INSERT INTO processed_event(event_id) VALUES (:eventId) ON CONFLICT (event_id) DO NOTHING;
+-- 0 dòng bị ảnh hưởng = đã xử lý: return, không trừ điểm
+~~~
+- Zombie và pod mới có thể xử lý **cùng lúc** một record. PostgreSQL vẫn đúng: transaction thứ hai INSERT cùng khoá sẽ chờ transaction thứ nhất; thứ nhất commit thì thứ hai nhận 0 dòng (DO NOTHING), thứ nhất rollback thì thứ hai chèn được. Không cần khoá phân tán.
+- Lớp bảo vệ thứ hai: {{UNIQUE (event_id, type)}} trên {{points_ledger}}. Dọn {{processed_event}} cũ hơn thời gian giữ lại của topic bằng job định kỳ.
+- Giữ batch dưới hạn: chọn {{max.poll.records}} sao cho {{max.poll.records x p99 thời gian một record}} nhỏ hơn nhiều so với {{max.poll.interval.ms}} (200 x 1,6 giây = 320 giây đã vượt 300 giây); đặt timeout ngắn cho risk-client (ví dụ 2 giây) kèm fallback; hoặc đẩy việc chậm sang thread pool, {{pause()}} partition nhưng vẫn gọi {{poll()}} đều đặn, xong thì {{resume()}} và commit.
+- Tăng {{max.poll.interval.ms}} chỉ là băng dán: consumer treo thật sẽ lâu hơn mới bị phát hiện.
+- Spring Kafka ({{@KafkaListener}}) mặc định {{AckMode.BATCH}}: commit sau khi listener xử lý xong mọi record của một lần poll, nên gặp đúng lỗi này khi batch chạy quá {{max.poll.interval.ms}}.
+
+| Cách chống trùng | Partition chuyển sang pod khác | Pod chết giữa chừng | Ghi chú |
+|---|---|---|---|
+| Cache trong RAM mỗi pod | Trùng | Trùng (chết sau COMMIT, trước khi ghi cache) | Chỉ giảm trùng trong một pod |
+| Redis SETNX rồi mới trừ điểm | Đúng | Mất (đã SETNX nhưng chưa kịp COMMIT trừ điểm) | Hai hệ thống, không nguyên tử |
+| processed_event cùng transaction | Đúng | Đúng | Khuyến nghị khi kết quả ghi vào DB |
+| Kafka transaction (EOS) | Chỉ đúng phần ghi vào Kafka | Không bảo vệ DB | Không thay được idempotency ở DB |
+
+### Phòng ngừa
+- Theo dõi metric consumer {{time-between-poll-max}} so với {{max.poll.interval.ms}} và {{rebalance-rate-per-hour}}; cảnh báo khi time-between-poll-max vượt 70% ngưỡng.
+- Đối soát tự động mỗi 15 phút: {{GROUP BY event_id HAVING count(*) > 1}} trên ledger, thay vì đợi khách gọi tổng đài.
+- Chaos test ở staging: làm risk-service chậm 2 giây và kiểm tra không có rebalance, không có dòng ledger trùng.
+
+### Liên hệ phỏng vấn
+Câu "sau rebalance, message bị xử lý hai lần" rất hay gặp. Trả lời tốt cần nêu: at-least-once là mặc định nên giao lại là chắc chắn xảy ra; {{max.poll.interval.ms}} là khoảng tối đa giữa hai lần poll chứ không phải timeout một record; consumer bị đá vẫn chạy tiếp (zombie) và commit thất bại; idempotency phải nằm trong DB, cùng transaction với side effect; và cách giữ batch trong hạn (ngân sách thời gian, giảm {{max.poll.records}}, pause/resume).`,
+  related: ['scenario-065', 'microservices-076', 'microservices-093', 'microservices-052', 'scenario-206'],
+  tags: ['Kafka', 'rebalance', 'max.poll.interval.ms', 'zombie consumer', 'CommitFailedException', 'idempotency', 'processed_event', 'at-least-once', 'bug']
+},
+{
+  id: 'bug-080',
+  title: 'Retry ở cả 3 tầng và không truyền deadline: app bỏ cuộc sau 3 giây, DB vẫn chạy 27 query cho mỗi request đã chết',
+  domain: 'Thương mại điện tử / Microservices',
+  level: 'lead',
+  severity: 'P1',
+  minutes: 35,
+  story: `**Bối cảnh dự án:** Trang sản phẩm của sàn thương mại điện tử hư cấu Chợ Phố gọi {{GET /api/products/:sku/availability}} để hiện "Còn hàng". Đường gọi: app di động (timeout 3 giây) → {{api-gateway}} (Spring Cloud Gateway 4.1, {{response-timeout: 3s}}, Retry filter {{retries: 2}}) → {{product-bff}} (Resilience4j Retry {{max-attempts: 3}}, {{wait-duration: 100ms}}, read timeout 5 giây) → {{inventory-service}} ({{@Retryable(maxAttempts = 3)}}, delay 100 ms; 12 pod, mỗi pod HikariCP 20 connection, {{connection-timeout}} 1 giây) → PostgreSQL ({{statement_timeout = 1s}}). Mỗi đội tự thêm retry ở tầng của mình "cho chắc". Gateway đã gắn header {{X-Request-Deadline}} lên mọi lời gọi nội bộ, nhưng không service nào đọc. Bình thường: 1.800 request/giây, query tồn kho mất 6 ms.
+
+**Sự cố:** Flash sale 12.12, lúc 20:00:40 một truy vấn báo cáo chạy nhầm trên primary làm CPU PostgreSQL lên 100%, query tồn kho chạm {{statement_timeout}} 1 giây. 20:04:30 DBA kill truy vấn báo cáo, nhưng hệ thống **không tự hồi phục**: inventory-service nhận 16.236 request/giây và thử query 48.708 lần/giây (gấp 27 lần lưu lượng thật); cả 240 connection luôn bận, phần lớn lần thử hỏng vì chờ connection quá 1 giây, CPU PostgreSQL vẫn 100%. Trang sản phẩm báo "Không kiểm tra được tồn kho" tới 20:33, hai phút sau khi đội trực tắt retry ở gateway và bff (20:30:50). Trace cho thấy app bỏ cuộc ở giây thứ 3 nhưng query cuối của cùng request đó bắt đầu ở giây 14,8: 25/27 query phục vụ request đã chết. Ước tính mất 2,7 tỷ đồng doanh thu.
+
+**Nhiệm vụ của bạn:** sửa {{ApiGateway}}, {{ProductBff}}, {{InventoryService}} (giữ nguyên constructor và chữ ký method):
+1. **Chỉ retry ở một tầng**: inventory-service (sát DB); gateway và bff gọi tầng dưới đúng 1 lần.
+2. **Tôn trọng deadline** trong {{RequestContext}}: hết hạn thì không gọi xuống nữa; không bắt đầu query khi thời gian còn lại nhỏ hơn {{Timeouts.QUERY_TIMEOUT_MS}}.
+3. **Exponential backoff + full jitter**: tối đa 3 lần gọi DB; lần chờ thứ n ngẫu nhiên trong [0, min(1000, 100 x 2^(n-1))] ms, dùng {{random}} được truyền vào constructor.
+4. Bấm **Chạy test**: đồng hồ giả và Random seed cố định nên kết quả xác định.`,
+  artifacts: [
+    { name: 'trace-7d3a91c0.txt', lang: 'text', content: `Trace 7d3a91c0e25f4b18a6c2f0d9e41b8c57   GET /api/products/SKU-88412/availability   start 2026-12-12 20:01:07.000 +07
+(offset tính từ lúc request vào gateway; app di động timeout ở +3.000s)
+
+offset    duration  service             span
++0.000s   9.003s    api-gateway         route product-availability -> 504 GATEWAY_TIMEOUT (retries 2/2 exhausted)
++0.000s   3.000s    | api-gateway       attempt 1 -> java.util.concurrent.TimeoutException (response-timeout 3s)
++0.002s   9.810s    | | product-bff     GET /availability/SKU-88412 -> 503 (gateway đã đóng kết nối ở +3.000s)
++0.004s   3.202s    | | | inventory     GET /stock/SKU-88412 (bff attempt 1/3) -> 503
++0.005s   1.000s    | | | | postgres    SELECT available FROM stock WHERE sku = $1 -> 57014 canceling statement due to statement timeout
++1.105s   1.000s    | | | | postgres    @Retryable attempt 2/3 -> 57014
++2.205s   1.000s    | | | | postgres    @Retryable attempt 3/3 -> 57014
++3.306s   3.202s    | | | inventory     GET /stock/SKU-88412 (bff attempt 2/3) -> 503   [3 span postgres, 57014]
++6.608s   3.202s    | | | inventory     GET /stock/SKU-88412 (bff attempt 3/3) -> 503   [3 span postgres, 57014]
++3.000s   3.001s    | api-gateway       attempt 2 -> java.util.concurrent.TimeoutException
++3.002s   9.810s    | | product-bff     -> 503 lúc +12.812s   [3 span inventory, 9 span postgres]
++6.001s   3.002s    | api-gateway       attempt 3 -> java.util.concurrent.TimeoutException
++6.003s   9.810s    | | product-bff     -> 503 lúc +15.813s   [3 span inventory, 9 span postgres]
+                                        span postgres cuối: bắt đầu +14.810s, kết thúc +15.810s
+
+Tổng: 3 span product-bff, 9 span inventory, 27 span postgres
+Span postgres kết thúc trước +3.000s (lúc app còn chờ): 2/27` },
+    { name: 'grafana-read-path-2026-12-12.txt', lang: 'text', content: `Grafana "read-path / availability" ngày 12/12/2026, trung bình 1 phút (đơn vị: lần/giây)
+time   gateway_in  bff_in  inventory_in  inventory_db_query  pg_cpu  gw_5xx  app_timeout
+19:58       1,812   1,812         1,812               1,812     31%    0.0%         0.0%
+20:00       1,790   1,795         1,801               1,858     47%    0.2%         0.1%
+20:01       1,804   5,412        16,236              48,708    100%   97.6%        98.9%
+20:04       1,822   5,466        16,398              49,194    100%   98.1%        99.0%   <- 20:04:30 DBA kill truy vấn báo cáo
+20:10       1,797   5,391        16,173              48,519    100%   97.9%        98.8%
+20:20       1,795   5,385        16,155              48,465    100%   97.9%        98.8%
+20:31       1,801   1,801         1,801               5,236     93%   61.4%        60.2%   <- 20:30:50 tắt retry ở gateway và bff
+20:33       1,806   1,806         1,806               1,829     36%    0.3%         0.2%
+
+Ghi chú: inventory_db_query đếm mọi lần inventory-service thử query (mượn connection HikariCP rồi chạy SQL),
+kể cả lần hỏng vì statement_timeout (SQLSTATE 57014) hoặc vì chờ connection quá connection-timeout 1000 ms.
+20:10 pg_stat_activity: 240/240 connection của role inventory_app ở trạng thái active (12 pod x maximum-pool-size 20).
+20:10 log inventory-service: phần lớn lần thử hỏng với "HikariPool-1 - Connection is not available, request timed out after 1000ms".
+pg_stat_statements không dùng để đếm lần thử được: câu lệnh bị huỷ giữa chừng (statement_timeout) không được ghi nhận.` },
+    { name: 'retry-config-3-tang.yaml', lang: 'yaml', content: `# ---- api-gateway (Spring Cloud Gateway 4.1, Spring Boot 3.3) ----
+spring:
+  cloud:
+    gateway:
+      httpclient:
+        response-timeout: 3s
+      routes:
+        - id: product-availability
+          uri: lb://product-bff
+          predicates:
+            - Path=/api/products/*/availability
+          filters:
+            - name: Retry
+              args:
+                retries: 2                 # 1 lần gọi + 2 lần retry = 3 lần
+                methods: GET
+                series: SERVER_ERROR
+                exceptions: java.io.IOException, java.util.concurrent.TimeoutException
+---
+# ---- product-bff (Resilience4j 2.2) ----
+resilience4j:
+  retry:
+    instances:
+      inventory:
+        max-attempts: 3                    # tính cả lần gọi đầu
+        wait-duration: 100ms
+        retry-exceptions:
+          - org.springframework.web.client.HttpServerErrorException
+inventory-client:
+  read-timeout: 5s
+---
+# ---- inventory-service ----
+# @Retryable(retryFor = DataAccessException.class, maxAttempts = 3, backoff = @Backoff(delay = 100))
+# public int available(String sku) { ... SELECT available FROM stock WHERE sku = ? ... }
+#
+# spring.datasource.hikari: maximum-pool-size 20, connection-timeout 1000 (ms); 12 pod = 240 connection
+# PostgreSQL: ALTER ROLE inventory_app SET statement_timeout = '1s';
+# Header X-Request-Deadline: gateway gắn (epoch ms), product-bff và inventory-service không đọc` },
+  ],
+  starter: `// ===== Hạ tầng mô phỏng (đã có sẵn trong dự án, KHÔNG cần sửa) =====
+
+final class Timeouts {
+    static final long APP_TIMEOUT_MS = 3_000;    // app di động bỏ cuộc sau 3 giây = deadline của cả request
+    static final long QUERY_TIMEOUT_MS = 1_000;  // statement_timeout của role inventory_app trên PostgreSQL
+    private Timeouts() { }
+}
+
+/** Đồng hồ giả: query, sleep chỉ cộng thời gian, không chờ thật. Mô phỏng chạy tuần tự:
+ *  tầng trên KHÔNG ngắt được tầng dưới đang chạy (giống Tomcat không dừng thread khi client đã đóng kết nối). */
+final class FakeClock {
+    private long now;
+    final List<Long> sleeps = new ArrayList<>();   // mọi lần sleep (ms), test dùng để kiểm tra backoff
+    long millis() { return now; }
+    void advance(long ms) { now += ms; }
+    void sleep(long ms) {
+        if (ms < 0) throw new IllegalArgumentException("sleep âm: " + ms);
+        sleeps.add(ms);
+        now += ms;
+    }
+}
+
+/** Ngữ cảnh request do gateway tạo; deadlineAtMs = header X-Request-Deadline gắn lên mọi lời gọi nội bộ. */
+final class RequestContext {
+    final String traceId;
+    final long deadlineAtMs;
+    RequestContext(String traceId, long deadlineAtMs) { this.traceId = traceId; this.deadlineAtMs = deadlineAtMs; }
+    long remainingMs(FakeClock clock) { return deadlineAtMs - clock.millis(); }
+}
+
+final class Result {
+    final int status;
+    final String body;
+    private Result(int status, String body) { this.status = status; this.body = body; }
+    static Result ok(String body) { return new Result(200, body); }
+    static Result error(int status, String body) { return new Result(status, body); }
+    boolean is5xx() { return status >= 500; }
+    @Override public String toString() { return status + " " + body; }
+}
+
+class DbException extends RuntimeException {
+    final String sqlState;
+    DbException(String sqlState, String message) { super(message); this.sqlState = sqlState; }
+}
+
+/** PostgreSQL giả của inventory: ghi lại lúc bắt đầu mỗi query, cộng thời gian, trả kết quả theo kịch bản. */
+final class FakeInventoryDb {
+    enum Outcome { OK, CONN_RESET, STATEMENT_TIMEOUT }
+    private final FakeClock clock;
+    private final Deque<Outcome> script = new ArrayDeque<>();
+    Outcome whenScriptEmpty = Outcome.OK;
+    final List<Long> queryStarts = new ArrayList<>();
+
+    FakeInventoryDb(FakeClock clock) { this.clock = clock; }
+    void script(Outcome... outcomes) { script.addAll(Arrays.asList(outcomes)); }
+    int queries() { return queryStarts.size(); }
+
+    /** SELECT available FROM stock WHERE sku = ? */
+    int available(String sku) {
+        queryStarts.add(clock.millis());
+        Outcome o = script.isEmpty() ? whenScriptEmpty : script.poll();
+        if (o == Outcome.OK) { clock.advance(20); return 42; }
+        if (o == Outcome.CONN_RESET) {
+            clock.advance(50);
+            throw new DbException("08006", "An I/O error occurred while sending to the backend.");
+        }
+        clock.advance(Timeouts.QUERY_TIMEOUT_MS);
+        throw new DbException("57014", "ERROR: canceling statement due to statement timeout");
+    }
+}
+
+interface InventoryPort { Result stock(String sku, RequestContext ctx); }        // product-bff gọi inventory-service
+interface ProductPort { Result availability(String sku, RequestContext ctx); }   // api-gateway gọi product-bff
+
+// ===== Code cần sửa =====
+
+/** api-gateway: Retry filter "retries: 2" (3 lần gọi) cho GET khi 5xx hoặc TimeoutException. */
+class ApiGateway {
+    private final ProductPort bff;
+    private final FakeClock clock;
+    private int seq = 0;
+
+    ApiGateway(ProductPort bff, FakeClock clock) { this.bff = bff; this.clock = clock; }
+
+    /** GET /api/products/{sku}/availability */
+    Result handle(String sku) {
+        long start = clock.millis();
+        RequestContext ctx = new RequestContext("trace-" + (++seq), start + Timeouts.APP_TIMEOUT_MS);
+        Result last = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            last = bff.availability(sku, ctx);
+            if (!last.is5xx()) return last;
+            // 5xx hoặc quá response-timeout 3s: Retry filter gọi lại ngay, không backoff
+        }
+        return clock.millis() - start > Timeouts.APP_TIMEOUT_MS ? Result.error(504, "gateway timeout") : last;
+    }
+}
+
+/** product-bff: Resilience4j Retry max-attempts 3, wait-duration 100ms khi inventory trả 5xx. */
+class ProductBff implements ProductPort {
+    private final InventoryPort inventory;
+    private final FakeClock clock;
+
+    ProductBff(InventoryPort inventory, FakeClock clock) { this.inventory = inventory; this.clock = clock; }
+
+    public Result availability(String sku, RequestContext ctx) {
+        Result last = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            last = inventory.stock(sku, ctx);
+            if (!last.is5xx()) return last;
+            if (attempt < 3) clock.sleep(100);
+        }
+        return last;
+    }
+}
+
+/** inventory-service: @Retryable(maxAttempts = 3, backoff = @Backoff(delay = 100)) bọc quanh query. */
+class InventoryService implements InventoryPort {
+    private final FakeInventoryDb db;
+    private final FakeClock clock;
+    private final Random random;     // dành cho jitter (test truyền seed cố định)
+
+    InventoryService(FakeInventoryDb db, FakeClock clock, Random random) {
+        this.db = db; this.clock = clock; this.random = random;
+    }
+
+    public Result stock(String sku, RequestContext ctx) {
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                return Result.ok(sku + ":" + db.available(sku));
+            } catch (DbException e) {
+                if (attempt < 3) clock.sleep(100);
+            }
+        }
+        return Result.error(503, "inventory unavailable");
+    }
+}`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+
+    static final class CountingInventory implements InventoryPort {
+        final InventoryPort inner;
+        int calls = 0;
+        CountingInventory(InventoryPort inner) { this.inner = inner; }
+        public Result stock(String sku, RequestContext ctx) { calls++; return inner.stock(sku, ctx); }
+    }
+
+    static final class CountingBff implements ProductPort {
+        final ProductPort inner;
+        int calls = 0;
+        CountingBff(ProductPort inner) { this.inner = inner; }
+        public Result availability(String sku, RequestContext ctx) { calls++; return inner.availability(sku, ctx); }
+    }
+
+    /** Dựng đủ 3 tầng: api-gateway -> product-bff -> inventory-service -> PostgreSQL giả. */
+    static final class Env {
+        final FakeClock clock = new FakeClock();
+        final FakeInventoryDb db = new FakeInventoryDb(clock);
+        final CountingInventory inv = new CountingInventory(new InventoryService(db, clock, new Random(7)));
+        final CountingBff bff = new CountingBff(new ProductBff(inv, clock));
+        final ApiGateway gateway = new ApiGateway(bff, clock);
+    }
+
+    public static void main(String[] args) {
+        // 1. DB bình thường
+        Env e1 = new Env();
+        Result r1 = e1.gateway.handle("SKU-1");
+        check("db_on_dinh_tra_200", r1.status == 200 && "SKU-1:42".equals(r1.body) && e1.db.queries() == 1,
+            "kỳ vọng 200 SKU-1:42 với 1 query, thực tế " + r1 + " với " + e1.db.queries() + " query");
+
+        // 2. Lỗi tạm thời một lần (failover, mất kết nối): vẫn phải phục hồi nhờ retry
+        Env e2 = new Env();
+        e2.db.script(FakeInventoryDb.Outcome.CONN_RESET);
+        Result r2 = e2.gateway.handle("SKU-2");
+        check("loi_tam_thoi_van_phuc_hoi", r2.status == 200 && e2.db.queries() == 2,
+            "kỳ vọng 200 sau đúng 2 query (1 lỗi + 1 retry), thực tế " + r2 + " với " + e2.db.queries() + " query");
+
+        // 3 + 4. DB lỗi liên tục: một request của khách được phép tạo tối đa 3 query
+        Env e3 = new Env();
+        e3.db.whenScriptEmpty = FakeInventoryDb.Outcome.CONN_RESET;
+        Result r3 = e3.gateway.handle("SKU-3");
+        check("db_loi_lien_tuc_toi_da_3_query", r3.is5xx() && e3.db.queries() <= 3,
+            "1 request của khách tạo " + e3.db.queries() + " query xuống DB (tối đa 3), kết quả " + r3);
+        check("chi_retry_o_mot_tang", e3.bff.calls == 1 && e3.inv.calls == 1,
+            "gateway gọi product-bff " + e3.bff.calls + " lần, product-bff gọi inventory " + e3.inv.calls
+            + " lần (kỳ vọng 1 và 1: chỉ inventory được retry)");
+
+        // 5. Đúng như sự cố: DB quá tải, query nào cũng chạm statement_timeout 1 giây
+        Env e5 = new Env();
+        e5.db.whenScriptEmpty = FakeInventoryDb.Outcome.STATEMENT_TIMEOUT;
+        long start = e5.clock.millis(), deadline = start + Timeouts.APP_TIMEOUT_MS;
+        Result r5 = e5.gateway.handle("SKU-5");
+        long took = e5.clock.millis() - start;
+        int late = 0;
+        for (long s : e5.db.queryStarts) if (s + Timeouts.QUERY_TIMEOUT_MS > deadline) late++;
+        check("khong_query_khi_khong_kip_deadline", r5.is5xx() && late == 0 && took <= Timeouts.APP_TIMEOUT_MS,
+            e5.db.queries() + " query, trong đó " + late + " query bắt đầu khi không còn kịp xong trước deadline "
+            + deadline + "ms; request kết thúc sau " + took + "ms (app đã bỏ cuộc ở " + Timeouts.APP_TIMEOUT_MS + "ms)");
+
+        // 6. Backoff có jitter: 30 request, mỗi request lỗi tạm thời 1 lần rồi thành công
+        Env e6 = new Env();
+        boolean all200 = true;
+        for (int i = 0; i < 30; i++) {
+            e6.db.script(FakeInventoryDb.Outcome.CONN_RESET);
+            if (e6.gateway.handle("SKU-" + i).status != 200) all200 = false;
+        }
+        List<Long> sleeps = e6.clock.sleeps;
+        boolean inRange = sleeps.stream().allMatch(ms -> ms >= 0 && ms <= 100);
+        long distinct = sleeps.stream().distinct().count();
+        // tối đa 30 lần chờ (mỗi request 1 lần; được bỏ qua lần chờ 0 ms), ít nhất 20 lần để thấy phân bố
+        check("backoff_co_jitter", all200 && sleeps.size() >= 20 && sleeps.size() <= 30 && inRange && distinct >= 3,
+            "kỳ vọng tối đa 30 lần chờ ngẫu nhiên trong [0, 100] ms (full jitter, base 100), thực tế " + sleeps.size()
+            + " lần, " + distinct + " giá trị khác nhau, ví dụ " + sleeps.subList(0, Math.min(5, sleeps.size())));
+
+        // 7. Backoff lũy thừa: lỗi tạm thời 2 lần liên tiếp thì lần chờ thứ hai có trần 200 ms (100 x 2^1)
+        Env e7 = new Env();
+        boolean ok7 = true;
+        int over100 = 0;
+        for (int i = 0; i < 30; i++) {
+            e7.db.script(FakeInventoryDb.Outcome.CONN_RESET, FakeInventoryDb.Outcome.CONN_RESET);
+            int before = e7.clock.sleeps.size();
+            if (e7.gateway.handle("SKU-" + i).status != 200) ok7 = false;
+            List<Long> s = e7.clock.sleeps.subList(before, e7.clock.sleeps.size());
+            if (s.size() > 2 || (s.size() == 2 && (s.get(0) > 100 || s.get(1) > 200))) ok7 = false;
+            if (s.size() == 2 && s.get(1) > 100) over100++;
+        }
+        check("backoff_tang_luy_thua", ok7 && e7.db.queries() == 90 && over100 >= 5,
+            "kỳ vọng 30 request đều 200 sau 3 query, lần chờ 1 trong [0, 100] và lần chờ 2 trong [0, 200] ms"
+            + " (có lần trên 100 ms); thực tế ok=" + ok7 + ", " + e7.db.queries() + " query, " + over100
+            + " lần chờ thứ hai trên 100 ms");
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference: `// ===== Hạ tầng mô phỏng (đã có sẵn trong dự án, KHÔNG cần sửa) =====
+
+final class Timeouts {
+    static final long APP_TIMEOUT_MS = 3_000;    // app di động bỏ cuộc sau 3 giây = deadline của cả request
+    static final long QUERY_TIMEOUT_MS = 1_000;  // statement_timeout của role inventory_app trên PostgreSQL
+    private Timeouts() { }
+}
+
+/** Đồng hồ giả: query, sleep chỉ cộng thời gian, không chờ thật. Mô phỏng chạy tuần tự:
+ *  tầng trên KHÔNG ngắt được tầng dưới đang chạy (giống Tomcat không dừng thread khi client đã đóng kết nối). */
+final class FakeClock {
+    private long now;
+    final List<Long> sleeps = new ArrayList<>();   // mọi lần sleep (ms), test dùng để kiểm tra backoff
+    long millis() { return now; }
+    void advance(long ms) { now += ms; }
+    void sleep(long ms) {
+        if (ms < 0) throw new IllegalArgumentException("sleep âm: " + ms);
+        sleeps.add(ms);
+        now += ms;
+    }
+}
+
+/** Ngữ cảnh request do gateway tạo; deadlineAtMs = header X-Request-Deadline gắn lên mọi lời gọi nội bộ. */
+final class RequestContext {
+    final String traceId;
+    final long deadlineAtMs;
+    RequestContext(String traceId, long deadlineAtMs) { this.traceId = traceId; this.deadlineAtMs = deadlineAtMs; }
+    long remainingMs(FakeClock clock) { return deadlineAtMs - clock.millis(); }
+}
+
+final class Result {
+    final int status;
+    final String body;
+    private Result(int status, String body) { this.status = status; this.body = body; }
+    static Result ok(String body) { return new Result(200, body); }
+    static Result error(int status, String body) { return new Result(status, body); }
+    boolean is5xx() { return status >= 500; }
+    @Override public String toString() { return status + " " + body; }
+}
+
+class DbException extends RuntimeException {
+    final String sqlState;
+    DbException(String sqlState, String message) { super(message); this.sqlState = sqlState; }
+}
+
+/** PostgreSQL giả của inventory: ghi lại lúc bắt đầu mỗi query, cộng thời gian, trả kết quả theo kịch bản. */
+final class FakeInventoryDb {
+    enum Outcome { OK, CONN_RESET, STATEMENT_TIMEOUT }
+    private final FakeClock clock;
+    private final Deque<Outcome> script = new ArrayDeque<>();
+    Outcome whenScriptEmpty = Outcome.OK;
+    final List<Long> queryStarts = new ArrayList<>();
+
+    FakeInventoryDb(FakeClock clock) { this.clock = clock; }
+    void script(Outcome... outcomes) { script.addAll(Arrays.asList(outcomes)); }
+    int queries() { return queryStarts.size(); }
+
+    /** SELECT available FROM stock WHERE sku = ? */
+    int available(String sku) {
+        queryStarts.add(clock.millis());
+        Outcome o = script.isEmpty() ? whenScriptEmpty : script.poll();
+        if (o == Outcome.OK) { clock.advance(20); return 42; }
+        if (o == Outcome.CONN_RESET) {
+            clock.advance(50);
+            throw new DbException("08006", "An I/O error occurred while sending to the backend.");
+        }
+        clock.advance(Timeouts.QUERY_TIMEOUT_MS);
+        throw new DbException("57014", "ERROR: canceling statement due to statement timeout");
+    }
+}
+
+interface InventoryPort { Result stock(String sku, RequestContext ctx); }        // product-bff gọi inventory-service
+interface ProductPort { Result availability(String sku, RequestContext ctx); }   // api-gateway gọi product-bff
+
+// ===== Code đã sửa =====
+
+/** api-gateway: KHÔNG retry nữa. Chỉ gắn deadline cho request và trả kết quả của tầng dưới. */
+class ApiGateway {
+    private final ProductPort bff;
+    private final FakeClock clock;
+    private int seq = 0;
+
+    ApiGateway(ProductPort bff, FakeClock clock) { this.bff = bff; this.clock = clock; }
+
+    Result handle(String sku) {
+        RequestContext ctx = new RequestContext("trace-" + (++seq), clock.millis() + Timeouts.APP_TIMEOUT_MS);
+        Result r = bff.availability(sku, ctx);
+        return ctx.remainingMs(clock) < 0 ? Result.error(504, "deadline exceeded") : r;
+    }
+}
+
+/** product-bff: KHÔNG retry; app đã bỏ cuộc thì không gọi xuống nữa; truyền nguyên deadline xuống dưới. */
+class ProductBff implements ProductPort {
+    private final InventoryPort inventory;
+    private final FakeClock clock;
+
+    ProductBff(InventoryPort inventory, FakeClock clock) { this.inventory = inventory; this.clock = clock; }
+
+    public Result availability(String sku, RequestContext ctx) {
+        if (ctx.remainingMs(clock) <= 0) return Result.error(504, "deadline exceeded");
+        return inventory.stock(sku, ctx);
+    }
+}
+
+/** inventory-service: tầng DUY NHẤT retry, vì nó sát DB và biết lỗi nào là tạm thời. */
+class InventoryService implements InventoryPort {
+    static final int MAX_ATTEMPTS = 3;
+    static final long BASE_BACKOFF_MS = 100;
+    static final long MAX_BACKOFF_MS = 1_000;
+
+    private final FakeInventoryDb db;
+    private final FakeClock clock;
+    private final Random random;
+
+    InventoryService(FakeInventoryDb db, FakeClock clock, Random random) {
+        this.db = db; this.clock = clock; this.random = random;
+    }
+
+    public Result stock(String sku, RequestContext ctx) {
+        for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+            // Không đủ thời gian cho một query trọn vẹn: chạy cũng vô ích, chỉ tốn tài nguyên DB
+            if (ctx.remainingMs(clock) < Timeouts.QUERY_TIMEOUT_MS) return Result.error(504, "deadline exceeded");
+            try {
+                return Result.ok(sku + ":" + db.available(sku));
+            } catch (DbException e) {
+                if (attempt == MAX_ATTEMPTS) break;
+                long ceiling = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS << (attempt - 1));   // 100, 200, 400...
+                long wait = random.nextInt((int) ceiling + 1);                              // full jitter: 0..ceiling
+                if (ctx.remainingMs(clock) - wait < Timeouts.QUERY_TIMEOUT_MS) break;        // ngủ xong cũng không kịp
+                clock.sleep(wait);
+            }
+        }
+        return Result.error(503, "inventory unavailable");
+    }
+}`,
+  hints: [
+    'Nhìn Grafana lúc 20:01: bff_in, inventory_in và inventory_db_query gấp gateway_in bao nhiêu lần? Đếm số vòng for retry ở từng tầng trong code rồi nhân lại.',
+    'Trong trace, gateway timeout ở +3.000s nhưng product-bff vẫn chạy tới +12.812s và +15.813s. RequestContext đã có deadlineAtMs: tầng nào đang đọc nó?',
+    'Bỏ vòng retry ở ApiGateway và ProductBff. Ở InventoryService: trước mỗi query kiểm tra ctx.remainingMs(clock) >= Timeouts.QUERY_TIMEOUT_MS; giữa hai lần thử chờ random.nextInt(ceiling + 1) với ceiling = min(1000, 100 << (attempt - 1)), và không ngủ nếu ngủ xong không còn đủ thời gian cho một query.',
+  ],
+  rootCause: `**Retry chồng retry qua 3 tầng, cộng với việc không tầng nào tôn trọng deadline, biến một sự cố DB 4 phút thành sự cố 33 phút.**
+
+1. **Tải nhân theo tích số lần thử.** Gateway 3 lần × bff 3 lần × inventory 3 lần = 27 query cho mỗi lần khách mở trang. Grafana lúc 20:01: {{bff_in 5,412}} đúng bằng 3 × 1.804, {{inventory_in 16,236}} bằng 9 ×, {{inventory_db_query 48,708}} bằng 27 ×. Trace khớp: 3 span product-bff, 9 span inventory, 27 span postgres.
+2. **Timeout ngược chiều và không truyền deadline.** App và gateway bỏ cuộc sau 3 giây, nhưng một lần gọi inventory mất tới 3,2 giây (3 × 1 giây + 2 × 100 ms) và một lần gọi bff mất 9,8 giây. Gateway đóng kết nối ({{attempt 1 -> java.util.concurrent.TimeoutException}}) nhưng Tomcat của bff không dừng thread đang chạy, nên bff vẫn retry; gateway lại mở thêm 2 chuỗi gọi mới. Header {{X-Request-Deadline}} có sẵn mà không ai đọc. Kết quả: chỉ 2/27 span postgres kết thúc trước +3.000s, span cuối bắt đầu ở +14.810s.
+3. **Metastable failure (hệ thống kẹt ở trạng thái xấu).** Sau khi DBA kill truy vấn báo cáo lúc 20:04:30, nguyên nhân ban đầu đã hết nhưng riêng tải retry (khoảng 49 nghìn lần thử query/giây) vẫn vượt xa sức chứa: cả 240 connection luôn bận, CPU vẫn 100% (dòng 20:10 và 20:20), phần lớn lần thử hỏng vì chờ connection quá 1 giây, mỗi lần hỏng lại sinh thêm retry. Vòng lặp tự duy trì. Chỉ khi tắt retry ở gateway và bff (20:30:50), số lần thử còn 5.236 rồi 1.829 lần/giây và hệ thống hồi phục trong 2 phút.
+4. **Chờ cố định 100 ms, không jitter:** hàng nghìn request gọi lại cùng một nhịp, tạo các đợt tải dồn cục.`,
+  fix: `### Cách sửa trong bài
+1. **Một tầng retry duy nhất.** Gateway và bff gọi tầng dưới đúng 1 lần. Chọn inventory vì nó sát DB, biết lỗi nào là tạm thời (08006 mất kết nối khi failover), và retry ở đây rẻ nhất (không lặp lại cả chặng mạng phía trên). Tải tối đa còn 3 query cho một request thay vì 27.
+2. **Truyền deadline xuống mọi tầng.** Gateway tạo {{RequestContext}} với {{deadlineAtMs = now + 3000}}; bff thấy hết hạn thì trả 504 ngay; inventory không bắt đầu query khi {{remainingMs < QUERY_TIMEOUT_MS}} và không ngủ backoff nếu ngủ xong không còn đủ thời gian.
+3. **Backoff lũy thừa + full jitter:** chờ ngẫu nhiên trong [0, min(1000, 100 x 2^(n-1))] ms để các request không gọi lại cùng nhịp.
+
+~~~java
+for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    if (ctx.remainingMs(clock) < Timeouts.QUERY_TIMEOUT_MS) return Result.error(504, "deadline exceeded");
+    try { return Result.ok(sku + ":" + db.available(sku)); }
+    catch (DbException e) {
+        if (attempt == MAX_ATTEMPTS) break;
+        long ceiling = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS << (attempt - 1));
+        long wait = random.nextInt((int) ceiling + 1);                 // full jitter
+        if (ctx.remainingMs(clock) - wait < Timeouts.QUERY_TIMEOUT_MS) break;
+        clock.sleep(wait);
+    }
+}
+~~~
+
+### Trên production thật
+- **Truyền deadline:** gRPC làm sẵn (client đặt {{withDeadlineAfter}}, deadline đi theo {{Context}} sang các lời gọi tiếp theo). Với HTTP phải tự làm: gateway gắn header deadline (thời điểm tuyệt đối hoặc thời gian còn lại), mỗi service đọc vào context và dùng nó để đặt timeout cho lời gọi kế tiếp (RestClient, WebClient) và cho query (JDBC {{Statement.setQueryTimeout}} tính bằng giây, hoặc hint JPA {{jakarta.persistence.query.timeout}} tính bằng mili giây). Envoy có header {{x-envoy-expected-rq-timeout-ms}} cho cùng mục đích.
+- **Timeout giảm dần theo chiều sâu:** tầng trong luôn ngắn hơn phần thời gian còn lại của tầng ngoài. Ở sự cố này inventory (3,2 giây) và bff (9,8 giây) đều dài hơn 3 giây của app.
+- **Bỏ filter Retry trên route này ở gateway, Resilience4j của bff để {{max-attempts: 1}}.** Nếu buộc phải giữ retry ở tầng trên (ví dụ gateway thử pod khác khi kết nối bị từ chối), tầng dưới trả mã lỗi hoặc header kiểu "quá tải, đừng retry" và tầng trên phải tôn trọng.
+- **Retry budget** (xem bug-050) và load shedding ở inventory để khi lỗi diện rộng thì ngừng retry hẳn.
+- Lỗi 57014 (statement timeout) khi DB quá tải là tín hiệu **giảm tải**; nhiều đội chỉ retry lỗi kết nối và serialization (08xxx, 40001), không retry timeout.
+- Sách SRE của Google (chương Addressing Cascading Failures) có các khuyến nghị trùng với bài này: backoff lũy thừa có ngẫu nhiên, giới hạn số lần retry cho mỗi request và theo budget toàn server, chỉ retry ở một tầng để không nhân retry, và truyền deadline xuống các tầng dưới.
+
+| Cấu hình | Query tối đa / request | Query vô ích khi DB quá tải | Sau khi bỏ nguyên nhân gốc |
+|---|---|---|---|
+| Retry 3 lần ở cả 3 tầng (cũ) | 27 | 25/27 | Không tự hồi phục |
+| Chỉ inventory retry, không deadline | 3 | 1/3 | Hồi phục, chậm |
+| Inventory retry + deadline + jitter | 3 | 0 | Hồi phục nhanh |
+
+### Phòng ngừa
+- Review kiến trúc: nhân số lần thử dọc theo đường gọi (gateway × mesh × client × @Retryable); với đường đọc, tích này không quá 3.
+- Metric: tỉ lệ retry trên tổng request ở từng tầng, số query bắt đầu sau deadline (đếm từ trace); cảnh báo khi {{inventory_db_query / gateway_in > 2}}.
+- Chaos test định kỳ: tiêm độ trễ 1 giây vào DB staging, xác nhận tải xuống DB không vượt 3 lần và hệ thống tự hồi phục khi gỡ độ trễ.
+- Có sẵn công tắc tắt retry cho mọi tầng: lần này đội trực mất 26 phút mới tìm ra và tắt được.
+
+### Liên hệ phỏng vấn
+Với câu "retry storm, cascading failure", ứng viên Senior thường dừng ở backoff + jitter. Ứng viên Lead cần nêu thêm: tích số lần thử qua các tầng, chỉ retry ở một tầng, truyền deadline và timeout giảm dần, metastable failure (bỏ nguyên nhân gốc mà hệ thống vẫn không hồi phục), retry budget và load shedding, và cách chứng minh bằng trace (đếm span) cùng metric từng tầng.`,
+  related: ['microservices-132', 'microservices-177', 'microservices-008', 'microservices-059', 'api-073'],
+  tags: ['retry storm', 'retry amplification', 'deadline propagation', 'timeout budget', 'exponential backoff', 'jitter', 'metastable failure', 'microservices', 'bug']
 }
 );

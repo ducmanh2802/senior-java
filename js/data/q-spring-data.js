@@ -29906,4 +29906,232 @@ Một service nhận payload từ cổng thanh toán. Trường mã giảm giá 
   refs: [
     { type: 'doc', title: 'Spring Boot 4.0 Release Notes', url: 'https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Release-Notes' }
   ]
-});
+},
+{
+  id: 'spring-200',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Bean {{@RequestScope}} {{TenantContext}} (giữ tenantId, userId của request) được inject qua scoped proxy và chạy tốt trong controller. Sau khi chuyển bước gửi email sang {{@Async}} và gọi lại cùng service từ Kafka listener, production nổ {{ScopeNotActiveException}}; một đồng nghiệp đề xuất bật {{setThreadContextInheritable(true)}} cho DispatcherServlet. Bạn giải thích cơ chế và sửa thế nào?',
+  a: `**Tóm tắt:** Scoped proxy không chứa dữ liệu: mỗi lần gọi method, nó tra bean thật trong {{RequestAttributes}} gắn với ThreadLocal của **thread đang chạy**. Thread của executor, Kafka consumer hay scheduler không có request nên ném {{ScopeNotActiveException}}. Bật kế thừa ThreadLocal không chữa được mà còn có thể làm lộ dữ liệu tenant khác qua thread pool. Cách đúng: chụp giá trị cần thiết thành object bất biến ngay trên thread request rồi truyền tường minh.
+
+### Scoped proxy hoạt động thế nào
+1. Lúc khởi động, Spring tạo hai bean definition: bean thật {{scopedTarget.tenantContext}} (scope request) và proxy {{tenantContext}} (singleton, lớp con CGLIB vì {{@RequestScope}} mặc định {{proxyMode = TARGET_CLASS}}). Singleton được inject **proxy**.
+2. Khi request vào, {{RequestContextFilter}} (Boot đăng ký sẵn) và {{FrameworkServlet}} đặt {{RequestAttributes}} vào ThreadLocal của {{RequestContextHolder}}, rồi gỡ ra trong finally.
+3. Mỗi lần gọi {{tenantContext.tenantId()}}, proxy gọi {{getBean("scopedTarget.tenantContext")}} → {{RequestScope.get()}} → {{RequestContextHolder.currentRequestAttributes()}}. Bean thật lưu làm attribute của request.
+4. Trên thread khác, ThreadLocal rỗng → {{IllegalStateException}} "No thread-bound request found", bọc thành {{ScopeNotActiveException}}: "Scope 'request' is not active for the current thread; consider defining a scoped proxy...". Gợi ý cuối gây lạc hướng: proxy **đã có**, chỉ là thread này không gắn với request nào. Kafka listener và {{@Scheduled}} thì không hề có request.
+
+### Vì sao bật kế thừa là sai
+{{InheritableThreadLocal}} chỉ copy **tham chiếu** tới {{RequestAttributes}} **một lần lúc tạo thread con**. {{ThreadPoolTaskExecutor}} tạo thread khi submit (tới đủ core size), tức trên thread request, rồi dùng lại thread đó cho request khác:
+- Request gốc đã xong: attributes bị đánh dấu không active, đọc bean ném "Cannot ask for request attribute - request is not active anymore!", lại thành {{ScopeNotActiveException}}.
+- Request gốc còn chạy (import dài): task của tenant B đọc ra bean của tenant A, không có lỗi nào.
+- Thread Kafka, scheduler vẫn trống.
+Javadoc của {{FrameworkServlet}} cũng cảnh báo không dùng cách này với thread pool. Copy {{RequestAttributes}} bằng {{TaskDecorator}} gặp đúng vấn đề "request đã kết thúc".
+
+### Cách sửa: truyền giá trị, không truyền scope
+~~~java
+public record TenantSnapshot(String tenantId, String userId, String traceId) {}
+
+@RestController
+class InvoiceController {
+    private final TenantContext ctx;      // scoped proxy: CHỈ dùng ở tầng web
+    private final InvoiceService service;
+    InvoiceController(TenantContext ctx, InvoiceService service) {
+        this.ctx = ctx; this.service = service;
+    }
+    @PostMapping("/invoices/{id}/send")
+    ResponseEntity<Void> send(@PathVariable long id) {
+        TenantSnapshot snap = ctx.snapshot(); // đọc proxy ngay trên thread request
+        service.sendAsync(id, snap);          // truyền tường minh sang thread khác
+        return ResponseEntity.accepted().build();
+    }
+}
+
+@Service
+class InvoiceService {
+    @Async("mailExecutor")
+    public CompletableFuture<Void> sendAsync(long id, TenantSnapshot snap) {
+        // chỉ dùng snap, không chạm TenantContext
+        return CompletableFuture.completedFuture(null);
+    }
+}
+~~~
+Kafka listener dựng {{TenantSnapshot}} từ header {{x-tenant-id}}.
+
+| Cách | {{@Async}} | Kafka / {{@Scheduled}} | Rủi ro |
+|---|---|---|---|
+| Dùng thẳng scoped proxy | Lỗi | Lỗi | Chỉ lộ ở nhánh async |
+| Bật inheritable | Chập chờn | Lỗi | Lộ dữ liệu tenant khác |
+| {{TaskDecorator}} copy {{RequestAttributes}} | Chập chờn | Lỗi | Đọc request đã kết thúc |
+| Snapshot bất biến | Chạy | Chạy | Phải sửa chữ ký method |
+
+### Pitfall production
+- Test MockMvc vẫn xanh: với {{@WebMvcTest}} service bị mock nên không có thread nào khác; với {{@SpringBootTest}} lỗi nằm trong {{CompletableFuture}} hoặc {{AsyncUncaughtExceptionHandler}} mà test không kiểm. Cần test tích hợp chạy service trên executor thật và assert kết quả của tác vụ async.
+- {{@Async}} trả {{void}}: exception chỉ vào {{AsyncUncaughtExceptionHandler}}, API vẫn trả 202.
+- WebFlux không có request scope dựa trên ThreadLocal; ngữ cảnh phải đi theo Reactor {{Context}}.
+
+### Ví dụ đời thực
+Nền tảng hoá đơn điện tử SaaS (120 tenant, khoảng 9.000 hoá đơn/giờ cao điểm) chuyển gửi email sang {{@Async}}. Sau release, log có khoảng 1.600 {{ScopeNotActiveException}}/giờ: mọi email đi nhánh template theo thương hiệu tenant (đọc logo từ {{TenantContext}}, gần 18% lượng hoá đơn) đều không gửi được. Hotfix bật inheritable: lỗi gần như không giảm (khoảng 1.500/giờ, thông báo đổi thành "request is not active anymore") vì thread của pool vẫn giữ request đã xong, và trong tuần có 37 email hoá đơn mang logo công ty khác. Log theo tên thread cho thấy {{mail-3}} sinh ra trong một request import dài của tenant {{t-017}}. Xử lý: gỡ hotfix, đưa {{TenantSnapshot}} vào chữ ký method, thêm rule ArchUnit cấm tầng service phụ thuộc {{TenantContext}}. 30 ngày sau: 0 lỗi scope, 0 email nhầm tenant.
+
+### Trả lời mẫu khi phỏng vấn
+"Scoped proxy không giữ dữ liệu. Mỗi lần gọi method, nó lấy bean thật tên scopedTarget từ bean factory, và request scope đọc RequestAttributes từ ThreadLocal của thread hiện tại. Trong controller thì ổn vì filter và DispatcherServlet đã gắn request vào thread đó. Sang thread của executor, của Kafka consumer hay scheduler thì ThreadLocal rỗng, nên Spring ném ScopeNotActiveException. Tôi không đồng ý bật threadContextInheritable: InheritableThreadLocal chỉ copy tham chiếu lúc tạo thread, còn thread pool dùng lại thread. Request gốc xong thì vẫn lỗi, request gốc còn chạy thì task của tenant khác đọc nhầm dữ liệu tenant A, tệ hơn cả lỗi. Cách tôi sửa là chụp tenantId, userId, traceId vào một record bất biến ngay trên thread request rồi truyền làm tham số; Kafka listener dựng record đó từ header. Request-scoped bean chỉ được dùng ở tầng web, tôi dùng ArchUnit để chặn tầng service phụ thuộc vào nó, và thêm một test tích hợp chạy service trên executor thật."
+
+> Senior tip: Khi review, tìm {{@RequestScope}}, {{RequestContextHolder}} và {{threadContextInheritable}} ngoài package web: mỗi chỗ là quả mìn chờ ngày được gọi từ thread khác. Ngữ cảnh đi qua ranh giới thread phải là **giá trị**, không phải tham chiếu tới scope.`,
+  follow: [
+    'Vì sao test MockMvc vẫn xanh trong khi production nổ ScopeNotActiveException, và bạn viết test nào để bắt lỗi này?',
+    'Trong WebFlux không có request scope dựa trên ThreadLocal, bạn truyền tenantId xuyên suốt pipeline thế nào?',
+    'Copy MDC bằng TaskDecorator khác gì copy RequestAttributes, vì sao một cách an toàn hơn cách kia?'
+  ],
+  tags: ['bean scope', 'RequestScope', 'scoped proxy', 'ScopeNotActiveException', 'Async', 'InheritableThreadLocal', 'multi-tenant']
+},
+{
+  id: 'spring-201',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Codebase legacy có hơn 100 chỗ gọi nội bộ (self-invocation) tới method {{@Transactional}}/{{@Cacheable}}, thậm chí có method {{private}} gắn {{@Transactional}}. Kiến trúc sư đề xuất bật {{@EnableTransactionManagement(mode = AdviceMode.ASPECTJ)}} thay vì sửa từng chỗ. Weaving AspectJ khác proxy của Spring ở đâu, bạn đồng ý trong điều kiện nào và phải chặn rủi ro production nào trước?',
+  a: `**Tóm tắt:** Proxy chặn lời gọi ở "cửa ngoài" của bean, nên chỉ lời gọi đi qua tham chiếu proxy mới có transaction. AspectJ chèn advice thẳng vào bytecode của chính method, nên self-invocation, method {{private}} có annotation và cả object tạo bằng {{new}} đều được áp dụng. Đổi lại cần bước weaving, và một module quên weave sẽ **mất transaction mà không báo lỗi**. Tôi chỉ đồng ý khi chi phí refactor thật sự lớn, coi đây là cầu nối, và có test chứng minh transaction chạy ở mọi module.
+
+### Hai cơ chế chặn lời gọi
+**Proxy (mặc định):** caller giữ tham chiếu proxy → proxy chạy chuỗi interceptor (mở transaction, kiểm tra cache) → gọi object thật. Trong object thật, {{this.save()}} là lời gọi Java thường, không qua proxy.
+
+**AspectJ:** weaver ({{ajc}} hoặc java agent) sửa bytecode: thân {{save()}} được bọc bởi advice around của {{AnnotationTransactionAspect}} (trong {{spring-aspects}}). Ai gọi cũng vậy, vì advice đã nằm trong method.
+
+~~~seq
+title: Mode PROXY, disburse() gọi save() và audit() qua this
+actors: Caller | Proxy | LoanService
+Caller -> Proxy: disburse()
+Proxy -> LoanService: disburse() (không có annotation)
+LoanService -> LoanService: this.save(), this.audit() đi thẳng
+Proxy --> Caller: xong, không transaction nào được mở
+note Caller..LoanService: Mode ASPECTJ, advice nằm sẵn trong save() và audit()
+~~~
+
+Pointcut trong {{spring-aspects}} quyết định phạm vi: annotation trên **method** dùng {{execution(@Transactional * *(..))}}, áp cho mọi mức truy cập kể cả {{private}}; annotation trên **class** chỉ áp cho method {{public}}; annotation trên **interface** không được nhận vì annotation Java không kế thừa từ interface. {{@Cacheable}} ({{AnnotationCacheAspect}}) và {{@Async}} ({{AnnotationAsyncExecutionAspect}}) theo cùng mô hình.
+
+### Cấu hình
+~~~java
+@Configuration
+@EnableTransactionManagement(mode = AdviceMode.ASPECTJ) // không tạo proxy, cấu hình aspect
+@EnableCaching(mode = AdviceMode.ASPECTJ)
+class TxConfig { }
+
+@Service
+class LoanService {
+    public void disburse(Loan loan) {
+        save(loan);   // self-invocation: VẪN có transaction vì advice nằm trong save()
+        audit(loan);  // REQUIRES_NEW được tôn trọng dù gọi qua this
+    }
+    @Transactional                    // đặt trên method: áp dụng cả cho private
+    private void save(Loan loan) { /* ghi loan, lịch trả nợ */ }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    void audit(Loan loan) { /* ghi audit_log, commit riêng */ }
+}
+~~~
+Khi tự khai {{@EnableTransactionManagement}}, cấu hình mặc định của Boot lùi lại (nó chỉ kích hoạt khi chưa có bean {{AbstractTransactionManagementConfiguration}}).
+
+| | Compile-time | Post-compile | Load-time |
+|---|---|---|---|
+| Weave lúc | {{ajc}} biên dịch source | {{ajc}} weave .class của javac | ClassLoader nạp class |
+| Cần | plugin AspectJ, aspect library {{spring-aspects}} | như trên | {{-javaagent}}, {{META-INF/aop.xml}} |
+| Ưu | không agent, lỗi lộ lúc build | tránh xung đột Lombok | không đổi build |
+| Nhược | build chậm hơn, ajc phải hỗ trợ đúng JDK | thêm bước build | khởi động chậm, phụ thuộc cờ JVM, không hợp native image |
+
+### Rủi ro phải chặn trước
+1. **Quên weave = mất transaction âm thầm.** Mode ASPECTJ tắt proxy; module thiếu plugin thì {{@Transactional}} chỉ còn là chú thích. Mỗi module cần test gọi method {{@Transactional}} và assert {{TransactionSynchronizationManager.isActualTransactionActive()}} bên trong.
+2. **Phạm vi rộng hơn.** Object {{new}} cũng bị chặn; aspect là singleton theo ClassLoader ({{aspectOf()}}), nhiều ApplicationContext trong một JVM (test cache context) dùng chung nó.
+3. **Thứ tự advice đổi.** Trộn {{@Async}} mode PROXY với {{@Transactional}} mode ASPECTJ: advice proxy luôn chạy ngoài, advice AspectJ chạy trong thân method; {{@Order}} không sắp được giữa hai bên.
+4. **Ranh giới bị giấu.** Method {{private}} mở {{REQUIRES_NEW}} trong vòng lặp 500 phần tử là 500 transaction và thêm connection, người đọc khó thấy.
+
+Còn ít self-invocation thì tách bean hoặc dùng {{TransactionTemplate}} rẻ hơn.
+
+### Ví dụ đời thực
+Hệ thống quản lý khoản vay (Boot 3, 14 module Maven) có 142 chỗ self-invocation tới method {{REQUIRES_NEW}} ghi audit; audit chạy chung transaction nghiệp vụ nên rollback là mất audit: 9 sự cố trong một quý. Refactor ước 3 sprint; team chọn post-compile weaving (vì dùng Lombok) trong 4 ngày. Staging lần đầu: module {{loan-batch}} quên plugin, job ghi 12.000 dòng và lỗi giữa chừng không rollback gì. Test "transaction active" được thêm vào cả 14 module, bắt thêm một module thiếu plugin. Kết quả: build từ 2 phút 10 giây lên 2 phút 45 giây, khởi động không đổi, hai quý không mất audit, refactor vẫn tiếp tục.
+
+### Trả lời mẫu khi phỏng vấn
+"Proxy của Spring chỉ chặn được lời gọi đi qua tham chiếu proxy, nên this.save() bên trong bean bỏ qua transaction. AspectJ thì chèn advice vào bytecode của chính method save, nên ai gọi cũng có transaction, kể cả gọi qua this, method private có annotation hay object tạo bằng new. Đổi lại phải có bước weaving, compile-time bằng ajc hoặc load-time bằng java agent. Tôi đồng ý khi số chỗ self-invocation lớn tới mức refactor tốn nhiều sprint, và coi đây là cầu nối chứ không phải đích đến. Trước khi bật, tôi chặn ba rủi ro. Thứ nhất, mode ASPECTJ tắt proxy, module nào quên weave thì mất transaction mà không có lỗi; mỗi module phải có test assert isActualTransactionActive bên trong method. Thứ hai, annotation trên interface không còn được nhận, phải chuyển xuống lớp cụ thể. Thứ ba, phạm vi rộng hơn: object new cũng bị chặn, method private mở REQUIRES_NEW làm ranh giới transaction khó thấy. Nếu chỉ vài chục chỗ, tôi vẫn ưu tiên tách bean hoặc dùng TransactionTemplate."
+
+> Senior tip: Hỏi người đề xuất: "Mai một module quên plugin thì ai phát hiện, bằng cách nào?". Chưa trả lời được thì chưa sẵn sàng cho mode ASPECTJ. Weaving chữa **triệu chứng** self-invocation; ranh giới transaction mơ hồ mới là **bệnh**.`,
+  follow: [
+    'Vì sao @Transactional đặt trên interface vẫn chạy với proxy (từ Spring 5.0) nhưng bị bỏ qua ở mode ASPECTJ?',
+    'Trộn @Async mode PROXY với @Transactional mode ASPECTJ thì thứ tự advice ra sao, ảnh hưởng gì tới transaction?',
+    'Bạn thiết kế kiểm tra trong CI thế nào để chắc mọi module đã được weave?'
+  ],
+  tags: ['AspectJ', 'weaving', 'AdviceMode', 'Transactional', 'self-invocation', 'AOP', 'spring-aspects']
+},
+{
+  id: 'spring-202',
+  topic: 'spring',
+  level: 'lead',
+  q: 'Team build service thanh toán Spring Boot 3 thành GraalVM native image. Build qua, test trên JVM xanh, nhưng production gặp ba lỗi: đặt {{FRAUD_V2_ENABLED=true}} không có tác dụng, client tạo lazy bằng {{Proxy.newProxyInstance}} ném lỗi ngay ở request đầu tiên dùng tới nó, và DTO trả về từ API đối tác không deserialize được. Với vai trò lead, bạn giải thích Spring AOT xử lý bean, proxy, reflection lúc build thế nào và đặt quy tắc gì để không tái diễn?',
+  a: `**Tóm tắt:** Spring AOT chạy **lúc build**: refresh context chỉ ở mức bean definition (không tạo bean ứng dụng), đánh giá {{@Conditional}}/{{@Profile}}, sinh mã Java đăng ký bean, sinh sẵn lớp proxy CGLIB và ghi RuntimeHints cho reflection, proxy, resource. Native image là thế giới đóng: thứ gì không thấy lúc build thì không có lúc chạy, nên condition theo property bị **chốt cứng**, JDK proxy và reflection không khai báo sẽ hỏng.
+
+### AOT làm gì lúc build
+1. Task {{processAot}} (Gradle) hoặc goal {{spring-boot:process-aot}} (Maven) chạy ứng dụng với {{refreshForAotProcessing}}: scan, parse {{@Configuration}}, đánh giá condition, chạy BeanFactoryPostProcessor, nhưng **không khởi tạo bean ứng dụng** (chỉ tạo các post-processor cần cho bước này).
+2. Bean definition đã chốt được sinh thành mã Java (lớp {{...__BeanDefinitions}}) gọi trực tiếp constructor/factory method; lúc chạy không quét classpath nữa.
+3. Lớp con CGLIB của {{@Configuration}} (tạo khi {{ConfigurationClassPostProcessor}} chạy) và proxy AOP dựa trên class (tạo qua bước dự đoán kiểu bean {{determineBeanType}} của auto-proxy creator) được sinh sẵn rồi ghi ra output, vì native image không cho định nghĩa lớp mới lúc chạy.
+4. Spring tự đăng ký hint cho thứ nó biết: bean class, member {{@Autowired}}, {{@ConfigurationProperties}}, kiểu {{@RequestBody}}/{{@ResponseBody}} của controller.
+
+Self-invocation vẫn mất advice: AOT chỉ sinh sẵn proxy.
+
+### Ba lỗi, ba nguyên nhân
+- **Cờ vô hiệu:** {{FraudV2Scorer}} có {{@ConditionalOnProperty(name = "fraud.v2.enabled")}}, CI build với false nên bean definition không được sinh. Tài liệu Spring Boot ghi rõ property quyết định việc tạo bean (như {{@ConditionalOnProperty}}, cờ {{.enabled}}) không được hỗ trợ, {{@Profile}} cũng bị giới hạn. **Giá trị** property ({{@Value}}, {{@ConfigurationProperties}}) vẫn đọc lúc chạy; chỉ sự tồn tại của bean bị chốt.
+- **JDK proxy:** GraalVM cần biết trước danh sách interface của mọi proxy. Thiếu khai báo thì chính {{Proxy.newProxyInstance}} ném {{UnsupportedFeatureError}} báo không tìm thấy proxy class cho {{PartnerClient}} (câu chữ tuỳ bản GraalVM). Proxy dựng bằng {{ProxyFactory}} của Spring thì khai báo qua {{AopProxyUtils.completeJdkProxyInterfaces(...)}} để gồm cả interface Spring tự thêm.
+- **DTO:** {{PartnerResponse}} chỉ xuất hiện trong {{body(PartnerResponse.class)}} của RestClient, không trong chữ ký controller, nên Jackson thiếu metadata reflection.
+
+~~~java
+@Configuration
+@ImportRuntimeHints(PaymentHints.class)
+@RegisterReflectionForBinding({PartnerResponse.class, PartnerError.class}) // DTO chỉ dùng trong RestClient
+class PartnerClientConfig { }
+
+class PaymentHints implements RuntimeHintsRegistrar {
+    @Override
+    public void registerHints(RuntimeHints hints, ClassLoader cl) {
+        hints.proxies().registerJdkProxy(PartnerClient.class);        // khai báo interface lúc build
+        hints.resources().registerPattern("templates/receipt-*.txt"); // resource đọc lúc chạy
+    }
+}
+
+class PaymentHintsTest {
+    @Test
+    void hintsAreRegistered() {   // chạy trên JVM, không cần build native
+        RuntimeHints hints = new RuntimeHints();
+        new PaymentHints().registerHints(hints, getClass().getClassLoader());
+        assertThat(RuntimeHintsPredicates.proxies().forInterfaces(PartnerClient.class)).accepts(hints);
+        assertThat(RuntimeHintsPredicates.resource().forResource("templates/receipt-vn.txt")).accepts(hints);
+    }
+}
+~~~
+
+| Khía cạnh | JVM | AOT + native |
+|---|---|---|
+| Condition/Profile quyết định bean | Lúc khởi động | Chốt lúc build |
+| Giá trị property | Lúc khởi động | Lúc khởi động |
+| Proxy CGLIB | Sinh lúc chạy | Sinh sẵn lúc build |
+| JDK proxy tự tạo, reflection | Tự do | Chỉ phần có hint |
+
+### Kiểm tra từ rẻ đến đắt
+1. Unit test hint, mọi PR.
+2. Chạy jar với {{-Dspring.aot.enabled=true}}: bắt lỗi bean definition bị chốt, nhưng **không** bắt lỗi reflection/proxy vì JVM vẫn cho phép.
+3. {{./gradlew nativeTest}} hoặc {{mvn -PnativeTest test}}: JUnit chạy trong native image, mất vài phút nên chạy nightly và trước release.
+
+### Quy tắc lead
+- Feature flag nghiệp vụ không dùng {{@ConditionalOnProperty}}: bean luôn có, đọc cờ lúc chạy. Cần hai bộ bean khác nhau thì build hai image.
+- Mọi {{Proxy.newProxyInstance}}, reflection, resource động phải kèm {{RuntimeHintsRegistrar}} và test {{RuntimeHintsPredicates}}.
+- Boot 4 (Spring Framework 7): đăng ký bean động bằng {{BeanRegistrar}}, được thiết kế để làm việc cùng AOT.
+
+### Ví dụ đời thực
+Một ví điện tử đưa {{payment-gateway}} sang native: khởi động từ 6,8 giây xuống 0,12 giây, RSS từ khoảng 480 MB xuống 150 MB. Tuần đầu gặp đủ ba lỗi: bật cờ lúc 9h nhưng 100% giao dịch vẫn mang tag {{engine=v1}} suốt 3 giờ (khoảng 41.000 giao dịch); client đối tác làm hỏng 2.300 thanh toán trong 7 phút trước khi rollback về image JVM; DTO phản hồi hoàn tiền của đối tác không deserialize được. Sửa như trên, thêm job JVM-AOT mỗi PR (thêm 50 giây) và nativeTest nightly (9 phút). Bốn release sau không còn lỗi chỉ có trên native.
+
+### Trả lời mẫu khi phỏng vấn
+"Spring AOT chạy lúc build: nó refresh context chỉ ở mức bean definition, đánh giá condition và profile, sinh mã Java đăng ký bean, sinh sẵn lớp proxy CGLIB và ghi runtime hints. Native image là thế giới đóng, thứ gì không thấy lúc build thì không có lúc chạy. Ba lỗi đều từ đó. Cờ fraud vô hiệu vì ConditionalOnProperty đã được đánh giá lúc build; giá trị property vẫn đọc lúc chạy nhưng bean có tồn tại hay không thì đã chốt. Proxy tự tạo hỏng vì GraalVM cần biết trước danh sách interface, phải khai báo bằng RuntimeHintsRegistrar. DTO lỗi vì Spring chỉ tự đăng ký hint cho kiểu trong chữ ký controller, còn kiểu dùng trong RestClient cần RegisterReflectionForBinding. Quy tắc tôi đặt: bean tồn tại là quyết định lúc build, feature flag đọc lúc chạy bên trong bean; mọi reflection hay proxy động phải có hint và unit test bằng RuntimeHintsPredicates; pipeline chạy JVM với spring.aot.enabled mỗi PR và native test hằng đêm."
+
+> Senior tip: Hint thuộc về **nơi dùng reflection**, không thuộc về service cuối. Thư viện nội bộ tự mang {{RuntimeHintsRegistrar}} của mình, khai trong {{META-INF/spring/aot.factories}} (key là tên đầy đủ của {{RuntimeHintsRegistrar}}), kèm unit test {{RuntimeHintsPredicates}}; 20 service dùng chung nhận hint tự động thay vì mỗi team tự đoán. Đã chọn native thì "chạy được trên JVM" **chưa** chứng minh gì.`,
+  follow: [
+    'Chạy với -Dspring.aot.enabled=true trên JVM bắt được lớp lỗi nào và bỏ sót lớp lỗi nào so với native test?',
+    'Bạn thiết kế feature flag thế nào để vẫn bật/tắt được lúc chạy trong native image mà không cần build lại?',
+    'Thư viện bên thứ ba dùng reflection nhưng không kèm hint: bạn lấy metadata từ đâu (tracing agent của GraalVM, GraalVM Reachability Metadata Repository) và kiểm soát rủi ro thế nào?'
+  ],
+  tags: ['AOT', 'GraalVM', 'native image', 'RuntimeHints', 'proxy', 'ConditionalOnProperty', 'RegisterReflectionForBinding', 'Spring Boot 3']
+}
+);

@@ -7315,5 +7315,467 @@ Khi optimistic locking gặp conflict, Hibernate ném OptimisticLockException, t
   related: ['jpa-011', 'jpa-020', 'jpa-024'],
   tags: ['optimistic locking', '@Version', 'first-level cache', 'persistence context', 'refresh', 'retry']
 },
+{
+  id: 'lesson-jpa-046',
+  track: 'jpa',
+  order: 46,
+  title: 'equals/hashCode của entity: persistence context bảo đảm identity tới đâu, id sinh tự động và proxy',
+  level: 'mid',
+  minutes: 30,
+  goals: [
+    'Giải thích persistence context bảo đảm "một id, một instance" chỉ trong một Session, và vì sao ra ngoài đó phải dựa vào equals/hashCode',
+    'Chỉ ra vì sao hashCode theo id sinh tự động làm entity biến mất khỏi HashSet sau persist, và vì sao Lombok @Data trên entity nguy hiểm',
+    'Viết equals/hashCode an toàn: so getId() khi khác null, instanceof và getter để chịu được proxy, hashCode hằng theo class',
+    'Biết cái giá của UUID tự gán: Spring Data save() chạy merge (thêm SELECT) và cách tránh bằng @Version kiểu wrapper hoặc Persistable'
+  ],
+  body: `**Tóm tắt:** Trong **một** persistence context, Hibernate bảo đảm mỗi hàng (mỗi id) chỉ có **một instance**, nên {{==}} là đủ. Ra khỏi context đó (entity detached, gộp kết quả từ nhiều transaction, cache tự viết), Java chỉ còn dựa vào {{equals}}/{{hashCode}}. Cách an toàn khi id do database hoặc sequence sinh: {{equals}} so {{getId()}} khi id khác null, dùng {{instanceof}} và getter; {{hashCode}} trả hằng số theo class, để giá trị không đổi khi id được gán lúc {{persist}} và khi tham số là proxy. Nếu tự gán UUID trong constructor để có id sớm, nhớ rằng Spring Data {{save()}} sẽ coi entity là "đã có" và chạy {{merge}}: thêm một SELECT trước mỗi INSERT.
+
+### Hai kiểu "bằng nhau" trong Java
+- {{a == b}}: cùng một object trong heap.
+- {{a.equals(b)}}: bằng nhau theo định nghĩa của class. Mặc định {{Object.equals}} chính là {{==}}.
+- {{HashSet}}/{{HashMap}} dùng {{hashCode()}} để chọn bucket, rồi mới gọi {{equals}} trong bucket đó. Hợp đồng: hai object equals nhau phải cùng hashCode; và hashCode không được đổi trong lúc object đang nằm trong một hash collection, nếu không collection sẽ tìm ở bucket sai.
+
+Với entity, "bằng nhau" về nghiệp vụ nghĩa là **cùng một hàng trong bảng**, tức cùng primary key. Vấn đề là primary key không phải lúc nào cũng có, và object trong RAM không phải lúc nào cũng là object thật.
+
+### Persistence context bảo đảm gì, và chỉ tới đâu
+Persistence context (Session của Hibernate) giữ một **identity map**: map từ (kiểu entity, id) tới instance. Mọi đường đọc trong cùng context đều đi qua map này:
+
+~~~java
+// Cùng một EntityManager (một transaction)
+Product a = em.find(Product.class, 7L);
+Product b = em.find(Product.class, 7L);            // lấy từ identity map, không SELECT lại
+Product c = em.createQuery("select p from Product p where p.id = 7", Product.class)
+              .getSingleResult();                  // có SELECT, nhưng hàng id 7 được map về instance cũ
+// a == b && b == c  -> true: một id, một instance
+~~~
+
+Vì vậy bên trong một transaction, kể cả không override {{equals}}, một {{Set<Product>}} vẫn đúng. Bảo đảm này **dừng lại ở biên context**:
+
+| Tình huống | == | equals mặc định | equals theo id |
+|---|---|---|---|
+| Hai lần find cùng id, cùng context | true | true | true |
+| Cùng id, tải ở hai transaction khác nhau | false | false | true |
+| Entity detached đem merge (merge trả instance managed khác) | false | false | true |
+| Hai entity mới chưa persist, cùng dữ liệu | false | false | false (đúng: hai hàng khác nhau) |
+
+Trường hợp thứ hai rất hay gặp: một service gom kết quả của hai lần gọi {{@Transactional}} vào {{Set}}, một cache trong RAM giữ entity qua nhiều request, hoặc so entity trong session với object map ngược từ DTO. Khi đó {{contains}} trả false và {{Set}} chứa trùng.
+
+### Bẫy 1: hashCode theo id do database sinh
+Nhiều người viết {{Objects.hash(id)}}. Vấn đề nằm ở thời điểm id xuất hiện: với {{@GeneratedValue}}, id là {{null}} cho tới khi {{persist}}. Với {{SEQUENCE}}, Hibernate lấy giá trị từ sequence (hoặc từ pool đã cấp trước) ngay lúc persist; với {{IDENTITY}}, Hibernate phải chạy INSERT ngay lúc persist để database trả id. Dù kiểu nào, id **đổi từ null sang có giá trị** trong khi object có thể đang nằm trong một {{HashSet}}:
+
+~~~java
+Order order = new Order();
+OrderLine line = new OrderLine("SKU-1");
+order.getLines().add(line);      // lines là Set: hashCode tính khi id = null, vào bucket A
+em.persist(order);               // cascade PERSIST: line.id = 101, hashCode mới trỏ bucket B
+order.getLines().contains(line); // false: HashSet tìm ở bucket B, phần tử nằm ở bucket A
+order.getLines().remove(line);   // false: orphanRemoval không có gì để xoá, không có DELETE
+~~~
+
+~~~seq
+title: Dòng đơn hàng biến mất khỏi HashSet
+actors: Code | HashSet | Session
+Code -> HashSet: add(line), id null, vào bucket A
+Code -> Session: persist(order), cascade sang line
+Session -> Session: gán line.id = 101 từ sequence
+Code -> HashSet: remove(line), hashCode mới trỏ bucket B
+HashSet --> Code: false, không tìm thấy
+note Code..Session: orphanRemoval không có gì để xoá, không có DELETE
+~~~
+
+Hệ quả: người dùng bấm "xoá dòng", code chạy không lỗi, nhưng không có câu DELETE nào. Lỗi chỉ xuất hiện với dòng vừa thêm trong cùng transaction, nên test đọc dữ liệu có sẵn từ DB thường không bắt được.
+
+Lombok {{@Data}} hoặc {{@EqualsAndHashCode}} để mặc định còn tệ hơn: nó dùng **mọi field**. Đổi {{quantity}} của dòng đang nằm trong Set là đổi hashCode; field là association lazy thì mỗi lần so sánh có thể kích hoạt tải dữ liệu hoặc ném {{LazyInitializationException}}; quan hệ hai chiều (Order chứa lines, line trỏ về order) làm hashCode gọi qua lại tới {{StackOverflowError}}.
+
+### Bẫy 2: proxy của Hibernate
+{{em.getReference(OrderLine.class, 7L)}}, hoặc một association {{@ManyToOne(fetch = FetchType.LAZY)}}, trả về **proxy**: một subclass sinh lúc runtime (Hibernate 6 dùng ByteBuddy), chỉ biết id, dữ liệu thật được tải khi cần. Hai điều cần nhớ:
+- Lớp của proxy không phải {{OrderLine}} mà là một subclass, nên {{getClass() != o.getClass()}} trả true và equals trả false dù cùng id.
+- Field bên trong object proxy để trống. Đọc thẳng {{other.id}} trên proxy nhận {{null}}; gọi {{other.getId()}} thì proxy trả id nó đang giữ mà **không** chạy SELECT.
+
+Khi entity có override {{equals}}/{{hashCode}}, Hibernate chuyển lời gọi equals/hashCode trên proxy sang object thật (khởi tạo proxy nếu chưa). Chỗ nguy hiểm là khi proxy nằm ở **tham số** {{o}}: code của bạn tự đọc field của nó.
+
+### Công thức an toàn khi id do database sinh
+~~~java
+@Entity
+public class OrderLine {
+    @Id
+    @GeneratedValue(strategy = GenerationType.SEQUENCE)
+    private Long id;
+    private String sku;
+
+    public Long getId() { return id; }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;                          // cùng instance
+        if (!(o instanceof OrderLine other)) return false;   // instanceof: proxy là subclass nên vẫn qua
+        Long myId = getId();                                 // dùng getter cho cả hai phía
+        return myId != null && myId.equals(other.getId());   // entity mới chỉ bằng chính nó
+    }
+
+    @Override
+    public int hashCode() {
+        return OrderLine.class.hashCode();   // hằng số: không đổi khi id được gán hay khi sku đổi
+    }
+}
+~~~
+
+Vì sao hashCode hằng số vẫn đúng hợp đồng: hai object equals nhau chắc chắn cùng hashCode (mọi object cùng class đều cùng giá trị). Cái giá là mọi phần tử rơi vào cùng bucket, {{contains}} trên Set thành O(n). Với collection vài chục tới vài trăm phần tử thì không đáng kể; collection hàng chục nghìn phần tử vốn không nên map thành association mà nên truy vấn có phân trang.
+
+### Các lựa chọn khác và khi nào dùng
+| Cách | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Không override (identity của Object) | Đơn giản, đúng trong một context | Sai khi trộn instance từ nhiều context hoặc detached |
+| Id sinh tự động + hashCode hằng | Đúng trước và sau persist, chịu được proxy | hashCode không phân tán |
+| Natural key bất biến (sku, email; Hibernate có {{@NaturalId}}) | hashCode phân tán tốt, so được cả trước khi có id | Cần key thật sự duy nhất và **không bao giờ đổi** |
+| UUID gán trong constructor | Id ổn định từ lúc new | Spring Data save() chạy merge (thêm SELECT); UUID v4 ngẫu nhiên làm index B-tree phân mảnh |
+| Lombok @Data hoặc @EqualsAndHashCode mặc định | Viết nhanh | Đổi field là đổi hashCode, chạm lazy association, đệ quy với quan hệ hai chiều |
+
+### Cái giá của UUID tự gán: save() chạy merge
+{{SimpleJpaRepository.save(entity)}} của Spring Data JPA làm đúng một việc: nếu entity "mới" thì {{em.persist}}, nếu không thì {{em.merge}}. Quy tắc "mới" mặc định:
+1. Entity implement {{Persistable}}: dùng {{isNew()}} của nó.
+2. Có thuộc tính {{@Version}} kiểu wrapper ({{Long}}, {{Integer}}): mới khi version là {{null}}.
+3. Còn lại: mới khi id là {{null}} (id kiểu nguyên thuỷ thì so với 0).
+
+Entity có UUID gán sẵn, không version, không Persistable rơi vào quy tắc 3 và bị coi là "đã có". {{merge}} với entity chưa nằm trong persistence context phải SELECT theo id trước, không thấy hàng mới INSERT. Import 50.000 bản ghi thành 100.000 câu SQL. Hai cách sửa: thêm {{@Version private Long version;}} (null khi mới, Hibernate đặt giá trị đầu khi persist), hoặc implement {{Persistable}} với một cờ {{@Transient}} được đặt về false trong {{@PrePersist}} và {{@PostLoad}}.
+
+Lưu ý phiên bản: "không thấy hàng thì INSERT" chỉ còn đúng cho entity **không** có id sinh tự động và **không** có {{@Version}} kiểu wrapper (đúng trường hợp UUID tự gán ở trên). Từ Hibernate 6.6 (Spring Boot 3.4 trở lên, và Hibernate 7 trong Spring Boot 4.x), merge một entity chắc chắn là detached (id sinh tự động đã có giá trị, hoặc version khác null) mà không thấy hàng sẽ ném {{OptimisticLockException}} thay vì INSERT, vì hàng đó có thể đã bị transaction khác xoá. Code cũ tự set id cho entity {{@GeneratedValue}} rồi gọi {{save()}} để "chèn với id cho trước" sẽ bắt đầu lỗi sau khi nâng cấp.
+
+### Ví dụ đời thực
+Công ty hư cấu Bếp Mây (giao đồ ăn) nhận khoảng 1.200 phản hồi mỗi tuần "xoá món khỏi giỏ nhưng món vẫn còn". Entity {{CartItem}} dùng Lombok {{@Data}}, {{Cart.items}} là {{Set}} với {{orphanRemoval = true}}. Điều tra: log SQL không có câu DELETE nào cho các lần xoá đó; tái hiện được khi người dùng đổi số lượng rồi xoá trong cùng một request (cùng persistence context), vì {{quantity}} nằm trong hashCode nên {{remove}} trả false. Sửa: bỏ {{@Data}}, viết equals/hashCode theo công thức trên, thêm test "thêm, persist, đổi số lượng, xoá", và đặt file {{lombok.config}} trong package entity với {{lombok.data.flagUsage = error}} để build báo lỗi khi ai đó thêm lại {{@Data}}. (ArchUnit không làm được việc này: annotation của Lombok chỉ tồn tại ở mức source, không còn trong bytecode.) Tuần sau đó phản hồi về lỗi này về 0. Cùng đợt, job import thực đơn dùng UUID tự gán chạy 95 giây với 100.000 câu SQL; thêm {{@Version Long}} còn 50.000 câu và 41 giây.
+
+### Lỗi hay gặp
+- Dùng {{getClass()}} và đọc field trực tiếp ({{other.id}}) trong equals: sai khi tham số là proxy.
+- Đưa field có thể đổi (tên, số lượng, trạng thái) vào hashCode.
+- Coi hai entity mới (id null) là bằng nhau: Set gộp hai dòng khác nhau thành một, dữ liệu bị mất.
+- Gọi getter của association trong equals: mỗi lần so sánh có thể chạy SELECT.
+
+### Trả lời mẫu khi phỏng vấn
+"Trong một persistence context, Hibernate có identity map nên một id chỉ có một instance, so sánh bằng == là đủ. Vấn đề xuất hiện khi trộn entity từ nhiều context, entity detached, hoặc khi entity nằm trong HashSet lúc id còn null. Với id do sequence sinh, tôi viết equals so getId() khi id khác null, dùng instanceof và getter để chịu được proxy của Hibernate, còn hashCode trả hằng số theo class, nên giá trị không đổi khi persist gán id. Nếu entity có natural key bất biến như mã SKU, tôi dùng nó cho cả equals và hashCode. Tôi không dùng Lombok @Data trên entity vì nó đưa mọi field, kể cả association lazy và field có thể đổi, vào hashCode. Nếu team muốn tự gán UUID để có id sớm, tôi nhắc rằng Spring Data save() sẽ chạy merge và thêm một SELECT trước mỗi INSERT, nên cần thêm @Version kiểu wrapper hoặc implement Persistable."
+
+> Senior tip: Viết một test cố định cho mọi entity nằm trong collection: thêm vào Set khi chưa có id, persist và flush, rồi kiểm tra contains/remove, so với instance tải ở context khác và với getReference. Test này chạy vài mili giây nhưng bắt được cả ba bẫy: hashCode đổi theo id, proxy, và Lombok.
+
+### Liên hệ phỏng vấn
+1. "Entity JPA nên viết equals/hashCode thế nào?" — id khác null + instanceof + getter, hashCode hằng; hoặc natural key bất biến. Nêu lý do: id được gán lúc persist, proxy là subclass.
+2. "Persistence context bảo đảm identity tới đâu?" — Trong một Session/EntityManager: một id, một instance. Ra ngoài đó phải dựa vào equals.
+3. "Vì sao không dùng @Data cho entity?" — Mọi field vào hashCode, kích hoạt lazy loading, đệ quy với quan hệ hai chiều.
+4. "save() khác persist thế nào khi id tự gán?" — isNew trả false nên chạy merge: SELECT trước INSERT; sửa bằng @Version kiểu wrapper hoặc Persistable.`,
+  exercises: [
+    {
+      title: 'OrderLine.equals/hashCode: sống sót qua persist và proxy',
+      prompt: `Cài {{equals}} và {{hashCode}} cho entity {{OrderLine}} (id kiểu {{Long}}, null cho tới khi persist). Hạ tầng có sẵn, **không cần sửa**:
+- {{MiniSession.persist(line)}} gán id từ sequence (100, 101...) nếu id còn null, giống {{@GeneratedValue(strategy = SEQUENCE)}}.
+- {{OrderLine.loaded(id, sku)}} tạo instance như khi Hibernate tải một hàng; gọi hai lần là hai instance khác nhau (như hai context).
+- {{OrderLineProxy}} mô phỏng proxy của Hibernate: là subclass của {{OrderLine}}, field kế thừa để trống, {{getId()}} trả id mà không tải; các method khác (kể cả equals/hashCode) chuyển sang object thật, lần đầu thì phải khởi tạo proxy (giả lập một SELECT, tăng {{loads}}).
+
+Yêu cầu:
+1. Một entity luôn bằng chính nó, kể cả khi chưa có id.
+2. Hai entity mới (id null) không bằng nhau.
+3. Cùng id thì bằng nhau và cùng hashCode, kể cả khi một bên là proxy, theo cả hai chiều.
+4. hashCode không đổi khi id được gán lúc persist và khi sku đổi.
+5. {{real.equals(proxy)}} không được khởi tạo proxy ({{loads}} vẫn là 0).`,
+      starter: "// ===== Hạ tầng mô phỏng: KHÔNG cần sửa =====\nclass MiniSession {\n    private long nextId = 100;                 // giả lập sequence: persist lấy giá trị kế tiếp\n\n    void persist(OrderLine line) {\n        if (line.getId() == null) line.assignId(nextId++);   // id được gán ngay lúc persist\n    }\n}\n\n// Giả lập proxy của Hibernate: là subclass của OrderLine, field kế thừa để trống,\n// chỉ giữ id; dữ liệu thật nằm ở target, được tải (SELECT) khi cần.\nclass OrderLineProxy extends OrderLine {\n    private final Long proxyId;\n    private final Supplier<OrderLine> loader;\n    private OrderLine target;\n    int loads;                                  // số lần proxy phải chạy SELECT để khởi tạo\n\n    OrderLineProxy(Long id, Supplier<OrderLine> loader) {\n        super(null);\n        this.proxyId = id;\n        this.loader = loader;\n    }\n\n    private OrderLine target() {\n        if (target == null) { target = loader.get(); loads++; }\n        return target;\n    }\n\n    @Override public Long getId() { return proxyId; }                // getId() không khởi tạo proxy\n    @Override public String getSku() { return target().getSku(); }\n    @Override public void setSku(String sku) { target().setSku(sku); }\n    // Entity có override equals/hashCode thì Hibernate chuyển lời gọi sang object thật\n    @Override public boolean equals(Object o) { return target().equals(o); }\n    @Override public int hashCode() { return target().hashCode(); }\n}\n\n// ===== Phần của bạn: viết equals và hashCode =====\nclass OrderLine {\n    private Long id;          // null cho tới khi persist\n    private String sku;\n\n    OrderLine(String sku) { this.sku = sku; }\n\n    static OrderLine loaded(long id, String sku) {   // giống khi Hibernate tải một hàng từ DB\n        OrderLine l = new OrderLine(sku);\n        l.id = id;\n        return l;\n    }\n\n    public Long getId() { return id; }\n    public String getSku() { return sku; }\n    public void setSku(String sku) { this.sku = sku; }\n    void assignId(long id) { this.id = id; }\n\n    @Override\n    public boolean equals(Object o) {\n        // TODO: cùng instance -> true; dùng instanceof (proxy là subclass);\n        // so getId() của cả hai phía; entity chưa có id chỉ bằng chính nó\n        throw new UnsupportedOperationException(\"TODO\");\n    }\n\n    @Override\n    public int hashCode() {\n        // TODO: giá trị không được đổi khi id được gán lúc persist, cũng không đổi khi sku đổi\n        throw new UnsupportedOperationException(\"TODO\");\n    }\n}\n",
+      tests: "public class Main {\n    static int passed = 0, total = 0;\n\n    static void check(String name, BooleanSupplier body, String detail) {\n        total++;\n        boolean ok;\n        String why = detail;\n        try {\n            ok = body.getAsBoolean();\n        } catch (RuntimeException e) {\n            ok = false;\n            why = e.getClass().getSimpleName() + \" \" + e.getMessage();\n        }\n        if (ok) { passed++; System.out.println(\"PASS \" + name); }\n        else System.out.println(\"FAIL \" + name + \": \" + why);\n    }\n\n    public static void main(String[] args) {\n        check(\"reflexive_new_entity\", () -> {\n            OrderLine l = new OrderLine(\"SKU-1\");\n            return l.equals(l);\n        }, \"entity mới (id null) phải bằng chính nó\");\n\n        check(\"set_contains_after_persist\", () -> {\n            MiniSession s = new MiniSession();\n            Set<OrderLine> lines = new HashSet<>();\n            OrderLine l = new OrderLine(\"SKU-1\");\n            lines.add(l);                       // thêm khi id còn null\n            s.persist(l);                       // id được gán = 100\n            return l.getId() == 100L && lines.contains(l) && lines.remove(l) && lines.isEmpty();\n        }, \"sau persist, HashSet phải vẫn tìm thấy và xoá được dòng (hashCode không được đổi theo id)\");\n\n        check(\"two_new_lines_distinct\", () -> {\n            Set<OrderLine> lines = new HashSet<>();\n            OrderLine a = new OrderLine(\"SKU-1\");\n            OrderLine b = new OrderLine(\"SKU-1\");\n            lines.add(a);\n            lines.add(b);\n            return !a.equals(b) && lines.size() == 2;\n        }, \"hai entity mới cùng sku là hai dòng khác nhau, không được gộp\");\n\n        check(\"same_id_two_contexts_equal\", () -> {\n            OrderLine a = OrderLine.loaded(7, \"SKU-7\");   // tải ở context 1\n            OrderLine b = OrderLine.loaded(7, \"SKU-7\");   // tải ở context 2\n            Set<OrderLine> set = new HashSet<>(List.of(a));\n            set.add(b);\n            return a != b && a.equals(b) && b.equals(a) && a.hashCode() == b.hashCode() && set.size() == 1;\n        }, \"hai instance cùng id (từ hai context) phải bằng nhau và cùng hashCode\");\n\n        check(\"different_id_or_type_not_equal\", () -> {\n            OrderLine a = OrderLine.loaded(7, \"SKU-7\");\n            OrderLine b = OrderLine.loaded(8, \"SKU-7\");\n            return !a.equals(b) && !a.equals(null) && !a.equals(\"7\");\n        }, \"khác id, null hoặc khác kiểu thì không bằng\");\n\n        check(\"hash_stable_when_sku_changes\", () -> {\n            Set<OrderLine> lines = new HashSet<>();\n            OrderLine l = OrderLine.loaded(9, \"SKU-9\");\n            lines.add(l);\n            l.setSku(\"SKU-99\");\n            return lines.contains(l) && lines.remove(l);\n        }, \"đổi sku sau khi thêm vào Set không được làm mất phần tử\");\n\n        check(\"proxy_equals_real_both_ways\", () -> {\n            OrderLine real = OrderLine.loaded(7, \"SKU-7\");\n            OrderLineProxy proxy = new OrderLineProxy(7L, () -> OrderLine.loaded(7, \"SKU-7\"));\n            return real.equals(proxy) && proxy.equals(real) && real.hashCode() == proxy.hashCode();\n        }, \"proxy và entity thật cùng id phải bằng nhau theo cả hai chiều, cùng hashCode\");\n\n        check(\"equals_does_not_load_proxy\", () -> {\n            OrderLine real = OrderLine.loaded(7, \"SKU-7\");\n            OrderLineProxy proxy = new OrderLineProxy(7L, () -> OrderLine.loaded(7, \"SKU-7\"));\n            boolean eq = real.equals(proxy);\n            return eq && proxy.loads == 0;\n        }, \"real.equals(proxy) phải bằng true mà không khởi tạo proxy (chỉ cần getId())\");\n\n        System.out.println(\"RESULT \" + passed + \"/\" + total);\n    }\n}\n",
+      reference: "// ===== Hạ tầng mô phỏng: KHÔNG cần sửa =====\nclass MiniSession {\n    private long nextId = 100;                 // giả lập sequence: persist lấy giá trị kế tiếp\n\n    void persist(OrderLine line) {\n        if (line.getId() == null) line.assignId(nextId++);   // id được gán ngay lúc persist\n    }\n}\n\n// Giả lập proxy của Hibernate: là subclass của OrderLine, field kế thừa để trống,\n// chỉ giữ id; dữ liệu thật nằm ở target, được tải (SELECT) khi cần.\nclass OrderLineProxy extends OrderLine {\n    private final Long proxyId;\n    private final Supplier<OrderLine> loader;\n    private OrderLine target;\n    int loads;                                  // số lần proxy phải chạy SELECT để khởi tạo\n\n    OrderLineProxy(Long id, Supplier<OrderLine> loader) {\n        super(null);\n        this.proxyId = id;\n        this.loader = loader;\n    }\n\n    private OrderLine target() {\n        if (target == null) { target = loader.get(); loads++; }\n        return target;\n    }\n\n    @Override public Long getId() { return proxyId; }                // getId() không khởi tạo proxy\n    @Override public String getSku() { return target().getSku(); }\n    @Override public void setSku(String sku) { target().setSku(sku); }\n    // Entity có override equals/hashCode thì Hibernate chuyển lời gọi sang object thật\n    @Override public boolean equals(Object o) { return target().equals(o); }\n    @Override public int hashCode() { return target().hashCode(); }\n}\n\n// ===== Phần của bạn: viết equals và hashCode =====\nclass OrderLine {\n    private Long id;          // null cho tới khi persist\n    private String sku;\n\n    OrderLine(String sku) { this.sku = sku; }\n\n    static OrderLine loaded(long id, String sku) {   // giống khi Hibernate tải một hàng từ DB\n        OrderLine l = new OrderLine(sku);\n        l.id = id;\n        return l;\n    }\n\n    public Long getId() { return id; }\n    public String getSku() { return sku; }\n    public void setSku(String sku) { this.sku = sku; }\n    void assignId(long id) { this.id = id; }\n\n    @Override\n    public boolean equals(Object o) {\n        if (this == o) return true;                          // cùng instance: luôn bằng\n        if (!(o instanceof OrderLine)) return false;         // instanceof: proxy (subclass) vẫn qua\n        OrderLine other = (OrderLine) o;\n        Long myId = getId();                                 // getter, không đọc field trực tiếp\n        return myId != null && myId.equals(other.getId());   // entity mới (id null) chỉ bằng chính nó\n    }\n\n    @Override\n    public int hashCode() {\n        return OrderLine.class.hashCode();   // hằng số theo class: không đổi khi id được gán hay sku đổi\n    }\n}\n",
+      hints: [
+        'Dùng {{instanceof}} thay cho {{getClass()}}: proxy là subclass nên {{getClass()}} khác nhau dù cùng id.',
+        'Luôn gọi {{getId()}} (của {{this}} và của tham số), đừng đọc field {{id}} trực tiếp: field của proxy là null.',
+        'hashCode không được phụ thuộc id hay sku; trả một hằng số theo class, ví dụ {{OrderLine.class.hashCode()}}.'
+      ],
+      explain: `**Tóm tắt lời giải:** {{equals}} trả true khi cùng instance, hoặc cùng kiểu (instanceof) và cùng {{getId()}} khác null; {{hashCode}} là hằng số theo class.
+
+- Test {{set_contains_after_persist}} bắt lỗi {{Objects.hash(id)}}: hashCode tính lúc id null khác hashCode sau khi persist gán 100, HashSet tìm sai bucket.
+- Test {{two_new_lines_distinct}} bắt lỗi {{Objects.equals(id, other.id)}}: hai id null bị coi là bằng nhau, Set gộp hai dòng thành một.
+- Test {{proxy_equals_real_both_ways}} và {{equals_does_not_load_proxy}} bắt lỗi đọc {{other.id}} hoặc so {{getClass()}}: field của proxy là null, lớp của proxy là subclass. Gọi {{other.getId()}} vừa đúng vừa không chạy SELECT.
+- Vì sao {{getClass().hashCode()}} cũng qua test: proxy chuyển hashCode sang object thật, ở đó {{getClass()}} là {{OrderLine}}. Viết hằng số tường minh {{OrderLine.class.hashCode()}} thì không phải dựa vào chi tiết đó.
+
+Lỗi hay gặp: so thêm sku "cho chắc" làm equals đổi khi sku đổi và kích hoạt tải proxy; viết {{Objects.hash(getId(), getSku())}} làm hashCode đổi theo cả id lẫn sku.`
+    },
+    {
+      title: 'save() của Spring Data: persist hay merge, đếm câu SQL',
+      prompt: `Mô phỏng {{SimpleJpaRepository.save()}} của Spring Data JPA để thấy vì sao id tự gán sinh thêm SELECT. {{Doc}} có sẵn, **không cần sửa**: {{id}} (null nếu để sequence sinh), {{version}}, {{hasVersion}} (có {{@Version}} kiểu wrapper), {{persistableNew}} (null nếu không implement Persistable, ngược lại là kết quả {{isNew()}}). Lớp {{OptimisticLockException}} giả lập exception cùng tên của JPA.
+
+Cài trong {{MiniRepo}}:
+- {{isNew(d)}}: nếu {{persistableNew}} khác null thì trả giá trị đó (kể cả khi entity có version); nếu không mà {{hasVersion}} thì trả {{version == null}}; còn lại trả {{id == null}}.
+- {{save(d)}}: nếu {{isNew(d)}} (nhánh persist): id null thì gán {{"gen-" + (++seq)}}; có version mà version đang null thì đặt 0; thêm {{"INSERT " + id}} vào {{sql}} và id vào {{db}}. Ngược lại (nhánh merge): thêm {{"SELECT " + id}}; nếu {{db}} có id thì thêm {{"UPDATE " + id}} và tăng version (nếu có); nếu không thấy hàng mà entity có version khác null thì ném {{OptimisticLockException}} và không INSERT (hành vi từ Hibernate 6.6: entity chắc chắn là detached nhưng hàng đã mất); còn lại thêm {{"INSERT " + id}}, thêm id vào {{db}}, có version thì đặt 0. Giả định mỗi lần merge đều có thay đổi nên luôn có UPDATE.`,
+      starter: "// ===== Hạ tầng mô phỏng: KHÔNG cần sửa =====\nclass Doc {\n    String id;                      // null = chưa có id (để sequence sinh)\n    Long version;                   // chỉ có ý nghĩa khi hasVersion\n    final boolean hasVersion;       // entity có @Version kiểu wrapper (Long)\n    final Boolean persistableNew;   // null = không implement Persistable; true/false = kết quả isNew()\n\n    private Doc(String id, Long version, boolean hasVersion, Boolean persistableNew) {\n        this.id = id;\n        this.version = version;\n        this.hasVersion = hasVersion;\n        this.persistableNew = persistableNew;\n    }\n\n    static Doc plain(String id) { return new Doc(id, null, false, null); }\n    static Doc versioned(String id, Long version) { return new Doc(id, version, true, null); }\n    static Doc persistable(String id, boolean isNew) { return new Doc(id, null, false, isNew); }\n    static Doc persistableVersioned(String id, Long version, boolean isNew) { return new Doc(id, version, true, isNew); }\n}\n\n// Giả lập jakarta.persistence.OptimisticLockException\nclass OptimisticLockException extends RuntimeException {\n    OptimisticLockException(String id) { super(\"hàng \" + id + \" đã bị transaction khác sửa hoặc xoá\"); }\n}\n\n// ===== Phần của bạn =====\nclass MiniRepo {\n    final Set<String> db = new HashSet<>();       // id đã có trong bảng\n    final List<String> sql = new ArrayList<>();   // câu SQL đã chạy, theo thứ tự\n    private int seq = 0;                          // sequence sinh id \"gen-1\", \"gen-2\"...\n\n    boolean isNew(Doc d) {\n        // TODO: Persistable -> isNew(); có version wrapper -> version == null; còn lại -> id == null\n        throw new UnsupportedOperationException(\"TODO\");\n    }\n\n    void save(Doc d) {\n        // TODO: mới -> persist (INSERT); không mới -> merge (SELECT rồi UPDATE, INSERT,\n        // hoặc ném OptimisticLockException khi entity có version mà không thấy hàng)\n        throw new UnsupportedOperationException(\"TODO\");\n    }\n}\n",
+      tests: "public class Main {\n    static int passed = 0, total = 0;\n\n    static void check(String name, BooleanSupplier body, String detail) {\n        total++;\n        boolean ok;\n        String why = detail;\n        try {\n            ok = body.getAsBoolean();\n        } catch (RuntimeException e) {\n            ok = false;\n            why = e.getClass().getSimpleName() + \" \" + e.getMessage();\n        }\n        if (ok) { passed++; System.out.println(\"PASS \" + name); }\n        else System.out.println(\"FAIL \" + name + \": \" + why);\n    }\n\n    public static void main(String[] args) {\n        check(\"generated_id_uses_persist\", () -> {\n            MiniRepo r = new MiniRepo();\n            Doc d = Doc.plain(null);\n            boolean n = r.isNew(d);\n            r.save(d);\n            return n && \"gen-1\".equals(d.id) && r.sql.equals(List.of(\"INSERT gen-1\"));\n        }, \"id null: isNew true, chỉ một INSERT với id gen-1\");\n\n        check(\"assigned_id_goes_through_merge\", () -> {\n            MiniRepo r = new MiniRepo();\n            Doc d = Doc.plain(\"u-1\");\n            boolean n = r.isNew(d);\n            r.save(d);\n            return !n && r.sql.equals(List.of(\"SELECT u-1\", \"INSERT u-1\"));\n        }, \"id gán sẵn, không version: isNew false, merge chạy SELECT rồi INSERT\");\n\n        check(\"wrapper_version_null_is_new\", () -> {\n            MiniRepo r = new MiniRepo();\n            Doc d = Doc.versioned(\"u-2\", null);\n            boolean n = r.isNew(d);\n            r.save(d);\n            return n && r.sql.equals(List.of(\"INSERT u-2\")) && Long.valueOf(0L).equals(d.version);\n        }, \"version null: isNew true dù id đã có, chỉ INSERT, version thành 0\");\n\n        check(\"persistable_decides\", () -> {\n            MiniRepo r = new MiniRepo();\n            Doc a = Doc.persistable(\"u-3\", true);\n            Doc b = Doc.persistable(\"u-4\", false);\n            boolean na = r.isNew(a), nb = r.isNew(b);\n            r.save(a);\n            return na && !nb && r.sql.equals(List.of(\"INSERT u-3\"));\n        }, \"Persistable.isNew() quyết định, không xét id\");\n\n        check(\"second_save_versioned_updates\", () -> {\n            MiniRepo r = new MiniRepo();\n            Doc d = Doc.versioned(\"u-5\", null);\n            r.save(d);\n            boolean n = r.isNew(d);\n            r.save(d);\n            return !n && r.sql.equals(List.of(\"INSERT u-5\", \"SELECT u-5\", \"UPDATE u-5\")) && Long.valueOf(1L).equals(d.version);\n        }, \"lần save thứ hai: version 0 khác null nên merge, SELECT rồi UPDATE, version thành 1\");\n\n        check(\"persistable_beats_version\", () -> {\n            MiniRepo r = new MiniRepo();\n            Doc a = Doc.persistableVersioned(\"u-6\", 3L, true);    // version khác null nhưng isNew() = true\n            Doc b = Doc.persistableVersioned(\"u-7\", null, false); // version null nhưng isNew() = false\n            boolean na = r.isNew(a), nb = r.isNew(b);\n            r.save(a);\n            r.save(b);\n            return na && !nb && r.sql.equals(List.of(\"INSERT u-6\", \"SELECT u-7\", \"INSERT u-7\"))\n                && Long.valueOf(0L).equals(b.version);\n        }, \"Persistable được xét trước version: a đi persist dù version 3, b đi merge dù version null\");\n\n        check(\"detached_versioned_missing_row_throws\", () -> {\n            MiniRepo r = new MiniRepo();\n            Doc d = Doc.versioned(\"u-8\", 4L);                    // detached: version 4 nhưng hàng đã bị xoá\n            try {\n                r.save(d);\n                return false;\n            } catch (OptimisticLockException e) {\n                return r.sql.equals(List.of(\"SELECT u-8\")) && !r.db.contains(\"u-8\");\n            }\n        }, \"version khác null mà không thấy hàng: chỉ SELECT rồi ném OptimisticLockException, không INSERT\");\n\n        check(\"bulk_statement_count\", () -> {\n            MiniRepo plain = new MiniRepo();\n            for (int i = 0; i < 1000; i++) plain.save(Doc.plain(\"p-\" + i));\n            MiniRepo ver = new MiniRepo();\n            for (int i = 0; i < 1000; i++) ver.save(Doc.versioned(\"v-\" + i, null));\n            return plain.sql.size() == 2000 && ver.sql.size() == 1000;\n        }, \"1000 entity id gán sẵn: 2000 câu (SELECT + INSERT); có version wrapper: 1000 câu\");\n\n        System.out.println(\"RESULT \" + passed + \"/\" + total);\n    }\n}\n",
+      reference: "// ===== Hạ tầng mô phỏng: KHÔNG cần sửa =====\nclass Doc {\n    String id;                      // null = chưa có id (để sequence sinh)\n    Long version;                   // chỉ có ý nghĩa khi hasVersion\n    final boolean hasVersion;       // entity có @Version kiểu wrapper (Long)\n    final Boolean persistableNew;   // null = không implement Persistable; true/false = kết quả isNew()\n\n    private Doc(String id, Long version, boolean hasVersion, Boolean persistableNew) {\n        this.id = id;\n        this.version = version;\n        this.hasVersion = hasVersion;\n        this.persistableNew = persistableNew;\n    }\n\n    static Doc plain(String id) { return new Doc(id, null, false, null); }\n    static Doc versioned(String id, Long version) { return new Doc(id, version, true, null); }\n    static Doc persistable(String id, boolean isNew) { return new Doc(id, null, false, isNew); }\n    static Doc persistableVersioned(String id, Long version, boolean isNew) { return new Doc(id, version, true, isNew); }\n}\n\n// Giả lập jakarta.persistence.OptimisticLockException\nclass OptimisticLockException extends RuntimeException {\n    OptimisticLockException(String id) { super(\"hàng \" + id + \" đã bị transaction khác sửa hoặc xoá\"); }\n}\n\n// ===== Phần của bạn =====\nclass MiniRepo {\n    final Set<String> db = new HashSet<>();       // id đã có trong bảng\n    final List<String> sql = new ArrayList<>();   // câu SQL đã chạy, theo thứ tự\n    private int seq = 0;                          // sequence sinh id \"gen-1\", \"gen-2\"...\n\n    boolean isNew(Doc d) {\n        if (d.persistableNew != null) return d.persistableNew;   // 1. entity tự trả lời qua Persistable\n        if (d.hasVersion) return d.version == null;              // 2. version kiểu wrapper: null = mới\n        return d.id == null;                                     // 3. cuối cùng mới xét id\n    }\n\n    void save(Doc d) {\n        if (isNew(d)) {                                   // em.persist(entity)\n            if (d.id == null) d.id = \"gen-\" + (++seq);    // id lấy từ sequence lúc persist\n            if (d.hasVersion && d.version == null) d.version = 0L;   // chỉ gán version đầu khi đang null\n            sql.add(\"INSERT \" + d.id);\n            db.add(d.id);\n            return;\n        }\n        sql.add(\"SELECT \" + d.id);                        // em.merge(entity): tải hàng hiện tại trước\n        if (db.contains(d.id)) {\n            sql.add(\"UPDATE \" + d.id);\n            if (d.hasVersion) d.version = d.version == null ? 0L : d.version + 1;\n        } else if (d.hasVersion && d.version != null) {\n            throw new OptimisticLockException(d.id);       // Hibernate 6.6+: chắc chắn detached mà hàng đã mất\n        } else {\n            sql.add(\"INSERT \" + d.id);                    // không thấy hàng, không phân biệt được: coi là entity mới\n            db.add(d.id);\n            if (d.hasVersion) d.version = 0L;\n        }\n    }\n}\n",
+      hints: [
+        'Thứ tự kiểm tra quan trọng: Persistable trước, version wrapper sau, id cuối cùng.',
+        'Nhánh merge luôn bắt đầu bằng SELECT: entity chưa có trong persistence context thì Hibernate phải tải hàng hiện tại để biết nên INSERT hay UPDATE.',
+        'Merge không thấy hàng: nếu entity có version khác null thì nó chắc chắn từng được lưu, nên hàng đã bị xoá; ném exception thay vì INSERT lại.'
+      ],
+      explain: `**Tóm tắt lời giải:** {{save}} chỉ là if/else giữa persist và merge; mọi chi phí nằm ở quy tắc {{isNew}}.
+
+- Id gán sẵn (UUID trong constructor) mà không có version: {{isNew}} trả false, merge chạy SELECT rồi mới INSERT. 1000 bản ghi thành 2000 câu (test {{bulk_statement_count}}).
+- Thêm {{@Version Long}}: entity mới có version null nên đi nhánh persist, chỉ INSERT. Sau lần lưu đầu version là 0 (khác null), lần save sau đi nhánh merge đúng như mong muốn.
+- {{Persistable}} cho bạn toàn quyền: thường là cờ {{@Transient boolean isNew = true}} được đặt về false trong {{@PrePersist}} và {{@PostLoad}}. Spring Data dùng {{isNew()}} của entity Persistable và không xét version nữa (test {{persistable_beats_version}}).
+- Merge không thấy hàng: trước Hibernate 6.6 luôn INSERT. Từ 6.6, entity có id sinh tự động hoặc version wrapper khác null được coi là chắc chắn detached, nên Hibernate ném {{OptimisticLockException}} (test {{detached_versioned_missing_row_throws}}); mô phỏng chỉ cài quy tắc theo version. UUID tự gán không version vẫn đi đường SELECT rồi INSERT.
+
+Lỗi hay gặp: dùng version kiểu nguyên thuỷ {{long}} (không thể null) thì Spring Data bỏ qua quy tắc version và quay về xét id; quên dùng giá trị trả về của {{save()}} khi đi nhánh merge, vì merge trả về instance managed khác với object bạn truyền vào.`
+    }
+  ],
+  check: [
+    {
+      q: 'Trong cùng một {{EntityManager}}, gọi {{em.find(Product.class, 7L)}} hai lần trả về gì?',
+      options: [
+        'Hai instance khác nhau, mỗi lần một câu SELECT',
+        'Hai instance khác nhau nhưng equals mặc định trả true',
+        'Cùng một instance: lần thứ hai lấy từ identity map, không SELECT lại',
+        'Lần thứ hai trả proxy chưa khởi tạo'
+      ],
+      answer: 2,
+      explain: 'Persistence context giữ identity map (kiểu entity, id) tới instance, nên lần find thứ hai trả đúng instance cũ mà không chạy SQL. Hai instance khác nhau chỉ xảy ra khi tải ở hai context khác nhau; equals mặc định là ==, nên hai instance khác nhau thì trả false; find không trả proxy (getReference mới trả proxy).'
+    },
+    {
+      q: 'Entity {{OrderLine}} có {{hashCode()}} là {{Objects.hash(id)}}, id dùng {{@GeneratedValue}}. Dòng được thêm vào một {{Set}} rồi persist qua cascade. Vì sao {{remove(line)}} sau đó trả false?',
+      options: [
+        'Id đổi từ null sang có giá trị khi persist nên hashCode đổi, HashSet tìm ở bucket khác',
+        'Vì HashSet không cho phép phần tử có id null',
+        'Vì orphanRemoval chỉ chạy khi gọi em.remove()',
+        'Vì equals mặc định của Object so sánh theo id'
+      ],
+      answer: 0,
+      explain: 'Phần tử được đặt vào bucket theo hashCode lúc id null; persist gán id nên hashCode mới trỏ bucket khác, contains/remove không tìm thấy. HashSet chấp nhận mọi object (kể cả có field null); orphanRemoval chạy khi phần tử bị bỏ khỏi collection, nhưng ở đây remove thất bại nên không có gì để xoá; equals mặc định của Object là so ==, không liên quan id.'
+    },
+    {
+      q: 'equals viết {{if (getClass() != o.getClass()) return false; return id.equals(((OrderLine) o).id);}}. {{loaded}} là entity đã tải, {{proxy}} lấy từ {{getReference}} cùng id và chưa khởi tạo. {{loaded.equals(proxy)}} trả gì?',
+      options: [
+        'true, vì proxy và entity cùng id',
+        'Ném LazyInitializationException ngay lập tức',
+        'true, nhưng proxy bị khởi tạo bằng một SELECT',
+        'false, vì lớp của proxy là subclass sinh lúc runtime, và field id trên proxy là null'
+      ],
+      answer: 3,
+      explain: 'Proxy là subclass nên getClass() khác và hàm trả false ngay; kể cả bỏ dòng getClass, đọc field id trên proxy cũng nhận null. Không có exception vì không ai truy cập dữ liệu cần tải, và cũng không có SELECT. Phương án "true, nhưng có SELECT" là chuyện của chiều ngược lại: proxy.equals(loaded) được Hibernate chuyển sang object thật (khởi tạo proxy bằng một SELECT), ở đó getClass() đã là OrderLine nên trả true. Một equals cho hai kết quả khác nhau theo chiều gọi là vi phạm tính đối xứng. Cách đúng: instanceof và other.getId().'
+    },
+    {
+      q: 'Entity có id UUID gán trong constructor, không có {{@Version}}, không implement {{Persistable}}. {{repository.save(new Doc())}} chạy những gì?',
+      options: [
+        'Chỉ một INSERT',
+        'SELECT theo id rồi INSERT, vì Spring Data coi entity không mới và gọi merge',
+        'Ném EntityExistsException',
+        'INSERT rồi SELECT để đọc lại version'
+      ],
+      answer: 1,
+      explain: 'Không có Persistable hay version wrapper, Spring Data xét id: id khác null nên isNew trả false và gọi em.merge, merge phải SELECT trước rồi mới INSERT. Chỉ một INSERT khi entity đi nhánh persist; EntityExistsException thuộc nhánh persist (trùng id), mà ở đây save() gọi merge; không có version nên không có bước đọc lại version.'
+    }
+  ],
+  related: ['jpa-009', 'jpa-019', 'jpa-002'],
+  tags: ['equals', 'hashCode', 'persistence context', 'identity map', 'proxy', 'Persistable', 'Spring Data JPA']
+},
+{
+  id: 'lesson-jpa-047',
+  track: 'jpa',
+  order: 47,
+  title: '@Version khi flush bằng JDBC batch: kiểm tra row count từng câu và lúc xung đột bị lọt',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Giải thích Hibernate phát hiện xung đột @Version bằng row count của từng câu UPDATE/DELETE, kể cả khi gom thành JDBC batch',
+    'Biết ý nghĩa SUCCESS_NO_INFO (-2), EXECUTE_FAILED (-3), vì sao Hibernate 6 có cấu hình hibernate.jdbc.batch_versioned_data và vì sao Hibernate 7 đã bỏ nó',
+    'Hiểu một hàng xung đột làm rollback cả transaction, và thiết kế job cập nhật hàng loạt theo chunk với retry ngoài transaction',
+    'Cấu hình và kiểm chứng batch cho UPDATE versioned: batch_size, order_updates, Hibernate statistics'
+  ],
+  body: `**Tóm tắt:** Hibernate phát hiện xung đột optimistic lock bằng **số hàng bị ảnh hưởng**: UPDATE/DELETE của entity có {{@Version}} kèm {{AND version = ?}} và phải ảnh hưởng đúng 1 hàng; nhận 0 nghĩa là đã có người ghi trước. Bật {{hibernate.jdbc.batch_size}} thì nhiều câu được gửi chung qua {{executeBatch()}}, driver trả mảng {{int[]}} và Hibernate kiểm tra **từng phần tử**, nên batch không làm mất kiểm tra version. Ngoại lệ là driver trả {{-2}} ({{Statement.SUCCESS_NO_INFO}}): Hibernate chỉ ghi log debug rồi đi tiếp, xung đột lọt qua; với Hibernate 6.x (Spring Boot 3.x), {{hibernate.jdbc.batch_versioned_data=false}} buộc entity versioned chạy từng câu để có row count thật, còn Hibernate 7 (Spring Boot 4.x) đã bỏ cấu hình này nên chỉ còn cách tắt batch hoặc nâng cấp driver. Và vì một hàng lệch làm rollback cả transaction, job cập nhật hàng loạt phải chia chunk và retry theo chunk.
+
+### Bước 1: row count là "cảm biến" duy nhất
+Optimistic locking không khoá gì khi đọc. Toàn bộ cơ chế nằm ở câu ghi:
+
+~~~sql
+-- Hibernate sinh cho entity Product có @Version (giá trị bind minh hoạ)
+UPDATE product SET price = ?, version = ? WHERE id = ? AND version = ?
+-- bind: 1100, 8, 2431, 7
+-- 1 hàng: chưa ai sửa, version trong DB thành 8
+-- 0 hàng: version đã khác 7 (người khác ghi trước) hoặc hàng đã bị xoá
+~~~
+
+JDBC {{executeUpdate()}} trả số hàng bị ảnh hưởng. Hibernate có một "kỳ vọng" (expectation) cho mỗi câu ghi entity: UPDATE phải ảnh hưởng đúng 1 hàng. Nhỏ hơn thì ném {{StaleStateException}} (lớp con của nó, {{StaleObjectStateException}}, mang thêm tên entity và id); JPA bọc thành {{OptimisticLockException}}, Spring dịch thành một lớp con của {{OptimisticLockingFailureException}} (thường gặp {{ObjectOptimisticLockingFailureException}}). Lưu ý: kỳ vọng "đúng 1 hàng" áp dụng cả cho entity không có {{@Version}} (UPDATE một hàng đã bị xoá cũng nhận 0); {{@Version}} làm cho cả trường hợp "người khác vừa UPDATE" cũng ra 0.
+
+### Bước 2: batch gửi nhiều câu, nhận về một mảng
+Với {{hibernate.jdbc.batch_size=50}}, Hibernate gom các câu **cùng chuỗi SQL, liền nhau** bằng {{addBatch()}} rồi gọi {{executeBatch()}} một lần. Theo đặc tả JDBC, mỗi phần tử của mảng trả về là số hàng của câu tương ứng, hoặc một mã đặc biệt:
+
+| Giá trị phần tử | Ý nghĩa theo JDBC | Hibernate 6/7 làm gì |
+|---|---|---|
+| 1 | Câu đó ảnh hưởng 1 hàng | Đi tiếp |
+| 0 | Không hàng nào khớp (version lệch hoặc hàng đã xoá) | Ném {{StaleStateException}}, transaction rollback |
+| lớn hơn 1 | Ảnh hưởng nhiều hàng hơn mong đợi | Ném lỗi "quá nhiều hàng bị ảnh hưởng" |
+| -2 ({{SUCCESS_NO_INFO}}) | Thành công nhưng driver không cho biết số hàng | Chỉ ghi log debug, **không** kiểm tra được |
+| -3 ({{EXECUTE_FAILED}}) | Câu đó thất bại | Ném lỗi batch |
+
+Đoạn mô phỏng sau rút gọn đúng logic đó:
+
+~~~java
+int[] counts = ps.executeBatch();               // một round trip cho cả lô
+for (int i = 0; i < counts.length; i++) {
+    if (counts[i] == Statement.SUCCESS_NO_INFO) {
+        continue;                               // -2: không biết số hàng, đành bỏ qua
+    }
+    if (counts[i] != 1) {                       // 0: version lệch hoặc hàng đã bị xoá
+        throw new IllegalStateException("phần tử " + i + " ảnh hưởng " + counts[i] + " hàng");
+    }
+}
+~~~
+
+Kết luận quan trọng: **batch không làm yếu optimistic locking** khi driver trả row count thật. Driver JDBC của PostgreSQL trả row count cho từng câu UPDATE trong batch.
+
+### Bước 3: batch_versioned_data và driver trả -2
+Một số driver JDBC đời cũ trả {{-2}} cho mọi phần tử của batch. Với entity versioned, điều đó nghĩa là câu UPDATE khớp 0 hàng vẫn được coi là thành công: thay đổi của bạn **mất âm thầm**, không exception, không log ở mức INFO. Hibernate 6.x có cấu hình {{hibernate.jdbc.batch_versioned_data}}:
+- {{true}}: entity versioned cũng được batch. Theo javadoc Hibernate 6, mặc định "thường là true, có thể khác tuỳ Dialect" (Dialect cho môi trường cũ có thể đặt false).
+- {{false}}: UPDATE/DELETE của entity versioned chạy từng câu bằng {{executeUpdate()}}, luôn có row count thật, đổi lại mỗi câu một round trip.
+
+**Khác biệt phiên bản:** Hibernate 7 (Spring Boot 4.x) đã **bỏ hẳn** cấu hình này (HHH-18621). Entity versioned được batch như mọi entity khác, phần kiểm tra row count (kể cả cách xử lý -2) vẫn như bảng trên. Khoá cũ còn sót trong {{application.yml}} chỉ bị bỏ qua, không báo lỗi. Nếu vẫn phải dùng một driver trả -2 thì chỉ còn hai cách: tắt batch cho phần ghi đó, hoặc nâng cấp driver.
+
+Cấu hình Spring Boot 3.x (Hibernate 6.x) thường dùng cho job cập nhật hàng loạt:
+
+~~~yaml
+spring:
+  jpa:
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 50
+          batch_versioned_data: true   # chỉ Hibernate 6.x; chỉ đặt false nếu driver trả -2. Hibernate 7 bỏ qua khoá này
+        order_updates: true            # sắp UPDATE theo loại entity và id: batch dài hơn, ít deadlock hơn
+~~~
+
+Spring Boot 3.x và 4.x đều chuyển nguyên các khoá {{spring.jpa.properties.*}} xuống Hibernate; với Spring Boot 4.x chỉ cần {{batch_size}} và {{order_updates}}. Muốn kiểm chứng batch thật sự chạy: bật {{hibernate.generate_statistics=true}} ở môi trường test, dòng thống kê cuối session có dạng "... executing N JDBC batches". Đừng chỉ nhìn log SQL, vì log in từng câu dù chúng được gửi chung một lô.
+
+### Bước 4: một hàng lệch, cả transaction rollback
+Row count được kiểm tra sau mỗi lần executeBatch; gặp phần tử 0 là ném exception ngay, các lô sau không được gửi, và transaction rollback **toàn bộ**, kể cả các lô đã gửi thành công trước đó. Với job cập nhật 30.000 sản phẩm trong **một** transaction, chỉ cần một sản phẩm bị sửa đúng lúc job chạy là mất cả 30.000 thay đổi.
+
+~~~seq
+title: Chunk 200 sản phẩm, một hàng bị sửa song song
+actors: Job | Hibernate | DB | Admin
+Job -> Hibernate: đọc product 2401 tới 2600, nhớ version
+Admin -> DB: sửa product 2431, version 7 thành 8
+Job -> Hibernate: đổi giá 200 entity, commit
+Hibernate -> DB: executeBatch lô 1 (50 UPDATE)
+DB --> Hibernate: phần tử 30 (product 2431) = 0 hàng
+Hibernate -> DB: ROLLBACK cả chunk, lô 2 tới 4 không gửi
+Hibernate --> Job: OptimisticLockingFailureException
+Job -> Hibernate: transaction mới, đọc lại 200 product
+Hibernate -> DB: 4 lô, mọi phần tử = 1, COMMIT
+~~~
+
+Thiết kế job đúng:
+1. Chia chunk (ví dụ 500 entity), mỗi chunk một transaction ({{TransactionTemplate}}, hoặc method {{@Transactional}} được gọi qua proxy từ một bean khác).
+2. Retry nằm **ngoài** transaction của chunk: transaction mới, đọc lại version mới, áp dụng lại **ý định** (ví dụ "giá mới = giá vốn nhân 1,1"), không ghi lại giá trị đã tính từ dữ liệu cũ.
+3. Giới hạn số lần (ví dụ 3). Hết lần thì ghi id vào bảng cần xem xét rồi đi tiếp, không để một hàng "nóng" chặn cả job.
+4. Persistence context đóng theo transaction của chunk (hoặc {{flush()}} + {{clear()}} nếu dùng chung), để dirty checking không phải quét hàng chục nghìn entity.
+
+| Kích thước chunk | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Cả job một transaction | Nguyên tử tuyệt đối | Một xung đột làm hỏng tất cả; transaction dài, persistence context phình |
+| 200 tới 1.000 entity | Retry rẻ, batch vẫn đầy | Job không còn nguyên tử: phải chạy lại được (idempotent) |
+| 1 entity | Xung đột chỉ ảnh hưởng 1 hàng | Mất lợi ích batch, mỗi hàng một commit |
+
+### Những thứ làm batch UPDATE vỡ nhỏ
+- {{@DynamicUpdate}}: mỗi entity sinh câu SQL theo tập cột đã đổi, trong khi một lô JDBC dựa trên một PreparedStatement duy nhất. Hibernate 6.6 và 7 vì thế **không batch** UPDATE của entity {{@DynamicUpdate}}, kể cả khi mọi entity đổi cùng một tập cột: mỗi câu một round trip.
+- {{@OptimisticLocking(type = OptimisticLockType.ALL)}} hoặc {{DIRTY}}: cũng không được batch, vì điều kiện WHERE phụ thuộc giá trị cũ của từng entity.
+- Xen kẽ nhiều loại entity khi không bật {{order_updates}}.
+- {{batch_versioned_data=false}} (Hibernate 6.x, cố ý hoặc do Dialect).
+- JPQL {{UPDATE ... SET}} hàng loạt (bulk) không đi qua cơ chế này: nó không tự kiểm tra hay tăng version, trừ khi bạn tự viết {{version = version + 1}} hoặc dùng {{update versioned}} của HQL (xem bài optimistic locking với bulk update).
+
+### Ví dụ đời thực
+Công ty hư cấu Lúa Vàng Retail chạy job đổi giá 30.000 sản phẩm lúc 1 giờ sáng, cả job trong một transaction, {{batch_size = 50}}. Bộ phận vận hành vẫn sửa vài chục sản phẩm mỗi giờ vào ban đêm. Triệu chứng: 3 trên 7 đêm job thất bại với {{ObjectOptimisticLockingFailureException}} sau khoảng 9 phút, toàn bộ giá không đổi, sáng hôm sau phải chạy tay. Điều tra: exception nổ lúc commit, Hibernate statistics ghi hơn 500 JDBC batch đã gửi trước đó (tổng cộng 600 lô), tức gần như mọi thứ đã chạy rồi bị rollback vì một hàng. Xử lý: chunk 500 (60 chunk), mỗi chunk một transaction, retry tối đa 3 lần bằng transaction mới, hàng vẫn xung đột sau 3 lần thì ghi vào bảng {{price_review}}. Kết quả trong 30 đêm tiếp theo: job luôn hoàn tất trong khoảng 7 phút 40 giây, trung bình 1,2 chunk phải retry mỗi đêm, không đêm nào phải chạy lại từ đầu. Trong đợt rà soát, team phát hiện một môi trường cũ dùng driver trả -2 cho batch; họ thêm test tích hợp cho hai transaction ghi cùng hàng và khẳng định có exception, để lần nâng cấp driver sau không âm thầm mất kiểm tra.
+
+### Lỗi hay gặp
+- Nghĩ rằng bật batch là mất optimistic locking rồi tắt batch toàn cục: chậm đi nhiều lần mà không được gì (với driver trả row count thật).
+- Đặt {{batch_versioned_data=false}} "cho chắc" trên Hibernate 6: mỗi UPDATE versioned tốn một round trip. Ngược lại, nâng lên Hibernate 7 mà vẫn tin khoá này đang bảo vệ mình với driver cũ: Hibernate 7 bỏ qua nó.
+- Bắt exception rồi retry ngay trong method {{@Transactional}} đang chạy: transaction đã rollback-only, và exception thường nổ lúc commit, sau khi method đã return.
+- Không có test tích hợp cho xung đột: đổi driver hay Dialect có thể làm mất phát hiện mà không ai biết.
+
+### Trả lời mẫu khi phỏng vấn
+"Hibernate phát hiện optimistic lock bằng row count: UPDATE của entity có @Version kèm điều kiện version và phải ảnh hưởng đúng một hàng; nhận 0 là có người ghi trước, Hibernate ném StaleStateException, Spring dịch thành ObjectOptimisticLockingFailureException. Khi bật jdbc.batch_size, Hibernate gửi nhiều UPDATE qua executeBatch và kiểm tra từng phần tử của mảng kết quả, nên batch không làm mất kiểm tra, miễn là driver trả row count thật. Nếu driver trả SUCCESS_NO_INFO, tức -2, Hibernate không biết câu nào khớp và chỉ log debug; trên Hibernate 6 tôi đặt batch_versioned_data bằng false để entity versioned chạy từng câu, còn Hibernate 7 đã bỏ cấu hình đó nên phải tắt batch hoặc nâng cấp driver. Với job cập nhật hàng loạt, tôi không để cả job trong một transaction vì một hàng xung đột sẽ rollback tất cả; tôi chia chunk vài trăm entity, mỗi chunk một transaction, retry ngoài transaction bằng cách đọc lại và áp dụng lại ý định, giới hạn ba lần rồi đưa hàng còn lỗi vào hàng đợi xem xét. Tôi bật order_updates để batch dài hơn và kiểm chứng bằng Hibernate statistics."
+
+> Senior tip: Viết một test tích hợp với database thật (Testcontainers) cho mỗi entity versioned quan trọng: hai transaction đọc cùng hàng, cả hai ghi, khẳng định transaction thứ hai nhận OptimisticLockingFailureException **khi đang bật batch**. Test này rẻ, và là thứ duy nhất báo cho bạn biết khi một lần nâng cấp driver hay Dialect làm row count biến thành -2.
+
+### Liên hệ phỏng vấn
+1. "Hibernate biết có xung đột optimistic lock bằng cách nào?" — Row count của UPDATE/DELETE có điều kiện version; mong đợi 1, nhận 0 thì ném exception.
+2. "Bật JDBC batch có làm mất optimistic locking không?" — Không, Hibernate kiểm tra từng phần tử mảng của {{executeBatch()}}; chỉ mất khi driver trả -2, lúc đó dùng {{batch_versioned_data=false}} (Hibernate 6.x; Hibernate 7 đã bỏ, phải tắt batch hoặc nâng cấp driver).
+3. "Job cập nhật hàng loạt gặp OptimisticLockException giữa chừng, bạn thiết kế lại thế nào?" — Chunk, mỗi chunk một transaction, retry ngoài transaction theo ý định, giới hạn số lần, hàng lỗi vào hàng đợi.
+4. "Vì sao @DynamicUpdate có thể làm batch kém hiệu quả?" — Chuỗi SQL khác nhau theo tập cột đổi, mà một lô JDBC dựa trên một PreparedStatement; Hibernate 6.6 và 7 vì thế không batch UPDATE của entity @DynamicUpdate.`,
+  exercises: [
+    {
+      title: 'BatchFlusher: kiểm tra row count từng phần tử, rollback khi lệch',
+      prompt: `Mô phỏng cách Hibernate flush các UPDATE của entity có {{@Version}}. Hạ tầng có sẵn, **không cần sửa**:
+- {{Upd(id, expectedVersion, newPrice)}}: một câu {{UPDATE product SET price = ?, version = version + 1 WHERE id = ? AND version = ?}}.
+- {{FakeDb}}: {{begin()}}, {{commit()}}, {{rollback()}} (khôi phục trạng thái lúc begin); {{executeUpdate(u)}} trả row count thật (1 hoặc 0); {{executeBatch(list)}} chạy cả lô trong **một** round trip và trả {{int[]}}, nếu {{noInfoDriver}} bật thì mọi phần tử là {{FakeDb.SUCCESS_NO_INFO}} (-2) dù câu có khớp hay không; {{roundTrips}} đếm số lần gửi.
+- {{StaleStateException(id, rowCount)}}.
+
+Cài {{BatchFlusher.flushAndCommit(pending)}}:
+1. Gọi {{db.begin()}}.
+2. Nếu {{batchVersionedData}} (mô phỏng {{hibernate.jdbc.batch_versioned_data}} của Hibernate 6.x) và {{batchSize > 1}}: chia {{pending}} thành các lô {{batchSize}} câu theo thứ tự, mỗi lô một lần {{executeBatch}}, kiểm tra từng phần tử **ngay sau lô đó**. Ngược lại: {{executeUpdate}} từng câu và kiểm tra ngay.
+3. Kiểm tra row count: bằng -2 thì tăng {{unverified}} và đi tiếp; khác 1 thì {{db.rollback()}} và ném {{StaleStateException}} với id của câu đó (không gửi các lô hoặc câu còn lại).
+4. Không có lỗi thì {{db.commit()}}.`,
+      starter: "// ===== Hạ tầng mô phỏng: KHÔNG cần sửa =====\nclass Upd {                     // một câu UPDATE của entity có @Version\n    final long id;\n    final long expectedVersion;\n    final long newPrice;\n\n    Upd(long id, long expectedVersion, long newPrice) {\n        this.id = id;\n        this.expectedVersion = expectedVersion;\n        this.newPrice = newPrice;\n    }\n}\n\nclass StaleStateException extends RuntimeException {\n    final long id;\n\n    StaleStateException(long id, int rowCount) {\n        super(\"UPDATE id=\" + id + \" ảnh hưởng \" + rowCount + \" hàng, mong đợi 1\");\n        this.id = id;\n    }\n}\n\nclass FakeDb {\n    static final int SUCCESS_NO_INFO = -2;                   // giống Statement.SUCCESS_NO_INFO\n    private final Map<Long, long[]> rows = new TreeMap<>();  // id -> {price, version}\n    private Map<Long, long[]> backup;\n    boolean noInfoDriver;     // true: executeBatch trả -2 cho mọi phần tử (driver cũ)\n    int roundTrips;           // số lần gửi lệnh tới DB\n\n    void put(long id, long price, long version) { rows.put(id, new long[] { price, version }); }\n    long price(long id) { return rows.get(id)[0]; }\n    long version(long id) { return rows.get(id)[1]; }\n\n    void begin() {\n        backup = new TreeMap<>();\n        for (Map.Entry<Long, long[]> e : rows.entrySet()) backup.put(e.getKey(), e.getValue().clone());\n    }\n    void commit() { backup = null; }\n    void rollback() {\n        if (backup == null) return;\n        rows.clear();\n        rows.putAll(backup);\n        backup = null;\n    }\n    boolean inTransaction() { return backup != null; }\n\n    // UPDATE product SET price = ?, version = version + 1 WHERE id = ? AND version = ?\n    private int apply(Upd u) {\n        long[] r = rows.get(u.id);\n        if (r == null || r[1] != u.expectedVersion) return 0;\n        r[0] = u.newPrice;\n        r[1]++;\n        return 1;\n    }\n\n    int executeUpdate(Upd u) {            // một câu, một round trip, luôn trả row count thật\n        roundTrips++;\n        return apply(u);\n    }\n\n    int[] executeBatch(List<Upd> batch) { // cả lô một round trip, mỗi phần tử một row count\n        roundTrips++;\n        int[] res = new int[batch.size()];\n        for (int i = 0; i < batch.size(); i++) {\n            int c = apply(batch.get(i));\n            res[i] = noInfoDriver ? SUCCESS_NO_INFO : c;\n        }\n        return res;\n    }\n}\n\n// ===== Phần của bạn =====\nclass BatchFlusher {\n    private final FakeDb db;\n    private final int batchSize;\n    private final boolean batchVersionedData;\n    int unverified;           // số câu không kiểm tra được row count (driver trả -2)\n\n    BatchFlusher(FakeDb db, int batchSize, boolean batchVersionedData) {\n        this.db = db;\n        this.batchSize = batchSize;\n        this.batchVersionedData = batchVersionedData;\n    }\n\n    void flushAndCommit(List<Upd> pending) {\n        // TODO: begin; gửi theo lô (hoặc từng câu); kiểm tra row count từng phần tử;\n        // lệch thì rollback và ném StaleStateException; hết thì commit\n        throw new UnsupportedOperationException(\"TODO\");\n    }\n}\n",
+      tests: "public class Main {\n    static int passed = 0, total = 0;\n\n    static void check(String name, BooleanSupplier body, String detail) {\n        total++;\n        boolean ok;\n        String why = detail;\n        try {\n            ok = body.getAsBoolean();\n        } catch (RuntimeException e) {\n            ok = false;\n            why = e.getClass().getSimpleName() + \" \" + e.getMessage();\n        }\n        if (ok) { passed++; System.out.println(\"PASS \" + name); }\n        else System.out.println(\"FAIL \" + name + \": \" + why);\n    }\n\n    static FakeDb db(int n) {                       // n sản phẩm, giá 1000, version 0\n        FakeDb d = new FakeDb();\n        for (long id = 1; id <= n; id++) d.put(id, 1000, 0);\n        return d;\n    }\n\n    static List<Upd> ups(int n) {                   // job: đổi giá mọi sản phẩm thành 1100, đọc ở version 0\n        List<Upd> list = new ArrayList<>();\n        for (long id = 1; id <= n; id++) list.add(new Upd(id, 0, 1100));\n        return list;\n    }\n\n    static boolean allUpdated(FakeDb d, int n) {\n        for (long id = 1; id <= n; id++) if (d.price(id) != 1100 || d.version(id) != 1) return false;\n        return true;\n    }\n\n    public static void main(String[] args) {\n        check(\"batched_all_rows_updated\", () -> {\n            FakeDb d = db(120);\n            BatchFlusher f = new BatchFlusher(d, 50, true);\n            f.flushAndCommit(ups(120));\n            return d.roundTrips == 3 && allUpdated(d, 120) && f.unverified == 0 && !d.inTransaction();\n        }, \"120 câu, batch 50: 3 round trip, mọi hàng giá 1100 version 1, đã commit\");\n\n        check(\"conflict_in_batch_rolls_back\", () -> {\n            FakeDb d = db(120);\n            d.put(31, 1500, 1);                          // admin đã sửa sản phẩm 31 trước khi job flush\n            BatchFlusher f = new BatchFlusher(d, 50, true);\n            try {\n                f.flushAndCommit(ups(120));\n                return false;\n            } catch (StaleStateException e) {\n                return e.id == 31 && d.price(1) == 1000 && d.version(1) == 0\n                    && d.price(31) == 1500 && d.version(31) == 1 && d.roundTrips == 1 && !d.inTransaction();\n            }\n        }, \"phải ném StaleStateException id 31, rollback cả lô (hàng 1 về version 0), dừng sau batch đầu\");\n\n        check(\"conflict_in_second_batch\", () -> {\n            FakeDb d = db(120);\n            d.put(75, 1500, 1);\n            BatchFlusher f = new BatchFlusher(d, 50, true);\n            try {\n                f.flushAndCommit(ups(120));\n                return false;\n            } catch (StaleStateException e) {\n                return e.id == 75 && d.roundTrips == 2 && d.version(10) == 0 && d.version(120) == 0;\n            }\n        }, \"xung đột ở batch 2: id 75, 2 round trip, batch 1 đã gửi cũng bị rollback, batch 3 không gửi\");\n\n        check(\"one_by_one_when_disabled\", () -> {\n            FakeDb d = db(120);\n            new BatchFlusher(d, 50, false).flushAndCommit(ups(120));\n            FakeDb d2 = db(120);\n            d2.put(31, 1500, 1);\n            try {\n                new BatchFlusher(d2, 50, false).flushAndCommit(ups(120));\n                return false;\n            } catch (StaleStateException e) {\n                return d.roundTrips == 120 && allUpdated(d, 120) && e.id == 31 && d2.roundTrips == 31;\n            }\n        }, \"batchVersionedData=false: từng câu (120 round trip); xung đột id 31 dừng ở câu thứ 31\");\n\n        check(\"no_info_driver_misses_conflict\", () -> {\n            FakeDb d = db(120);\n            d.noInfoDriver = true;\n            d.put(31, 1500, 1);\n            BatchFlusher f = new BatchFlusher(d, 50, true);\n            f.flushAndCommit(ups(120));                 // không có exception: xung đột bị lọt\n            return f.unverified == 120 && d.version(31) == 1 && d.price(31) == 1500\n                && d.version(1) == 1 && !d.inTransaction();\n        }, \"driver trả -2: không ném lỗi, unverified 120, thay đổi của job cho hàng 31 mất âm thầm\");\n\n        check(\"disabled_flag_detects_on_old_driver\", () -> {\n            FakeDb d = db(120);\n            d.noInfoDriver = true;\n            d.put(31, 1500, 1);\n            try {\n                new BatchFlusher(d, 50, false).flushAndCommit(ups(120));\n                return false;\n            } catch (StaleStateException e) {\n                return e.id == 31 && d.version(1) == 0;\n            }\n        }, \"driver cũ + batchVersionedData=false: chạy từng câu nên vẫn phát hiện id 31 và rollback\");\n\n        check(\"last_partial_batch\", () -> {\n            FakeDb d = db(7);\n            new BatchFlusher(d, 3, true).flushAndCommit(ups(7));\n            return d.roundTrips == 3 && allUpdated(d, 7);\n        }, \"7 câu, batch 3: lô 3 + 3 + 1 = 3 round trip\");\n\n        System.out.println(\"RESULT \" + passed + \"/\" + total);\n    }\n}\n",
+      reference: "// ===== Hạ tầng mô phỏng: KHÔNG cần sửa =====\nclass Upd {                     // một câu UPDATE của entity có @Version\n    final long id;\n    final long expectedVersion;\n    final long newPrice;\n\n    Upd(long id, long expectedVersion, long newPrice) {\n        this.id = id;\n        this.expectedVersion = expectedVersion;\n        this.newPrice = newPrice;\n    }\n}\n\nclass StaleStateException extends RuntimeException {\n    final long id;\n\n    StaleStateException(long id, int rowCount) {\n        super(\"UPDATE id=\" + id + \" ảnh hưởng \" + rowCount + \" hàng, mong đợi 1\");\n        this.id = id;\n    }\n}\n\nclass FakeDb {\n    static final int SUCCESS_NO_INFO = -2;                   // giống Statement.SUCCESS_NO_INFO\n    private final Map<Long, long[]> rows = new TreeMap<>();  // id -> {price, version}\n    private Map<Long, long[]> backup;\n    boolean noInfoDriver;     // true: executeBatch trả -2 cho mọi phần tử (driver cũ)\n    int roundTrips;           // số lần gửi lệnh tới DB\n\n    void put(long id, long price, long version) { rows.put(id, new long[] { price, version }); }\n    long price(long id) { return rows.get(id)[0]; }\n    long version(long id) { return rows.get(id)[1]; }\n\n    void begin() {\n        backup = new TreeMap<>();\n        for (Map.Entry<Long, long[]> e : rows.entrySet()) backup.put(e.getKey(), e.getValue().clone());\n    }\n    void commit() { backup = null; }\n    void rollback() {\n        if (backup == null) return;\n        rows.clear();\n        rows.putAll(backup);\n        backup = null;\n    }\n    boolean inTransaction() { return backup != null; }\n\n    // UPDATE product SET price = ?, version = version + 1 WHERE id = ? AND version = ?\n    private int apply(Upd u) {\n        long[] r = rows.get(u.id);\n        if (r == null || r[1] != u.expectedVersion) return 0;\n        r[0] = u.newPrice;\n        r[1]++;\n        return 1;\n    }\n\n    int executeUpdate(Upd u) {            // một câu, một round trip, luôn trả row count thật\n        roundTrips++;\n        return apply(u);\n    }\n\n    int[] executeBatch(List<Upd> batch) { // cả lô một round trip, mỗi phần tử một row count\n        roundTrips++;\n        int[] res = new int[batch.size()];\n        for (int i = 0; i < batch.size(); i++) {\n            int c = apply(batch.get(i));\n            res[i] = noInfoDriver ? SUCCESS_NO_INFO : c;\n        }\n        return res;\n    }\n}\n\n// ===== Phần của bạn =====\nclass BatchFlusher {\n    private final FakeDb db;\n    private final int batchSize;\n    private final boolean batchVersionedData;\n    int unverified;           // số câu không kiểm tra được row count (driver trả -2)\n\n    BatchFlusher(FakeDb db, int batchSize, boolean batchVersionedData) {\n        this.db = db;\n        this.batchSize = batchSize;\n        this.batchVersionedData = batchVersionedData;\n    }\n\n    void flushAndCommit(List<Upd> pending) {\n        db.begin();\n        try {\n            if (batchVersionedData && batchSize > 1) {\n                for (int from = 0; from < pending.size(); from += batchSize) {\n                    List<Upd> batch = pending.subList(from, Math.min(from + batchSize, pending.size()));\n                    int[] counts = db.executeBatch(batch);          // một round trip cho cả lô\n                    for (int i = 0; i < counts.length; i++) verify(batch.get(i), counts[i]);\n                }\n            } else {\n                for (Upd u : pending) verify(u, db.executeUpdate(u)); // từng câu: row count luôn chính xác\n            }\n            db.commit();\n        } catch (RuntimeException e) {\n            db.rollback();                                          // một hàng lệch: bỏ cả transaction\n            throw e;\n        }\n    }\n\n    private void verify(Upd u, int rowCount) {\n        if (rowCount == FakeDb.SUCCESS_NO_INFO) { unverified++; return; }   // không biết số hàng\n        if (rowCount != 1) throw new StaleStateException(u.id, rowCount);\n    }\n}\n",
+      hints: [
+        'Dùng {{pending.subList(from, Math.min(from + batchSize, pending.size()))}} để cắt lô; lô cuối có thể ngắn hơn.',
+        'Gom phần kiểm tra vào một method {{verify(upd, rowCount)}} dùng chung cho cả nhánh batch và nhánh từng câu.',
+        'Bọc toàn bộ trong {{try/catch (RuntimeException e)}}: rollback rồi ném lại đúng exception đó.'
+      ],
+      explain: `**Tóm tắt lời giải:** begin, gửi theo lô hoặc từng câu, kiểm tra từng row count ngay khi nhận, lệch thì rollback và ném, cuối cùng commit.
+
+- {{conflict_in_batch_rolls_back}}: hàng 31 nằm ở lô 1; phần tử của nó bằng 0 nên exception nổ sau đúng 1 round trip, và rollback đưa 49 hàng còn lại của lô 1 về version 0. Đó là hành vi của transaction thật: các câu đã chạy trong lô cũng bị huỷ.
+- {{conflict_in_second_batch}}: lô 1 đã "thành công" vẫn bị rollback, lô 3 không được gửi. Đây là lý do chunk nhỏ giúp retry rẻ.
+- {{no_info_driver_misses_conflict}}: không có exception, {{unverified}} bằng 120, giá của sản phẩm 31 vẫn là 1500 do admin đặt: job tin rằng đã đổi 120 giá nhưng thật ra chỉ đổi 119. Đây chính là rủi ro khi driver trả -2.
+- {{disabled_flag_detects_on_old_driver}}: tắt batch cho dữ liệu versioned, mỗi câu một round trip nhưng row count chính xác, xung đột lại được phát hiện.
+
+Lỗi hay gặp: kiểm tra row count sau khi đã gửi hết mọi lô (gửi thừa câu khi đã biết phải rollback); quên rollback trước khi ném; coi -2 là lỗi (với driver cũ, job sẽ luôn thất bại) hoặc coi -2 là "1 hàng" rồi tin rằng đã kiểm tra.`
+    }
+  ],
+  check: [
+    {
+      q: 'Một lô 4 câu UPDATE của entity có {{@Version}} nhận {{executeBatch()}} trả về [1, 1, 0, 1]. Hibernate làm gì?',
+      options: [
+        'Commit 3 câu thành công, bỏ qua câu thứ ba',
+        'Ném StaleStateException (Spring dịch thành một OptimisticLockingFailureException) và transaction rollback cả 4 câu',
+        'Tự retry câu thứ ba với version mới',
+        'Chỉ ghi log debug vì đang chạy batch'
+      ],
+      answer: 1,
+      explain: 'Phần tử 0 nghĩa là câu thứ ba không khớp version (hoặc hàng đã bị xoá), Hibernate ném StaleStateException và transaction rollback toàn bộ, không có commit một phần. Hibernate không tự retry vì không biết ý định nghiệp vụ; log debug chỉ dành cho phần tử -2 (SUCCESS_NO_INFO), không phải 0.'
+    },
+    {
+      q: 'Driver trả -2 ({{SUCCESS_NO_INFO}}) cho mọi phần tử của batch UPDATE versioned. Hệ quả và cách xử lý?',
+      options: [
+        'Hibernate coi -2 là lỗi và luôn rollback; cần bỏ @Version',
+        'Hibernate coi -2 là 1 hàng nên vẫn kiểm tra đúng',
+        'Không ảnh hưởng vì version đã được kiểm tra lúc SELECT',
+        'Hibernate không biết câu nào khớp nên xung đột lọt qua; trên Hibernate 6.x đặt hibernate.jdbc.batch_versioned_data=false để chạy từng câu'
+      ],
+      answer: 3,
+      explain: 'Với -2, Hibernate chỉ ghi log debug và đi tiếp, nên UPDATE khớp 0 hàng không bị phát hiện. Trên Hibernate 6.x, batch_versioned_data=false buộc UPDATE versioned chạy bằng executeUpdate từng câu, luôn có row count thật; Hibernate 7 đã bỏ cấu hình này, nên phải tắt batch cho phần ghi đó hoặc nâng cấp driver. Hibernate không coi -2 là lỗi, cũng không coi là 1 hàng; version không được kiểm tra lúc SELECT mà ở điều kiện WHERE của câu UPDATE.'
+    },
+    {
+      q: 'Job đổi giá 30.000 sản phẩm trong một transaction, batch_size 50. Một sản phẩm bị admin sửa giữa chừng. Kết quả và thiết kế tốt hơn?',
+      options: [
+        'Cả 30.000 thay đổi bị rollback; nên chia chunk, mỗi chunk một transaction và retry theo chunk',
+        'Chỉ lô 50 câu chứa sản phẩm đó bị rollback',
+        'Chỉ sản phẩm đó bị bỏ qua, phần còn lại commit',
+        'Không có lỗi vì batch bỏ qua kiểm tra version'
+      ],
+      answer: 0,
+      explain: 'Rollback áp dụng cho cả transaction, không theo lô JDBC; lô chỉ là cách gửi câu qua mạng. Hibernate không bỏ qua riêng một hàng rồi commit phần còn lại; batch vẫn kiểm tra row count từng phần tử. Chunk nhỏ, mỗi chunk một transaction, giới hạn phạm vi rollback và làm retry rẻ.'
+    },
+    {
+      q: 'Vì sao bật {{@DynamicUpdate}} có thể làm batch UPDATE kém hiệu quả?',
+      options: [
+        'Vì @DynamicUpdate tắt hẳn kiểm tra version',
+        'Vì @DynamicUpdate buộc mỗi UPDATE chạy trong transaction riêng',
+        'Vì mỗi entity sinh câu SQL theo tập cột đã đổi, nên Hibernate 6.6 và 7 không đưa UPDATE của entity đó vào JDBC batch',
+        'Vì @DynamicUpdate chỉ hoạt động với IDENTITY'
+      ],
+      answer: 2,
+      explain: 'Batch của JDBC dựa trên một PreparedStatement với nhiều bộ tham số, nên các câu phải cùng chuỗi SQL. Chuỗi SQL của @DynamicUpdate đổi theo tập cột đã đổi, nên Hibernate 6.6 và 7 chạy UPDATE của entity đó từng câu, mỗi câu một round trip. @DynamicUpdate vẫn giữ điều kiện version, không đổi ranh giới transaction và không liên quan cách sinh id.'
+    }
+  ],
+  related: ['jpa-076', 'jpa-024', 'jpa-034', 'jpa-004'],
+  tags: ['optimistic locking', '@Version', 'JDBC batch', 'batch_versioned_data', 'StaleStateException', 'executeBatch']
+},
 );
 

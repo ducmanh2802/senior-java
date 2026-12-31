@@ -24653,6 +24653,689 @@ Hai loại dữ liệu khác bản chất:
   ],
   related: ['design-004', 'concurrency-025', 'api-029', 'concurrency-098']
 },
+{
+  id: 'sd-156',
+  title: 'BNPL: sổ hạn mức tín dụng có giữ chỗ (hold) — hạn mức dùng chung nhiều merchant, capture từng phần khi giao hàng, nhả khi huỷ/hết hạn, chỉ khôi phục khi tiền trả nợ đã chốt, hạ hạn mức giữa chừng',
+  kind: 'bank',
+  level: 'lead',
+  prompt: `Bạn là kiến trúc sư của **Sen Vàng Finance** (công ty tài chính hư cấu) cung cấp BNPL tại 8.000 merchant online và tại quầy. Mỗi khách được credit engine (đã có sẵn) cấp **một hạn mức dùng chung** cho mọi merchant, ví dụ 10 triệu VND. Bài này chỉ xoáy vào **sổ hạn mức**: (1) lúc checkout phải **giữ chỗ (hold)** hạn mức trong vài chục mili giây, nằm gọn trong ngân sách duyệt 3 giây; (2) đơn online chỉ thành khoản vay khi merchant **capture** lúc giao hàng, có thể capture từng phần khi tách kiện; quá 7 ngày không capture thì hold hết hạn; huỷ đơn thì nhả; (3) khách trả nợ thì hạn mức chỉ được **khôi phục khi tiền đã chắc chắn về**, vì kênh trích nợ tự động qua đối tác chỉ chốt kết quả sau đối soát T+1; (4) credit engine có thể **hạ hạn mức bất cứ lúc nào**, kể cả khi khách đang có hold; (5) khách có thể checkout **song song** trên hai thiết bị ở hai merchant. Quy mô: 2 triệu khách có hạn mức, 60.000 checkout/ngày thường; ngày 12.12 có 600.000 checkout, đỉnh 800 checkout/giây trong 10 phút đầu. Yêu cầu cứng: không bao giờ cho dùng vượt hạn mức, không để hold "mồ côi" làm kẹt hạn mức, số khả dụng trên app khớp với sổ, và đối soát hằng đêm chứng minh được sổ đúng. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: (1) hạn mức theo khách, dùng chung mọi merchant; (2) authorize = kiểm tra + giữ chỗ; capture toàn phần hoặc từng phần (mỗi capture sinh một khoản vay có lịch trả riêng); void; hết hạn sau 7 ngày; quầy POS giao hàng ngay nên authorize và capture trong một lệnh; (3) trả nợ phân bổ phí, lãi rồi gốc, chỉ phần gốc giải phóng hạn mức; khôi phục khi tiền đã chốt (settled), kênh có kết quả cuối cùng ngay thì khôi phục ngay; (4) tăng/hạ hạn mức từ credit engine, có version; (5) app hiển thị khả dụng và danh sách hold. Non-functional: tuyệt đối không vượt hạn mức (sai là mất tiền thật), bước giữ hạn mức p99 dưới 50 ms, sẵn sàng 99,95%, audit mọi thay đổi. Hỏi interviewer: lãi/phí có chiếm hạn mức không (đề: chỉ gốc), hạ hạn mức có huỷ hold đang mở không, merchant capture sau khi hold hết hạn thì ai chịu rủi ro, kênh thu nào có kết quả cuối cùng ngay. Out-of-scope: chấm điểm và duyệt hạn mức ban đầu, công thức lịch trả nợ, nhắc nợ, đổi trả hàng.` },
+    { name: 'Estimation', minutes: 5, guide: `2 triệu dòng credit_line x ~150 byte ~ 300 MB, nằm gọn trong RAM. Checkout thường 60.000 / 86.400 ~ 0,7/s; đỉnh 12.12 là 800/s. Mỗi checkout là một transaction ghi 4 dòng (hold, limit_entry, credit_line, outbox) => ~3.200 dòng ghi/s và 800 commit/s lúc đỉnh. Định luật Little: connection bận = 800/s x thời gian transaction; 3 ms => ~2,4 connection, nhưng lỡ gọi fraud service 50 ms bên trong transaction => ~42 connection bận và khoá dòng bị giữ theo. 85% hold được capture => 51.000 khoản vay/ngày; kỳ hạn 3 và 6 tháng, sống trung bình 135 ngày => ~6,9 triệu khoản vay đang sống => ~230.000 kỳ đến hạn/ngày trung bình, dồn vào ngày lương. Bút toán sổ hạn mức ngày thường ~ 60.000 + 60.000 + 230.000 x 2 ~ 580.000 dòng ~ 87 MB/ngày ~ 32 GB/năm. Kết luận: một primary PostgreSQL đủ sức nếu transaction ngắn; khó nhất là tính đúng khi đồng thời và theo thời gian, không phải dung lượng.` },
+    { name: 'API & data model', minutes: 5, guide: `POST /v1/authorizations {merchant_id, merchant_order_id, customer_token, amount_vnd} -> {authorization_id, status APPROVED|DECLINED, reason_code, expires_at} (DECLINED trả HTTP 200 vì là kết quả nghiệp vụ, không phải lỗi). POST /v1/authorizations/{id}/captures {capture_ref, amount_vnd, final} -> {loan_id}; POST /v1/authorizations/{id}/void {void_ref}. GET /v1/me/credit-line -> {limit, available, held, principal, pending_restore, holds[]}. Nội bộ: LimitDecision {decision_id, version, new_limit, freeze} qua Kafka; RepaymentPosted/Settled/Returned từ payment service. Bảng: credit_line (customer_id PK, limit_vnd, held_vnd, principal_vnd, pending_restore_vnd, status, decision_version, entry_seq) có CHECK không âm từng thành phần; authorization_hold UNIQUE (merchant_id, merchant_order_id), remaining_vnd, status, expires_at, partial index cho hold đang mở; hold_capture UNIQUE (hold_id, capture_ref); limit_entry append-only PK (customer_id, seq) + UNIQUE (customer_id, entry_type, source_id); loan; repayment. Tiền là BIGINT VND (VND không có đơn vị lẻ).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Merchant/POS -> Authorization service (stateless) -> Fraud check (ngoài transaction) -> sổ hạn mức trên PostgreSQL (credit_line + hold + limit_entry + outbox, transaction ngắn) -> Kafka limit-events -> Loan service (sinh lịch trả), Merchant settlement, thông báo app. Payment service -> Kafka repayment-events (key customer_id) -> Repayment consumer (inbox) -> sổ hạn mức. Credit engine -> Kafka limit-decisions -> Limit consumer (áp theo version). Hold sweeper nhả từng hold quá hạn trong transaction riêng. App đọc khả dụng từ replica, đọc primary ngay sau hành động của chính khách. Reconciler hằng đêm chạy trên snapshot REPEATABLE READ. Nói rõ: credit_line là số tổng hợp, limit_entry là sổ gốc, cả hai đổi trong cùng transaction và chỉ một module được ghi.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) UPDATE có điều kiện limit - held - principal - pending >= amount; vì sao an toàn dưới READ COMMITTED (PostgreSQL chờ khoá rồi đánh giá lại WHERE trên phiên bản dòng mới) và vì sao đọc lên Java rồi so sánh là sai; (2) thứ tự khoá cố định: dòng nghiệp vụ (hold/loan) trước, credit_line sau cùng; bẫy FK lấy FOR KEY SHARE trên dòng cha; (3) máy trạng thái hold, capture từng phần, capture final nhả phần dư, đua giữa sweeper và capture, capture muộn; (4) pending_restore chống bust-out khi tiền trả nợ bị trả về; (5) hạ hạn mức xuống dưới mức đang dùng: khả dụng âm, vì sao không có CHECK khả dụng >= 0, version chống quyết định cũ đè quyết định mới; (6) bất biến đối soát và sửa bằng bút toán điều chỉnh; (7) sự cố: sweeper chết, transaction dài khoá dòng, failover, sự kiện trả nợ lệch thứ tự.` }
+  ],
+  rubric: [
+    'Chốt mô hình bốn con số: limit, held, principal, pending_restore; khả dụng = limit trừ ba thành phần, chỉ gốc chiếm hạn mức; nêu được khả dụng có thể âm khi hạ hạn mức',
+    'Ước lượng có phép tính: đỉnh 800 checkout/s ~ 3.200 dòng ghi/s, dùng định luật Little để chỉ ra transaction phải ngắn; ~6,9 triệu khoản vay sống, ~87 MB bút toán/ngày; kết luận khó ở tính đúng chứ không ở dung lượng',
+    'Giữ hạn mức bằng một câu UPDATE có điều kiện trong transaction ngắn; giải thích vì sao an toàn dưới READ COMMITTED (chờ khoá rồi đánh giá lại WHERE) và vì sao đọc lên Java rồi so sánh gây vượt hạn mức hoặc lost update',
+    'Không gọi mạng (fraud, credit engine) bên trong transaction; tính được hệ quả lên connection pool và thời gian giữ khoá dòng credit_line',
+    'Thứ tự khoá cố định (hold/loan trước, credit_line sau cùng) để không deadlock; biết bẫy INSERT bảng con có FK lấy FOR KEY SHARE trên dòng cha nên phải khoá hold trước khi insert capture',
+    'Máy trạng thái hold: capture từng phần, capture final nhả phần dư, void, hết hạn 7 ngày; đua giữa sweeper và capture được phân xử bằng khoá dòng; có chính sách capture muộn (authorize lại, rủi ro thuộc merchant)',
+    'Bảng bút toán append-only ghi cùng transaction với credit_line, seq liên tục không lỗ, CHECK không âm từng thành phần, idempotent theo (khách, loại, nguồn)',
+    'Chỉ khôi phục hạn mức khi tiền trả nợ đã chốt (pending_restore) để chặn bust-out; kênh có kết quả cuối cùng ngay thì khôi phục ngay; xử lý trả về và sự kiện lệch thứ tự bằng inbox + máy trạng thái',
+    'Quyết định hạn mức có version chống đè ngược; phân biệt hạ hạn mức thường (giữ hold đang mở, chặn hold mới) và khoá vì gian lận (void hold chưa capture, báo merchant)',
+    'Đối soát hằng đêm trên snapshot REPEATABLE READ: held, principal, pending khớp với hold, loan, repayment và tổng bút toán; sửa bằng bút toán điều chỉnh có duyệt hai người; giám sát lock wait, deadlock, tuổi hold quá hạn'
+  ],
+  reference: `**Tóm tắt:** Sổ hạn mức là bài toán **ledger + đồng thời**, không phải bài toán dung lượng. Mỗi khách có bốn con số: hạn mức, tiền đang giữ (held), dư nợ gốc (principal) và tiền trả nợ chưa chốt (pending_restore); khả dụng = hạn mức trừ ba con số còn lại. Giữ hạn mức bằng **một câu UPDATE có điều kiện** trên dòng credit_line của PostgreSQL, ghi kèm một bút toán append-only trong cùng transaction ngắn; capture chỉ chuyển tiền từ held sang principal nên không bao giờ thất bại vì hạn mức; tiền trả nợ chỉ trả lại hạn mức khi **đã chốt** để chặn gian lận bust-out; hạ hạn mức được phép làm khả dụng âm; và mỗi đêm reconciler chứng minh bốn con số khớp với hold, khoản vay và sổ bút toán.
+
+### 1. Thuật ngữ cần nắm
+- **Hạn mức (credit limit):** số tiền tối đa khách được nợ cùng lúc, do credit engine quyết định. Đề giả định chỉ **gốc** chiếm hạn mức; lãi và phí không chiếm hạn mức, nhưng khách quá hạn sẽ bị khoá mua mới.
+- **Authorize / hold:** kiểm tra và giữ chỗ một phần hạn mức cho một đơn chưa giao. Chưa có khoản vay, chưa có tiền chạy, chỉ là "đã hứa với merchant".
+- **Capture:** merchant xác nhận đã giao (toàn bộ hoặc một kiện); phần giữ chỗ tương ứng biến thành **khoản vay** có lịch trả nợ. Đơn tách nhiều kiện thì capture nhiều lần (partial capture).
+- **Void:** merchant huỷ đơn, nhả phần còn giữ. **Expire:** quá 7 ngày không capture, hệ thống tự nhả.
+- **Khả dụng (available):** {{limit - held - principal - pending_restore}}. Có thể âm khi hạn mức bị hạ.
+- **Posted và settled:** khoản trả nợ "posted" là đã ghi nhận (khách thấy kỳ đã trả); "settled" là kết quả đã chốt, không thể bị trả về nữa. Trích nợ tự động qua đối tác ở đề này chốt sau đối soát T+1.
+- **Bust-out:** kiểu gian lận dùng hết hạn mức, "trả nợ" bằng một khoản sẽ bị trả về, được khôi phục hạn mức và tiêu tiếp, rồi biến mất với dư nợ vượt xa hạn mức.
+- **Bút toán (ledger entry):** một dòng append-only ghi lại một thay đổi; số dư trên credit_line chỉ là tổng hợp của các bút toán, giống sổ cái kế toán.
+- **Định luật Little:** số việc đang được xử lý = tốc độ đến x thời gian xử lý mỗi việc. Dùng để tính số connection và số khoá đang bị chiếm.
+
+### 2. Yêu cầu và quy mô
+- 2 triệu khách có hạn mức (khoảng 1,2 triệu khách hoạt động), hạn mức trung bình 8 triệu VND => tổng hạn mức đã cấp 2.000.000 x 8.000.000 = 16.000 tỷ VND.
+- 8.000 merchant: online (giao sau, capture khi giao) và quầy POS (giao ngay: authorize + capture trong một lệnh, không để lại hold).
+- 60.000 checkout/ngày thường; ngày 12.12: 600.000 checkout, đỉnh 800 checkout/giây trong 10 phút đầu.
+- Hold hết hạn sau 7 ngày; capture nhiều lần tới hết phần giữ; capture cuối có cờ {{final}} để nhả phần dư.
+- Bước giữ hạn mức p99 dưới 50 ms (cả lượt duyệt có 3 giây, phần lớn dành cho fraud check và mạng).
+- Kỳ hạn 3 hoặc 6 tháng; gốc trung bình 2,4 triệu VND mỗi khoản vay.
+- Không vượt hạn mức; không hold mồ côi; khả dụng trên app khớp với sổ; đối soát đêm 0 sai lệch.
+
+### 3. Ước lượng (có phép tính)
+- **Dữ liệu nóng:** 2 triệu dòng credit_line x ~150 byte ~ 300 MB (kèm index dưới 1 GB): nằm trọn trong bộ nhớ. Hold đang mở ngày thường ~ 60.000 x 2 ngày chờ giao ~ 120.000 dòng; sau 12.12 ~ 600.000 x 3 ngày ~ 1,8 triệu dòng, vẫn nhỏ.
+- **Tốc độ ghi:** ngày thường 60.000 / 86.400 ~ 0,7 checkout/s. Đỉnh 12.12 là 800 checkout/s; mỗi checkout ghi 4 dòng (hold, limit_entry, credit_line, outbox) => ~3.200 dòng ghi/s và 800 commit/s. PostgreSQL gộp nhiều commit vào một lần flush WAL (group commit) nên mức này nằm trong tầm một primary cấu hình tốt, **với điều kiện transaction ngắn**.
+- **Định luật Little cho connection:** connection bận = 800/s x thời gian transaction. Transaction 3 ms => ~2,4 connection. Nếu ai đó gọi fraud service (50 ms) bên trong {{@Transactional}} => 800 x 0,053 ~ 42 connection bận: pool 30 connection cạn, request xếp hàng, và khoá dòng credit_line bị giữ suốt 50 ms đó.
+- **Khoản vay:** 85% hold được capture => ~51.000 khoản vay/ngày (coi mỗi hold capture một lần; đơn tách kiện sinh thêm khoản vay nên đây là cận dưới). Sống trung bình (90 + 180) / 2 = 135 ngày => 51.000 x 135 ~ 6,9 triệu khoản vay đang sống; mỗi khoản một kỳ/tháng => ~6,9 triệu kỳ đến hạn/tháng ~ 230.000/ngày trung bình, dồn lên cỡ 1 triệu vào các ngày lương.
+- **Sổ bút toán:** ngày thường ~ 60.000 HOLD + 60.000 CAPTURE/VOID/EXPIRE + 230.000 x 2 (posted rồi settled) ~ 580.000 dòng x ~150 byte ~ 87 MB/ngày ~ 32 GB/năm.
+- **Kết luận:** dung lượng và thông lượng không phải chuyện khó. Chuyện khó là **đúng khi đồng thời** (hai thiết bị, sweeper đua với capture, hạ hạn mức giữa chừng) và **đúng theo thời gian** (tiền trả nợ bị trả về sau một ngày).
+
+### 4. Kiến trúc tổng quan
+~~~flow
+title: Sổ hạn mức BNPL Sen Vàng
+dir: TB
+mer((Merchant / POS)) -> auth[Authorization service]
+auth -> fraud[Fraud check]: gọi trước, ngoài transaction
+auth -> pg[(PostgreSQL sổ hạn mức)]: hold, capture, void
+pg --> kafka[Kafka limit-events]: outbox
+kafka --> loan[Loan service]: sinh lịch trả
+kafka --> settle[Merchant settlement]
+kafka --> push[Thông báo app]
+pay[Payment service] --> rep[Repayment consumer]: repayment-events
+rep -> pg: posted, settled, returned
+credit[Credit engine] --> lim[Limit consumer]: limit-decisions
+lim -> pg: áp theo version
+sweep[Hold sweeper] -> pg: nhả hold quá hạn
+pg --> replica[(Read replica)]: streaming replication
+recon[Reconciler đêm] -> replica: snapshot REPEATABLE READ
+app((App khách)) -> replica: xem khả dụng
+~~~
+Đường quyết định (authorize, capture, void) đi thẳng vào PostgreSQL bằng transaction ngắn và không gọi mạng bên trong. Mọi việc phía sau (sinh lịch trả, tính tiền trả merchant, đẩy thông báo) nhận sự kiện qua outbox, nên Loan service chậm hay Kafka trễ không làm chậm lượt checkout. Credit engine và payment service **không bao giờ ghi thẳng vào sổ**: họ gửi sự kiện, sổ tự áp theo quy tắc của sổ. Đây là nguyên tắc "một người ghi" (single writer): chỉ module sổ hạn mức được UPDATE credit_line.
+
+### 5. Mô hình dữ liệu
+~~~sql
+CREATE TABLE credit_line (
+  customer_id         BIGINT PRIMARY KEY,
+  limit_vnd           BIGINT NOT NULL CHECK (limit_vnd >= 0),
+  held_vnd            BIGINT NOT NULL DEFAULT 0 CHECK (held_vnd >= 0),
+  principal_vnd       BIGINT NOT NULL DEFAULT 0 CHECK (principal_vnd >= 0),
+  pending_restore_vnd BIGINT NOT NULL DEFAULT 0 CHECK (pending_restore_vnd >= 0),
+  status              TEXT NOT NULL,        -- ACTIVE, FROZEN, CLOSED
+  decision_version    BIGINT NOT NULL,      -- quyết định hạn mức mới nhất đã áp
+  entry_seq           BIGINT NOT NULL DEFAULT 0,
+  updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE authorization_hold (
+  hold_id UUID PRIMARY KEY, customer_id BIGINT NOT NULL,
+  merchant_id INT NOT NULL, merchant_order_id TEXT NOT NULL,
+  amount_vnd    BIGINT NOT NULL CHECK (amount_vnd > 0),
+  remaining_vnd BIGINT NOT NULL CHECK (remaining_vnd >= 0),
+  status TEXT NOT NULL,   -- ACTIVE, PARTIALLY_CAPTURED, CAPTURED, VOIDED, EXPIRED
+  expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (merchant_id, merchant_order_id)
+);
+CREATE INDEX hold_open_exp ON authorization_hold (expires_at)
+  WHERE status IN ('ACTIVE', 'PARTIALLY_CAPTURED');
+CREATE TABLE hold_capture (
+  capture_id UUID PRIMARY KEY, hold_id UUID NOT NULL REFERENCES authorization_hold,
+  capture_ref TEXT NOT NULL, amount_vnd BIGINT NOT NULL CHECK (amount_vnd > 0),
+  is_final BOOLEAN NOT NULL, loan_id UUID NOT NULL,
+  UNIQUE (hold_id, capture_ref)
+);
+~~~
+~~~sql
+CREATE TABLE limit_entry (               -- sổ gốc, chỉ INSERT
+  customer_id BIGINT NOT NULL,
+  seq         BIGINT NOT NULL,           -- lấy từ credit_line.entry_seq trong cùng transaction
+  entry_type  TEXT NOT NULL,             -- HOLD, CAPTURE, VOID, EXPIRE, REPAY_POST, REPAY_SETTLE,
+                                         -- REPAY_RETURN, REFUND, LIMIT_SET, ADJUST
+  source_id   TEXT NOT NULL,             -- hold_id, capture_id, payment_id, decision_id
+  d_limit BIGINT NOT NULL DEFAULT 0, d_held BIGINT NOT NULL DEFAULT 0,
+  d_principal BIGINT NOT NULL DEFAULT 0, d_pending BIGINT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (customer_id, seq),
+  UNIQUE (customer_id, entry_type, source_id)   -- cùng một sự kiện không ghi hai lần
+);
+CREATE TABLE repayment (
+  payment_id TEXT PRIMARY KEY, customer_id BIGINT NOT NULL, loan_id UUID NOT NULL,
+  amount_vnd BIGINT NOT NULL, fee_part BIGINT NOT NULL, interest_part BIGINT NOT NULL,
+  principal_part BIGINT NOT NULL,
+  status TEXT NOT NULL,                  -- POSTED, SETTLED, RETURNED
+  channel TEXT NOT NULL, posted_at TIMESTAMPTZ, settled_at TIMESTAMPTZ
+);
+~~~
+Thêm {{loan}} (loan_id, customer_id, capture_id UNIQUE, principal_vnd, principal_outstanding_vnd, status) và {{outbox}}. Ba chi tiết đáng nói khi phỏng vấn:
+- **CHECK từng thành phần nhưng không CHECK khả dụng >= 0.** Hạ hạn mức hợp lệ có thể làm khả dụng âm, nên kiểm tra khả dụng nằm ở WHERE của lệnh giữ hạn mức. CHECK từng thành phần là lưới an toàn cuối: một bug trừ held hai lần sẽ làm transaction lỗi thay vì âm thầm tạo ra hạn mức "ma".
+- **seq liên tục.** seq lấy từ {{credit_line.entry_seq}} tăng trong cùng transaction, nên rollback thì cả hai cùng mất: dãy seq không có lỗ (khác BIGSERIAL, vốn để lại lỗ khi rollback). Đối soát thấy lỗ là biết có bút toán bị xoá.
+- **Nếu sau này partition limit_entry:** PostgreSQL bắt buộc PRIMARY KEY/UNIQUE trên bảng partition phải chứa cột partition key. Partition theo HASH(customer_id) giữ được cả hai ràng buộc trên; partition theo tháng trên created_at thì không.
+
+### 6. Bốn con số và bảng bút toán
+Mỗi sự kiện là một bút toán làm thay đổi một vài thành phần; bảng dưới đây là "luật" của sổ, cũng là thứ đối soát dựa vào:
+
+| Sự kiện | d_held | d_principal | d_pending | Khả dụng |
+|---|---|---|---|---|
+| HOLD a | +a | 0 | 0 | giảm a |
+| CAPTURE c (chưa final) | -c | +c | 0 | không đổi |
+| CAPTURE c final, nhả phần dư r | -(c + r) | +c | 0 | tăng r |
+| VOID hoặc EXPIRE phần còn r | -r | 0 | 0 | tăng r |
+| REPAY_POST phần gốc p | 0 | -p | +p | không đổi |
+| REPAY_SETTLE p | 0 | 0 | -p | tăng p |
+| REPAY_RETURN p | 0 | +p | -p | không đổi |
+| REFUND gốc g (merchant hoàn) | 0 | -g | 0 | tăng g |
+| LIMIT_SET (d_limit) | 0 | 0 | 0 | tăng/giảm theo d_limit |
+
+**Chạy số với hạn mức 10.000.000 VND:** khách đang có một khoản vay cũ, principal 2.000.000, nên khả dụng 8.000.000.
+1. Checkout đơn 6.000.000 (3 món) trên điện thoại: HOLD => held 6.000.000, khả dụng 2.000.000. Cùng lúc, laptop checkout 3.000.000 ở merchant khác: bị từ chối vì 2.000.000 < 3.000.000.
+2. Kiện A (3.500.000) giao: CAPTURE chưa final => held 2.500.000, principal 5.500.000, khả dụng vẫn 2.000.000. Khoản vay L1 3.500.000 ra đời.
+3. Món C bị huỷ, kiện B (1.700.000) giao, capture final: held giảm 1.700.000 + 800.000 = 2.500.000 về 0, principal 7.200.000, khả dụng 2.800.000 (tăng đúng 800.000 phần dư). Khoản vay L2 1.700.000.
+4. Khách trả 1.000.000 qua trích nợ tự động, phân bổ lãi 60.000 rồi gốc 940.000: REPAY_POST => principal 6.260.000, pending 940.000, khả dụng vẫn 2.800.000.
+5. T+1 đối tác chốt thành công: REPAY_SETTLE => pending 0, khả dụng 3.740.000 = 10.000.000 - 6.260.000.
+
+Tiền luôn là số nguyên VND trong BIGINT (VND có số chữ số thập phân bằng 0 theo ISO 4217), trong Java là long hoặc BigDecimal, không bao giờ double. Chia gốc thành kỳ thì phần lẻ dồn vào kỳ cuối: 1.000.000 chia 3 kỳ là 333.333, 333.333, 333.334.
+
+### 7. Giữ hạn mức lúc checkout: một câu UPDATE có điều kiện
+~~~seq
+title: Checkout giữ hạn mức rồi capture khi giao
+actors: Merchant | Auth service | Fraud | PostgreSQL | Loan service
+Merchant -> Auth service: POST /authorizations (merchant_order_id)
+Auth service -> Fraud: chấm rủi ro, chưa đụng tới sổ
+Fraud --> Auth service: PASS, p50 khoảng 50 ms
+Auth service -> PostgreSQL: INSERT hold + UPDATE có điều kiện
+PostgreSQL --> Auth service: 1 dòng, khả dụng còn lại
+Auth service --> Merchant: APPROVED, hết hạn sau 7 ngày
+Merchant -> Auth service: POST /captures (capture_ref, final)
+Auth service -> PostgreSQL: khoá hold, held chuyển sang principal
+PostgreSQL --> Loan service: LoanCreated qua outbox và Kafka
+~~~
+Transaction giữ hạn mức (mặc định READ COMMITTED):
+~~~sql
+BEGIN;
+INSERT INTO authorization_hold (hold_id, customer_id, merchant_id, merchant_order_id,
+       amount_vnd, remaining_vnd, status, expires_at)
+VALUES (:hold_id, :cid, :mid, :order_id, :amt, :amt, 'ACTIVE', now() + interval '7 days')
+ON CONFLICT (merchant_id, merchant_order_id) DO NOTHING
+RETURNING hold_id;
+-- không có dòng trả về: merchant gửi lại đơn cũ => ROLLBACK, trả kết quả đã lưu
+-- (cùng mã đơn nhưng khác số tiền => 409)
+
+UPDATE credit_line
+SET held_vnd = held_vnd + :amt, entry_seq = entry_seq + 1, updated_at = now()
+WHERE customer_id = :cid AND status = 'ACTIVE'
+  AND limit_vnd - held_vnd - principal_vnd - pending_restore_vnd >= :amt
+RETURNING entry_seq, limit_vnd - held_vnd - principal_vnd - pending_restore_vnd AS available_after;
+-- 0 dòng: thiếu hạn mức hoặc bị khoá => ROLLBACK, trả DECLINED kèm reason_code
+
+INSERT INTO limit_entry (customer_id, seq, entry_type, source_id, d_held)
+VALUES (:cid, :entry_seq, 'HOLD', :hold_id, :amt);
+INSERT INTO outbox (aggregate_id, event_type, payload) VALUES (:hold_id, 'HoldCreated', :json);
+COMMIT;
+~~~
+**Vì sao đúng dưới READ COMMITTED.** Điện thoại (T1, 6.000.000) và laptop (T2, 3.000.000) tới gần như cùng lúc khi khả dụng là 8.000.000. T1 UPDATE trước, khoá dòng credit_line. T2 chạm cùng dòng nên phải chờ. T1 commit; PostgreSQL không dùng lại dòng cũ cho T2 mà **đánh giá lại WHERE trên phiên bản dòng mới nhất**: khả dụng giờ là 2.000.000, nhỏ hơn 3.000.000, nên T2 cập nhật 0 dòng và trả DECLINED. Không cần SERIALIZABLE, không cần retry.
+
+**Vì sao không đọc lên Java rồi so sánh.** Nếu cả hai request SELECT khả dụng (cùng thấy 8.000.000), so trong Java rồi chạy {{held = held + amt}}, cả hai đều qua: held thành 9.000.000, khả dụng -1.000.000, vượt hạn mức. Nếu code còn ghi giá trị tuyệt đối ({{SET held = 6000000}}) thì thêm lost update: một hold biến mất khỏi tổng. Với JPA theo kiểu findById, so sánh, setHeld rồi save: không có {{@Version}} thì đè nhau; có {{@Version}} thì một bên nhận OptimisticLockException và phải chạy lại cả lượt, lúc 12.12 dễ thành bão retry. Câu UPDATE có điều kiện (JdbcTemplate hoặc {{@Modifying @Query}} của Spring Data JPA) kiểm tra và ghi trong **một** bước, một round trip.
+
+**Fraud check nằm ngoài transaction.** Spring mở transaction là lấy connection, và giữ tới lúc commit. Fraud service có p50 khoảng 50 ms nhưng p99 có thể tới 400 ms. Gọi nó bên trong {{@Transactional}} nghĩa là giữ connection suốt thời gian đó (mục 3: ~42 connection bận chỉ với p50) và, nếu đã chạm credit_line, giữ khoá dòng tới 400 ms làm request cùng khách xếp hàng. Thứ tự đúng: validate, gọi fraud (không khoá gì), rồi mới mở transaction ngắn ở trên. Fraud PASS mà hạn mức thiếu thì vẫn DECLINED, không sao.
+
+**Thứ tự khoá cố định để không deadlock.** Mọi transaction chạm dòng nghiệp vụ (hold, loan, repayment) **trước** và credit_line **sau cùng**, mỗi transaction chỉ một credit_line. Không ai giữ credit_line rồi đi chờ hold, nên chu trình chờ (điều kiện cần của deadlock) không hình thành. Một chỗ đảo thứ tự là đủ để PostgreSQL phát hiện deadlock sau {{deadlock_timeout}} (mặc định 1 giây) và huỷ một bên: vừa chậm vừa sinh lỗi khó tái hiện.
+
+### 8. Capture từng phần, void và hết hạn: máy trạng thái của hold
+~~~flow
+title: Vòng đời một hold
+dir: LR
+active[ACTIVE] -> partial[PARTIALLY_CAPTURED]: capture chưa final
+active -> captured[CAPTURED]: capture hết hoặc final
+partial -> captured: capture final, nhả phần dư
+active -> voided[VOIDED]: merchant huỷ
+partial -> voided: huỷ phần còn lại
+active -> expired[EXPIRED]: quá 7 ngày
+partial -> expired: quá 7 ngày, nhả phần còn
+~~~
+Transaction capture, chú ý thứ tự câu lệnh:
+~~~sql
+BEGIN;
+SELECT customer_id, remaining_vnd, status, expires_at > now() AS not_expired
+FROM authorization_hold WHERE hold_id = :hid FOR UPDATE;      -- 1. khoá hold TRƯỚC
+INSERT INTO hold_capture (capture_id, hold_id, capture_ref, amount_vnd, is_final, loan_id)
+VALUES (:cap_id, :hid, :ref, :amt, :final, :loan_id)
+ON CONFLICT (hold_id, capture_ref) DO NOTHING RETURNING capture_id;   -- trùng: trả loan cũ
+-- Java: status mở, not_expired (giờ của DB), :amt <= remaining; released = final ? remaining - amt : 0
+UPDATE authorization_hold
+SET remaining_vnd = remaining_vnd - :amt - :released,
+    status = CASE WHEN remaining_vnd - :amt - :released = 0
+                  THEN 'CAPTURED' ELSE 'PARTIALLY_CAPTURED' END   -- vế phải dùng giá trị CŨ
+WHERE hold_id = :hid;
+UPDATE credit_line                                                 -- 2. credit_line sau cùng
+SET held_vnd = held_vnd - :amt - :released, principal_vnd = principal_vnd + :amt,
+    entry_seq = entry_seq + 1
+WHERE customer_id = :cid RETURNING entry_seq;
+-- INSERT loan, limit_entry (CAPTURE: d_held = -(amt + released), d_principal = amt), outbox
+COMMIT;
+~~~
+- **Capture không kiểm tra khả dụng.** Tiền đã được giữ từ lúc authorize, capture chỉ chuyển từ held sang principal. Nhờ vậy hạ hạn mức giữa chừng không làm merchant đã giao hàng bị từ chối capture.
+- **Bẫy FK.** Nếu INSERT hold_capture trước rồi mới SELECT FOR UPDATE: lệnh INSERT vào bảng con có FK khiến PostgreSQL lấy khoá {{FOR KEY SHARE}} trên dòng hold cha. Hai capture song song của cùng một hold cùng giữ KEY SHARE (tương thích nhau), rồi cùng xin FOR UPDATE và chờ nhau: deadlock. Khoá dòng cha trước thì capture thứ hai chờ ngay từ câu đầu và không có chu trình.
+- **Đua giữa sweeper và capture.** Cả hai khoá cùng dòng hold nên chỉ một bên thắng. Sweeper xử lý từng hold trong transaction riêng, lấy ứng viên theo lô 500 mà không khoá, rồi với mỗi hold:
+~~~sql
+WITH old AS (
+  SELECT hold_id, customer_id, remaining_vnd FROM authorization_hold
+  WHERE hold_id = :hid AND status IN ('ACTIVE', 'PARTIALLY_CAPTURED') AND expires_at <= now()
+  FOR UPDATE SKIP LOCKED                    -- capture đang giữ khoá thì bỏ qua, vòng sau xét lại
+)
+UPDATE authorization_hold h SET status = 'EXPIRED', remaining_vnd = 0
+FROM old WHERE h.hold_id = old.hold_id
+RETURNING old.customer_id, old.remaining_vnd;
+-- rồi UPDATE credit_line SET held_vnd = held_vnd - remaining, ghi bút toán EXPIRE, COMMIT
+~~~
+- **Thời gian lấy từ DB.** Dùng {{now()}} của PostgreSQL (thời điểm bắt đầu transaction) cho mọi so sánh hết hạn, không dùng đồng hồ của từng pod: lệch đồng hồ giữa pod làm hai nơi hiểu "hết hạn" khác nhau.
+- **Capture muộn** (hold đã EXPIRED): thử authorize lại số tiền capture bằng chính câu UPDATE có điều kiện rồi capture ngay trong cùng transaction; đủ khả dụng thì thành công, thiếu thì trả CAPTURE_REJECTED_EXPIRED. Hợp đồng ghi rõ merchant phải capture trong 7 ngày, quá hạn thì rủi ro thuộc merchant.
+- **Self-healing:** trong transaction giữ hạn mức, trước câu UPDATE credit_line, nhả luôn các hold quá hạn của chính khách đó (vẫn đúng thứ tự: hold trước, credit_line sau), dùng cùng câu FOR UPDATE SKIP LOCKED như sweeper: hai checkout song song của cùng khách cùng quét nhiều hold, nếu chờ khoá thay vì bỏ qua thì có thể khoá chéo nhau. Sweeper có chết thì khách vẫn không bị kẹt hạn mức lúc mua tiếp.
+
+### 9. Trả nợ và khôi phục hạn mức: vì sao phải chờ tiền chốt
+~~~seq
+title: Trả nợ qua trích nợ tự động, chốt T+1
+actors: Payment service | Repayment consumer | PostgreSQL | App khách
+Payment service -> Repayment consumer: RepaymentPosted 1.000.000
+Repayment consumer -> PostgreSQL: phân bổ lãi 60.000, gốc 940.000
+note PostgreSQL: principal giảm, pending tăng, khả dụng không đổi
+PostgreSQL --> App khách: kỳ đã trả, hạn mức chờ xác nhận
+Payment service -> Repayment consumer: RepaymentSettled (T+1)
+Repayment consumer -> PostgreSQL: pending giảm 940.000
+PostgreSQL --> App khách: khả dụng tăng 940.000
+~~~
+**Bust-out bằng số:** khách hạn mức 10.000.000 đã dùng hết. Họ "trả" 10.000.000 bằng trích nợ từ một tài khoản sẽ bị trả về. Nếu khôi phục ngay lúc posted, họ tiêu thêm 10.000.000 trong ngày; T+1 khoản trả bị trả về và dư nợ thành 20.000.000 trên hạn mức 10.000.000. Với pending_restore, khả dụng không tăng cho tới khi settled; nếu bị trả về thì REPAY_RETURN chỉ chuyển pending trở lại principal, khách vẫn nợ đúng 10.000.000 như trước, không mất thêm đồng nào.
+
+Chính sách theo kênh, vì mỗi kênh có độ "cuối cùng" khác nhau:
+- **Chuyển khoản vào tài khoản định danh của khách** (tiền đã ghi có vào tài khoản thu hộ của công ty): kết quả cuối cùng ngay, ghi POST và SETTLE trong cùng transaction, khôi phục tức thì.
+- **Trích nợ tự động qua đối tác:** chờ kết quả đối soát T+1.
+- **Thẻ:** có thể bị tra soát/hoàn (chargeback) sau nhiều ngày; khôi phục khi settled và theo dõi tỉ lệ hoàn theo khách.
+- Khách lâu năm sạch nợ có thể được khôi phục ngay **một phần** có trần; đó là quyết định rủi ro của credit team, sổ chỉ cần hỗ trợ khôi phục từng phần bằng bút toán riêng.
+
+**Thứ tự và trùng lặp sự kiện:** payment service phát mọi sự kiện của một khoản trả lên một topic với key là customer_id nên thứ tự trong một partition được giữ. Consumer vẫn có inbox {{UNIQUE (payment_id, event_type)}} vì Kafka giao at-least-once, và một máy trạng thái trên bảng repayment: SETTLED chỉ hợp lệ khi đang POSTED; nhận SETTLED mà chưa thấy POSTED (ví dụ POSTED rơi vào DLQ) thì để chờ và cảnh báo, không tự đoán.
+
+### 10. Hạ hạn mức khi khách đang có hold
+Credit engine phát LimitDecision có {{decision_version}} tăng dần theo khách (sinh từ DB của credit engine). Limit consumer áp bằng:
+~~~sql
+UPDATE credit_line
+SET limit_vnd = :new_limit, status = :new_status,
+    decision_version = :ver, entry_seq = entry_seq + 1
+WHERE customer_id = :cid AND decision_version < :ver
+RETURNING entry_seq;
+-- 0 dòng: quyết định cũ đến muộn (replay, retry, lệnh tay cũ của risk officer) => bỏ qua, ghi log
+~~~
+(Trong cùng transaction, đọc limit cũ bằng {{SELECT limit_vnd ... FOR UPDATE}} ngay trước câu UPDATE, vì tới PostgreSQL 17 RETURNING chỉ trả giá trị mới (PostgreSQL 18 mới cho RETURNING old.cột), rồi ghi bút toán LIMIT_SET với d_limit = mới - cũ.) Không có version, một quyết định "tăng lên 12 triệu" gửi lại muộn có thể đè quyết định "hạ còn 5 triệu" vừa áp vì khách nợ xấu ở nơi khác.
+
+Khi hạ còn 5.000.000 mà principal đang 6.260.000, khả dụng = -1.260.000: mọi lệnh giữ hạn mức mới tự rớt ở WHERE, không cần code đặc biệt. Còn hold đang mở thì sao:
+
+| Tình huống | Hold đang mở | Lý do |
+|---|---|---|
+| Hạ hạn mức thường (rủi ro tăng nhẹ) | Giữ nguyên, merchant capture bình thường; chỉ chặn hold mới | Merchant đã đóng gói, huỷ ngang làm hỏng trải nghiệm và quan hệ merchant; số tiền đã được giữ từ trước |
+| Khoá vì nghi gian lận (FROZEN) | Void các hold chưa capture, gửi webhook AuthorizationVoided cho merchant | Rủi ro tiền lớn hơn rủi ro trải nghiệm; hợp đồng yêu cầu merchant kiểm tra trạng thái trước khi giao |
+
+Void hàng loạt khi FROZEN vẫn theo thứ tự khoá: mỗi hold một transaction (hold rồi credit_line), không bao giờ khoá credit_line rồi đi quét hold.
+
+### 11. Đối soát: chứng minh sổ đúng
+Bốn bất biến cho mỗi khách:
+1. held_vnd = tổng remaining_vnd của hold đang ACTIVE/PARTIALLY_CAPTURED.
+2. principal_vnd = tổng principal_outstanding_vnd của loan.
+3. pending_restore_vnd = tổng principal_part của repayment đang POSTED (trừ phần đã khôi phục sớm theo chính sách ở mục 9, nếu có).
+4. Mỗi thành phần = tổng d_... tương ứng trong limit_entry, và seq liên tục từ 1 tới entry_seq.
+~~~sql
+BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY;   -- một snapshot cho mọi bảng
+SELECT c.customer_id, c.held_vnd, COALESCE(h.s, 0) AS holds_sum
+FROM credit_line c
+LEFT JOIN (SELECT customer_id, SUM(remaining_vnd) AS s
+           FROM authorization_hold
+           WHERE status IN ('ACTIVE', 'PARTIALLY_CAPTURED')
+           GROUP BY customer_id) h USING (customer_id)
+WHERE c.held_vnd <> COALESCE(h.s, 0);
+-- tương tự cho principal, pending_restore và tổng bút toán
+COMMIT;
+~~~
+- **Vì sao REPEATABLE READ:** dưới READ COMMITTED mỗi câu SELECT thấy một snapshot khác nhau, một capture commit giữa hai câu sẽ tạo "lệch giả". REPEATABLE READ cho cả transaction một snapshot duy nhất.
+- **Chạy trên replica:** query dài trên standby có thể bị huỷ vì xung đột với việc replay WAL ("canceling statement due to conflict with recovery"). Dùng một replica riêng cho đối soát, bật {{hot_standby_feedback}} (đổi lại primary giữ lại dòng chết lâu hơn) hoặc nới {{max_standby_streaming_delay}} cho replica đó.
+- **Sửa lệch:** không bao giờ UPDATE tay credit_line. Đóng băng khách bị lệch, điều tra, rồi ghi bút toán ADJUST kèm lý do và mã ticket, có hai người duyệt (maker-checker); bút toán và credit_line đổi trong cùng transaction như mọi sự kiện khác.
+
+### 12. Trade-off chính
+| Quyết định | Chọn | Phương án khác | Vì sao |
+|---|---|---|---|
+| Nơi giữ hạn mức | PostgreSQL, UPDATE có điều kiện | Redis + Lua script | Redis nhanh hơn nhưng thành nguồn sự thật thứ hai; với AOF fsync mỗi giây có thể mất tới khoảng 1 giây ghi khi sập; vẫn phải ghi sổ vào DB nên thành dual-write. 800 TPS không cần Redis |
+| Cách kiểm tra | UPDATE có điều kiện | SELECT FOR UPDATE rồi so trong Java; JPA + @Version | Một round trip, không retry; FOR UPDATE đúng nhưng hai round trip và giữ khoá lâu hơn; @Version đúng nhưng bão retry khi tranh chấp |
+| Lưu số dư | credit_line tổng hợp + limit_entry | Chỉ bút toán, cộng khi đọc | Cộng khi đọc chậm dần theo thời gian và không làm được kiểm tra nguyên tử trong một câu |
+| Khôi phục hạn mức | Khi settled; kênh cuối cùng ngay thì tức thì | Khi posted | Posted đẹp trải nghiệm nhưng mở cửa bust-out |
+| Hạn hold | 7 ngày | 3 ngày; 30 ngày | Ngắn: nhiều capture muộn; dài: hạn mức của khách bị kẹt lâu khi merchant bỏ quên đơn |
+| Đơn vị khoản vay | Mỗi capture một khoản vay | Một khoản vay mỗi đơn, cộng dồn | Capture sau không phải sửa lịch trả của khoản trước; đổi lại khách thấy nhiều khoản nhỏ, app gom hiển thị theo đơn |
+| Hạ hạn mức | Giữ hold đang mở, chặn hold mới | Void ngay mọi hold | Void chỉ dùng khi khoá vì gian lận |
+
+### 13. Sự cố và phương án dự phòng
+| Sự cố | Triệu chứng | Xử lý |
+|---|---|---|
+| Sweeper chết | Hold quá hạn không nhả, khách kêu kẹt hạn mức | Cảnh báo khi hold quá hạn lâu nhất vượt 15 phút; self-healing trong checkout |
+| Transaction dài khoá credit_line | p99 giữ hạn mức tăng vọt, nhiều session chờ khoá | Mỗi hold một transaction; {{lock_timeout}} ngắn cho đường checkout (hết thì trả lỗi thử lại thay vì treo); {{idle_in_transaction_session_timeout}} chặn transaction bỏ quên |
+| Failover primary | Một đến hai phút lỗi ghi (RDS Multi-AZ DB instance thường failover trong 60–120 giây) | Standby sao chép đồng bộ nên không mất transaction đã commit; merchant retry cùng merchant_order_id |
+| Kafka hoặc Loan service chậm | Khoản vay chưa có lịch trả | Outbox giữ sự kiện, lịch sinh sau; sổ hạn mức không bị ảnh hưởng |
+| Sự kiện trả nợ trùng hoặc lệch thứ tự | Có nguy cơ khôi phục hai lần | Inbox UNIQUE, máy trạng thái repayment, UNIQUE (customer_id, entry_type, source_id) ở sổ |
+| Quyết định hạn mức cũ đến muộn | Hạn mức "bật" ngược lên | decision_version |
+| Bot dồn hàng trăm authorize cho một khách | Hàng đợi khoá trên một dòng | Giới hạn số authorize đang chạy theo khách ở gateway |
+| Đối soát lệch | Bất biến sai | Đóng băng khách, bút toán ADJUST có duyệt, tìm luồng ghi sai |
+
+### 14. Mở rộng
+- **Shard theo customer_id:** mọi bảng của một khách (credit_line, hold, loan, repayment, limit_entry) nằm cùng shard, transaction luôn cục bộ, không cần giao dịch phân tán. Màn hình merchant cần xem hold theo merchant thì dựng read model riêng qua CDC (Debezium đọc WAL) theo merchant_id.
+- **Hạn mức con:** ví dụ điện thoại tối đa 6 triệu trong hạn mức 10 triệu. Lệnh giữ phải chạm hai dòng (hạn mức tổng và hạn mức con), luôn khoá theo thứ tự cố định (con trước, tổng sau) và rollback cả hai nếu một dòng thiếu.
+- **Đa sản phẩm** (BNPL + vay tiền mặt) dùng chung hạn mức tổng: sổ hạn mức là service riêng, các sản phẩm gọi authorize/capture của sổ thay vì mỗi sản phẩm tự giữ một bản.
+- **12.12:** scale ngang Authorization service; không cố scale ghi DB mà giữ transaction ngắn, theo dõi commit latency và lock wait.
+- **Khả dụng trên app:** đọc replica (độ trễ thường dưới 1 giây) kèm thời điểm dữ liệu; ngay sau hành động của chính khách (checkout, trả nợ) app đọc primary trong vài giây để khách thấy kết quả của mình. Không cache khả dụng trong Redis: invalidation sai sinh ra kiểu khiếu nại "app báo còn 3 triệu mà quẹt bị từ chối".
+
+### 15. Giám sát
+- p99 thời gian transaction giữ hạn mức; số session chờ khoá ({{pg_stat_activity}} với wait_event_type = Lock); {{pg_stat_database.deadlocks}} phải đứng yên.
+- Tỉ lệ DECLINED theo reason_code (INSUFFICIENT_LIMIT, FROZEN), so với cùng giờ tuần trước.
+- Số hold quá hạn chưa nhả và tuổi lớn nhất; tổng held toàn hệ thống theo ngày.
+- Tổng pending_restore, thời gian từ settled tới khôi phục, tỉ lệ khoản trả bị trả về theo kênh.
+- Đối soát: số khách lệch = 0, số lỗ seq = 0; tỉ lệ capture muộn theo merchant.
+
+### 16. Ví dụ đời thực
+**12.12 năm đầu:** sweeper cũ chạy **một** transaction nhả 180.000 hold hết hạn (của đợt sale 7 ngày trước) lúc 00:05, trùng giờ sale đêm. Transaction đó khoá dần hàng chục nghìn dòng credit_line, mọi checkout chạm các khách này phải chờ: p99 bước giữ hạn mức từ 25 ms lên 2,8 giây, 6% lượt duyệt vượt ngân sách 3 giây và bị merchant timeout. Điều tra: {{pg_stat_activity}} có hàng trăm session chờ wait_event_type Lock trên credit_line, một session của sweeper đã chạy 9 phút. Xử lý: mỗi hold một transaction, ứng viên lấy theo lô 500 không khoá, khoá từng hold bằng SKIP LOCKED; dời lịch sweeper khỏi khung giờ sale; đặt lock_timeout 200 ms cho đường checkout; thêm self-healing. Kết quả đợt sau: p99 giữ hạn mức 31 ms ở đỉnh 800/s, hold quá hạn chưa nhả lâu nhất dưới 4 phút.
+
+**Bust-out:** trước khi có pending_restore, một nhóm 140 tài khoản (hạn mức trung bình 13,5 triệu VND) dùng hết hạn mức, trả bằng trích nợ từ tài khoản sẽ bị trả về, được khôi phục ngay và tiêu thêm một vòng; sau đối soát T+1, dư nợ vượt hạn mức khoảng 140 x 13,5 triệu ~ 1,9 tỷ VND. Sau khi chỉ khôi phục khi settled (riêng chuyển khoản vào tài khoản định danh, chiếm 78% khoản trả, vẫn khôi phục tức thì), kiểu gian lận này về 0 trong 6 tháng; khiếu nại "trả rồi mà chưa có hạn mức" giảm nhờ app ghi rõ "hạn mức khôi phục sau khi ngân hàng xác nhận, thường trong 1 ngày làm việc".
+
+### 17. Trả lời mẫu khi phỏng vấn
+"Tôi coi sổ hạn mức là một ledger nhỏ. Mỗi khách có bốn con số: hạn mức, tiền đang giữ, dư nợ gốc và tiền trả nợ chưa chốt; khả dụng là hạn mức trừ ba con số kia. Lúc checkout, fraud check chạy trước và nằm ngoài transaction. Sau đó một transaction ngắn insert hold với unique theo mã đơn của merchant, chạy một câu UPDATE có điều kiện khả dụng lớn hơn hoặc bằng số tiền trên dòng credit_line, và ghi một bút toán append-only. Dưới READ COMMITTED, PostgreSQL bắt request thứ hai chờ khoá rồi đánh giá lại điều kiện trên dòng mới, nên hai thiết bị cùng lúc không thể vượt hạn mức. Mọi transaction khoá hold hoặc loan trước, credit_line sau cùng, nên không deadlock. Capture chỉ chuyển từ held sang principal, capture cuối nhả phần dư, hold quá bảy ngày được nhả từng cái một. Tiền trả nợ giảm dư nợ ngay nhưng chỉ trả lại hạn mức khi đã chốt, để chặn bust-out. Hạ hạn mức được phép làm khả dụng âm, có version để quyết định cũ không đè quyết định mới. Mỗi đêm tôi đối soát bốn con số với hold, khoản vay và sổ bút toán trên một snapshot."
+
+> Senior tip: Đặt CHECK không âm cho từng thành phần và cho đối soát chạy mỗi đêm ngay từ ngày đầu, trước cả khi có nhiều tính năng. Phần lớn lệch sổ hạn mức ngoài thực tế không đến từ race condition kinh điển mà từ một luồng phụ viết vội (hoàn tiền, điều chỉnh thủ công, script sửa dữ liệu) cập nhật credit_line mà quên ghi bút toán. Quy tắc giữ được sổ sạch rất đơn giản: chỉ một module được ghi credit_line, và module đó luôn ghi bút toán trong cùng transaction.
+`,
+  followups: [
+    'Thêm hạn mức con theo ngành hàng (điện thoại tối đa 6 triệu trong hạn mức 10 triệu): lệnh giữ hạn mức, thứ tự khoá và bảng bút toán thay đổi thế nào?',
+    'Merchant lớn muốn authorize trước 30 ngày cho hàng đặt trước (pre-order): bạn kéo dài hold, hay đổi mô hình sang cam kết khác?',
+    'Công ty mở thêm vay tiền mặt dùng chung hạn mức tổng với BNPL, do một team khác sở hữu service: ai giữ sổ, và hai service giao tiếp ra sao để không vượt hạn mức tổng?',
+    'Đối soát đêm phát hiện 12 khách có held lớn hơn tổng hold đang mở. Bạn điều tra và sửa thế nào mà không phá audit trail?'
+  ],
+  related: ['banking-118', 'sql-080', 'sql-038', 'microservices-078']
+},
+{
+  id: 'sd-157',
+  title: 'eKYC mở tài khoản sau chữ APPROVED: saga cấp phát qua core banking cũ (CIF, tài khoản, thẻ ảo, user ngân hàng số), timeout không rõ kết quả, khung EOD, thu hồi duyệt và đối soát',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Bạn là kiến trúc sư của **Ngân hàng Phù Sa** (ngân hàng hư cấu). Hệ thống eKYC (chụp CCCD, selfie, đọc chip NFC, đối chiếu khuôn mặt, hàng đợi duyệt thủ công) đã chạy ổn với khoảng 50.000 hồ sơ nộp mỗi ngày, 84% được duyệt tự động hoặc thủ công. Phần còn bỏ ngỏ là **sau chữ APPROVED**: để khách dùng được tài khoản phải (1) tìm hoặc tạo **CIF** (mã khách hàng) trên **core banking thế hệ cũ**: API không hỗ trợ idempotency key, p99 tới 8 giây, quota 15 TPS dành cho kênh số, ngừng nhận lệnh mở mới trong **khung EOD 23:00–00:30**; (2) mở **tài khoản thanh toán**; (3) phát hành **thẻ ghi nợ ảo** trên hệ thống quản lý thẻ; (4) tạo **user ngân hàng số** theo số điện thoại; (5) gửi thông báo kích hoạt. Ràng buộc: mỗi người một CIF (khách đã có CIF từ quầy thì dùng lại), không để tài khoản "mồ côi" (có tài khoản mà không có user hoặc ngược lại), 90% hồ sơ dùng được trong 2 phút sau khi duyệt (ngoài khung EOD), và hồ sơ bị **thu hồi duyệt** (kết quả sàng lọc AML về muộn, hậu kiểm đảo quyết định) phải được xử lý đúng quy định. Chiến dịch tối 20:00–22:00 chiếm 35% lượng hồ sơ trong ngày. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ functional: (1) nhận sự kiện ApplicationApproved, mỗi hồ sơ đúng một case cấp phát dù sự kiện bị giao lặp; (2) bước RESOLVE_CIF: tra theo số CCCD và số CMND cũ, khớp đủ thì gắn CIF có sẵn, không thấy thì tạo, khớp một phần (cùng họ tên, ngày sinh nhưng khác số giấy tờ) thì đưa người đối chiếu; (3) OPEN_ACCOUNT, rồi song song ISSUE_CARD và CREATE_USER, cuối cùng ACTIVATE; (4) app thấy trạng thái và thời điểm dự kiến; (5) thu hồi duyệt: bù trừ theo ngữ nghĩa ngân hàng (khoá, huỷ, đóng, đánh dấu), không xoá. Non-functional: 0 CIF trùng do hệ thống, 90% dùng được trong 2 phút, 99,9% trong 4 giờ ngoài EOD, không vượt quota core, audit mọi lời gọi. Hỏi interviewer: core có tra được theo mã tham chiếu của mình không, một lệnh trong core chạy tối đa bao lâu (timeout phía server), thẻ có bắt buộc để kích hoạt không, số điện thoại đã thuộc user khác thì sao. Out-of-scope: OCR, liveness, face match, hàng đợi duyệt eKYC, chống nộp trùng hồ sơ ở tầng eKYC.` },
+    { name: 'Estimation', minutes: 5, guide: `42.000 hồ sơ duyệt/ngày (84% của 50.000). Chiến dịch 20:00–22:00: 35% x 42.000 = 14.700 hồ sơ / 7.200 s ~ 2 hồ sơ/s. Mỗi hồ sơ 3 lời gọi core (tra CIF, tạo hoặc cập nhật CIF, mở tài khoản) => ~6 TPS lúc đỉnh, dưới quota 15 TPS; năng lực xả tối đa 15 / 3 = 5 hồ sơ/s. Định luật Little: 6 lời gọi/s x 0,8 s (p50) ~ 5 lời gọi đang bay; khi core chậm tới p99 8 s => có thể 48 lời gọi treo, nên pool gọi core phải chặn cứng. Core sập trọn khung chiến dịch 20:00–22:00: tồn 14.700 hồ sơ; sau 22:00 hồ sơ mới chỉ ~0,34/s nên xả ròng ~4,66 hồ sơ/s => ~3.150 s ~ 53 phút, tới khoảng 22:53, sát cổng EOD 22:55; tính cả ramp thì khoảng 340 hồ sơ cuối chờ qua 00:30. EOD 90 phút: hồ sơ duyệt trong khung (khoảng 4% ngày ~ 1.700, ~5.100 lời gọi) xả trong ~6 phút nếu đủ 15 TPS, ~9 phút với ramp 5 lên 15 TPS. Dữ liệu: 42.000 case x (~2 KB + 5 step x ~0,5 KB) ~ 190 MB/ngày, một PostgreSQL là đủ. Kết luận: không có bài toán thông lượng; bài toán là tính đúng khi lời gọi không rõ kết quả và hệ thống đích không idempotent.` },
+    { name: 'API & data model', minutes: 5, guide: `Vào: sự kiện ApplicationApproved {application_id, decision_id, approved_at} từ outbox của eKYC, consumer có inbox. Ra: GET /v1/onboarding/{applicationId}/status -> {stage, eta, account_masked}; sự kiện AccountActivated cho CRM, giám sát giao dịch AML, marketing. Admin: POST /internal/provisioning/{caseId}/resolve {action ATTACH_CIF|RETRY_CREATE|MANUAL_MATCH, cif}; POST /internal/provisioning/{caseId}/revoke {reason}. Adapter core: lookupCifByDocument, createCif(ext_ref), openAccount(cif, product, ext_ref), listAccounts(cif). Bảng: provisioning_case (case_id, application_id UNIQUE, id_number_hash, status, cif_no, cif_origin, account_no, lease_owner, lease_until, next_run_at, version) + partial UNIQUE (id_number_hash) cho case đang chạy; provisioning_step PK (case_id, step), status PENDING|CALLING|IN_DOUBT|DONE|FAILED|COMPENSATED, ext_ref, attempt, call_started_at; core_call_log append-only (hash request, kết quả, latency); recon_finding cho kết quả đối soát.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: eKYC outbox -> Kafka application-approved -> Provisioning orchestrator (inbox, tạo case) -> PostgreSQL (case + step); worker pool nhận việc bằng SKIP LOCKED + lease -> Core adapter (giới hạn theo quota 15 TPS, biết lịch EOD), Card adapter, IAM adapter, Notification. Kết quả ghi về DB, outbox phát AccountActivated. Reconciler hằng đêm đọc file báo cáo của core (CIF và tài khoản mở trong ngày làm việc theo kênh DIGITAL), danh sách thẻ, danh sách user. Ops console cho IN_DOUBT quá hạn, khớp CIF một phần, lỗi dữ liệu. Nêu vì sao chọn orchestration có trạng thái lưu bền thay vì choreography qua Kafka: luồng có thứ tự, có nhánh song song, có bù trừ và cần một chỗ trả lời "hồ sơ này đang ở đâu".` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) ghi ý định trước khi gọi: step CALLING được commit rồi mới gọi core, nên worker chết giữa chừng không dẫn tới gọi lại mù; (2) timeout không rõ kết quả với core không idempotent: vì sao không retry ngay, vì sao tra ngay vẫn có thể sinh trùng, chờ quá thời gian xử lý tối đa phía server rồi mới tra theo số giấy tờ và mã tham chiếu; phân biệt lỗi trước khi gửi và sau khi gửi; (3) lease dài hơn thời gian gọi tối đa, version làm fencing token; (4) khách đã có CIF từ quầy và khớp một phần; chuẩn hoá tên không dấu (bẫy chữ Đ); (5) EOD: dừng gọi core trước 23:00 có biên, mở lại có ramp, ngày làm việc của core; (6) bù trừ theo ngữ nghĩa và điểm pivot; (7) thẻ không chặn kích hoạt; (8) số điện thoại tái cấp; (9) đối soát core - thẻ - IAM - case.` }
+  ],
+  rubric: [
+    'Xác định đúng trọng tâm: core không idempotent và timeout không rõ kết quả là rủi ro chính (CIF trùng), không phải thông lượng; ước lượng có phép tính 2 hồ sơ/s, 6 TPS so với quota 15 TPS, thời gian xả tồn sau sự cố và sau EOD',
+    'Orchestration có trạng thái lưu bền (case + step trên PostgreSQL hoặc engine như Temporal), so sánh với choreography và nói được engine không tự giải quyết chuyện hệ thống đích không idempotent',
+    'Ghi ý định trước khi gọi: step CALLING được commit trước lời gọi; worker mới gặp CALLING đã hết lease thì coi là IN_DOUBT, không gọi lại mù',
+    'Giao thức IN_DOUBT: chờ quá thời gian xử lý tối đa phía server rồi tra theo số giấy tờ và mã tham chiếu; thấy thì gắn, không thấy sau hai lần tra cách nhau thì tạo lại; giải thích vì sao tra ngay sau timeout vẫn có thể sinh trùng; phân biệt lỗi kết nối trước khi gửi (retry an toàn) với timeout đọc',
+    'Lease dài hơn thời gian gọi tối đa, mỗi lần ghi ý định tăng version làm fencing token, ghi kết quả có kiểm tra version để worker cũ không đè',
+    'Khách đã có CIF: tra cả CCCD và CMND cũ, khớp đủ thì gắn và cập nhật giấy tờ, khớp một phần hoặc nhiều CIF thì người đối chiếu; partial UNIQUE chặn hai case chạy song song cho cùng một người',
+    'Thứ tự bước và song song: CIF, tài khoản, rồi thẻ và user song song, kích hoạt khi có tài khoản và user; thẻ không chặn kích hoạt và được retry nền',
+    'Khung EOD: dừng gọi core trước 23:00 có biên theo thời gian xử lý tối đa, mở lại có ramp, dùng ngày làm việc của core; ETA trung thực tính từ độ sâu hàng đợi và năng lực xả',
+    'Bù trừ theo ngữ nghĩa ngân hàng (khoá user, huỷ thẻ, đóng hoặc phong toả tài khoản, đánh dấu CIF mới tạo, không đụng CIF có sẵn), không xoá; nhận diện điểm pivot khi tài khoản đã có giao dịch',
+    'Đối soát hằng đêm core - thẻ - IAM - case: phân loại mồ côi, CIF trùng, lệch trạng thái; giám sát số IN_DOUBT và tuổi lớn nhất, thời gian APPROVED tới ACTIVATED, độ sâu hàng đợi so với năng lực xả'
+  ],
+  reference: `**Tóm tắt:** Sau chữ APPROVED, bài toán không còn là AI hay ảnh mà là **gọi một chuỗi hệ thống cũ cho đúng một lần về hiệu quả**. Tôi dùng orchestrator có trạng thái lưu bền (case + step trên PostgreSQL), mỗi bước **ghi ý định trước khi gọi**, và coi mọi timeout với core là **không rõ kết quả (IN_DOUBT)**: không retry ngay, không tra ngay, mà chờ quá thời gian xử lý tối đa phía server của core rồi mới tra theo số giấy tờ và mã tham chiếu, thấy thì gắn vào, không thấy mới tạo lại. Khách cũ được gắn vào CIF có sẵn, khớp một phần thì người đối chiếu. Thẻ không chặn kích hoạt; khung EOD được tôn trọng bằng lịch và ramp; thu hồi duyệt được bù trừ theo ngữ nghĩa ngân hàng chứ không xoá; và mỗi đêm đối soát ba chiều core - thẻ - IAM với case để bắt mọi CIF trùng hay tài khoản mồ côi còn sót.
+
+### 1. Thuật ngữ cần nắm
+- **CIF (Customer Information File):** mã khách hàng trong core banking; mọi tài khoản, khoản vay, thẻ của một người treo dưới CIF đó. Chính sách ngân hàng: mỗi người một CIF, vì quản lý rủi ro, sàng lọc AML và báo cáo đều tính theo khách.
+- **Core banking thế hệ cũ:** hệ thống lõi quản lý khách hàng, tài khoản, bút toán; thường chỉ mở API qua ESB, không có idempotency key, có khung xử lý cuối ngày.
+- **EOD (End of Day):** khung core chạy batch cuối ngày (tính lãi, chuyển ngày làm việc). Ở đề này core ngừng nhận lệnh mở mới từ 23:00 tới 00:30.
+- **Ngày làm việc của core (business date):** ngày mà core ghi nhận nghiệp vụ; tài khoản mở lúc 00:40 thuộc ngày làm việc mới, không theo lịch đồng hồ của mình.
+- **Saga:** chuỗi bước trên nhiều hệ thống, mỗi bước commit riêng; khi cần huỷ thì chạy **bù trừ (compensation)** cho các bước đã xong thay vì rollback.
+- **Orchestration và choreography:** orchestration có một bộ điều phối giữ trạng thái và ra lệnh từng bước; choreography để các service tự phản ứng với sự kiện của nhau.
+- **IN_DOUBT (không rõ kết quả):** đã gửi lệnh nhưng không nhận được câu trả lời; lệnh có thể đã thành công, đã thất bại, hoặc vẫn đang chạy.
+- **Lease và fencing token:** lease là quyền xử lý một case có hạn; fencing token là số tăng dần đi kèm mỗi lần ghi để worker đã mất lease không ghi đè được.
+- **Điểm pivot:** bước mà sau đó không bù trừ tự động được nữa (ở đây: tài khoản đã có giao dịch); từ đó trở đi chỉ còn đi tiếp hoặc xử lý nghiệp vụ thủ công.
+
+### 2. Yêu cầu và quy mô
+- 50.000 hồ sơ nộp/ngày, 84% duyệt => 42.000 case cấp phát/ngày; chiến dịch 20:00–22:00 chiếm 35%.
+- Core: không idempotency key; p50 0,8 s, p99 8 s; client timeout 30 s (bằng timeout của ESB); quota 15 TPS cho kênh số; theo xác nhận của vendor (giả định đề), một lệnh trong core chạy tối đa 120 giây rồi tự rollback; ngừng nhận lệnh mở mới 23:00–00:30.
+- Hệ thống thẻ (CMS) và IAM ngân hàng số hiện đại hơn: nhận mã tham chiếu ngoài và từ chối trùng, nên retry an toàn.
+- "Dùng được" = có CIF + tài khoản + user ngân hàng số. Thẻ ảo là bổ sung.
+- 90% case dùng được trong 2 phút sau APPROVED, 99,9% trong 4 giờ (ngoài khung EOD); 0 CIF trùng do hệ thống; không tài khoản mồ côi quá 24 giờ.
+- Thu hồi duyệt: kết quả sàng lọc AML về muộn, hậu kiểm hai người trong 24 giờ đảo quyết định, hoặc khách rút đồng ý trước khi kích hoạt.
+
+### 3. Ước lượng (có phép tính)
+- **Tốc độ đến:** trung bình 42.000 / 86.400 ~ 0,5 case/s; chiến dịch 35% x 42.000 = 14.700 case / 7.200 s ~ 2 case/s.
+- **Tải lên core:** 3 lời gọi mỗi case (tra CIF, tạo hoặc cập nhật CIF, mở tài khoản) => ~6 TPS lúc đỉnh, dưới quota 15 TPS. Năng lực xả tối đa 15 / 3 = 5 case/s.
+- **Định luật Little:** lời gọi đang bay = 6/s x 0,8 s ~ 5. Khi core chậm, p99 8 s => tới 6 x 8 = 48 lời gọi treo, mỗi cái giữ một thread và một connection tới ESB. Pool gọi core phải có trần cứng (ví dụ 20 lời gọi đồng thời) và tự giảm khi latency tăng, nếu không mình góp phần làm core chậm thêm.
+- **Sau sự cố:** core sập trọn khung chiến dịch 20:00–22:00 => tồn 14.700 case. Sau 22:00 case mới chỉ còn ~0,34 case/s (65% x 42.000 = 27.300 case trải trên 22 giờ = 79.200 s), xả ròng 5 - 0,34 ~ 4,66 case/s => 14.700 / 4,66 ~ 3.150 s ~ 53 phút, tức tới khoảng 22:53, sát cổng EOD 22:55 (mục 11). Tính thêm 10 phút ramp khi core lên lại (mất ~1.000 case năng lực) thì khoảng 340 case cuối phải chờ qua 00:30. Đây là lý do mục tiêu 99,9% trong 4 giờ ghi "ngoài khung EOD" và app phải hiện ETA trung thực.
+- **Sau EOD:** case duyệt trong 23:00–00:30 (khoảng 4% ngày ~ 1.700) cần ~5.100 lời gọi core. Đủ quota 15 TPS thì 5.100 / 15 ~ 340 s ~ 6 phút; với ramp 5 lên 15 TPS trong 10 phút (mục 11) thì 10 phút đầu xả được trung bình 10 TPS x 600 s = 6.000 lời gọi, nên hết tồn sau khoảng 9 phút, trước 00:40.
+- **Lưu trữ:** 42.000 x (~2 KB case + 5 step x ~0,5 KB) ~ 190 MB/ngày ~ 69 GB/năm; core_call_log thêm ~42.000 x 4 lời gọi x ~200 byte ~ 34 MB/ngày ~ 12 GB/năm: một PostgreSQL là đủ.
+- **Kết luận:** không có bài toán thông lượng. Bài toán là **tính đúng** khi lời gọi không rõ kết quả, hệ thống đích không idempotent và có khung giờ chết.
+
+### 4. Kiến trúc tổng quan
+~~~flow
+title: Cấp phát tài khoản sau eKYC
+dir: TB
+ekyc[eKYC service] --> kafka[Kafka application-approved]: outbox
+kafka --> orch[Provisioning orchestrator]: inbox, tạo case
+orch -> pg[(PostgreSQL case + step)]
+worker[Worker pool] -> pg: nhận việc SKIP LOCKED + lease
+worker -> coreA[Core adapter]: quota 15 TPS, lịch EOD
+coreA -> core[(Core banking cũ)]: CIF, tài khoản
+worker -> cms[Hệ thống thẻ]: thẻ ghi nợ ảo
+worker -> iam[IAM ngân hàng số]: user theo số điện thoại
+worker -> noti[Notification]
+pg --> out[Kafka account-events]: outbox AccountActivated
+ops((Vận hành)) -> console[Ops console]: IN_DOUBT, khớp CIF
+console -> pg
+recon[Reconciler đêm] -> core: file báo cáo ngày làm việc
+recon -> pg: recon_finding
+app((App khách)) -> orch: trạng thái, ETA
+~~~
+Orchestrator là nơi duy nhất biết "hồ sơ này đang ở đâu". Worker không giữ trạng thái trong bộ nhớ: mọi quyết định đều đọc từ case + step và ghi lại trước khi đi tiếp, nên pod chết hay deploy giữa chừng không làm mất tiến độ. Core adapter gói mọi đặc thù của core (ESB, mã lỗi, lịch EOD, trần đồng thời) để phần còn lại của hệ thống không phải biết.
+
+### 5. Mô hình dữ liệu
+~~~sql
+CREATE TABLE provisioning_case (
+  case_id        UUID PRIMARY KEY,
+  application_id UUID NOT NULL UNIQUE,     -- một hồ sơ eKYC đúng một case
+  id_number_hash BYTEA NOT NULL,           -- HMAC-SHA256 số CCCD, khoá bí mật trong KMS
+  status TEXT NOT NULL,   -- PENDING, RUNNING, WAITING_EOD, IN_DOUBT, NEEDS_REVIEW,
+                          -- ACTIVATED, REVOKING, REVOKED
+  cif_no TEXT, cif_origin TEXT,            -- CREATED (mình tạo) hoặc ATTACHED (khách cũ)
+  account_no TEXT, card_ref TEXT, iam_user_id TEXT,
+  lease_owner TEXT, lease_until TIMESTAMPTZ,
+  next_run_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  version INT NOT NULL DEFAULT 0,          -- fencing token
+  approved_at TIMESTAMPTZ NOT NULL, activated_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX one_running_case_per_person ON provisioning_case (id_number_hash)
+  WHERE status NOT IN ('ACTIVATED', 'REVOKED');
+CREATE INDEX case_ready ON provisioning_case (next_run_at)
+  WHERE status IN ('PENDING', 'RUNNING', 'IN_DOUBT', 'WAITING_EOD');
+CREATE TABLE provisioning_step (
+  case_id UUID NOT NULL REFERENCES provisioning_case,
+  step    TEXT NOT NULL,     -- RESOLVE_CIF, OPEN_ACCOUNT, ISSUE_CARD, CREATE_USER, ACTIVATE
+  status  TEXT NOT NULL,     -- PENDING, CALLING, IN_DOUBT, DONE, FAILED, COMPENSATED
+  ext_ref TEXT NOT NULL,     -- mã mình sinh, gửi kèm sang hệ thống đích
+  attempt INT NOT NULL DEFAULT 0,
+  call_started_at TIMESTAMPTZ, result_ref TEXT, last_error TEXT,
+  PRIMARY KEY (case_id, step)
+);
+CREATE TABLE core_call_log (               -- append-only, cho audit và đối soát
+  id BIGSERIAL PRIMARY KEY, case_id UUID NOT NULL, step TEXT NOT NULL, attempt INT NOT NULL,
+  operation TEXT NOT NULL, request_hash BYTEA NOT NULL,
+  outcome TEXT NOT NULL,     -- OK, BUSINESS_ERROR, NOT_SENT, TIMEOUT
+  core_code TEXT, latency_ms INT, called_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+~~~
+- **Vì sao HMAC số CCCD:** service cấp phát chỉ cần biết "hai case có cùng một người không" để chặn chạy song song; nó không cần lưu số thật. Bản gốc nằm trong kho dữ liệu eKYC đã mã hoá, chỉ được đọc lúc dựng request gửi core, và không bao giờ vào log (core_call_log chỉ có hash của request).
+- **Partial UNIQUE:** hai case cho cùng một người không thể cùng đang chạy (ví dụ eKYC lọt một hồ sơ trùng, hoặc sự kiện được phát lại với application_id mới do lỗi). Consumer INSERT với {{ON CONFLICT DO NOTHING}}; không có dòng nào được ghi thì tra theo application_id: đã có là sự kiện giao lặp, bỏ qua; chưa có là trùng người, ghi sự kiện vào một bảng chờ riêng (ví dụ provisioning_conflict) và đẩy lên ops console với lý do "trùng người đang cấp phát". Không thể ghi case thứ hai ở trạng thái NEEDS_REVIEW, vì NEEDS_REVIEW cũng nằm trong partial index. Case đã ACTIVATED không nằm trong index, nên lần mở thứ hai sau này đi theo luồng gắn CIF có sẵn.
+- **ext_ref mỗi step** được sinh một lần và giữ nguyên qua mọi lần retry: CMS và IAM dùng nó để từ chối trùng; với core, nếu có trường ghi chú hoặc mã tham chiếu ngoài thì ghi ext_ref vào đó để tra lại.
+
+### 6. Các bước của một case
+~~~flow
+title: Các bước của một case
+dir: TB
+lookup{Tra CIF theo CCCD và CMND cũ} -> attach[Gắn CIF có sẵn]: khớp đủ
+lookup -> create[Tạo CIF mới]: không thấy
+lookup -> manual[Hàng đợi đối chiếu]: khớp một phần
+attach -> acc[OPEN_ACCOUNT]
+create -> acc
+manual -> acc: người duyệt chọn CIF
+acc -> card[ISSUE_CARD]: song song
+acc -> user[CREATE_USER]: song song
+user -> act[ACTIVATE]: tài khoản + user là đủ
+card --> act: không chặn, retry nền
+~~~
+- **Vì sao orchestration:** luồng có thứ tự bắt buộc (không có CIF thì không mở được tài khoản), có nhánh song song, có bù trừ theo thứ tự ngược, và vận hành cần trả lời ngay "case này kẹt ở bước nào". Choreography qua Kafka làm logic rải ra năm service, bù trừ phải ghép lại từ sự kiện, và không có chỗ nào giữ trạng thái tổng.
+- **Vì sao thẻ không chặn kích hoạt:** CMS bảo trì hay chậm không nên giữ khách ngoài cửa; khách vẫn nhận tiền và chuyển khoản được bằng tài khoản. Thẻ được retry nền tới 24 giờ, xong thì đẩy thông báo riêng.
+- **CREATE_USER:** username là số điện thoại; IAM nhận ext_ref nên retry an toàn. IAM trả 409 vì số đã tồn tại thì kiểm tra user đó gắn với CIF nào: cùng CIF (lần thử trước của chính mình đã thành công) thì coi là DONE; khác CIF thì có thể là **số điện thoại tái cấp** (nhà mạng thu hồi số không dùng và cấp cho người khác): không bao giờ ghi đè, chuyển NEEDS_REVIEW để xác minh lại số với khách.
+
+### 7. Ghi ý định trước khi gọi
+Mỗi lời gọi ra ngoài đi theo ba nhịp, và chỉ nhịp giữa nằm ngoài transaction:
+~~~sql
+-- Nhịp 1: ghi ý định, có fencing (một transaction ngắn)
+BEGIN;
+UPDATE provisioning_case SET version = version + 1
+WHERE case_id = :case AND lease_owner = :worker AND version = :v
+RETURNING version;                      -- 0 dòng: đã mất lease => ROLLBACK, KHÔNG gọi core
+UPDATE provisioning_step
+SET status = 'CALLING', attempt = attempt + 1, call_started_at = now()
+WHERE case_id = :case AND step = 'RESOLVE_CIF' AND status IN ('PENDING', 'FAILED');
+-- 0 dòng: step đang CALLING/IN_DOUBT/DONE => ROLLBACK, không gửi
+COMMIT;
+-- Nhịp 2: gọi core, ngoài transaction, timeout 30 giây
+-- Nhịp 3: ghi kết quả (cùng transaction: step DONE, core_call_log),
+--         lại kiểm tra version vừa nhận ở nhịp 1
+UPDATE provisioning_case SET cif_no = :cif, version = version + 1
+WHERE case_id = :case AND version = :v1 AND lease_owner = :worker;
+-- 0 dòng: worker khác đã nhận case => chỉ ghi core_call_log, để giao thức IN_DOUBT tra ra CIF này
+~~~
+FAILED ở đây chỉ gồm lỗi NOT_SENT và trường hợp IN_DOUBT đã tra hai lần không thấy (mục 8); lỗi nghiệp vụ đi thẳng NEEDS_REVIEW.
+- **Vì sao phải commit ý định trước:** nếu gọi core trước rồi mới ghi, pod chết sau khi core tạo CIF nhưng trước khi ghi DB thì DB vẫn thấy step PENDING và worker kế tiếp sẽ tạo CIF lần hai. Có dòng CALLING, worker kế tiếp biết "đã từng gửi" và chuyển sang IN_DOUBT thay vì gửi lại.
+- **Không giữ transaction qua lời gọi:** giữ transaction 8 giây khi core chậm sẽ giữ connection và khoá dòng case 8 giây; 48 lời gọi treo là 48 connection, đủ làm cạn pool.
+
+### 8. Timeout không rõ kết quả: giao thức IN_DOUBT
+~~~seq
+title: Tạo CIF bị timeout, chờ rồi tra trước khi tạo lại
+actors: Worker | PostgreSQL | Core adapter | Core banking
+Worker -> PostgreSQL: step RESOLVE_CIF = CALLING, commit
+Worker -> Core adapter: createCif, ext_ref PS-7f3a
+Core adapter -> Core banking: lệnh tạo CIF qua ESB
+Core adapter --> Worker: timeout sau 30 giây
+Worker -> PostgreSQL: IN_DOUBT, chạy lại lúc call_started_at + 3 phút
+note Core banking: lệnh có thể vẫn đang chạy rồi mới commit
+Worker -> Core adapter: lookupCifByDocument sau 3 phút
+Core adapter --> Worker: thấy CIF 40017325, ghi chú PS-7f3a
+Worker -> PostgreSQL: gắn CIF, step DONE, version + 1
+~~~
+Từng bước và vì sao:
+1. **Không retry ngay.** Core không có idempotency key, retry tạo CIF thứ hai nếu lần đầu đã thành công.
+2. **Không tra ngay.** Client timeout 30 giây không huỷ được lệnh trong core: ESB và core vẫn chạy tiếp. Tra ở giây thứ 31 có thể ra "không thấy" vì lệnh đầu đang chờ khoá trong core; tạo lại ở giây 32; lệnh đầu commit ở giây 45: hai CIF.
+3. **Chờ quá thời gian xử lý tối đa phía server.** Vendor xác nhận một lệnh chạy tối đa 120 giây rồi tự rollback, nên sau call_started_at + 120 giây kết quả đã ngã ngũ (commit hoặc rollback). Cộng biên cho lệch đồng hồ và trễ ESB, đặt lịch tra lại ở call_started_at + 3 phút.
+4. **Tra theo khoá tự nhiên.** lookupCifByDocument theo số CCCD (và số CMND cũ nếu có); nếu core có trường ghi chú thì so ext_ref để chắc đó là CIF của chính lần gọi này. Thấy: gắn vào, DONE. Không thấy: tra lại một lần nữa sau 2 phút (phòng trường hợp API tra đọc từ bản sao có độ trễ), vẫn không thấy mới tạo lại, cùng ext_ref.
+5. **Không có đảm bảo thời gian tối đa?** Khi vendor không cam kết được, sau hai vòng IN_DOUBT thì chuyển NEEDS_REVIEW cho người kiểm tra trên màn hình core; chấp nhận chậm còn hơn trùng.
+6. **Lỗi nào retry ngay được:** lỗi xảy ra **trước khi request rời khỏi mình** (không mở được kết nối tới ESB, bị từ chối vì vượt trần đồng thời của adapter) được ghi outcome NOT_SENT và retry an toàn. Một khi đã gửi xong request (timeout đọc, đứt kết nối giữa chừng, 502/504 từ ESB) thì luôn là IN_DOUBT, vì ESB có thể đã chuyển lệnh vào core.
+7. **Lỗi nghiệp vụ** (core trả mã từ chối rõ ràng, ví dụ trường địa chỉ quá dài) là kết quả chắc chắn: không retry, chuyển NEEDS_REVIEW kèm mã lỗi.
+
+Cùng giao thức này áp dụng cho openAccount: tra lại bằng listAccounts(cif) theo sản phẩm và ngày mở trước khi mở lại.
+
+### 9. Lease, worker chậm và fencing
+Worker nhận việc theo lô:
+~~~sql
+WITH c AS (
+  SELECT case_id FROM provisioning_case
+  WHERE status IN ('PENDING', 'RUNNING', 'IN_DOUBT', 'WAITING_EOD') AND next_run_at <= now()
+    AND (lease_until IS NULL OR lease_until < now())
+  ORDER BY next_run_at LIMIT 20
+  FOR UPDATE SKIP LOCKED
+)
+UPDATE provisioning_case p
+SET lease_owner = :worker, lease_until = now() + interval '90 seconds', version = version + 1
+FROM c WHERE p.case_id = c.case_id
+RETURNING p.case_id, p.version;
+~~~
+- **Lease 90 giây > timeout gọi 30 giây + biên:** một lời gọi bình thường không bao giờ vượt lease. 20 case của một lô được xử lý song song (mỗi case một task, vẫn chịu trần đồng thời của core adapter), không tuần tự, vì 20 lời gọi nối nhau có thể tới 20 x 30 giây, vượt xa lease. Sau mỗi bước, worker gia hạn lease (cũng kèm kiểm tra version).
+- **Worker treo lâu hơn lease** (GC dài, node bị đóng băng): worker khác nhận case, thấy step CALLING đã quá lease nên chuyển IN_DOUBT và chờ tới call_started_at + 3 phút. Worker cũ tỉnh dậy, ghi kết quả ở nhịp 3 với version cũ: 0 dòng, kết quả bị bỏ. Nếu lời gọi cũ đã tạo CIF, lần tra của worker mới sẽ thấy nó, với điều kiện request thật sự rời đi gần call_started_at.
+- **Giới hạn của fencing:** core không kiểm tra token, nên version chỉ chặn được việc ghi vào DB của mình, không chặn được một request đến core muộn. call_started_at là lúc commit ý định, không phải lúc request rời đi: worker bị treo ngay sau nhịp 1 rồi mới gửi thì lệnh có thể kết thúc trong core sau call_started_at + 120 giây. Vì vậy worker đo bằng đồng hồ monotonic ({{System.nanoTime()}}) ngay trước khi gửi: quá 5 giây kể từ lúc commit nhịp 1 thì không gửi, ghi NOT_SENT và đặt step về FAILED (có kiểm tra version) để chạy lại từ nhịp 1; mất lease thì worker mới vẫn đi đường IN_DOUBT, chỉ chậm hơn chứ không sinh trùng. Khoảng hở còn lại rất nhỏ được phủ bởi biên 60 giây (3 phút so với 120 giây) và lần tra thứ hai sau 2 phút.
+- **Vì sao version chứ không chỉ lease_owner:** cùng một worker có thể nhận lại case sau khi mất lease (lease_owner giống nhau); version tăng mỗi lần nhận và mỗi lần ghi ý định nên phân biệt được "lần nhận cũ" và "lần nhận mới".
+
+### 10. Khách đã có CIF và khớp một phần
+Khoảng một phần ba khách mở online đã từng giao dịch tại quầy (giả định đề), nên RESOLVE_CIF là bước nhiều nhánh nhất:
+
+| Kết quả tra | Hành động |
+|---|---|
+| Đúng số CCCD, họ tên và ngày sinh khớp | Gắn CIF có sẵn (cif_origin = ATTACHED), cập nhật giấy tờ định danh trên CIF |
+| Chỉ khớp số CMND cũ (dữ liệu chip hoặc OCR có số cũ) | Gắn CIF, cập nhật giấy tờ từ CMND sang CCCD |
+| Cùng họ tên và ngày sinh nhưng khác số giấy tờ | Người đối chiếu: trùng tên trùng ngày sinh là chuyện có thật, tự gắn là gắn nhầm người |
+| Tìm thấy từ hai CIF trở lên | Người đối chiếu; tuyệt đối không tạo CIF thứ ba |
+| Không thấy gì | Tạo CIF mới |
+
+So khớp tên phải theo cách core lưu. Giả định core lưu tên in hoa không dấu, nên mình chuẩn hoá trước khi so:
+~~~java
+static String toCoreName(String fullName) {
+    String s = Normalizer.normalize(fullName.trim(), Normalizer.Form.NFD)
+            .replaceAll("\\\\p{M}+", "");              // bỏ dấu thanh, dấu mũ, dấu móc
+    s = s.replace('Đ', 'D').replace('đ', 'd');         // Đ không tách được bằng NFD
+    return s.replaceAll("\\\\s+", " ").toUpperCase(Locale.ROOT);
+}
+~~~
+Bẫy hay gặp: chữ **Đ** (U+0110) không có dạng phân tách trong Unicode, nên NFD rồi xoá dấu vẫn để nguyên "Đ"; quên dòng thứ hai là "ĐẶNG" không bao giờ khớp "DANG". Địa chỉ cũng phải theo giới hạn độ dài và bộ ký tự của core (giả định đề: 105 ký tự không dấu); quy tắc rút gọn phải xác định được (ví dụ "Phường" thành "P.") để cùng một địa chỉ luôn ra cùng một chuỗi.
+
+### 11. Khung EOD và quota core
+- **Cổng theo lịch:** core adapter giữ lịch EOD. Từ 22:55 không bắt đầu lời gọi core mới: một lệnh bắt đầu lúc 22:59 có thể chạy tới 120 giây trong core và vắt qua 23:00; biên 5 phút còn phủ trễ ESB và lệch đồng hồ. Case tới bước cần core thì chuyển WAITING_EOD với next_run_at = 00:30. Các bước không cần core của những case đã có tài khoản (thẻ, user) vẫn chạy tiếp.
+- **Mở lại có ramp:** 00:30 core còn bận các job sau EOD, nên tốc độ tăng dần từ 5 lên 15 TPS trong 10 phút, đồng thời giảm trần đồng thời khi p99 vượt ngưỡng. Không xả 1.700 case cùng một giây.
+- **Ngày làm việc:** tài khoản mở lúc 00:40 có ngày mở theo business date của core. Đối soát và báo cáo dùng business date, không dùng activated_at theo đồng hồ của mình.
+- **ETA trung thực cho khách:** ETA = vị trí trong hàng đợi / năng lực xả hiện tại, cộng thời gian còn lại của khung EOD nếu đang trong khung. App hiện "Tài khoản sẽ sẵn sàng khoảng 00:45" thay vì một vòng quay vô tận; khách bớt nộp lại hồ sơ mới (thứ sẽ đập vào partial UNIQUE và làm phình hàng đợi đối chiếu).
+- **Ưu tiên:** FIFO theo approved_at; case IN_DOUBT đến hạn tra được ưu tiên trước case mới, vì tra rẻ (một lời gọi) và giải phóng khách đang chờ lâu nhất.
+
+### 12. Bù trừ khi hồ sơ bị thu hồi
+Bù trừ chạy theo thứ tự ngược, mỗi bước bù trừ cũng là một step có ý định, ext_ref và giao thức IN_DOUBT như bước thuận:
+1. **Khoá user ngân hàng số** trước tiên: cắt quyền truy cập của khách nhanh nhất.
+2. **Huỷ thẻ ảo** nếu đã phát hành.
+3. **Tài khoản:** số dư bằng 0 và chưa có giao dịch thì đóng; đã có tiền thì **phong toả** và chuyển sang quy trình của bộ phận tuân thủ (trả tiền về nguồn theo quy định), không tự động gì thêm.
+4. **CIF:** nếu cif_origin = CREATED thì đánh dấu ngừng hoạt động kèm mã lý do; nếu ATTACHED (khách cũ từ quầy) thì **không đụng tới CIF**, chỉ đóng tài khoản mới mở.
+5. Không xoá bản ghi nào: dữ liệu định danh và lịch sử phải giữ theo thời hạn lưu trữ của ngân hàng; bù trừ trong ngân hàng là "khoá, huỷ, đóng, đánh dấu", không phải DELETE.
+
+**Điểm pivot:** khi tài khoản đã ACTIVATED và có giao dịch, saga coi như hoàn tất; thu hồi lúc đó không còn là bù trừ mà là một nghiệp vụ (phong toả, điều tra, đóng tài khoản) do con người quyết định. Thiết kế nên đẩy các kiểm tra có thể về muộn (sàng lọc AML bất đồng bộ) lên **trước** ACTIVATE khi được: ví dụ ACTIVATE chờ kết quả sàng lọc tối đa 60 giây, quá hạn mới kích hoạt và để hậu kiểm. Trần này phải nằm gọn trong ngân sách 2 phút của mục tiêu 90%; chờ tới 2 phút thì chính bước chờ đã phá mục tiêu.
+
+### 13. Đối soát ba chiều
+Mỗi đêm sau EOD, reconciler đọc file báo cáo của core (CIF và tài khoản mở trong business date theo kênh DIGITAL), danh sách thẻ phát hành từ CMS, danh sách user tạo mới từ IAM, rồi so với case:
+
+| Phát hiện | Nguyên nhân hay gặp | Xử lý |
+|---|---|---|
+| Core có CIF/tài khoản không gắn case nào | IN_DOUBT chưa giải quyết, tạo tay ngoài luồng | Tra theo số giấy tờ: gắn vào case nếu đúng người, không thì đóng |
+| Case DONE nhưng core không có | Ghi nhầm kết quả, lỗi adapter | Sự cố nghiêm trọng, điều tra ngay |
+| Một số giấy tờ có từ hai CIF | Retry mù, khách cũ không được nhận ra | Quy trình gộp CIF trên core (thủ công, có duyệt), tìm nguyên nhân gốc |
+| Tài khoản không có user quá 24 giờ, hoặc user không có tài khoản | Case kẹt giữa chừng | Đẩy case đi tiếp hoặc bù trừ |
+| Thẻ trên tài khoản đã đóng | Bù trừ thiếu bước | Huỷ thẻ |
+
+Kết quả ghi vào recon_finding, hiện trên ops console và thành metric; mục tiêu cứng là 0 CIF trùng mỗi ngày.
+
+### 14. Trade-off chính
+| Quyết định | Chọn | Phương án khác | Vì sao |
+|---|---|---|---|
+| Điều phối | Orchestrator tự viết trên PostgreSQL | Temporal; Camunda 8; choreography qua Kafka | 5 bước, một team, đã có PostgreSQL. Temporal mạnh (durable execution, timer, retry có sẵn) nhưng thêm một cụm phải vận hành và workflow code phải deterministic; ngân hàng đã có nền tảng đó thì dùng. Engine nào cũng không giải quyết được core không idempotent: activity tạo CIF vẫn phải tự viết theo kiểu tra rồi mới tạo, và không được để retry mặc định gọi lại mù |
+| Timeout với core | Chờ quá thời gian xử lý tối đa rồi tra | Retry ngay; tra ngay; đẩy hết cho người | Retry ngay sinh trùng; tra ngay vẫn có thể sinh trùng; người xử lý không kịp khi một đêm có cả nghìn case |
+| Thẻ | Không chặn kích hoạt | Chặn tới khi có thẻ | CMS chậm không nên giữ khách ngoài cửa |
+| Khách cũ | Tự gắn khi khớp đủ, người đối chiếu khi khớp một phần | Luôn tạo mới; luôn đưa người | Luôn tạo mới vi phạm một người một CIF; luôn đưa người làm phình hàng đợi |
+| Lưu số giấy tờ | HMAC trong DB cấp phát | Lưu số thật | Thu hẹp phạm vi dữ liệu cá nhân và phạm vi audit |
+| Sàng lọc AML về muộn | Chờ có trần trước ACTIVATE | Kích hoạt ngay, hậu kiểm | Bù trừ trước pivot rẻ hơn nhiều so với phong toả sau khi khách đã nhận tiền |
+
+### 15. Sự cố và phương án dự phòng
+| Sự cố | Triệu chứng | Xử lý |
+|---|---|---|
+| Core chậm (p99 vượt 15 giây) | Timeout và IN_DOUBT tăng | Giao thức chờ-tra; giảm trần đồng thời để không dồn thêm tải; ETA tăng tương ứng |
+| Core sập | Không mở được kết nối | NOT_SENT, retry có backoff; tồn được xả có ramp khi core lên |
+| Worker chết giữa lời gọi | Step CALLING, lease hết | Worker khác chuyển IN_DOUBT, không gọi lại mù |
+| ApplicationApproved bị giao lặp | Hai lần tạo case | Inbox + application_id UNIQUE |
+| Dữ liệu không hợp lệ với core | BUSINESS_ERROR | Không retry; NEEDS_REVIEW; bổ sung quy tắc chuẩn hoá |
+| Số điện thoại thuộc user khác | IAM 409 với CIF khác | Không ghi đè; xác minh lại số với khách |
+| CMS bảo trì | Thẻ chưa có | Kích hoạt không thẻ, retry nền 24 giờ |
+| AML trả kết quả trúng sau khi duyệt | Phải thu hồi | Bù trừ theo mục 12 |
+| Tồn sau EOD hoặc sự cố | ETA tăng, khách sốt ruột | Ramp, ưu tiên IN_DOUBT đến hạn, ETA trung thực |
+
+### 16. Mở rộng
+- **Volume gấp 10 lần:** nút thắt là quota core, không phải worker; thêm worker không giúp gì. Đàm phán quota theo khung giờ, bỏ lời gọi thừa (gộp tra CIF vào bước tạo nếu core có API "tìm hoặc tạo"), và đẩy phần không cần realtime (cập nhật địa chỉ, ảnh chữ ký) sang luồng batch.
+- **Thêm sản phẩm** (tài khoản tiết kiệm, thẻ tín dụng sau eKYC): thêm step vào định nghĩa luồng; mỗi step mới phải trả lời ba câu: hệ thống đích có idempotent không, tra lại bằng gì, bù trừ thế nào.
+- **Nhiều kênh dùng chung** (app, website, đối tác ví điện tử mở tài khoản hộ): cùng orchestrator, ext_ref có tiền tố kênh để đối soát tách bạch.
+
+### 17. Giám sát
+- Thời gian APPROVED tới ACTIVATED: p50, p90, p99 theo giờ; tỉ lệ dưới 2 phút (mục tiêu 90%).
+- Số case IN_DOUBT và tuổi lớn nhất; số NEEDS_REVIEW và SLA xử lý; số WAITING_EOD sau 00:45.
+- Lời gọi core: latency p50/p99, tỉ lệ timeout, tỉ lệ NOT_SENT, mức dùng quota.
+- Độ sâu hàng đợi so với năng lực xả (ra thời gian xả dự kiến); cảnh báo khi vượt 30 phút.
+- Đối soát: số CIF trùng (mục tiêu 0), tài khoản mồ côi, thẻ trên tài khoản đã đóng; số thu hồi và thời gian bù trừ.
+
+### 18. Ví dụ đời thực
+**Đêm chiến dịch đầu tiên:** 20:30–21:30 một job batch của team khác chạy trên core, p99 lời gọi core từ 8 giây lên 25 giây. Cấu hình cũ đặt client timeout 10 giây, ngắn hơn timeout ESB, và code cũ xử lý timeout bằng cách tra ngay sau 1 giây rồi tạo lại nếu không thấy. Trong một giờ có 1.240 timeout; sáng hôm sau đối soát tìm ra 317 CIF trùng, 41 khách đã nhận tiền vào tài khoản thuộc CIF trùng. Vận hành mất 3 ngày gộp CIF và chuyển số dư thủ công. Sửa: client timeout bằng timeout ESB (30 giây); giao thức IN_DOUBT chờ tới call_started_at + 3 phút sau khi vendor xác nhận giới hạn 120 giây phía server; ghi ext_ref vào trường ghi chú của CIF; trần đồng thời tự giảm khi p99 vượt 15 giây.
+
+**Chiến dịch kế tiếp:** core lại chậm trong 40 phút. Có 980 case IN_DOUBT; khi tra lại, 912 case thấy CIF đã được tạo (gắn vào), 68 case không thấy sau hai lần tra và được tạo lại; đối soát sáng hôm sau: 0 CIF trùng. Cái giá: p90 thời gian tới khi dùng được tăng từ 1,5 phút lên 6 phút trong khung core chậm, rồi về lại bình thường; không có khiếu nại nào vì app hiện ETA.
+
+### 19. Trả lời mẫu khi phỏng vấn
+"Sau chữ APPROVED tôi coi bài toán là gọi một chuỗi hệ thống cũ cho đúng một lần về hiệu quả. Tôi dùng một orchestrator lưu trạng thái case và từng bước trên PostgreSQL: tra hoặc tạo CIF, mở tài khoản, rồi song song phát hành thẻ và tạo user, kích hoạt khi đã có tài khoản và user; thẻ chậm không chặn khách. Mỗi bước ghi ý định CALLING và commit trước khi gọi, nên worker chết giữa chừng thì worker sau biết lệnh đã từng được gửi. Core không có idempotency key, nên mọi timeout sau khi đã gửi request là không rõ kết quả: tôi không retry ngay và cũng không tra ngay, vì lệnh có thể vẫn đang chạy trong core. Tôi chờ quá thời gian xử lý tối đa phía server mà vendor cam kết, rồi tra theo số giấy tờ và mã tham chiếu; thấy thì gắn vào, hai lần không thấy mới tạo lại. Khách cũ được gắn vào CIF có sẵn, khớp một phần thì người đối chiếu. Thu hồi duyệt thì bù trừ ngược: khoá user, huỷ thẻ, đóng hoặc phong toả tài khoản, không xoá gì. Mỗi đêm tôi đối soát core, thẻ, IAM với case để bắt CIF trùng và tài khoản mồ côi."
+
+> Senior tip: Trước khi vẽ kiến trúc, hỏi đội core hai câu và xin câu trả lời bằng văn bản: một lệnh trong core chạy tối đa bao lâu thì chắc chắn kết thúc, và có tra lại được theo mã tham chiếu của mình không. Hai câu đó quyết định toàn bộ giao thức xử lý timeout. Sau đó, trong code client, tách rõ lỗi "chưa gửi" với lỗi "đã gửi nhưng không có trả lời"; hầu hết các vụ CIF trùng tôi từng thấy đều bắt nguồn từ một khối catch gộp mọi exception lại rồi retry.
+`,
+  followups: [
+    'Core chỉ có API mở tài khoản theo lô (file xử lý mỗi 15 phút), không có API realtime cho CIF. Thiết kế thay đổi thế nào và bạn hứa gì với khách trên app?',
+    'Ngân hàng muốn cho khách chọn số tài khoản đẹp ngay trong luồng eKYC: giữ số tạm thế nào khi core chỉ cho giữ 10 phút và khách có thể bỏ dở?',
+    'Nếu chuyển orchestration sang Temporal, phần nào của thiết kế biến mất và phần nào vẫn phải tự viết?',
+    'Đối soát phát hiện 25 CIF trùng từ tuần trước, trong đó 6 tài khoản đã có giao dịch. Bạn xử lý, sửa nguyên nhân gốc và báo cáo thế nào?'
+  ],
+  related: ['microservices-095', 'microservices-022', 'spring-112', 'modern-012']
+},
 ];
 
 
