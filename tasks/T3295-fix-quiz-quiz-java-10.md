@@ -34,11 +34,9 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Đã sửa 4 câu hỏi: qz-concurrency-102, qz-concurrency-103, qz-concurrency-104, qz-concurrency-105.
-- qz-concurrency-102: Viết lại explain tham chiếu phương án bằng nội dung thay vì chữ cái (A/B/C/D).
-- qz-concurrency-103: Viết lại explain tham chiếu phương án bằng nội dung thay vì chữ cái (A/B/C/D).
-- qz-concurrency-104: Viết lại explain tham chiếu phương án bằng nội dung thay vì chữ cái (A/B/C/D).
-- qz-concurrency-105: Cân bằng độ dài các phương án (mở rộng 3 phương án sai từ ~35 ký tự lên ~130 ký tự), viết lại explain tham chiếu bằng nội dung.
-Tất cả explain ≥ 300 ký tự, tiếng Việt có dấu đầy đủ, không dùng backtick/${} trong template literal.
-Chạy validate: OK — không có lỗi.
-Reviewed-by: kilo (T3295R)
+- qz-concurrency-102: explain nhắc chữ cái ((B), (C)) → viết lại theo nội dung phương án; options giữ nguyên, độ dài tương đương
+- qz-concurrency-103: explain nhắc chữ cái (A, B, C trong "Tại sao các phương án sai") → viết lại theo nội dung phương án
+- qz-concurrency-104: explain nhắc chữ cái ((A), (C), (B), (D)) → viết lại theo nội dung phương án
+- qz-concurrency-105: độ dài (đúng ~134 ký tự, sai TB ~36) → viết lại các phương án sai cho dài tương đương (~100-115 ký tự), cùng văn phong, đủ bẫy; explain nhắc chữ cái → viết lại theo nội dung
+- Các câu không tồn tại tại HEAD (bị loại bởi T4079) nên đã thêm lại vào cuối js/data/quiz-java.js với các sửa lỗi trên
+- answer giữ nguyên tất cả id, không thêm field mới, level không có để giữ nguyên
