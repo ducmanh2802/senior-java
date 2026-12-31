@@ -21210,6 +21210,508 @@ Chọn một trong: (a) truyền userId/dữ liệu cần vào method async; (b)
 > Senior tip: khi thấy lỗi "no request/session" chỉ xảy ra dưới tải hoặc sau @Async, nghĩ ngay tới luồng execution: bean scope gắn với thread, không gắn với "logical request". Đừng cố giữ request-scoped bean qua thread khác.`
 },
 
+{
+  id: 'qz-testing-131',
+  topic: 'testing', level: 'mid',
+  q: `JUnit 5 (5.10). Method test dưới đây được JUnit gọi bao nhiêu lần, với những giá trị nào?
+~~~java
+@ParameterizedTest
+@NullAndEmptySource
+@ValueSource(strings = {" ", "   "})
+void rejectsBlankCouponCode(String code) {
+    assertThrows(IllegalArgumentException.class,
+        () -> couponService.apply(code));
+}
+~~~`,
+  options: [
+    '2 lần, với chuỗi 1 dấu cách và chuỗi 3 dấu cách: khi method đã có {{@ValueSource}} thì {{@NullAndEmptySource}} bị bỏ qua',
+    '3 lần, với {{null}}, chuỗi 1 dấu cách và chuỗi 3 dấu cách: {{@NullAndEmptySource}} chỉ thêm {{null}}, chuỗi rỗng phải tự khai báo trong {{@ValueSource}}',
+    '4 lần, với {{null}}, chuỗi rỗng, chuỗi 1 dấu cách và chuỗi 3 dấu cách: các annotation nguồn tham số trên cùng một method được cộng dồn',
+    'Không chạy lần nào: JUnit báo lỗi cấu hình vì một method chỉ được gắn một annotation nguồn tham số'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: 4 lần, với {{null}}, chuỗi rỗng, chuỗi 1 dấu cách và chuỗi 3 dấu cách.**
+
+### Vì sao đúng
+Một method {{@ParameterizedTest}} có thể được gắn **nhiều nguồn tham số** cùng lúc. JUnit lấy bộ tham số từ từng nguồn rồi **cộng dồn**; mỗi bộ thành một invocation riêng trong báo cáo.
+- {{@NullAndEmptySource}} là annotation gộp của {{@NullSource}} (cung cấp đúng một giá trị {{null}}) và {{@EmptySource}} (cung cấp một giá trị rỗng theo kiểu tham số; với {{String}} là chuỗi rỗng).
+- {{@ValueSource}} cung cấp thêm 2 chuỗi chỉ gồm dấu cách.
+
+Tổng cộng 1 + 1 + 2 = **4 invocation**. User Guide của JUnit 5 có ví dụ đúng dạng này (null, rỗng, rồi các chuỗi blank) để kiểm tra input "trống" theo mọi nghĩa.
+
+Vì sao test này đáng giá: nhiều code chỉ kiểm tra {{code == null || code.isEmpty()}}. Hai invocation cuối sẽ **fail** và lộ bug, vì {{" ".isEmpty()}} trả {{false}}. Từ Java 11, cách đúng là {{code == null || code.isBlank()}}.
+
+### Vì sao các phương án còn lại sai
+- **2 lần (bỏ qua @NullAndEmptySource)**: JUnit không ưu tiên hay bỏ qua nguồn nào; mọi nguồn khai báo đều được dùng.
+- **3 lần (chỉ thêm null)**: đó là hành vi của riêng {{@NullSource}}. {{@NullAndEmptySource}} thêm cả {{null}} lẫn giá trị rỗng.
+- **Lỗi vì chỉ được một nguồn**: sai, kết hợp nhiều nguồn là cách dùng được tài liệu chính thức của JUnit hướng dẫn.
+
+### Lưu ý khi dùng
+| Annotation | Cung cấp | Giới hạn |
+|---|---|---|
+| {{@NullSource}} | một {{null}} | không dùng được cho tham số kiểu nguyên thuỷ ({{int}}, {{long}}...) |
+| {{@EmptySource}} | một giá trị rỗng | chỉ hỗ trợ một số kiểu: {{String}}, collection như {{List}}/{{Set}}, {{Map}}, mảng |
+| {{@NullAndEmptySource}} | cả hai | mang giới hạn của cả hai annotation trên |
+
+> Senior tip: khi review test validate input, tôi kiểm tra đủ ba nhóm biên: {{null}}, rỗng, blank (dấu cách, tab). Một method với {{@NullAndEmptySource}} cộng {{@ValueSource}} phủ cả ba trong vài dòng, và báo cáo CI hiện riêng từng invocation nên biết ngay giá trị nào làm hỏng.`
+},
+{
+  id: 'qz-testing-132',
+  topic: 'testing', level: 'senior',
+  q: `Khi đơn chuyển sang PAID, {{OrderService.markPaid()}} gửi SMS trên một executor bất đồng bộ. Có bug: do retry sai, SMS bị gửi **2 lần**, lần thứ hai cách lần đầu khoảng 300 ms. Với hai cách verify sau (Mockito 5), phát biểu nào đúng?
+~~~java
+orderService.markPaid(orderId);   // trả về ngay, SMS gửi ở thread khác
+
+// (A)
+verify(smsGateway, timeout(2000).times(1)).send(any());
+// (B)
+verify(smsGateway, after(2000).times(1)).send(any());
+~~~`,
+  options: [
+    'Cả (A) và (B) đều fail: cả hai đều chờ đủ 2 giây rồi mới đếm số lần gọi',
+    '(A) thường pass và lọt bug vì {{timeout()}} trả về ngay khi điều kiện {{times(1)}} thoả lần đầu; (B) fail vì {{after()}} chờ hết 2 giây rồi mới kiểm tra "đúng 1 lần" và thấy 2 lần',
+    '(A) fail ngay khi lần gọi thứ hai xảy ra; (B) pass vì {{after()}} chỉ yêu cầu có ít nhất 1 lần gọi trong 2 giây',
+    'Cả (A) và (B) đều pass: trong verify bất đồng bộ, {{times(1)}} được Mockito hiểu là "ít nhất 1 lần"'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: (A) thường pass (lọt bug), còn (B) fail và bắt được bug.**
+
+### Vì sao đúng
+Hai verification mode này nghe giống nhau nhưng khác hẳn ở **thời điểm kết luận**:
+- {{timeout(ms)}}: Mockito kiểm tra lặp lại và **dừng ngay khi verification thoả**; chỉ fail nếu hết thời gian mà vẫn chưa thoả. Javadoc của Mockito nói rõ: dùng với {{times(2)}}, {{timeout()}} có thể pass sớm rồi sau đó điều kiện mới bị vi phạm, nhưng lúc ấy test đã kết thúc.
+- {{after(ms)}}: Mockito **chờ hết khoảng thời gian** rồi mới kết luận (trừ khi kết quả đã chắc chắn từ sớm, ví dụ {{never()}} fail ngay khi có lời gọi).
+
+Dòng thời gian của bug:
+~~~text
+t=0       markPaid() trả về, test bắt đầu verify
+t~50ms    send() lần 1  -> (A) thấy đúng 1 lần -> PASS, kết thúc
+t~350ms   send() lần 2  -> (A) không còn theo dõi
+t=2000ms  (B) kiểm tra: có 2 lần, cần đúng 1 -> FAIL
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Cả hai chờ đủ 2 giây**: chỉ {{after()}} chờ đủ; {{timeout()}} trả về sớm ngay khi thoả. Đó cũng là lý do {{timeout()}} giúp test async chạy nhanh.
+- **(A) fail ngay khi có lần gọi thứ hai, (B) pass**: {{timeout()}} không theo dõi tiếp sau khi đã thoả; lần gọi thứ hai xảy ra khi verification đã xong. Còn {{after(2000).times(1)}} vẫn nghĩa là "đúng 1 lần" khi hết 2 giây, không phải "ít nhất 1 lần", nên thấy 2 lần là fail.
+- **times(1) được hiểu là ít nhất 1 lần**: {{times(1)}} luôn là "đúng 1 lần" ở cả hai mode; muốn "ít nhất" phải viết {{atLeast(1)}} hoặc {{atLeastOnce()}}.
+
+### Khi nào dùng cái nào
+| Mục tiêu | Mode phù hợp |
+|---|---|
+| Chờ một việc async **có xảy ra** (đủ hoặc ít nhất N lần) | {{timeout(ms)}}, {{timeout(ms).atLeast(n)}} |
+| Khẳng định **không xảy ra** hoặc **không vượt quá** N lần | {{after(ms).never()}}, {{after(ms).times(n)}}, {{after(ms).atMost(n)}} |
+
+Giá phải trả: {{after(2000)}} luôn tốn đủ 2 giây khi pass; 50 test như vậy là gần 2 phút CI.
+
+> Senior tip: tốt nhất là làm code async trở nên xác định trong test: inject {{Executor}} (hoặc {{TaskExecutor}} của Spring, ví dụ {{SyncTaskExecutor}}) chạy cùng thread, rồi {{verify(smsGateway, times(1))}} kiểm tra chính xác ngay lập tức. Chỉ giữ {{timeout()}}/{{after()}} cho test tích hợp thật sự đa luồng, và nhớ rằng {{timeout().times(n)}} không chứng minh được "không bị gọi thêm".`
+},
+{
+  id: 'qz-testing-133',
+  topic: 'testing', level: 'senior', multi: true,
+  q: `Service sinh mã đơn trong một task bất đồng bộ. Test mock static {{IdGenerator.next()}} nhưng assert vẫn fail: mã trả về là mã thật, không phải "ORD-TEST". Phát biểu nào đúng? (Chọn 2)
+~~~java
+// production
+CompletableFuture<String> createAsync(Order o) {
+    return CompletableFuture.supplyAsync(() -> IdGenerator.next() + "-" + o.shop());
+}
+
+// test (Mockito 5)
+try (MockedStatic<IdGenerator> ids = Mockito.mockStatic(IdGenerator.class)) {
+    ids.when(IdGenerator::next).thenReturn("ORD-TEST");
+    assertEquals("ORD-TEST-HN", service.createAsync(order).join());
+}
+~~~`,
+  options: [
+    'Static mock của Mockito chỉ có hiệu lực trên thread đã gọi {{mockStatic}}; lambda của {{supplyAsync}} chạy trên thread khác ({{ForkJoinPool.commonPool()}}) nên gọi phương thức thật',
+    '{{mockStatic}} chỉ chặn lời gọi viết dạng method reference {{IdGenerator::next}}; lời gọi trực tiếp {{IdGenerator.next()}} trong code production luôn chạy code thật',
+    'Thiếu {{ids.verify(IdGenerator::next)}}: stub static chỉ được kích hoạt sau khi đã verify ít nhất một lần',
+    'Cách sửa bền vững: tách việc sinh mã thành dependency (interface hoặc {{Supplier<String>}}) inject vào service để dùng mock thường; hoặc cho service nhận {{Executor}} và truyền executor chạy cùng thread trong test',
+    'Phải bỏ try-with-resources, vì {{close()}} chạy trước khi task async kịp gọi {{IdGenerator.next()}}'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng (Chọn 2): static mock chỉ có hiệu lực trên thread đã tạo nó; cách sửa bền vững là inject nguồn sinh mã hoặc inject Executor.**
+
+### Vì sao đúng
+Javadoc của {{Mockito.mockStatic}} mô tả nó tạo một **thread-local mock controller**: việc thay thế static method chỉ áp dụng cho thread đã gọi {{mockStatic}} (thread chạy test), tới khi {{close()}}. Thiết kế này có chủ đích: static method là trạng thái toàn cục của JVM, nếu mock áp dụng cho mọi thread thì các test chạy song song sẽ giẫm lên nhau.
+
+Trong đoạn code, {{CompletableFuture.supplyAsync(supplier)}} không truyền executor nên lambda chạy trên {{ForkJoinPool.commonPool()}} (nếu commonPool chỉ có parallelism 1, ví dụ runner CI 2 vCPU, {{CompletableFuture}} tạo hẳn một thread mới cho mỗi task; kết quả vẫn vậy). Thread đó không thấy static mock, nên {{IdGenerator.next()}} chạy code thật và trả mã thật. {{join()}} chỉ chờ kết quả, không mang mock sang thread kia.
+
+Hai hướng sửa:
+~~~java
+// 1) Inject nguồn sinh mã và executor, không cần mockStatic
+OrderService(Supplier<String> ids, Executor executor) { ... }
+
+CompletableFuture<String> createAsync(Order o) {
+    return CompletableFuture.supplyAsync(() -> ids.get() + "-" + o.shop(), executor);
+}
+
+// 2) Trong test: nguồn mã cố định + executor chạy ngay trên thread gọi
+OrderService service = new OrderService(() -> "ORD-TEST", Runnable::run);
+~~~
+{{Runnable::run}} là một {{Executor}} hợp lệ: chạy task đồng bộ trên thread gọi, giúp test xác định và nhanh.
+
+### Vì sao các phương án còn lại sai
+- **Chỉ chặn method reference**: {{ids.when(IdGenerator::next)}} chỉ là cách khai báo stub. Khi mock còn hiệu lực, mọi lời gọi {{IdGenerator.next()}} trên **cùng thread** đều bị chặn, viết kiểu nào cũng vậy.
+- **Phải verify trước**: verify dùng để kiểm tra sau khi gọi, không phải điều kiện kích hoạt stub. Stub có hiệu lực ngay sau {{when(...).thenReturn(...)}}.
+- **Bỏ try-with-resources**: {{join()}} nằm trong khối try nên task đã xong trước khi {{close()}} chạy; thứ tự không phải nguyên nhân. Bỏ {{close()}} còn làm static mock rò sang các test sau chạy trên cùng thread.
+
+> Senior tip: thấy {{mockStatic}} trong test của code có {{@Async}}, {{CompletableFuture}}, Kafka listener hay scheduler là dấu hiệu test sẽ kiểm sai thứ hoặc "xanh trên máy, đỏ trên CI". Mockito 5 mock static được ngay với {{mockito-core}} (inline mock maker là mặc định), nhưng mock được không có nghĩa là nên mock: với {{UUID.randomUUID()}}, {{Instant.now()}} hay ID generator, inject {{Supplier}}/{{Clock}} luôn rẻ hơn về lâu dài.`
+},
+{
+  id: 'qz-testing-134',
+  topic: 'testing', level: 'senior',
+  q: `Service gom sự kiện vào một buffer rồi gửi theo lô. Test dưới đây (dùng {{MockitoExtension}}, {{publisher}} là mock) cho kết quả gì?
+~~~java
+// production
+private final List<Event> buffer = new ArrayList<>();
+void add(Event e) { buffer.add(e); }
+void flush() {
+    publisher.publishBatch(buffer);
+    buffer.clear();               // tái sử dụng list cho lô sau
+}
+
+// test
+@Captor ArgumentCaptor<List<Event>> captor;
+
+@Test
+void flushSendsAllBufferedEvents() {
+    service.add(e1);
+    service.add(e2);
+    service.flush();
+    verify(publisher).publishBatch(captor.capture());
+    assertEquals(2, captor.getValue().size());
+}
+~~~`,
+  options: [
+    'Pass: {{ArgumentCaptor}} chụp một bản sao (copy) của đối số tại thời điểm {{publishBatch}} được gọi',
+    'Fail với {{TooManyActualInvocations}}: {{publishBatch}} bị coi là gọi 2 lần, mỗi sự kiện một lần',
+    'Fail với {{MockitoException}}: {{ArgumentCaptor}} không capture được kiểu generic {{List<Event>}}',
+    'Fail với "expected: <2> but was: <0>": Mockito lưu tham chiếu tới chính list {{buffer}}, và {{buffer.clear()}} chạy sau lời gọi đã làm rỗng list đó trước khi test đọc'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: fail với "expected: <2> but was: <0>", vì Mockito giữ tham chiếu chứ không sao chép đối số.**
+
+### Vì sao đúng
+Mỗi lần mock được gọi, Mockito ghi lại invocation kèm **tham chiếu** tới các đối số; nó không clone hay serialize chúng. {{verify}} và {{ArgumentCaptor}} làm việc **sau** khi code đã chạy xong, trên chính các object đó. Trình tự:
+1. {{publishBatch(buffer)}}: Mockito lưu tham chiếu tới list đang có 2 phần tử.
+2. {{buffer.clear()}}: chính list đó bị làm rỗng.
+3. Test gọi {{captor.getValue()}}: nhận lại cùng list, giờ size là 0.
+
+Matcher cũng bị ảnh hưởng y như vậy: {{verify(publisher).publishBatch(argThat(l -> l.size() == 2))}} cũng fail, vì matcher được đánh giá lúc verify, khi list đã rỗng.
+
+### Vì sao các phương án còn lại sai
+- **Captor chụp bản sao**: Mockito không sao chép đối số; với object mutable, cái bạn thấy lúc verify là **trạng thái cuối**, không phải trạng thái lúc gọi.
+- **TooManyActualInvocations**: {{publishBatch}} chỉ được gọi 1 lần với cả list; {{add()}} không chạm tới mock.
+- **Không capture được generic**: {{@Captor}} trên field là cách chuẩn để có {{ArgumentCaptor<List<Event>>}} mà không bị cảnh báo unchecked; capture vẫn hoạt động bình thường.
+
+### Test fail này đang báo một bug thật
+Nếu publisher thật xử lý bất đồng bộ (đưa list vào hàng đợi, gửi Kafka ở thread khác), việc {{clear()}} ngay sau khi trao list sẽ làm **mất sự kiện** trên production. Sửa ở code production là tốt nhất:
+~~~java
+void flush() {
+    publisher.publishBatch(List.copyOf(buffer)); // trao snapshot bất biến
+    buffer.clear();
+}
+~~~
+Nếu thật sự không được sửa production, test có thể tự chụp bản sao ngay lúc gọi:
+~~~java
+List<List<Event>> batches = new ArrayList<>();
+doAnswer(inv -> { batches.add(List.copyOf(inv.getArgument(0))); return null; })
+    .when(publisher).publishBatch(any());
+~~~
+
+> Senior tip: quy tắc tôi dùng khi review: đối số trao cho collaborator (nhất là collaborator async) phải là snapshot bất biến ({{List.copyOf}}, record). Một captor trả về "list rỗng" hay "object mang trạng thái cuối" gần như luôn là dấu hiệu aliasing; đừng vội sửa test cho xanh trước khi hỏi production có dính cùng lỗi không.`
+},
+{
+  id: 'qz-testing-135',
+  topic: 'testing', level: 'mid',
+  q: `Lớp test dùng {{@ExtendWith(MockitoExtension.class)}} (strict stubs mặc định). {{SignupService.signup(email)}} chuẩn hoá email bằng {{email.trim().toLowerCase()}} rồi gọi {{repo.existsByEmail(...)}}. Kết quả chạy test?
+~~~java
+@Test
+void rejectsExistingEmail() {
+    when(repo.existsByEmail("An@Shop.vn")).thenReturn(true);
+
+    assertThrows(DuplicateEmailException.class,
+        () -> service.signup("An@Shop.vn"));
+}
+~~~`,
+  options: [
+    'Fail: service gọi {{existsByEmail("an@shop.vn")}}, khác đối số đã stub, nên strict stubs ném {{PotentialStubbingProblem}} ngay tại lời gọi; {{assertThrows}} báo "Unexpected exception type thrown" vì nhận exception này thay cho {{DuplicateEmailException}}',
+    'Pass: Mockito so khớp đối số {{String}} không phân biệt hoa thường',
+    'Fail với "Expected DuplicateEmailException to be thrown, but nothing was thrown": mock trả {{false}} mặc định cho đối số lạ và Mockito không báo gì thêm',
+    'Pass, nhưng cuối test Mockito in cảnh báo stub không được dùng ra console mà không làm test fail'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: test fail vì {{PotentialStubbingProblem}}, và assertThrows báo sai loại exception.**
+
+### Vì sao đúng
+{{MockitoExtension}} mặc định dùng {{Strictness.STRICT_STUBS}}. Ngoài việc báo stub thừa ({{UnnecessaryStubbingException}}) sau test, strict stubs còn **fail sớm** khi code đang test gọi một method **đã được stub** nhưng với **đối số khác**: Mockito ném {{org.mockito.exceptions.misusing.PotentialStubbingProblem}} ngay tại lời gọi đó, kèm vị trí dòng stub và dòng gọi bị lệch. Mockito chỉ ném lỗi này khi lời gọi lệch nằm ở file nguồn khác với dòng stub (thường là code production); nếu chính lớp test gọi mock với đối số khác, nó không ném.
+
+Ở đây stub dùng {{"An@Shop.vn"}}, còn service gọi với {{"an@shop.vn"}}. Exception nổ bên trong lambda của {{assertThrows}}; vì nó không phải {{DuplicateEmailException}}, JUnit báo dạng: "Unexpected exception type thrown, expected: <...DuplicateEmailException> but was: <...PotentialStubbingProblem>".
+
+Sửa đúng: stub theo giá trị mà service thực sự dùng theo hợp đồng.
+~~~java
+when(repo.existsByEmail("an@shop.vn")).thenReturn(true);   // khẳng định luôn việc chuẩn hoá
+~~~
+Đừng chữa bằng {{lenient()}} hay {{any()}} chỉ để test xanh: test sẽ không còn kiểm tra việc chuẩn hoá email, đúng phần dễ sai nhất.
+
+### Vì sao các phương án còn lại sai
+- **So khớp không phân biệt hoa thường**: giá trị thô trong stub được so bằng {{equals()}}; {{"An@Shop.vn".equals("an@shop.vn")}} là {{false}}.
+- **Trả false và im lặng**: đó là hành vi khi không có strictness (ví dụ mock tạo bằng {{Mockito.mock()}} ngoài {{MockitoExtension}}/{{MockitoSession}}). Khi đó test fail với thông báo "nothing was thrown" và bạn phải tự đoán nguyên nhân; strict stubs tồn tại chính là để chỉ thẳng vào chỗ lệch đối số.
+- **Pass kèm cảnh báo**: in cảnh báo mà không fail là kiểu {{Strictness.WARN}}, không phải mặc định của {{MockitoExtension}}. Hơn nữa, với đối số lệch, mock trả {{false}} nên test không thể pass.
+
+> Senior tip: {{PotentialStubbingProblem}} là một lý do mạnh để giữ strict stubs bật mặc định. Khi dự án cũ chuyển từ {{MockitoJUnitRunner.Silent}} sang {{MockitoExtension}}, đợt đầu thường lộ ra vài chục test "xanh giả" kiểu này; hãy sửa từng test thay vì bật {{Strictness.LENIENT}} cho cả lớp.`
+},
+{
+  id: 'qz-testing-136',
+  topic: 'testing', level: 'senior', multi: true,
+  q: `Dự án nâng từ Mockito 4 (mock maker mặc định kiểu subclass) lên Mockito 5, chạy test trên JDK 21. Lớp {{TaxRules}} là {{final}}; trước đây team phải bọc nó sau một interface chỉ để mock được. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'Vẫn phải thêm artifact {{mockito-inline}} hoặc file cấu hình {{mockito-extensions/org.mockito.plugins.MockMaker}} thì mới mock được class {{final}}',
+    'Từ Mockito 5, mock maker mặc định là inline (sửa bytecode qua instrumentation), nên {{mock(TaxRules.class)}} chạy được với class {{final}} chỉ cần {{mockito-core}}',
+    'Trên JDK 21, việc Mockito tự gắn agent lúc runtime (dynamic attach) khiến JVM in cảnh báo theo JEP 451; cách xử lý được khuyến nghị là khai báo Mockito làm {{-javaagent}} trong cấu hình chạy test (ví dụ argLine của Surefire)',
+    'Mock maker inline chỉ mock được class, không còn mock được interface, nên các test cũ đang mock interface sẽ hỏng',
+    'Mockito 5 vẫn hỗ trợ Java 8, nên module test cũ chạy Java 8 không cần nâng JDK'
+  ],
+  answer: [1, 2],
+  explain: `**Đáp án đúng (Chọn 2): mock maker mặc định của Mockito 5 là inline nên mock được class final; trên JDK 21 nên gắn Mockito bằng -javaagent.**
+
+### Vì sao đúng
+**Mock maker** là thành phần Mockito dùng để tạo mock:
+- **Subclass** (mặc định tới Mockito 4): sinh một lớp con của lớp cần mock bằng Byte Buddy. Lớp hoặc method {{final}} không thể bị kế thừa hay override nên không mock được.
+- **Inline** (mặc định từ Mockito 5.0): dùng Java instrumentation để **sửa bytecode của chính lớp đó** lúc runtime, chèn đoạn chặn lời gọi. Nhờ vậy mock được class và method {{final}}; đây cũng là nền tảng của {{mockStatic}} và {{mockConstruction}}.
+
+Để sửa bytecode, Mockito cần một Java agent. Nếu không được khai báo, Mockito **tự gắn agent vào JVM đang chạy** (dynamic attach). JDK 21 áp dụng JEP 451 (chuẩn bị cấm nạp agent động theo mặc định): JVM in cảnh báo khi có agent được nạp động, và Mockito cũng in khuyến nghị khai báo nó làm agent. Cách bền vững là đưa jar {{mockito-core}} vào tham số {{-javaagent}} trong argLine của Surefire hoặc {{jvmArgs}} của task test Gradle; tài liệu Mockito có mục hướng dẫn riêng cho Java 21+. Cờ {{-XX:+EnableDynamicAgentLoading}} chỉ cho phép nạp động và ẩn cảnh báo, không giải quyết việc các JDK sau sẽ cấm theo mặc định.
+
+### Vì sao các phương án còn lại sai
+- **Vẫn cần mockito-inline hoặc file MockMaker**: đó là cách bật inline ở Mockito 2 tới 4. Ở Mockito 5, inline đã là mặc định trong {{mockito-core}}; chỉ khi muốn quay lại subclass mới cần cấu hình thêm.
+- **Inline không mock được interface**: inline mock maker vẫn mock interface và abstract class bình thường; các test cũ không bị ảnh hưởng.
+- **Mockito 5 hỗ trợ Java 8**: Mockito 5 yêu cầu tối thiểu Java 11; module còn chạy Java 8 phải ở lại Mockito 4.
+
+> Senior tip: mock được {{final}} không có nghĩa là nên mock mọi thứ. Quy tắc "mock what you own" vẫn đúng: lớp {{final}} của thư viện ngoài (ví dụ client SDK) nên được bọc sau adapter của mình. Khi nâng cấp, khai báo {{-javaagent}} một lần ở cấu hình build dùng chung (parent POM hoặc convention plugin của Gradle) để mọi module chạy giống nhau, thay vì mỗi module tự xử lý cảnh báo một kiểu.`
+},
+{
+  id: 'qz-testing-137',
+  topic: 'testing', level: 'senior',
+  q: `Bảng {{customer}} có ràng buộc UNIQUE trên cột {{email}}; bảng này và sequence Hibernate dùng để sinh id đều được tạo bằng Flyway. Test {{@DataJpaTest}} chạy trên PostgreSQL thật qua Testcontainers. Kết quả của test là gì?
+~~~java
+@Entity
+class Customer {
+    @Id @GeneratedValue(strategy = GenerationType.SEQUENCE)
+    Long id;
+    @Column(nullable = false, unique = true)
+    String email;
+    // constructor, getter...
+}
+
+@DataJpaTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+class CustomerRepositoryTest {
+    @Autowired CustomerRepository repo;
+
+    @Test
+    void rejectsDuplicateEmail() {
+        repo.save(new Customer("an@shop.vn"));
+        assertThrows(DataIntegrityViolationException.class,
+            () -> repo.save(new Customer("an@shop.vn")));
+    }
+}
+~~~`,
+  options: [
+    'Pass: lần {{save}} thứ hai vi phạm UNIQUE nên PostgreSQL trả lỗi ngay và Spring dịch thành {{DataIntegrityViolationException}}',
+    'Fail vì nhận {{ConstraintViolationException}} của Hibernate chưa được dịch: exception translation của Spring không áp dụng trong {{@DataJpaTest}}',
+    'Fail với "Expected ...DataIntegrityViolationException to be thrown, but nothing was thrown": với SEQUENCE, hai lệnh INSERT chỉ nằm chờ flush trong persistence context, và test kết thúc bằng rollback nên không lệnh INSERT nào tới database',
+    'Pass, vì {{@DataJpaTest}} đặt flush mode {{ALWAYS}} để mọi lần {{save}} ghi xuống database ngay'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: fail với "Expected ...DataIntegrityViolationException to be thrown, but nothing was thrown".**
+
+### Vì sao đúng
+{{repo.save(newEntity)}} với entity mới (id null) gọi {{EntityManager.persist()}}. Với {{GenerationType.SEQUENCE}}, Hibernate chỉ cần lấy giá trị id từ sequence (thường cấp sẵn cả khối nhờ optimizer pooled), còn lệnh **INSERT được hoãn** tới lúc flush: trước một query liên quan tới bảng, khi commit, hoặc khi gọi {{flush()}} tường minh.
+
+{{@DataJpaTest}} chạy mỗi test trong một transaction và **rollback** khi test kết thúc. Rollback không flush. Kết quả:
+~~~text
+save #1    -> lấy id từ sequence, INSERT hoãn lại
+save #2    -> lấy id (thường từ khối đã cấp), INSERT hoãn lại
+assertThrows: lambda chạy xong, không có exception -> FAIL
+rollback   -> 2 lệnh INSERT chưa từng được gửi tới PostgreSQL
+~~~
+Ràng buộc UNIQUE chưa hề được kiểm tra. Sửa:
+~~~java
+repo.save(new Customer("an@shop.vn"));
+assertThrows(DataIntegrityViolationException.class,
+    () -> repo.saveAndFlush(new Customer("an@shop.vn")));   // flush gửi INSERT ngay
+~~~
+Khi flush, PostgreSQL trả lỗi unique violation (SQLSTATE 23505), Hibernate ném {{ConstraintViolationException}}, và proxy của Spring Data repository dịch nó thành {{DataIntegrityViolationException}}.
+
+### Vì sao các phương án còn lại sai
+- **Pass vì PostgreSQL báo lỗi ngay**: chỉ đúng khi INSERT chạy ngay, ví dụ với {{GenerationType.IDENTITY}} (Hibernate phải INSERT ngay để lấy id do database sinh). Với SEQUENCE thì INSERT bị hoãn.
+- **Exception chưa được dịch**: repository của Spring Data luôn có exception translation, kể cả trong {{@DataJpaTest}}; vấn đề ở đây là không có exception nào cả.
+- **@DataJpaTest đặt flush mode ALWAYS**: không có cấu hình như vậy; flush mode vẫn là AUTO, và AUTO không flush khi persist.
+
+> Senior tip: mọi test {{@Transactional}} kiểm tra ràng buộc database (UNIQUE, FK, CHECK, trigger) phải flush tường minh, nếu không test "xanh" chỉ vì câu lệnh chưa từng chạy. Sau khi một lệnh lỗi, PostgreSQL huỷ transaction hiện tại ("current transaction is aborted, commands ignored until end of transaction block"), nên đặt assertion lỗi ở cuối test và đừng query tiếp sau đó.`
+},
+{
+  id: 'qz-testing-138',
+  topic: 'testing', level: 'lead', multi: true,
+  q: `Spring Boot 3.1+. Hai lớp test dùng chung cấu hình container dưới đây. Phát biểu nào đúng? (Chọn 2)
+~~~java
+@TestConfiguration(proxyBeanMethods = false)
+class ContainersConfig {
+    @Bean
+    @ServiceConnection
+    PostgreSQLContainer<?> postgres() {
+        return new PostgreSQLContainer<>("postgres:16-alpine");
+    }
+}
+
+@SpringBootTest
+@Import(ContainersConfig.class)
+class OrderApiTest { /* ... */ }
+
+@SpringBootTest
+@Import(ContainersConfig.class)
+class PaymentApiTest { /* ... */ }
+~~~`,
+  options: [
+    'Phải gắn thêm {{@Testcontainers}} lên lớp test và {{@Container}} lên method {{@Bean}}, nếu không container sẽ không bao giờ được start',
+    'Vòng đời container gắn với ApplicationContext: Spring start container khi khởi tạo bean và stop khi context đóng, không cần extension JUnit của Testcontainers',
+    'Container được start lại trước mỗi method test để mỗi test có một database sạch',
+    'Vẫn cần {{@DynamicPropertySource}} để đưa {{getJdbcUrl()}} vào {{spring.datasource.url}}, vì {{@ServiceConnection}} chỉ dùng được trên field static',
+    'Hai lớp có cùng cấu hình nên dùng chung một context từ cache của Spring TestContext, tức chung một container; lớp nào làm khoá cache khác đi (ví dụ thêm {{@MockitoBean}} riêng) sẽ có context mới kèm một container PostgreSQL mới'
+  ],
+  answer: [1, 4],
+  explain: `**Đáp án đúng (Chọn 2): vòng đời container gắn với ApplicationContext; các lớp dùng chung context từ cache thì dùng chung container, context khác thì có container mới.**
+
+### Vì sao đúng
+Từ Spring Boot 3.1, container Testcontainers được khai báo như một **bean**. Spring Boot start container khi bean được khởi tạo, bảo đảm nó chạy trước khi bean khác lấy thông tin kết nối, và stop container khi context đóng. {{@ServiceConnection}} trên method {{@Bean}} khiến Boot tạo connection details (với PostgreSQL là {{JdbcConnectionDetails}}) từ container, nên DataSource tự trỏ đúng URL, user, password mà không cần {{@DynamicPropertySource}}.
+
+Vì vòng đời gắn với context, nó đi theo **context cache** của Spring TestContext:
+- {{OrderApiTest}} và {{PaymentApiTest}} có cùng cấu hình ({{@SpringBootTest}} và cùng {{@Import}}) nên dùng chung một context từ cache, tức chung một container PostgreSQL.
+- Lớp nào làm khoá cache khác đi ({{@MockitoBean}} riêng, hoặc {{@MockBean}} trước Spring Boot 3.4; profile khác, property khác...) sẽ dựng context mới, kéo theo một container mới.
+- Context nằm trong cache tới khi JVM kết thúc hoặc bị loại theo LRU (mặc định tối đa 32 context), nên container của nó cũng chạy suốt thời gian đó.
+
+~~~flow
+title: Container đi theo context cache
+dir: TB
+t1[OrderApiTest]
+t2[PaymentApiTest]
+t3[RefundApiTest + MockitoBean]
+c1[Context A trong cache]
+c2[Context B trong cache]
+p1[(PostgreSQL container 1)]
+p2[(PostgreSQL container 2)]
+t1 -> c1
+t2 -> c1
+t3 -> c2
+c1 -> p1
+c2 -> p2
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Cần @Testcontainers và @Container**: hai annotation này dành cho field do extension JUnit quản lý. Với container là bean, Spring quản lý vòng đời; gắn {{@Container}} lên method {{@Bean}} là sai chỗ.
+- **Start lại trước mỗi method test**: container chỉ start một lần cùng context; dữ liệu giữa các test phải tự cô lập (rollback, truncate, dữ liệu riêng cho từng test).
+- **@ServiceConnection chỉ dùng trên field static**: annotation này dùng được cả trên field {{@Container}} lẫn method {{@Bean}}; đó chính là điều ví dụ đang làm.
+
+> Senior tip: ví dụ một repo có 15 tổ hợp cấu hình test khác nhau thì CI có thể giữ tới 15 container PostgreSQL chạy cùng lúc, vì mỗi context trong cache giữ container của nó, và runner dễ hết RAM. Cách xử lý: gom cấu hình test về vài lớp base dùng chung (ít khoá cache), đặt mock dùng chung ở lớp base thay vì mỗi lớp một {{@MockitoBean}} riêng, và theo dõi số context qua log DEBUG của {{org.springframework.test.context.cache}}. Cùng {{ContainersConfig}} còn dùng được khi chạy app ở máy local: {{SpringApplication.from(ShopApplication::main).with(ContainersConfig.class).run(args)}} trong một class main đặt ở src/test.`
+},
+{
+  id: 'qz-testing-139',
+  topic: 'testing', level: 'mid',
+  q: `Controller có {{@PostMapping("/orders")}} trả 201. Dự án có {{spring-boot-starter-security}} và {{spring-security-test}}, chưa tự cấu hình {{SecurityFilterChain}} nào. Test sau nhận **403** thay vì 201. Vì sao?
+~~~java
+@WebMvcTest(OrderController.class)
+class OrderControllerTest {
+    @Autowired MockMvc mvc;
+    @MockitoBean OrderService orderService;   // Spring Boot 3.4+
+
+    @Test
+    @WithMockUser
+    void createsOrder() throws Exception {
+        mvc.perform(post("/orders")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"sku": "A1", "qty": 2}
+                    """))
+           .andExpect(status().isCreated());
+    }
+}
+~~~`,
+  options: [
+    '{{@WithMockUser}} không có tác dụng trong {{@WebMvcTest}}, nên request bị coi là chưa đăng nhập và nhận 403',
+    'Spring Security mặc định bật CSRF cho các method thay đổi trạng thái (POST, PUT, PATCH, DELETE); request không mang CSRF token nên {{CsrfFilter}} từ chối với 403 trước khi tới controller. Sửa bằng {{.with(csrf())}} từ {{SecurityMockMvcRequestPostProcessors}}',
+    '{{@MockitoBean OrderService}} trả {{null}} nên controller ném {{NullPointerException}}, và MockMvc chuyển lỗi đó thành 403',
+    '{{@WebMvcTest}} không nạp Spring Security, nên 403 đến từ Tomcat vì chưa cấu hình CORS'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: CSRF protection mặc định của Spring Security chặn POST không có token và trả 403; sửa bằng {{.with(csrf())}}.**
+
+### Vì sao đúng
+{{@WebMvcTest}} nạp auto-configuration của Spring Security khi nó có trên classpath, và {{MockMvc}} được cấu hình để request đi qua chuỗi filter bảo mật. Với cấu hình mặc định:
+1. Mọi request phải được xác thực: {{@WithMockUser}} (từ {{spring-security-test}}) đặt sẵn một user giả vào SecurityContext, nên điều kiện này thoả.
+2. **CSRF bật mặc định** cho các method thay đổi trạng thái (mọi method trừ GET, HEAD, TRACE, OPTIONS). {{CsrfFilter}} (đứng trước bước kiểm tra quyền trong chuỗi filter) không thấy token hợp lệ, chuyển cho {{AccessDeniedHandler}} và trả **403**. Request không bao giờ tới controller, nên mock {{OrderService}} cũng không được gọi.
+
+Sửa trong test:
+~~~java
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+
+mvc.perform(post("/orders").with(csrf())
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(body))
+   .andExpect(status().isCreated());
+~~~
+
+### Vì sao các phương án còn lại sai
+- **@WithMockUser không có tác dụng**: nó hoạt động bình thường với MockMvc trong {{@WebMvcTest}}. Bỏ {{@WithMockUser}} đi thì POST này vẫn nhận 403, vì {{CsrfFilter}} chặn trước cả bước kiểm tra xác thực; nguyên nhân vẫn là thiếu CSRF token. Phản hồi "chưa đăng nhập" của cấu hình mặc định (thường là 401, hoặc chuyển hướng tới trang login) chỉ thấy được ở request không bị CSRF chặn, ví dụ GET.
+- **Mock trả null gây NullPointerException**: lỗi trong controller sẽ là exception bị MockMvc ném ra hoặc lỗi 500, không bao giờ là 403. Hơn nữa ở đây controller còn chưa được gọi.
+- **Không nạp Security, 403 do CORS của Tomcat**: slice này có nạp Security; MockMvc không chạy Tomcat thật, và CORS chỉ can thiệp khi request có header {{Origin}}.
+
+> Senior tip: đừng tắt CSRF trong cấu hình thật chỉ để test xanh. Tắt CSRF hợp lý với API stateless xác thực bằng bearer token (không dùng cookie session), và quyết định đó phải nằm trong {{SecurityFilterChain}} thật. Nếu dự án có lớp cấu hình bảo mật riêng, hãy {{@Import}} nó vào {{@WebMvcTest}} để test chạy đúng luật thật (quyền theo role, endpoint public), thay vì vô tình test trên cấu hình mặc định.`
+},
+{
+  id: 'qz-testing-140',
+  topic: 'testing', level: 'lead',
+  q: `Dự án Maven nhiều module: {{payment-core}} (logic nghiệp vụ, ít unit test) và {{payment-app}} (Spring Boot, phụ thuộc payment-core, có nhiều test tích hợp gọi sâu vào core). Mỗi module cấu hình JaCoCo với goal {{prepare-agent}} và {{report}}. SonarQube báo coverage của payment-core chỉ 22% và quality gate chặn merge, dù test của payment-app chạy qua phần lớn code core. Giải thích và cách xử lý nào đúng nhất?`,
+  options: [
+    'Goal {{report}} của mỗi module chỉ đọc file {{jacoco.exec}} của chính module đó và chỉ báo cáo class của module đó; dữ liệu thực thi code core do test của payment-app sinh ra nằm trong exec của payment-app. Dùng goal {{report-aggregate}} trong một module tổng hợp phụ thuộc các module cần đo, rồi cho Sonar đọc file XML tổng hợp',
+    'JaCoCo không đo được code chạy bên trong Spring ApplicationContext (bị proxy bọc), nên mọi test {{@SpringBootTest}} đều không được tính coverage',
+    'Surefire chạy test trong JVM fork nên agent không ghi lại được; đặt {{forkCount=0}} để test chạy chung JVM với Maven',
+    'Con số 22% là chính xác và nên giữ: chỉ unit test trong cùng module mới được tính coverage, test tích hợp không bao giờ được tính'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: report của từng module không thấy dữ liệu do module khác sinh ra; dùng {{report-aggregate}}.**
+
+### Vì sao đúng
+JaCoCo có hai bước tách rời:
+1. **Thu thập**: {{prepare-agent}} gắn agent vào JVM chạy test (qua argLine của Surefire). Agent ghi lại mọi class được thực thi, kể cả class của module khác, vào file exec của **module đang chạy test** (ví dụ {{payment-app/target/jacoco.exec}}).
+2. **Báo cáo**: goal {{report}} ghép file exec của chính module với **class của chính module**. Report của payment-core chỉ có dữ liệu từ unit test của core (22%); report của payment-app có dữ liệu chạy class core nhưng không báo cáo class core.
+
+Goal {{report-aggregate}}, đặt trong một module tổng hợp (ví dụ {{coverage-report}}, khai báo dependency tới payment-core và payment-app), đọc exec của các module đó và báo cáo class của tất cả, nên những dòng code core mà test của app chạy qua sẽ được tính. Sau đó trỏ {{sonar.coverage.jacoco.xmlReportPaths}} tới file {{jacoco.xml}} tổng hợp. Nếu test tích hợp chạy bằng Failsafe và muốn tách riêng số liệu của chúng, dùng thêm {{prepare-agent-integration}} (ghi ra {{jacoco-it.exec}}).
+
+~~~flow
+title: Dữ liệu coverage đi đâu
+dir: TB
+core[payment-core: unit test]
+app[payment-app: test tích hợp]
+e1[(payment-core/target/jacoco.exec)]
+e2[(payment-app/target/jacoco.exec)]
+agg[coverage-report: report-aggregate]
+sonar[SonarQube]
+core -> e1
+app -> e2: có dữ liệu class core
+e1 -> agg
+e2 -> agg
+agg -> sonar: jacoco.xml tổng hợp
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Không đo được code trong Spring context**: agent làm việc ở mức bytecode của class được nạp; proxy của Spring cuối cùng vẫn gọi vào code thật của bạn nên vẫn được ghi nhận.
+- **forkCount=0**: ngược lại, agent được truyền qua argLine cho JVM fork; với {{forkCount=0}} argLine không được dùng, agent không được gắn và coverage còn mất hết.
+- **22% là đúng, test tích hợp không bao giờ được tính**: tách riêng số liệu unit và integration là lựa chọn hợp lệ để phân tích, nhưng "không bao giờ tính" là sai; ở đây con số thấp là do cách đo, không phản ánh mức độ code thực sự được kiểm thử.
+
+### Cân nhắc ở vai trò Lead
+Coverage tổng hợp cao hơn chưa chắc đã tốt hơn: code core chỉ được chạy qua test tích hợp chậm thì phản hồi lỗi chậm và khó chỉ ra chỗ hỏng. Nên xem cả hai: số tổng hợp để quyết định quality gate, số unit test của core để biết logic nghiệp vụ có được kiểm thử nhanh, cô lập hay không.
+
+> Senior tip: đặt quality gate theo **code mới** (new code) thay vì toàn repo, và kiểm tra quality gate đang đọc đúng file XML nào: rất nhiều vụ "coverage tụt bất thường" sau khi tách module thực chất là Sonar vẫn đọc report cũ của từng module.`
+},
 );
 
 

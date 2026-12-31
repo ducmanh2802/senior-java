@@ -3297,4 +3297,923 @@ Lỗi hay gặp: tính giảm giá xong quên trần cap, hoặc để CheckoutS
     { type: 'doc', title: 'Dive Into Design Patterns book', url: 'https://refactoring.guru/design-patterns/book', note: 'các chương SOLID Principles trong sách, kèm ví dụ vi phạm và sửa' },
   ],
 },
+{
+  id: 'lesson-patterns-016',
+  track: 'patterns',
+  order: 16,
+  title: 'Strategy: thay chuỗi if-else theo kênh thanh toán bằng các chính sách phí hoán đổi được, chọn qua registry, cấu hình hoặc DI',
+  level: 'mid',
+  minutes: 30,
+  goals: [
+    'Nhận ra mùi "if-else theo loại" và tách mỗi nhánh thành một Concrete Strategy sau một interface chung, để Context chỉ ủy quyền',
+    'Chọn strategy lúc chạy bằng registry theo key nghiệp vụ (Map, cấu hình, Spring DI), báo lỗi rõ khi gặp kênh lạ hoặc đăng ký trùng',
+    'Phân biệt Strategy với State và Factory Method bằng câu hỏi mỗi pattern trả lời',
+    'Nhận biết khi nào Strategy là over-engineering và if-else, enum có method hay một class tham số hóa là đủ',
+  ],
+  body: `**Tóm tắt:** Strategy pattern tách một "cách làm" hay thay đổi (công thức tính phí, cách so sánh khi sort, kênh gửi thông báo) ra khỏi nơi dùng nó. Mỗi cách làm là một class (hoặc lambda) cùng hiện thực một interface; nơi dùng, gọi là **Context**, chỉ giữ tham chiếu tới interface và ủy quyền. Thêm chính sách mới nghĩa là thêm một class rồi đăng ký nó, không mở lại hàm tính đang chạy ổn.
+
+Ví dụ đời thường: đặt xe công nghệ, khách chọn trả bằng tiền mặt, thẻ hay ví. Tài xế (Context) không cần biết ngân hàng tính phí ra sao, chỉ cần "thu tiền theo cách khách đã chọn". Đổi cách trả không làm thay đổi chuyến đi.
+
+Ba vai trò theo GoF:
+- **Strategy**: interface mô tả một việc cần làm, ví dụ {{FeePolicy.feeFor(amount)}}.
+- **Concrete Strategy**: từng cách làm cụ thể: {{PercentFee}}, {{FlatFee}}, {{FreeBelowFee}}.
+- **Context**: nơi dùng strategy, ví dụ {{FeeCalculator}}. Nó chọn (hoặc được đưa cho) một strategy rồi gọi, bản thân không chứa công thức nào.
+
+### Vấn đề: hàm tính phí phình ra theo từng kênh thanh toán
+
+Đội thanh toán của ví điện tử hư cấu **PayNhanh** có hàm tính phí như sau (tiền tính bằng đồng, kiểu long):
+
+~~~java
+long fee(String channel, long amount) {
+    if (channel.equals("CARD")) {                  // thẻ: 1,5%, tối thiểu 2.000 đ
+        return Math.max((amount * 150 + 5_000) / 10_000, 2_000);
+    } else if (channel.equals("WALLET")) {         // ví: cố định 1.100 đ
+        return 1_100;
+    } else if (channel.equals("BANK_TRANSFER")) {  // chuyển khoản: miễn phí dưới 500.000 đ
+        return amount < 500_000 ? 0 : 3_300;
+    } else {
+        return 0;                                  // kênh lạ: miễn phí?! (lỗ âm thầm)
+    }
+}
+~~~
+
+Nhìn qua thì ngắn, nhưng sau một năm hàm này có 9 nhánh, mỗi nhánh 10–20 dòng, và cùng chuỗi if-else bị chép sang hàm tính hoàn phí, hàm hiển thị phí dự kiến và job đối soát. Dấu hiệu bệnh:
+- **Thêm kênh = sửa hàm cũ**: mỗi lần thêm "trả góp" hay "BNPL" phải mở hàm đang chạy ổn và test lại mọi nhánh, đúng kiểu vi phạm Open/Closed.
+- **Không test riêng được**: muốn test công thức của thẻ phải đi qua cả hàm khổng lồ.
+- **Xung đột merge**: hai dev thêm hai kênh trong cùng sprint cùng sửa một khối if-else.
+- **Nhánh else nguy hiểm**: kênh mới được bật ở frontend nhưng quên viết nhánh, hàm trả 0. Không lỗi, không log, chỉ mất tiền.
+
+### Cấu trúc: Context ủy quyền, mỗi chính sách là một class
+
+~~~flow
+title: Strategy — tính phí theo kênh
+dir: TB
+checkout((Checkout)) -> calc[FeeCalculator: Context]: feeFor(kênh, số tiền)
+calc -> known{Kênh đã đăng ký?}
+known -> policy[FeePolicy: interface]: có
+known --> err[IllegalArgumentException]: không
+policy --> pct[PercentFee: thẻ]
+policy --> flat[FlatFee: ví]
+policy --> free[FreeBelowFee: chuyển khoản]
+~~~
+
+~~~java
+@FunctionalInterface
+interface FeePolicy {                     // Strategy: đúng một việc
+    long feeFor(long amount);
+}
+
+class FlatFee implements FeePolicy {      // Concrete Strategy: chỉ biết công thức của mình
+    private final long fee;
+    FlatFee(long fee) { this.fee = fee; }
+    public long feeFor(long amount) { return fee; }
+}
+
+class FeeCalculator {                     // Context: không chứa công thức nào
+    private final Map<String, FeePolicy> byChannel;
+    FeeCalculator(Map<String, FeePolicy> byChannel) {
+        this.byChannel = Map.copyOf(byChannel);   // bất biến sau khi khởi tạo
+    }
+    long feeFor(String channel, long amount) {
+        FeePolicy p = byChannel.get(channel);
+        if (p == null) throw new IllegalArgumentException("No fee policy for " + channel);
+        return p.feeFor(amount);
+    }
+}
+~~~
+
+Điểm mấu chốt:
+- Context phụ thuộc interface, không phụ thuộc class cụ thể, nên thêm {{InstallmentFee}} không phải sửa {{FeeCalculator}}.
+- Mỗi strategy test độc lập trong vài dòng: chính sách thẻ 150 bps (1,5%) với 333.333 đ cho 4.999,995 đ, làm tròn nửa lên thành 5.000 đ.
+- {{FeePolicy}} chỉ có một method trừu tượng nên là functional interface: chính sách đơn giản viết bằng lambda {{amount -> 1_100L}} thay vì cả một class.
+- Tham số khác nhau không có nghĩa là class khác nhau: năm kênh cùng dạng "phần trăm + tối thiểu" chỉ cần **một** class {{PercentFee}} với năm bộ tham số.
+
+### Luồng gọi lúc chạy
+
+~~~seq
+title: Thanh toán 1.000.000 đ bằng thẻ
+actors: Checkout | FeeCalculator | Registry | PercentFee
+Checkout -> FeeCalculator: feeFor(CARD, 1000000)
+FeeCalculator -> Registry: get(CARD)
+Registry --> FeeCalculator: PercentFee(150 bps, min 2000)
+FeeCalculator -> PercentFee: feeFor(1000000)
+PercentFee --> FeeCalculator: 15000
+FeeCalculator --> Checkout: phí 15.000 đ
+~~~
+
+### Chọn strategy lúc chạy: registry, cấu hình và DI
+
+Strategy chỉ trả lời "mỗi cách làm một class". Câu hỏi tiếp theo là **ai chọn class nào** cho request hiện tại. Ba cách hay gặp:
+
+1. **Registry dạng Map từ key sang strategy**, dựng một lần lúc khởi động. Key là mã kênh nghiệp vụ ("CARD", "WALLET"); tra map O(1), không còn if-else. Phần chọn này chính là "factory" đi kèm Strategy.
+2. **Cấu hình**: tham số của chính sách (150 bps, tối thiểu 2.000 đ) đọc từ file cấu hình hoặc bảng DB, nên đổi biểu phí không cần deploy. Code chỉ cần vài loại chính sách (phần trăm, cố định, bậc thang); cấu hình quyết định kênh nào dùng loại nào với tham số nào.
+3. **DI trong Spring**: mỗi chính sách là một bean. Spring tiêm được {{List<FeePolicy>}} (mọi bean cùng kiểu) hoặc {{Map<String, FeePolicy>}} (key là **tên bean**).
+
+~~~java
+interface ChannelFeePolicy extends FeePolicy {
+    String channel();                     // key nghiệp vụ do chính strategy khai báo
+}
+
+@Service
+class FeeCalculator {
+    private final Map<String, ChannelFeePolicy> byChannel;
+
+    FeeCalculator(List<ChannelFeePolicy> policies) {   // Spring tiêm mọi bean cùng kiểu
+        this.byChannel = policies.stream()
+            .collect(Collectors.toMap(ChannelFeePolicy::channel, p -> p));
+        // hai bean cùng channel: toMap ném IllegalStateException ngay lúc khởi động
+    }
+}
+~~~
+
+Vì sao không dùng thẳng {{Map<String, FeePolicy>}} với key là tên bean? Tên bean mặc định sinh từ tên class (class {{PercentCardFee}} thành bean {{percentCardFee}}). Ai đó đổi tên class khi refactor là key đổi theo, và lỗi chỉ lộ ra khi có giao dịch thật. Key nghiệp vụ do strategy tự khai báo bền hơn, và khi trùng key thì ứng dụng **từ chối khởi động** thay vì âm thầm ghi đè.
+
+### Strategy, State hay Factory Method?
+
+Ba pattern này hay bị nhầm vì đều có "một interface, nhiều class con". Chúng khác nhau ở câu hỏi mà mỗi pattern trả lời:
+
+| Tiêu chí | Strategy | State | Factory Method |
+|---|---|---|---|
+| Nhóm | Hành vi (behavioral) | Hành vi (behavioral) | Khởi tạo (creational) |
+| Câu hỏi trả lời | Làm việc này theo cách nào? | Object đang ở trạng thái nào, nên phản ứng ra sao? | Tạo object loại nào? |
+| Ai chọn implementation | Client, cấu hình hoặc registry, từ bên ngoài | Chính object tự chuyển state sau mỗi hành động | Lớp con của creator |
+| Các implementation có biết nhau? | Không, hoàn toàn độc lập | Có, state biết state kế tiếp | Không liên quan |
+| Đổi khi nào | Mỗi lời gọi có thể dùng strategy khác | Tự đổi theo vòng đời | Khi cần tạo object mới |
+| Ví dụ | Phí theo kênh thanh toán | Đơn hàng CREATED → PAID → SHIPPED | Creator tạo EmailSender hoặc SmsSender |
+
+Mẹo phân biệt nhanh: nếu các class con không bao giờ gọi kiểu {{setState(...)}} để đổi chính Context thì đó không phải State; nếu class con trả về một object mới thay vì tự làm việc thì đó là Factory. Hai pattern còn hay đi cùng nhau: factory hoặc registry **chọn** strategy, strategy **làm** việc.
+
+### Trong JDK và Spring
+
+- {{Comparator}} là strategy kinh điển: trong {{list.sort(Comparator.comparing(Order::amount))}}, thuật toán sort là Context, cách so sánh là strategy được truyền vào.
+- {{RejectedExecutionHandler}} của {{ThreadPoolExecutor}}: {{AbortPolicy}} (mặc định, ném {{RejectedExecutionException}}), {{CallerRunsPolicy}}, {{DiscardPolicy}}, {{DiscardOldestPolicy}}. Cùng một Context (pool đầy và hàng đợi đầy), bốn chiến lược xử lý.
+- Spring Security {{PasswordEncoder}}: {{BCryptPasswordEncoder}}, {{Argon2PasswordEncoder}}… Còn {{DelegatingPasswordEncoder}} là Context chọn encoder theo tiền tố id lưu cùng chuỗi hash, đúng mô hình registry ở trên.
+
+### Khi nào Strategy là over-engineering
+
+Pattern có chi phí: thêm interface, thêm file, thêm một tầng gián tiếp mỗi khi đọc code. Nó không đáng khi:
+- **Chỉ 2–3 nhánh, ổn định nhiều năm** (ví dụ phí nội địa và quốc tế): một if-else hoặc switch rõ ràng dễ đọc hơn năm file.
+- **Tập loại đóng kín, logic một dòng**: enum có method là đủ, và compiler nhắc khi thêm hằng mới mà quên cài đặt hành vi:
+
+~~~java
+enum Channel {
+    WALLET { long fee(long a) { return 1_100; } },
+    BANK_TRANSFER { long fee(long a) { return a < 500_000 ? 0 : 3_300; } };
+
+    abstract long fee(long amount);       // mỗi hằng bắt buộc tự cài đặt
+}
+~~~
+
+- **Chỉ có một implementation "phòng khi sau này"**: YAGNI. Tách interface khi cách làm thứ hai thật sự xuất hiện; IDE refactor việc này mất vài phút.
+- **Khác nhau chỉ ở tham số**: đừng tạo năm class cho năm con số; một class tham số hóa cộng năm dòng cấu hình là đủ.
+
+Quy tắc thực dụng: bắt đầu bằng if-else, nâng lên enum khi tập loại đã đóng, nâng lên Strategy cộng registry khi thêm loại trở thành việc thường xuyên, mỗi loại có logic hoặc dependency riêng (gọi API đối tác, đọc bảng biểu phí), hoặc cần đổi hành vi mà không deploy.
+
+### Bẫy production hay gặp
+
+- **Mặc định im lặng**: {{getOrDefault(channel, ZERO_FEE)}} hoặc nhánh else trả 0. Kênh mới bật ở frontend mà quên đăng ký chính sách thì hệ thống miễn phí âm thầm. Hãy ném exception có tên kênh, kèm metric đếm lỗi.
+- **Strategy giữ trạng thái trong singleton bean**: lưu số tiền của request hiện tại vào field của strategy là race condition, hai thread ghi đè lên nhau. Strategy phải stateless hoặc immutable; dữ liệu của request đi qua tham số.
+- **Tiền dùng double**: 0,1 + 0,2 không bằng đúng 0,3 trong số thực nhị phân. Dùng long theo đồng (hoặc {{BigDecimal}} với {{RoundingMode}} rõ ràng), và quy tắc làm tròn phải khớp với bên đối soát.
+- **Ghi đè âm thầm khi trùng key**: {{map.put}} thay chính sách cũ mà không báo gì; dùng {{putIfAbsent}} hoặc {{Collectors.toMap}} để fail fast.
+- **Không biết giao dịch đã tính theo chính sách nào**: lưu tên chính sách và phiên bản biểu phí vào bản ghi giao dịch để đối soát và giải trình khiếu nại.
+
+Ví dụ đời thực (công ty hư cấu): PayNhanh bật kênh QR_PAY trên app nhưng backend chưa đăng ký chính sách phí, và hàm cũ còn nhánh else trả 0. Ba ngày sau, đối soát cuối tuần phát hiện 18.400 giao dịch không thu phí, thất thu 18.400 × 3.300 đ = 60.720.000 đ. Điều tra: log không có lỗi nào vì code "chạy đúng". Xử lý: chuyển sang registry ném {{IllegalArgumentException}} cho kênh lạ, thêm test lúc khởi động kiểm tra mọi kênh trong danh mục đều có chính sách, và cảnh báo khi metric lỗi phí lớn hơn 0. Kết quả: lần thêm kênh tiếp theo bị chặn ngay trên môi trường staging.
+
+### Liên hệ phỏng vấn
+
+Trả lời mẫu (khoảng 60–90 giây): "Khi một hàm có chuỗi if-else theo loại, ví dụ phí theo kênh thanh toán, và loại mới được thêm thường xuyên, tôi tách mỗi nhánh thành một strategy cùng hiện thực một interface như FeePolicy. Context chỉ tra registry theo key nghiệp vụ rồi ủy quyền, nên thêm kênh mới là thêm một class và đăng ký nó, không mở lại code đang chạy. Trong Spring tôi tiêm List các bean rồi dựng Map theo key do chính strategy khai báo; trùng key thì ứng dụng không khởi động, còn kênh lạ thì ném lỗi chứ không rơi về phí 0. Strategy khác State ở chỗ client chọn cách làm từ bên ngoài, còn State tự đổi theo vòng đời của object. Nhưng nếu chỉ có hai, ba nhánh ổn định thì tôi giữ if-else hoặc enum, vì pattern nào cũng có chi phí đọc hiểu."
+
+Interviewer hay hỏi tiếp:
+- Strategy khác Template Method thế nào? Strategy ghép bằng composition và đổi được lúc chạy; Template Method dùng kế thừa, khung các bước cố định trong lớp cha.
+- Làm sao đổi biểu phí mà không deploy? Đưa tham số vào DB hoặc cấu hình, cache có thời hạn, và lưu phiên bản biểu phí vào từng giao dịch.
+- Hai bean cùng xử lý một kênh thì sao? Fail fast lúc khởi động bằng {{Collectors.toMap}} hoặc kiểm tra trùng tường minh.
+
+> Senior tip: thước đo tốt nhất cho một Strategy là "pull request thêm kênh mới chạm vào bao nhiêu file cũ". Nếu câu trả lời là 0 (chỉ thêm class và một dòng cấu hình) thì thiết kế đúng; nếu vẫn phải sửa FeeCalculator hay một switch ở đâu đó thì abstraction đang rò rỉ.`,
+  exercises: [
+    {
+      title: 'Tính phí giao dịch theo kênh bằng FeePolicy và registry, thêm kênh mới không sửa FeeCalculator',
+      prompt: `Ví điện tử hư cấu PayNhanh cần tính phí giao dịch theo kênh. Interface {{FeePolicy}} có một method {{feeFor(long amount)}}; tiền và phí đều là số đồng kiểu long.
+
+Hãy cài đặt:
+- {{PercentFee(basisPoints, minFee)}}: phí = amount × basisPoints / 10.000, **làm tròn nửa lên** tới đồng, nhưng không thấp hơn {{minFee}}. Ví dụ 150 bps (1,5%) của 1.000.000 đ là 15.000 đ; của 333.333 đ là 4.999,995 nên thành 5.000 đ; của 100.000 đ là 1.500 đ nên nâng lên mức tối thiểu 2.000 đ. Với 110 bps (1,1%) và không có mức tối thiểu, 11.500 đ cho đúng 126,5 đ nên thành 127 đ. Hãy tính hoàn toàn bằng số nguyên: nhân với tỉ lệ kiểu double có thể lệch 1 đồng ở giá trị biên.
+- {{FlatFee(fee)}}: luôn trả {{fee}}, bất kể số tiền.
+- {{FreeBelowFee(threshold, fee)}}: trả 0 khi amount nhỏ hơn threshold, từ threshold trở lên trả {{fee}}.
+- {{FeeCalculator}} (Context): {{register(channel, policy)}} gắn chính sách cho một kênh; đăng ký trùng kênh phải ném {{IllegalStateException}} và giữ nguyên chính sách cũ. {{feeFor(channel, amount)}} ném {{IllegalArgumentException}} khi amount âm, hoặc khi kênh chưa đăng ký (thông báo phải chứa tên kênh); ngược lại ủy quyền cho chính sách của kênh.
+
+Yêu cầu thiết kế: {{FeeCalculator}} không được chứa if-else theo tên kênh. Test sẽ đăng ký thêm kênh BNPL bằng một lambda, và code của bạn phải chạy được mà không sửa gì. Có 10 test case.`,
+      starter: `interface FeePolicy {
+    // amount và phí đều tính bằng đồng (VND), amount >= 0
+    long feeFor(long amount);
+}
+
+// Phần trăm theo basis point (150 = 1,5%), làm tròn nửa lên tới đồng, không thấp hơn minFee
+class PercentFee implements FeePolicy {
+    private final long basisPoints;
+    private final long minFee;
+
+    PercentFee(long basisPoints, long minFee) {
+        this.basisPoints = basisPoints;
+        this.minFee = minFee;
+    }
+
+    public long feeFor(long amount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+// Phí cố định, không phụ thuộc số tiền
+class FlatFee implements FeePolicy {
+    private final long fee;
+
+    FlatFee(long fee) { this.fee = fee; }
+
+    public long feeFor(long amount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+// Miễn phí khi amount < threshold, từ threshold trở lên thu fee
+class FreeBelowFee implements FeePolicy {
+    private final long threshold;
+    private final long fee;
+
+    FreeBelowFee(long threshold, long fee) {
+        this.threshold = threshold;
+        this.fee = fee;
+    }
+
+    public long feeFor(long amount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+// Context: chỉ tra registry rồi ủy quyền, không biết công thức của kênh nào
+class FeeCalculator {
+    private final Map<String, FeePolicy> policies = new HashMap<>();
+
+    void register(String channel, FeePolicy policy) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long feeFor(String channel, long amount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static <T extends Throwable> T expect(Class<T> type, Runnable r) {
+        try { r.run(); }
+        catch (Throwable t) {
+            if (type.isInstance(t)) return type.cast(t);
+            throw new AssertionError("expected " + type.getSimpleName() + " got " + t);
+        }
+        throw new AssertionError("expected " + type.getSimpleName() + " but nothing was thrown");
+    }
+    static FeeCalculator standard() {
+        FeeCalculator c = new FeeCalculator();
+        c.register("CARD", new PercentFee(150, 2_000));
+        c.register("WALLET", new FlatFee(1_100));
+        c.register("BANK_TRANSFER", new FreeBelowFee(500_000, 3_300));
+        return c;
+    }
+    public static void main(String[] args) {
+        check("percent fee 1.5% of 1,000,000 is 15,000", () -> eq(15_000L, new PercentFee(150, 2_000).feeFor(1_000_000)));
+        check("percent fee never goes below min fee", () -> eq(2_000L, new PercentFee(150, 2_000).feeFor(100_000)));
+        check("percent fee rounds half up to the dong, in exact integer math", () -> {
+            eq(5_000L, new PercentFee(150, 2_000).feeFor(333_333));
+            eq(127L, new PercentFee(110, 0).feeFor(11_500));   // 126,5 đ: double 11_500 * 0.011 cho 126.49999999999999
+        });
+        check("flat fee ignores the amount", () -> {
+            FeePolicy p = new FlatFee(1_100);
+            eq(1_100L, p.feeFor(50_000));
+            eq(1_100L, p.feeFor(5_000_000));
+        });
+        check("free below threshold, charged from threshold", () -> {
+            FeePolicy p = new FreeBelowFee(500_000, 3_300);
+            eq(0L, p.feeFor(499_999));
+            eq(3_300L, p.feeFor(500_000));
+        });
+        check("calculator delegates to the registered policy", () -> {
+            FeeCalculator c = standard();
+            eq(3_000L, c.feeFor("CARD", 200_000));
+            eq(1_100L, c.feeFor("WALLET", 200_000));
+            eq(0L, c.feeFor("BANK_TRANSFER", 200_000));
+            eq(3_300L, c.feeFor("BANK_TRANSFER", 2_000_000));
+        });
+        check("new policy plugs in without touching the calculator", () -> {
+            FeeCalculator c = standard();
+            c.register("BNPL", amount -> amount * 3 / 100);   // lambda: FeePolicy là functional interface
+            eq(30_000L, c.feeFor("BNPL", 1_000_000));
+            eq(15_000L, c.feeFor("CARD", 1_000_000));
+        });
+        check("unknown channel fails loudly instead of charging 0", () -> {
+            IllegalArgumentException e = expect(IllegalArgumentException.class, () -> standard().feeFor("CRYPTO", 100_000));
+            if (e.getMessage() == null || !e.getMessage().contains("CRYPTO")) throw new AssertionError("message should name the channel: " + e.getMessage());
+        });
+        check("duplicate channel is rejected and the first policy stays", () -> {
+            FeeCalculator c = standard();
+            expect(IllegalStateException.class, () -> c.register("CARD", new FlatFee(0)));
+            eq(15_000L, c.feeFor("CARD", 1_000_000));
+        });
+        check("negative amount is rejected by the calculator", () ->
+            expect(IllegalArgumentException.class, () -> standard().feeFor("WALLET", -1)));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `interface FeePolicy {
+    // amount và phí đều tính bằng đồng (VND), amount >= 0
+    long feeFor(long amount);
+}
+
+// Phần trăm theo basis point (150 = 1,5%), làm tròn nửa lên tới đồng, không thấp hơn minFee
+class PercentFee implements FeePolicy {
+    private final long basisPoints;
+    private final long minFee;
+
+    PercentFee(long basisPoints, long minFee) {
+        this.basisPoints = basisPoints;
+        this.minFee = minFee;
+    }
+
+    public long feeFor(long amount) {
+        // + 5_000 trước khi chia 10_000 = làm tròn nửa lên, toàn bộ bằng số nguyên
+        long fee = (amount * basisPoints + 5_000) / 10_000;
+        return Math.max(fee, minFee);
+    }
+}
+
+// Phí cố định, không phụ thuộc số tiền
+class FlatFee implements FeePolicy {
+    private final long fee;
+
+    FlatFee(long fee) { this.fee = fee; }
+
+    public long feeFor(long amount) {
+        return fee;
+    }
+}
+
+// Miễn phí khi amount < threshold, từ threshold trở lên thu fee
+class FreeBelowFee implements FeePolicy {
+    private final long threshold;
+    private final long fee;
+
+    FreeBelowFee(long threshold, long fee) {
+        this.threshold = threshold;
+        this.fee = fee;
+    }
+
+    public long feeFor(long amount) {
+        return amount < threshold ? 0 : fee;
+    }
+}
+
+// Context: chỉ tra registry rồi ủy quyền, không biết công thức của kênh nào
+class FeeCalculator {
+    private final Map<String, FeePolicy> policies = new HashMap<>();
+
+    void register(String channel, FeePolicy policy) {
+        Objects.requireNonNull(channel, "channel");
+        Objects.requireNonNull(policy, "policy");
+        // putIfAbsent trả về giá trị cũ nếu key đã có: không ghi đè âm thầm
+        if (policies.putIfAbsent(channel, policy) != null) {
+            throw new IllegalStateException("Duplicate fee policy for channel " + channel);
+        }
+    }
+
+    long feeFor(String channel, long amount) {
+        if (amount < 0) {
+            throw new IllegalArgumentException("amount must be >= 0, got " + amount);
+        }
+        FeePolicy policy = policies.get(channel);
+        if (policy == null) {
+            // Không có default "phí 0": kênh lạ phải lỗi to, không được miễn phí âm thầm
+            throw new IllegalArgumentException("No fee policy for channel " + channel);
+        }
+        return policy.feeFor(amount);
+    }
+}`,
+      hints: [
+        'Làm tròn nửa lên bằng số nguyên: cộng thêm một nửa mẫu số trước khi chia, tức {{(amount * basisPoints + 5_000) / 10_000}}, rồi lấy {{Math.max}} với {{minFee}}.',
+        '{{Map.putIfAbsent}} trả về giá trị cũ (khác null) nếu key đã tồn tại và không ghi đè: dùng nó để phát hiện đăng ký trùng.',
+        'Kiểm tra amount âm ở Context một lần, đừng lặp lại trong từng strategy; kênh lạ thì {{get}} trả null, khi đó ném lỗi thay vì trả 0.',
+      ],
+      explain: `**Lời giải:** mỗi Concrete Strategy chỉ chứa đúng công thức của mình. {{PercentFee}} tính {{(amount * basisPoints + 5_000) / 10_000}}: cộng 5.000 (một nửa của 10.000) trước khi chia nguyên là cách làm tròn nửa lên mà không cần double, sau đó {{Math.max(fee, minFee)}} áp mức tối thiểu. {{FlatFee}} trả hằng số, {{FreeBelowFee}} so sánh với ngưỡng (đúng ngưỡng 500.000 đ là bắt đầu thu phí).
+
+{{FeeCalculator}} giữ một {{HashMap<String, FeePolicy>}}. {{register}} dùng {{putIfAbsent}}: kết quả khác null nghĩa là kênh đã có chính sách, ném {{IllegalStateException}} và map không đổi. {{feeFor}} kiểm tra amount âm, tra map, kênh lạ thì ném {{IllegalArgumentException}} có tên kênh, còn lại ủy quyền. Vì Context chỉ biết interface, test đăng ký lambda {{amount -> amount * 3 / 100}} cho BNPL mà không cần sửa dòng nào: đó chính là Open/Closed.
+
+### Lỗi hay gặp
+- **Chia nguyên cắt phần lẻ**: {{amount * basisPoints / 10_000}} cho 4.999 đ thay vì 5.000 đ với 333.333 đ.
+- **Nhân với tỉ lệ double rồi {{Math.round}}**: 0,011 không biểu diễn chính xác trong nhị phân, nên {{11_500 * (110 / 10_000.0)}} cho 126.49999999999999 và {{Math.round}} ra 126 thay vì 127. Lệch 1 đồng là đủ để đối soát báo chênh; test thứ ba bắt đúng trường hợp này. Giữ toàn bộ phép tính bằng số nguyên.
+- **{{map.put}} khi đăng ký**: kênh trùng ghi đè chính sách cũ âm thầm, test "duplicate channel" bắt được lỗi này.
+- **{{getOrDefault(channel, a -> 0L)}}**: kênh lạ thành miễn phí, đúng sự cố mất tiền mô tả trong bài.
+- **Kiểm tra amount âm trong từng strategy**: lặp code, và lambda BNPL đăng ký từ bên ngoài không có kiểm tra đó. Bất biến chung của mọi chính sách thuộc về Context.
+- **Thêm if theo tên kênh vào FeeCalculator** "cho nhanh": phá đúng mục tiêu của bài.
+
+Về tràn số: với basisPoints không quá 10.000, phép nhân {{amount * basisPoints}} bằng long an toàn tới khoảng 9 × 10^14 đồng; số tiền lớn hơn thì dùng {{Math.multiplyExact}} để ném lỗi khi tràn, hoặc {{BigDecimal}}.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Hàm tính phí có 9 nhánh if-else theo kênh thanh toán, mỗi quý thêm 1–2 kênh. Sau khi refactor theo Strategy cộng registry, phần nào KHÔNG còn phải sửa khi thêm kênh mới?',
+      options: [
+        'Context {{FeeCalculator}}: nó chỉ tra registry và ủy quyền cho interface {{FeePolicy}}',
+        'Interface {{FeePolicy}}: phải thêm một method mới cho mỗi kênh',
+        'Mọi Concrete Strategy cũ: phải sửa và biên dịch lại vì chúng tham chiếu lẫn nhau',
+        'Không phần nào: Strategy chỉ đổi tên các nhánh if-else',
+      ],
+      answer: 0,
+      explain: 'Đúng là Context: nó phụ thuộc interface, nên kênh mới chỉ cần một class (hoặc lambda) mới và một dòng đăng ký. Interface không đổi theo số kênh; nếu phải thêm method cho mỗi kênh thì thiết kế đã sai. Các Concrete Strategy độc lập, không tham chiếu lẫn nhau (biết và chuyển sang class kế tiếp là đặc điểm của State, không phải Strategy). Và Strategy không chỉ đổi tên nhánh: nó chuyển việc chọn nhánh từ if-else sang dữ liệu (registry), nên code cũ đóng với sửa đổi.',
+    },
+    {
+      q: 'Trong Spring, bạn tiêm {{Map<String, FeePolicy>}} để chọn chính sách theo kênh, rồi tra bằng mã kênh. Rủi ro chính của cách này là gì?',
+      options: [
+        'Spring không hỗ trợ tiêm Map, ứng dụng sẽ không khởi động',
+        'Tra Map chậm dần thành O(n) khi có nhiều bean',
+        'Key của Map là tên bean sinh từ tên class; đổi tên class khi refactor thì key đổi theo và lỗi chỉ lộ ra khi có giao dịch thật',
+        'Bean trong Map luôn có scope prototype nên mỗi lần tra lại tạo object mới',
+      ],
+      answer: 2,
+      explain: 'Spring có tiêm Map với key là tên bean, nên phương án đầu sai. HashMap tra O(1) trung bình, số bean chính sách nhỏ, không có vấn đề hiệu năng. Scope của bean do khai báo của bean quyết định (mặc định singleton), không phụ thuộc việc tiêm vào Map. Rủi ro thật là key gắn với tên bean: cách an toàn là để strategy tự khai báo key nghiệp vụ qua một method như {{channel()}} và dựng Map bằng {{Collectors.toMap}}, trùng key thì fail fast lúc khởi động.',
+    },
+    {
+      q: 'Trường hợp nào áp dụng Strategy là over-engineering?',
+      options: [
+        'Mỗi quý thêm kênh thanh toán mới, mỗi kênh gọi API đối tác khác nhau',
+        'Biểu phí phải đổi được mà không deploy, tham số đọc từ DB',
+        'Cần test từng công thức phí độc lập, không phải đi qua cả hàm lớn',
+        'Chỉ có phí nội địa và phí quốc tế, hai nhánh ổn định nhiều năm, mỗi nhánh một dòng',
+      ],
+      answer: 3,
+      explain: 'Hai nhánh ổn định, mỗi nhánh một dòng: một if-else hoặc enum dễ đọc hơn interface cộng nhiều class, nên Strategy ở đây là thừa. Ba trường hợp còn lại đều là lý do chính đáng: thêm loại thường xuyên với dependency riêng, cần đổi hành vi bằng cấu hình, và cần test độc lập từng công thức.',
+    },
+  ],
+  related: ['patterns-004', 'patterns-020', 'patterns-008', 'patterns-003'],
+  tags: ['strategy', 'open-closed', 'fee-calculation', 'registry', 'spring-di'],
+  refs: [
+    { type: 'video', title: 'The Strategy Pattern Explained and Implemented in Java | Behavioral Design Patterns | Geekific', url: 'https://www.youtube.com/watch?v=Nrwj3gZiuJU', note: 'thay if-else bằng interface và các Concrete Strategy, ví dụ Java' },
+    { type: 'doc', title: 'Strategy Pattern', url: 'https://refactoring.guru/design-patterns/strategy', note: 'cấu trúc GoF, so sánh với State và Template Method' },
+  ],
+},
+{
+  id: 'lesson-patterns-017',
+  track: 'patterns',
+  order: 17,
+  title: 'Observer: subject phát sự kiện cho nhiều listener — thứ tự gọi, cô lập lỗi, gỡ đăng ký, và liên hệ Spring event với message broker',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Cài đặt được một event bus trong bộ nhớ: subscribe trả về handle hủy đăng ký, publish gọi listener theo thứ tự đăng ký',
+    'Cô lập lỗi để một listener ném exception không chặn các listener còn lại, đồng thời gom lỗi để log và đo',
+    'Xử lý an toàn việc listener tự hủy hoặc đăng ký thêm trong lúc đang publish, và phòng listener leak',
+    'So sánh Observer tự viết với Spring ApplicationEventPublisher/@EventListener và pub/sub qua message broker về độ tin cậy, thứ tự và coupling',
+  ],
+  body: `**Tóm tắt:** Observer cho phép một object (**subject**, còn gọi publisher) thông báo cho nhiều object khác (**observer**, còn gọi listener hoặc subscriber) khi có sự kiện, mà không cần biết chúng là ai hay làm gì. Listener tự đăng ký (subscribe) và tự gỡ (unsubscribe); subject chỉ giữ danh sách và gọi lần lượt. Cơ chế chỉ vài dòng code; phần khó nằm ở bốn câu hỏi production: gọi theo thứ tự nào, một listener lỗi thì sao, danh sách bị sửa giữa lúc đang phát thì sao, và ai gỡ listener khi nó hết đời.
+
+Ví dụ đời thường: bấm "đăng ký" một bản tin. Toà soạn không cần biết bạn là ai; có bài mới thì gửi cho mọi người trong danh sách. Bạn hủy đăng ký thì thôi nhận. Gửi cho một người bị lỗi (hộp thư đầy) thì toà soạn vẫn gửi tiếp cho người kế tiếp.
+
+Thuật ngữ dùng trong bài:
+- **Subject / publisher**: nơi phát sự kiện, ví dụ {{EventBus}} hoặc {{OrderService}}.
+- **Observer / listener / subscriber**: nơi nhận, hiện thực interface {{Listener}} với method {{onEvent(event)}}.
+- **Event**: dữ liệu mô tả "điều đã xảy ra", nên đặt tên ở thì quá khứ: {{OrderPlaced}}, {{PaymentFailed}}.
+
+### Vấn đề: OrderService gọi trực tiếp mọi bên quan tâm
+
+~~~java
+class OrderService {
+    void placeOrder(Order o) {
+        repository.save(o);
+        emailService.sendConfirmation(o);   // thêm bên quan tâm = sửa OrderService
+        loyaltyService.addPoints(o);        // loyalty sập thì đặt hàng thất bại theo
+        analytics.track("order_placed", o); // OrderService phụ thuộc ngày càng nhiều module
+    }
+}
+~~~
+
+Mỗi đội (email, loyalty, analytics) muốn biết "đơn đã đặt" đều phải sửa OrderService. Lớp này phụ thuộc ngày càng nhiều module, test phải mock tất cả, và lỗi của việc phụ (cộng điểm) làm hỏng việc chính (đặt hàng). Observer đảo chiều phụ thuộc: OrderService chỉ phát {{OrderPlaced}}, ai quan tâm thì tự đăng ký.
+
+### Cấu trúc: subject giữ danh sách, publish duyệt và gọi từng listener
+
+~~~flow
+title: Observer — sự kiện OrderPlaced
+dir: TB
+order[OrderService] -> bus[EventBus: subject]: publish(OrderPlaced)
+bus -> mail[EmailListener]: onEvent
+bus -> loyalty[LoyaltyListener]: onEvent
+bus -> audit[AuditListener]: onEvent
+mail --> queue[(Hàng đợi email)]: xếp thư
+~~~
+
+~~~java
+interface Listener<E> { void onEvent(E event); }
+
+class EventBus<E> {
+    // CopyOnWriteArrayList: vòng for duyệt trên snapshot, sửa danh sách giữa chừng không gây lỗi
+    private final List<Listener<E>> listeners = new CopyOnWriteArrayList<>();
+
+    Runnable subscribe(Listener<E> l) {
+        listeners.add(l);
+        return () -> listeners.remove(l);   // trả về "vé hủy" cho người đăng ký giữ
+    }
+
+    void publish(E event) {
+        for (Listener<E> l : listeners) {
+            l.onEvent(event);               // chạy đồng bộ, trên chính thread gọi publish
+        }
+    }
+}
+~~~
+
+Đây là phiên bản tối thiểu, còn ba lỗ hổng mà bài tập sẽ vá: lỗi của một listener làm dừng cả vòng lặp; {{remove(l)}} xoá theo equals nên khi cùng một listener được đăng ký hai lần, gọi "vé hủy" hai lần sẽ gỡ nhầm cả bản kia; và {{subscribe(null)}} chỉ nổ lúc publish, cách rất xa chỗ gây lỗi.
+
+Lưu ý: {{java.util.Observer}} và {{java.util.Observable}} đã deprecated từ Java 9, không dùng cho code mới. Tự viết interface như trên, hoặc dùng {{PropertyChangeSupport}} nếu chỉ cần theo dõi thay đổi thuộc tính.
+
+### Bẫy 1: một listener lỗi làm hỏng cả chuỗi
+
+Vòng for ở trên không có try/catch: listener thứ hai ném exception thì listener thứ ba **không bao giờ được gọi**, và exception bay ngược về {{placeOrder}}, có thể làm rollback cả đơn hàng chỉ vì dịch vụ cộng điểm đang bảo trì.
+
+~~~seq
+title: Publish OrderPlaced, listener thứ hai lỗi
+actors: OrderService | EventBus | Email | Loyalty | Audit
+OrderService -> EventBus: publish(OrderPlaced #1001)
+EventBus -> Email: onEvent
+Email --> EventBus: ok
+EventBus -> Loyalty: onEvent
+Loyalty --> EventBus: RuntimeException
+EventBus -> EventBus: ghi lỗi, gọi listener kế tiếp
+EventBus -> Audit: onEvent
+Audit --> EventBus: ok
+EventBus --> OrderService: trả về 1 lỗi đã gom
+~~~
+
+Cách xử lý: bọc **từng** lời gọi trong try/catch {{RuntimeException}}, gom lỗi lại, log kèm tên listener và tăng metric. Nhưng hãy nghĩ về **chính sách** trước: listener kiểu thông báo, cache, thống kê thì nên cô lập lỗi; còn bước kiểu "chặn đơn nếu nghi gian lận" mà lỗi phải dừng luồng thì không nên là listener, hãy gọi trực tiếp.
+
+Trong Spring: {{SimpleApplicationEventMulticaster}} mặc định không có {{ErrorHandler}}, nên exception từ một {{@EventListener}} đồng bộ ném thẳng về chỗ gọi {{publishEvent}} và các listener sau trong lần phát đó không chạy. Muốn cô lập thì khai báo bean tên {{applicationEventMulticaster}} có cấu hình ErrorHandler, hoặc tự try/catch trong listener.
+
+### Bẫy 2: thứ tự gọi
+
+Danh sách kiểu List giữ thứ tự đăng ký, nên listener đăng ký trước được gọi trước. Nhưng thứ tự đăng ký thường phụ thuộc thứ tự khởi tạo bean hay thứ tự nạp module, và một thay đổi vô hại ở chỗ khác có thể đảo nó. Quy tắc: **listener không được phụ thuộc vào nhau**. Nếu bước B thật sự cần kết quả của bước A thì đó là một pipeline có thứ tự (Chain of Responsibility hoặc gọi tuần tự), không phải hai listener ngang hàng. Spring cho phép đặt {{@Order}} trên method {{@EventListener}} khi cần, nhưng hãy coi đó là ngoại lệ có ghi chú, không phải công cụ điều phối nghiệp vụ.
+
+### Bẫy 3: sửa danh sách khi đang publish (re-entrancy)
+
+Ba tình huống rất đời thường:
+- Listener "chỉ nghe một lần" tự hủy đăng ký ngay trong {{onEvent}}.
+- Listener đăng ký thêm listener khác khi nhận sự kiện (ví dụ mở một phiên theo dõi).
+- Listener phát tiếp một sự kiện khác trên cùng bus (publish lồng nhau).
+
+Với {{ArrayList}} và vòng for-each, hai tình huống đầu ném {{ConcurrentModificationException}}: iterator thấy danh sách đã bị sửa (bộ đếm modCount đổi) ở lần {{next()}} kế tiếp. Tệ hơn, lỗi này **không ổn định**: nếu listener tự gỡ đúng lúc nó đứng áp chót trong danh sách, {{hasNext()}} trả false, vòng lặp kết thúc sớm mà không ném gì, và listener cuối bị bỏ qua âm thầm.
+
+Giải pháp là duyệt trên **snapshot**: sao chép danh sách trước khi duyệt ({{new ArrayList<>(listeners)}}; nếu nhiều thread cùng dùng bus thì bước sao chép và mọi lần sửa phải cùng một lock), hoặc dùng {{CopyOnWriteArrayList}} (mỗi lần sửa tạo mảng mới, iterator đang chạy giữ mảng cũ). Ngữ nghĩa cần chốt rõ: listener thêm vào giữa lúc publish chỉ nhận từ sự kiện **sau**; listener bị gỡ giữa chừng vẫn có thể nhận nốt sự kiện hiện tại. CopyOnWriteArrayList hợp với danh sách đọc nhiều, sửa ít, đúng đặc điểm của listener; nếu đăng ký và hủy liên tục hàng nghìn lần mỗi giây thì chi phí copy mảng trở nên đáng kể.
+
+Publish lồng nhau có vấn đề riêng: sự kiện thứ hai được xử lý **trước khi** các listener còn lại nhận sự kiện thứ nhất (đệ quy theo chiều sâu), nên thứ tự quan sát bị xáo trộn, và hai listener phát qua lại có thể đệ quy tới StackOverflowError. Nhiều event bus giải quyết bằng hàng đợi: sự kiện phát từ bên trong listener được xếp vào cuối hàng và chỉ xử lý sau khi sự kiện hiện tại đã phát xong.
+
+### Bẫy 4: listener leak
+
+Subject thường sống lâu (bus singleton, bean Spring), còn listener thường sống ngắn (một phiên WebSocket, một màn hình, một request). Subject giữ **tham chiếu mạnh** tới listener, và qua listener giữ luôn mọi thứ nó tham chiếu: lambda giữ các biến nó bắt (ví dụ {{session}}) và cả {{this}} nếu thân lambda dùng field hay method của object bao quanh; anonymous inner class (không static) thì luôn giữ object bao quanh. Quên hủy đăng ký thì GC không bao giờ thu hồi được: heap tăng dần, publish chậm dần vì phải gọi cả nghìn listener đã chết, và listener chết còn cố ghi vào kết nối đã đóng.
+
+~~~java
+Runnable cancel = bus.subscribe(event -> session.send(event));
+try {
+    handleSession(session);
+} finally {
+    cancel.run();            // luôn gỡ, kể cả khi handleSession ném exception
+}
+~~~
+
+Biến thể gọn hơn: cho {{subscribe}} trả về một {{AutoCloseable}} để dùng try-with-resources. Còn {{WeakReference}} tới listener? Nghe hấp dẫn nhưng có bẫy ngược: một lambda chỉ được bus giữ qua weak reference có thể bị GC thu hồi bất cứ lúc nào, và listener âm thầm ngừng nhận sự kiện. Gỡ đăng ký tường minh vẫn là cách đáng tin nhất, kèm một metric "số listener đang đăng ký" để phát hiện leak sớm.
+
+Ví dụ đời thực (công ty hư cấu): dashboard giá của sàn **TradeLua** đẩy giá qua WebSocket. Mỗi kết nối đăng ký một listener vào {{PriceBus}} nhưng chỉ gỡ khi người dùng bấm "Thoát", không gỡ khi mất mạng. Sau 3 ngày, bus giữ khoảng 41.000 listener trong khi chỉ có 2.300 kết nối thật; thời gian mỗi lần publish tăng từ 2 ms lên 180 ms, và old gen tăng đều mỗi ngày dù Full GC vẫn chạy. Heap dump cho thấy {{CopyOnWriteArrayList}} của bus giữ hàng chục nghìn lambda, mỗi lambda giữ một session đã đóng. Sửa: gỡ listener trong callback đóng kết nối (với mọi lý do đóng) và thêm gauge số listener. Sau deploy, số listener bám sát số kết nối và publish quay về khoảng 2 ms.
+
+### Bẫy 5: listener chạy trên thread của ai?
+
+Listener đồng bộ chạy trên thread của publisher: listener gửi email mất 2 giây thì {{placeOrder}} chậm thêm 2 giây. Đẩy listener sang executor (trong Spring là {{@Async}} kèm {{@EnableAsync}}) giúp publisher trả về nhanh, nhưng mất ba thứ: transaction và ThreadLocal của thread gọi, thứ tự giữa các sự kiện, và exception không còn quay về publisher (phải tự log và xử lý).
+
+### Observer tự viết, Spring event hay message broker?
+
+| Tiêu chí | Observer tự viết | Spring ApplicationEventPublisher + @EventListener | Pub/sub qua message broker |
+|---|---|---|---|
+| Phạm vi | Trong một tiến trình, thường một module | Trong một ApplicationContext (một tiến trình) | Giữa nhiều service, nhiều máy |
+| Mặc định | Đồng bộ, trên thread gọi | Đồng bộ, trên thread gọi publishEvent; thêm @Async để chạy nền | Bất đồng bộ, consumer nhận sau |
+| Listener lỗi | Tùy cách bạn cài đặt | Mặc định ném về publisher, listener sau không chạy | Consumer retry hoặc đưa vào DLQ, producer không bị ảnh hưởng |
+| Sống sót khi tiến trình chết | Không | Không, sự kiện chỉ nằm trong RAM | Có, message lưu bền trên broker |
+| Thứ tự | Thứ tự đăng ký | @Order trên listener | Thường chỉ trong một partition, hoặc một queue có một consumer |
+| Gắn với transaction DB | Không | @TransactionalEventListener, phase mặc định AFTER_COMMIT | Cần transactional outbox để không lệch với DB |
+| Coupling | Biết interface Listener của subject | Chỉ biết kiểu event | Chỉ biết topic và schema message |
+
+Nguyên tắc chọn:
+- Cập nhật nội bộ, chấp nhận mất khi tiến trình chết (cache, metric, giao diện): Observer hoặc Spring event là đủ và rẻ.
+- Việc phụ sau khi DB commit trong cùng service (gửi email xác nhận): {{@TransactionalEventListener}} với phase AFTER_COMMIT. Nhớ rằng nếu tiến trình chết ngay sau commit thì email mất, và nếu không có transaction đang chạy thì listener này mặc định không được gọi (trừ khi bật {{fallbackExecution}}).
+- Việc **bắt buộc phải xảy ra**, hoặc service khác cần biết: ghi outbox trong cùng transaction rồi đẩy lên broker; consumer phải idempotent vì broker thường giao **ít nhất một lần** (at-least-once).
+
+### Khi nào KHÔNG dùng Observer
+
+- Các bước phải cùng thành công hoặc cùng thất bại (trừ tiền và ghi sổ cái): gọi trực tiếp trong cùng transaction; đi qua event làm luồng khó lần theo và khó rollback.
+- Chỉ có đúng một bên nghe và không có lý do để có bên thứ hai: gọi method trực tiếp rõ ràng hơn.
+- Cần kết quả trả về từ người nghe: đó là request/response, không phải thông báo.
+- Đừng biến mọi lời gọi thành event: luồng đi qua event khó lần theo bằng "Find usages", debug sự cố mất nhiều thời gian hơn.
+
+### Liên hệ phỏng vấn
+
+Trả lời mẫu (khoảng 90 giây): "Observer cho subject phát sự kiện mà không phụ thuộc người nghe: listener tự đăng ký và nhận lại một handle để hủy, subject chỉ duyệt danh sách và gọi. Khi cài đặt tôi chốt bốn điểm. Một, cô lập lỗi: try/catch từng listener, gom lỗi và log, để dịch vụ cộng điểm sập không làm hỏng đặt hàng. Hai, duyệt trên snapshot hoặc CopyOnWriteArrayList để listener tự hủy hay đăng ký thêm giữa chừng không gây ConcurrentModificationException. Ba, listener không được phụ thuộc thứ tự của nhau; cần thứ tự thì đó là pipeline. Bốn, luôn gỡ đăng ký trong finally và theo dõi số listener để không leak. Trong Spring tôi dùng ApplicationEventPublisher với @EventListener cho việc nội bộ và @TransactionalEventListener AFTER_COMMIT cho việc sau commit, nhưng nhớ rằng mặc định nó đồng bộ và lỗi ném ngược về publisher. Còn việc bắt buộc phải xảy ra hoặc service khác cần biết thì tôi dùng outbox cộng message broker, vì event trong bộ nhớ mất khi tiến trình chết."
+
+Interviewer hay hỏi tiếp:
+- Publish event bên trong transaction rồi transaction rollback thì {{@EventListener}} thường có chạy không? Có: nó chạy ngay lúc publish, trước khi biết commit hay rollback; muốn chạy sau commit thì dùng {{@TransactionalEventListener}}.
+- Listener {{@Async}} kiểu void ném exception thì đi đâu? Không về publisher; Spring chuyển cho {{AsyncUncaughtExceptionHandler}}, bản mặc định chỉ ghi log.
+- Phát hiện listener leak trên production thế nào? Gauge số listener so với số phiên thật, và heap dump xem ai đang giữ tham chiếu.
+
+> Senior tip: đặt gauge "số listener đang đăng ký" và histogram "thời gian một lần publish" ngay từ ngày đầu. Listener leak và listener chậm là hai sự cố Observer hay gặp nhất trên production, và cả hai đều hiện rõ trên hai biểu đồ này trước khi người dùng kịp phàn nàn.`,
+  exercises: [
+    {
+      title: 'Viết EventBus có subscribe/unsubscribe an toàn, cô lập lỗi và không leak listener',
+      prompt: `Viết {{EventBus}} trong bộ nhớ cho sự kiện dạng chuỗi (ví dụ "OrderPlaced#1001"). Interface {{Listener}} có method {{onEvent(String event)}}.
+
+Yêu cầu:
+- {{subscribe(listener)}}: thêm listener và trả về một {{Runnable}} để hủy đăng ký. Listener null phải bị từ chối **ngay** bằng {{NullPointerException}}. Cùng một listener đăng ký hai lần là **hai bản đăng ký** độc lập (được gọi hai lần mỗi sự kiện). Runnable hủy chỉ gỡ đúng bản đăng ký của nó; gọi nhiều lần vẫn an toàn và không gỡ nhầm bản khác.
+- {{publish(event)}}: gọi mọi listener đang đăng ký đúng **thứ tự đăng ký**, mỗi listener đúng một lần. Danh sách listener được **chốt lúc bắt đầu publish**: listener đăng ký thêm trong lúc publish chỉ nhận từ sự kiện sau; listener tự hủy trong {{onEvent}} không được gây {{ConcurrentModificationException}}. Listener ném {{RuntimeException}} không được chặn các listener sau; publish trả về danh sách các exception đã bắt theo thứ tự xảy ra (danh sách rỗng nếu không có lỗi).
+- {{listenerCount()}}: số bản đăng ký còn hiệu lực.
+
+Có 9 test case, trong đó có một vòng 1.000 request đăng ký listener tạm rồi hủy trong finally để kiểm tra không leak. Test này dùng reflection đếm phần tử trong các field Collection, Map và mảng của {{EventBus}}, nên hủy đăng ký phải **gỡ hẳn** bản đăng ký khỏi bus, không chỉ đánh dấu "inactive" rồi bỏ qua lúc publish.`,
+      starter: `interface Listener {
+    void onEvent(String event);
+}
+
+class EventBus {
+    // Gợi ý: mỗi lần subscribe nên có một "bản đăng ký" riêng để hủy đúng bản đó
+
+    // Đăng ký listener (null bị từ chối ngay). Trả về hàm hủy đăng ký: gọi nhiều lần vẫn an toàn
+    // và chỉ gỡ đúng lần đăng ký này.
+    Runnable subscribe(Listener listener) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    // Gọi mọi listener đang đăng ký, đúng thứ tự đăng ký. Danh sách được chốt lúc bắt đầu publish.
+    // Listener ném RuntimeException không chặn các listener sau; trả về danh sách lỗi theo thứ tự.
+    List<RuntimeException> publish(String event) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    // Số lần đăng ký còn hiệu lực
+    int listenerCount() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    // Số phần tử bus thật sự giữ: cộng size của các field Collection/Map và số ô khác null của field mảng
+    static int retained(Object bus) {
+        int n = 0;
+        for (java.lang.reflect.Field f : bus.getClass().getDeclaredFields()) {
+            if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+            try {
+                f.setAccessible(true);
+                Object v = f.get(bus);
+                if (v instanceof Collection<?> c) n += c.size();
+                else if (v instanceof Map<?, ?> m) n += m.size();
+                else if (v instanceof Object[] arr) for (Object o : arr) if (o != null) n++;
+            } catch (IllegalAccessException e) {
+                throw new AssertionError(e);
+            }
+        }
+        return n;
+    }
+    public static void main(String[] args) {
+        check("listeners are called in registration order", () -> {
+            EventBus bus = new EventBus();
+            List<String> calls = new ArrayList<>();
+            bus.subscribe(e -> calls.add("A"));
+            bus.subscribe(e -> calls.add("B"));
+            bus.subscribe(e -> calls.add("C"));
+            eq(List.of(), bus.publish("OrderPlaced#1001"));
+            eq(List.of("A", "B", "C"), calls);
+        });
+        check("every event reaches a listener exactly once", () -> {
+            EventBus bus = new EventBus();
+            List<String> seen = new ArrayList<>();
+            bus.subscribe(seen::add);
+            bus.publish("e1");
+            bus.publish("e2");
+            bus.publish("e3");
+            eq(List.of("e1", "e2", "e3"), seen);
+        });
+        check("unsubscribed listener is no longer called", () -> {
+            EventBus bus = new EventBus();
+            AtomicInteger a = new AtomicInteger(), b = new AtomicInteger();
+            Runnable cancelA = bus.subscribe(e -> a.incrementAndGet());
+            bus.subscribe(e -> b.incrementAndGet());
+            bus.publish("e1");
+            cancelA.run();
+            eq(1, bus.listenerCount());
+            bus.publish("e2");
+            eq(1, a.get());
+            eq(2, b.get());
+        });
+        check("failing listeners do not stop the others, errors kept in order", () -> {
+            EventBus bus = new EventBus();
+            List<String> calls = new ArrayList<>();
+            bus.subscribe(e -> calls.add("email"));
+            bus.subscribe(e -> { throw new IllegalStateException("loyalty down"); });
+            bus.subscribe(e -> calls.add("audit"));
+            bus.subscribe(e -> { throw new IllegalArgumentException("sms down"); });
+            List<RuntimeException> errors = bus.publish("OrderPlaced#1001");
+            eq(List.of("email", "audit"), calls);
+            eq(2, errors.size());
+            eq("loyalty down", errors.get(0).getMessage());
+            eq("sms down", errors.get(1).getMessage());
+        });
+        check("cancel is idempotent and removes only its own registration", () -> {
+            EventBus bus = new EventBus();
+            AtomicInteger n = new AtomicInteger();
+            Listener same = e -> n.incrementAndGet();
+            Runnable first = bus.subscribe(same);
+            bus.subscribe(same);                 // cùng listener đăng ký hai lần = hai bản đăng ký
+            eq(2, bus.listenerCount());
+            first.run();
+            first.run();                         // hủy lần hai không được gỡ bản đăng ký còn lại
+            eq(1, bus.listenerCount());
+            bus.publish("e1");
+            eq(1, n.get());
+        });
+        check("listener may unsubscribe itself while publishing", () -> {
+            EventBus bus = new EventBus();
+            AtomicInteger once = new AtomicInteger(), other = new AtomicInteger();
+            Runnable[] handle = new Runnable[1];
+            handle[0] = bus.subscribe(e -> { once.incrementAndGet(); handle[0].run(); });
+            bus.subscribe(e -> other.incrementAndGet());
+            bus.subscribe(e -> other.incrementAndGet());
+            eq(List.of(), bus.publish("e1"));
+            eq(List.of(), bus.publish("e2"));
+            eq(1, once.get());
+            eq(4, other.get());
+            eq(2, bus.listenerCount());
+        });
+        check("listener added during publish starts from the next event", () -> {
+            EventBus bus = new EventBus();
+            List<String> late = new ArrayList<>();
+            AtomicInteger added = new AtomicInteger();
+            bus.subscribe(e -> { if (added.getAndIncrement() == 0) bus.subscribe(x -> late.add(x)); });
+            bus.subscribe(e -> { });
+            eq(List.of(), bus.publish("e1"));
+            eq(List.of(), late);
+            bus.publish("e2");
+            eq(List.of("e2"), late);
+        });
+        check("short-lived subscriptions released in finally do not leak", () -> {
+            EventBus bus = new EventBus();
+            bus.subscribe(e -> { });             // listener sống suốt đời ứng dụng
+            int base = retained(bus);
+            AtomicInteger handled = new AtomicInteger();
+            for (int i = 0; i < 1000; i++) {
+                Runnable cancel = bus.subscribe(e -> handled.incrementAndGet());
+                try {
+                    bus.publish("request-" + i);
+                } finally {
+                    cancel.run();
+                }
+            }
+            eq(1, bus.listenerCount());
+            eq(1000, handled.get());
+            int extra = retained(bus) - base;    // chỉ đánh dấu "inactive" mà không gỡ thì extra = 1000
+            if (extra > 100) throw new AssertionError("bus still holds " + extra + " cancelled registrations");
+        });
+        check("null listener is rejected at subscribe time", () -> {
+            EventBus bus = new EventBus();
+            try {
+                bus.subscribe(null);
+            } catch (NullPointerException expected) {
+                eq(0, bus.listenerCount());
+                return;
+            }
+            throw new AssertionError("expected NullPointerException");
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `interface Listener {
+    void onEvent(String event);
+}
+
+class EventBus {
+    // Bọc mỗi lần đăng ký trong một object riêng: hủy theo identity, không theo equals của listener
+    private static final class Registration {
+        final Listener listener;
+        Registration(Listener listener) { this.listener = listener; }
+    }
+
+    // Copy-on-write: mỗi lần sửa tạo mảng mới, vòng for đang chạy vẫn duyệt bản cũ (snapshot)
+    private final List<Registration> registrations = new CopyOnWriteArrayList<>();
+
+    Runnable subscribe(Listener listener) {
+        Objects.requireNonNull(listener, "listener");   // lỗi ngay ở chỗ đăng ký, không đợi tới lúc publish
+        Registration reg = new Registration(listener);
+        registrations.add(reg);
+        return () -> registrations.remove(reg);         // gọi lần hai: không còn reg nên không gỡ nhầm ai
+    }
+
+    List<RuntimeException> publish(String event) {
+        List<RuntimeException> errors = new ArrayList<>();
+        for (Registration reg : registrations) {
+            try {
+                reg.listener.onEvent(event);
+            } catch (RuntimeException e) {
+                errors.add(e);                           // cô lập lỗi, listener sau vẫn được gọi
+            }
+        }
+        return errors;
+    }
+
+    int listenerCount() {
+        return registrations.size();
+    }
+}`,
+      hints: [
+        'Đừng lưu thẳng listener: bọc mỗi lần subscribe trong một object nhỏ (ví dụ {{Registration}}) không override equals. Runnable hủy gọi {{remove(reg)}}: so sánh theo identity nên chỉ gỡ đúng bản đó, lần gọi thứ hai không còn gì để gỡ.',
+        '{{CopyOnWriteArrayList}} cho iterator duyệt trên snapshot: thêm hoặc gỡ phần tử trong lúc duyệt không ném ConcurrentModificationException và không ảnh hưởng vòng lặp hiện tại.',
+        'Đặt try/catch RuntimeException quanh **từng** lời gọi {{onEvent}} bên trong vòng for, không phải quanh cả vòng for.',
+      ],
+      explain: `**Lời giải:** mỗi lần {{subscribe}} tạo một {{Registration}} riêng bọc listener và thêm vào {{CopyOnWriteArrayList}}. Runnable trả về đóng gói đúng object đó: {{registrations.remove(reg)}} so sánh bằng equals mặc định của Object (tức identity), nên chỉ gỡ bản đăng ký của chính nó; gọi lần hai thì {{remove}} không tìm thấy gì và trả false, không gỡ nhầm bản còn lại. {{Objects.requireNonNull}} ở đầu {{subscribe}} làm lỗi nổ ngay tại chỗ đăng ký sai, stack trace chỉ đúng thủ phạm.
+
+{{publish}} duyệt CopyOnWriteArrayList: iterator giữ mảng tại thời điểm bắt đầu, nên listener tự hủy hay đăng ký thêm giữa chừng chỉ tạo mảng mới cho lần publish sau. Mỗi lời gọi được bọc try/catch riêng, lỗi được thêm vào danh sách trả về, vòng lặp đi tiếp. Thứ tự đăng ký được giữ vì List luôn thêm vào cuối.
+
+### Lỗi hay gặp
+- **ArrayList + for-each**: listener tự hủy hoặc đăng ký thêm làm iterator ném {{ConcurrentModificationException}}. Nếu listener tự hủy đang đứng áp chót thì vòng lặp lại kết thúc sớm, listener cuối bị bỏ qua mà không có lỗi nào.
+- **{{listeners.remove(listener)}}**: xoá theo equals của listener; cùng một listener đăng ký hai lần thì gọi vé hủy hai lần sẽ gỡ cả bản còn lại (test "cancel is idempotent" bắt lỗi này).
+- **try/catch quanh cả vòng for**: listener nằm sau listener lỗi không bao giờ được gọi.
+- **Hủy bằng cờ "inactive" mà không gỡ khỏi danh sách**: {{listenerCount()}} có thể vẫn đúng, nhưng bus giữ tham chiếu mạnh tới mọi listener đã hủy, đúng kiểu leak ở Bẫy 4. Test leak đếm phần tử thật trong bus nên bắt được lỗi này.
+- **Bắt Throwable**: nuốt cả Error như OutOfMemoryError là ý tồi; {{onEvent}} không khai báo checked exception nên bắt {{RuntimeException}} là đủ.
+- **Không kiểm tra null**: lỗi nổ lúc publish, có thể vài giờ sau, và stack trace chỉ về bus chứ không về chỗ đăng ký sai.
+
+Trên production còn nên log tên listener kèm lỗi, tăng metric theo listener, và cân nhắc executor riêng cho listener chậm. Sao chép {{new ArrayList<>(list)}} mỗi lần publish cũng đúng; nếu nhiều thread cùng dùng bus thì bước sao chép, subscribe và hủy phải cùng giữ một lock. CopyOnWriteArrayList gọn hơn và hợp với tải đọc nhiều, sửa ít.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Bus dùng {{ArrayList}} và vòng for-each. Trong ba listener, listener thứ nhất tự hủy đăng ký ngay trong {{onEvent}}. Điều gì xảy ra ở lần publish đó?',
+      options: [
+        'Không có gì: ArrayList tự điều chỉnh iterator khi phần tử bị xoá',
+        'Iterator ném ConcurrentModificationException ở lần next() kế tiếp, listener thứ hai và thứ ba không được gọi',
+        'Listener thứ nhất bị gọi thêm một lần nữa',
+        'Compiler báo lỗi vì danh sách bị sửa bên trong lambda',
+      ],
+      answer: 1,
+      explain: 'Iterator của ArrayList là fail-fast: thấy modCount đổi ở lần next() kế tiếp thì ném ConcurrentModificationException, nên các listener sau không được gọi. ArrayList không tự điều chỉnh iterator đang chạy (chỉ Iterator.remove() của chính iterator mới an toàn). Listener thứ nhất không bị gọi lại. Compiler không kiểm tra việc sửa danh sách lúc chạy. Cách sửa: duyệt snapshot hoặc dùng CopyOnWriteArrayList.',
+    },
+    {
+      q: 'Trong Spring với cấu hình mặc định, một method {{@EventListener}} đồng bộ ném RuntimeException. Hệ quả là gì?',
+      options: [
+        'Spring nuốt exception và chỉ ghi log mức DEBUG',
+        'Spring tự retry listener đó 3 lần rồi bỏ qua',
+        'Event được chuyển sang một listener dự phòng',
+        'Exception ném ngược về chỗ gọi publishEvent, và các listener sau trong cùng lần phát không chạy',
+      ],
+      answer: 3,
+      explain: 'SimpleApplicationEventMulticaster mặc định không có ErrorHandler và gọi các listener tuần tự trên thread của publisher, nên exception đi thẳng về publishEvent và dừng vòng phát. Spring không nuốt lỗi, không tự retry và không có khái niệm listener dự phòng. Muốn cô lập lỗi thì cấu hình ErrorHandler cho multicaster hoặc try/catch trong listener.',
+    },
+    {
+      q: 'Việc nào nên dùng transactional outbox cộng message broker thay vì Observer trong bộ nhớ?',
+      options: [
+        'Báo cho service kế toán ở tiến trình khác rằng đơn đã thanh toán, không được mất kể cả khi service đặt hàng chết ngay sau commit',
+        'Làm mới cache cục bộ khi cấu hình thay đổi',
+        'Tăng bộ đếm metric số đơn đang giữ trong RAM',
+        'Cập nhật giao diện khi một thuộc tính của form thay đổi',
+      ],
+      answer: 0,
+      explain: 'Việc đi qua ranh giới tiến trình và bắt buộc phải xảy ra cần sự kiện được lưu bền cùng transaction (outbox) rồi đẩy lên broker; Observer trong bộ nhớ mất sự kiện khi tiến trình chết. Ba phương án còn lại là cập nhật nội bộ, mất một lần khi crash cũng chấp nhận được, nên Observer hoặc Spring event là đủ và rẻ hơn nhiều.',
+    },
+    {
+      q: 'Dashboard WebSocket: heap old gen tăng đều mỗi ngày dù Full GC vẫn chạy, mỗi lần publish chậm dần, trong khi số người dùng online không đổi. Nguyên nhân khả dĩ nhất là gì?',
+      options: [
+        'JIT chưa kịp tối ưu vòng lặp publish',
+        'Kích thước event quá lớn',
+        'Listener của các kết nối đã đóng không được hủy đăng ký, bus giữ tham chiếu mạnh nên GC không thu hồi được',
+        'Thứ tự gọi listener bị đảo sau mỗi lần deploy',
+      ],
+      answer: 2,
+      explain: 'Bộ nhớ sống sót qua Full GC và tăng theo thời gian chứ không theo số người dùng là dấu hiệu leak; publish chậm dần vì danh sách listener (gồm cả listener chết) ngày càng dài. JIT tối ưu xong sau vài phút, không làm chậm dần theo ngày. Event lớn làm mỗi lần publish tốn hơn nhưng không làm heap tăng đều nếu số người dùng không đổi. Thứ tự listener không ảnh hưởng bộ nhớ.',
+    },
+  ],
+  related: ['patterns-015', 'patterns-009', 'spring-016', 'spring-067'],
+  tags: ['observer', 'event-bus', 'listener-leak', 'spring-events', 'concurrent-modification'],
+  refs: [
+    { type: 'video', title: 'The Observer Pattern Explained and Implemented in Java | Behavioral Design Patterns | Geekific', url: 'https://www.youtube.com/watch?v=-oLDJ2dbadA', note: 'vai trò subject/observer và cài đặt bằng Java thuần' },
+    { type: 'doc', title: 'Observer Pattern', url: 'https://refactoring.guru/design-patterns/observer', note: 'cấu trúc GoF và các biến thể publisher/subscriber' },
+    { type: 'doc', title: 'Spring Framework Reference: Additional Capabilities of the ApplicationContext (Standard and Custom Events)', url: 'https://docs.spring.io/spring-framework/reference/core/beans/context-introduction.html', note: 'mục events: ApplicationEventPublisher, @EventListener, @Order, @Async' },
+    { type: 'doc', title: 'Spring Framework: Transaction-bound Events', url: 'https://docs.spring.io/spring-framework/reference/data-access/transaction/event.html', note: '@TransactionalEventListener, phase AFTER_COMMIT và fallbackExecution' },
+  ],
+},
 );
