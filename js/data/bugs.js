@@ -17107,5 +17107,189 @@ for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
 Với câu "retry storm, cascading failure", ứng viên Senior thường dừng ở backoff + jitter. Ứng viên Lead cần nêu thêm: tích số lần thử qua các tầng, chỉ retry ở một tầng, truyền deadline và timeout giảm dần, metastable failure (bỏ nguyên nhân gốc mà hệ thống vẫn không hồi phục), retry budget và load shedding, và cách chứng minh bằng trace (đếm span) cùng metric từng tầng.`,
   related: ['microservices-132', 'microservices-177', 'microservices-008', 'microservices-059', 'api-073'],
   tags: ['retry storm', 'retry amplification', 'deadline propagation', 'timeout budget', 'exponential backoff', 'jitter', 'metastable failure', 'microservices', 'bug']
+},
+{
+  id: 'bug-081',
+  title: 'Đối soát giao dịch: 10.0 và 10.00 bị coi là khác nhau',
+  domain: 'Fintech / Đối soát',
+  level: 'mid',
+  severity: 'P2',
+  minutes: 20,
+  story: `**Bối cảnh dự án:** Service đối soát so khớp số tiền giao dịch giữa hệ thống ví và sao kê ngân hàng. Số tiền lưu dạng {{BigDecimal}} (để chính xác). Đối soát báo **1.200 bản ghi lệch** dù hai bên đều ghi cùng số tiền.
+
+**Nhiệm vụ của bạn:** Sửa {{ReconService.mismatch}} để coi hai {{BigDecimal}} bằng nhau khi giá trị bằng nhau, bất kể scale.`,
+  artifacts: [
+    { name: 'recon-log.txt', lang: 'text', content: `RECON 2026-12-01: total=120000 pairs, mismatched=1200
+sample: wallet=10.00 bank=10.0 -> NOT EQUAL (equals)
+sample: wallet=100.00 bank=100.00 -> EQUAL` }
+  ],
+  starter: `import java.math.*;
+
+// ===== Code cần sửa =====
+class ReconService {
+    /** Trả true nếu hai số tiền bằng nhau về giá trị. */
+    boolean sameAmount(BigDecimal a, BigDecimal b) {
+        return a.equals(b);          // BUG: equals so sánh cả scale
+    }
+}`,
+  tests: `import java.math.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+
+    public static void main(String[] args) {
+        ReconService s = new ReconService();
+        check("10_0_vs_10_00", s.sameAmount(new BigDecimal("10.0"), new BigDecimal("10.00")),
+            "10.0 và 10.00 phải bằng nhau");
+        check("100_vs_100_00", s.sameAmount(new BigDecimal("100"), new BigDecimal("100.00")),
+            "100 và 100.00 phải bằng nhau");
+        check("khac_gia_tri", !s.sameAmount(new BigDecimal("10.0"), new BigDecimal("10.1")),
+            "10.0 và 10.1 phải khác nhau");
+        check("null_an_toan", !s.sameAmount(null, new BigDecimal("1")), "null an toàn");
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference: `import java.math.*;
+
+class ReconService {
+    boolean sameAmount(BigDecimal a, BigDecimal b) {
+        if (a == null || b == null) return false;
+        return a.compareTo(b) == 0;   // chỉ so sánh giá trị, bỏ qua scale
+    }
+}`,
+  hints: [
+    'BigDecimal.equals so sánh cả giá trị và scale (số chữ số sau dấu phẩy).',
+    'Dùng compareTo == 0 để so sánh giá trị số học.',
+  ],
+  rootCause: `**BigDecimal.equals so sánh cả scale.** {{new BigDecimal("10.0").equals(new BigDecimal("10.00"))}} trả false vì scale khác nhau (1 vs 2), dù giá trị bằng nhau. Đối soát vì thế báo lệch.`,
+  fix: `### Cách sửa
+Dùng {{compareTo() == 0}}. Nếu cần chuẩn hoá scale, dùng {{stripTrailingZeros()}} hoặc {{setScale(2, RoundingMode.HALF_UP)}}.
+
+### Trên production thật
+- Chuẩn hoá scale về 2 chữ số ngay khi parse từ DB/API.
+- Dùng compareTo trong mọi so sánh số tiền.
+- Test các case scale khác nhau trong unit test.
+
+### Phòng ngừa
+- Quy ước scale cố định cho tiền (2 chữ số) khi lưu; so sánh bằng compareTo.
+- Code review: cấm equals trên BigDecimal trong module tiền.
+
+### Liên hệ phỏng vấn
+Câu hỏi về BigDecimal equals vs compareTo xuất hiện thường xuyên: nêu rõ equals so sánh cả scale, compareTo so sánh giá trị, và cách chuẩn hoá scale.
+
+### So sánh
+| Cách | Đúng | Ghi chú |
+|---|---|---|
+| equals | Không (so scale) | Sai cho tiền |
+| compareTo | Có | Chuẩn |
+| stripTrailingZeros | Có | Chuẩn hoá |
+
+Thêm giải thích chi tiết: luôn kiểm tra bảo toàn tổng và scale trong mọi phép toán tiền tệ, tránh sai lệch sổ sách.`,
+  related: [],
+  tags: ['BigDecimal', 'equals', 'compareTo', 'money']
+},
+{
+  id: 'bug-082',
+  title: 'Chia phí cho 3 phần: tổng lệch 1 đồng do HALF_UP',
+  domain: 'Fintech / Tính phí',
+  level: 'mid',
+  severity: 'P2',
+  minutes: 20,
+  story: `**Bối cảnh dự án:** Service tính phí chia đều một khoản phí cho nhiều người dùng. Phí 100.000đ chia cho 3 người, mỗi phần làm tròn HALF_UP đến 2 chữ số. Tổng các phần lệch 0.01đ so với gốc, gây sai lệch sổ sách.
+
+**Sự cố:** Đối soát phát hiện tổng phí thu được lệch vài đồng mỗi giao dịch.
+
+**Nhiệm vụ của bạn:** Sửa {{FeeSplitter.split}} để tổng các phần luôn bằng gốc.`,
+  artifacts: [
+    { name: 'fee-audit.txt', lang: 'text', content: `fee=100000.00, parts=3 -> 33333.33 x3 = 99999.99 (thiếu 0.01) -- doi soat phat hien lech` }
+  ],
+  starter: `import java.math.*;
+
+// ===== Code cần sửa =====
+class FeeSplitter {
+    /** Chia total thành n phần BigDecimal, scale 2, HALF_UP. */
+    java.util.List<BigDecimal> split(BigDecimal total, int n) {
+        java.util.List<BigDecimal> out = new java.util.ArrayList<>();
+        BigDecimal part = total.divide(BigDecimal.valueOf(n), 2, RoundingMode.HALF_UP);
+        for (int i = 0; i < n; i++) out.add(part);
+        return out;
+    }
+}`,
+  tests: `import java.math.*;
+import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    static BigDecimal sum(List<BigDecimal> xs) { BigDecimal s = BigDecimal.ZERO; for (BigDecimal x : xs) s = s.add(x); return s; }
+
+    public static void main(String[] args) {
+        FeeSplitter f = new FeeSplitter();
+        BigDecimal total = new BigDecimal("100000.00");
+        List<BigDecimal> r = f.split(total, 3);
+        check("tong_bang_goc", sum(r).compareTo(total) == 0, "tổng " + sum(r) + " != " + total);
+        check("so_phan", r.size() == 3, "phải 3 phần");
+        BigDecimal max = Collections.max(r), min = Collections.min(r);
+        check("chenh_lech_nho", max.subtract(min).compareTo(new BigDecimal("0.01")) <= 0, "chênh lệch quá lớn");
+        List<BigDecimal> one = f.split(new BigDecimal("55.55"), 1);
+        check("mot_phan", one.size() == 1 && one.get(0).compareTo(new BigDecimal("55.55")) == 0, "một phần phải bằng gốc");
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference: `import java.math.*;
+import java.util.*;
+
+class FeeSplitter {
+    java.util.List<BigDecimal> split(BigDecimal total, int n) {
+        java.util.List<BigDecimal> out = new java.util.ArrayList<>();
+        BigDecimal part = total.divide(BigDecimal.valueOf(n), 2, RoundingMode.HALF_UP);
+        BigDecimal sum = part.multiply(BigDecimal.valueOf(n - 1));
+        BigDecimal last = total.subtract(sum);   // phần cuối gánh phần lẻ
+        for (int i = 0; i < n - 1; i++) out.add(part);
+        out.add(last);
+        return out;
+    }
+}`,
+  hints: [
+    'Làm tròn từng phần độc lập làm tổng lệch.',
+    'Tính n-1 phần làm tròn, phần cuối = tổng - tổng các phần trước.',
+  ],
+  rootCause: `**Làm tròn mỗi phần độc lập.** {{part = total / n}} làm tròn HALF_UP cho mỗi phần; nhân lại bị lệch phần lẻ. Cần để phần cuối gánh phần lẻ.`,
+  fix: `### Cách sửa
+Tính n-1 phần làm tròn, phần cuối = tổng − tổng các phần trước, đảm bảo tổng khớp.
+
+### Trên production thật
+- Dùng BigDecimal cho mọi tiền, scale cố định.
+- Assert tổng các phần == gốc trước khi lưu DB.
+- Test property-based với nhiều giá trị ngẫu nhiên.
+
+### Phòng ngừa
+- Assert tổng các phần == gốc trước khi lưu.
+- Code review: mọi chia tiền phải kiểm tra bảo toàn tổng.
+
+### Liên hệ phỏng vấn
+Câu hỏi chia tiền/allocation: bảo toàn tổng, phần dư gán cho phần cuối, không dùng double.
+
+### So sánh
+| Cách | Đúng | Ghi chú |
+|---|---|---|
+| equals | Không (so scale) | Sai cho tiền |
+| compareTo | Có | Chuẩn |
+| stripTrailingZeros | Có | Chuẩn hoá |
+
+Thêm giải thích chi tiết: luôn kiểm tra bảo toàn tổng và scale trong mọi phép toán tiền tệ, tránh sai lệch sổ sách.
+
+Thêm: kiểm tra tổng các phần == gốc trước khi lưu, và scale cố định 2 chữ số.`,
+  related: [],
+  tags: ['BigDecimal', 'rounding', 'allocation', 'money']
 }
 );

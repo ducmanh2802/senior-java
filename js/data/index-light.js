@@ -5671,6 +5671,8 @@ window.DATA_INDEX = {
     ["bug-078","@Cacheable trả đối tượng mutable: caller sửa làm hỏng cache","senior",["spring"]],
     ["bug-079","Đổi điểm thưởng: batch Kafka chạy quá max.poll.interval.ms, pod khác xử lý lại, dedup chỉ nằm trong RAM nên khách bị trừ điểm hai lần","senior",["scenario","microservices"]],
     ["bug-080","Retry ở cả 3 tầng và không truyền deadline: app bỏ cuộc sau 3 giây, DB vẫn chạy 27 query cho mỗi request đã chết","lead",["microservices","api"]],
+    ["bug-081","Đối soát giao dịch: 10.0 và 10.00 bị coi là khác nhau","mid",[]],
+    ["bug-082","Chia phí cho 3 phần: tổng lệch 1 đồng do HALF_UP","mid",[]],
   ],
   sd: [
     {"id":"sd-001","title":"Chuyển tiền liên ngân hàng qua Napas"},
