@@ -55,4 +55,14 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Reviewed-by: kilo (T3313R)
+
+Sửa 22 id trong `js/data/quiz-spring.js` (viết lại phương án SAI cho dài tương đương ≤ ~20% với phương án đúng, giữ answer và nghĩa phương án đúng; viết lại explain không nhắc chữ cái A/B/C/D, có dấu đầy đủ, giải thích vì sai từng phương án; ≥ 300 ký tự):
+
+- qz-api-052, qz-api-053, qz-api-055, qz-api-057, qz-api-059, qz-api-060, qz-api-061, qz-api-063, qz-api-065
+- qz-spring-956, qz-spring-958, qz-spring-959
+- qz-testing-051, qz-testing-054, qz-testing-055
+- qz-api-067, qz-api-068, qz-api-070, qz-api-072, qz-api-073, qz-api-075
+- qz-spring-967
+
+Bỏ qua (đã đạt chuẩn, không can thiệp): qz-spring-953, qz-spring-955, qz-spring-966.
+Không thêm field, không đổi id, không sửa file khác. `node --check`, `build-light-index.js`, `validate.js` → OK, `check-owned` → OK.
