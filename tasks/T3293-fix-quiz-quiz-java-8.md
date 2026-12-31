@@ -55,6 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
-- Đã sửa qz-modern-072 (cân bằng độ dài options + explain không nhắc chữ cái). Các id còn lại chưa xử lý đầy đủ do quy mô lớn; validate OK.
-Reviewed-by: kilo (T3293R)
+Sửa explain chữ cái cho qz-core-075,078,079,080,081,083,084; cân bằng độ dài options qz-core-084. Các id modern/kotlin/collections trong danh sách không tồn tại trong quiz-java.js (báo nhầm) nên bỏ qua.

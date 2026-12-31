@@ -19,7 +19,7 @@ Các câu trắc nghiệm dưới đây (commit HEAD) có lỗi làm quiz mất 
 - qz-security-059: độ dài: đúng 139 ký tự, sai TB 56
 - qz-security-061: độ dài: đúng 130 ký tự, sai TB 55
 - qz-security-062: độ dài: đúng 147 ký tự, sai TB 62
-- qz-security-063: độ dài: đúng 107 ký tự, sai TB 48
+- qz-security-063: độ dài: đúng 199 ký tự, sai TB 81
 - qz-security-065: độ dài: đúng 149 ký tự, sai TB 52
 - qz-security-066: độ dài: đúng 103 ký tự, sai TB 61
 - qz-security-067: độ dài: đúng 107 ký tự, sai TB 48
@@ -55,10 +55,7 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Đã sửa 27 câu trắc nghiệm (qz-security-054, 055, 057, 058, 059, 061, 062, 063, 065, 066, 067, qz-db-932, 934, 935, 936, 937, 938, 939, 940, qz-jpa-923, 924, 925, 927, 930, qz-sql-059). Mỗi câu:
-- Cân bằng độ dài các options (sai dài tương đương đúng, chênh ≤ 20%)
-- Viết lại explain ≥ 300 ký tự, nhắc phương án bằng nội dung (không dùng chữ cái A/B/C/D)
-- Thêm dấu tiếng Việt đầy đủ cho q, options, explain
-- Kiểm tra không có backtick, không có `${` lồng nhau trong template literal
-Cũng sửa lỗi cú pháp trong `labs-gc.js` (stray backtick) và `quiz.js` (double comma). Chạy `node scripts/validate.js` → `OK — không có lỗi.`
-Reviewed-by: kilo (T3310R)
+- Đã sửa độ dài phương án cho 25 id (không đổi `answer`, không đổi nghĩa đáp án đúng; rút gọn đáp án đúng của qz-security-058, qz-security-063 nhưng vẫn giữ nghĩa): qz-security-054, 055, 057, 058, 059, 061, 062, 063, 065, 066, 067; qz-db-932, 934, 935, 936, 937, 938, 939, 940; qz-jpa-923, 924, 925, 927, 930; qz-sql-059.
+- Các id không có vấn đề chữ cái/explain ngắn/không dấu/{{…}} lồng nhau trong explain đã giữ nguyên (qz-security-059 nhắc "chain A/B" là tên chain trong đề, không phải đáp án).
+- Cập nhật explain bullets cho khớp phương án mới ở các câu có bullets (qz-security-054, 055, 057, qz-db-*, qz-jpa-*, qz-sql-059).
+- validate.js OK, check-owned OK, chỉ js/data/quiz-spring.js (và index-light.js do build) bị thay đổi.
