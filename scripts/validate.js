@@ -763,6 +763,13 @@ for (const g of sandbox.window.GLOSSARY || []) {
   inv.errors.forEach(m => err('invest.js', m));
 }
 
+// ---- Màn chơi thật: steps (js/data/steps-*.js), checked by scripts/check-steps.js ----
+{
+  const cs = require('./check-steps.js')();
+  cs.errors.forEach(m => err('steps', m));
+  (cs.warnings || []).forEach(m => warn('steps', m));
+}
+
 // ---- generated cross-links (js/data/related-index.js): stale = warning only (links still work, just miss new content) ----
 {
   const RI = require('./build-related-index.js');

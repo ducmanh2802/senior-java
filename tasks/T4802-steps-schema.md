@@ -1,6 +1,6 @@
 # T4802 — Màn chơi thật: schema steps, check-steps.js, renderer
 
-Status: TODO
+Status: DONE
 Agent: kilo
 After: T4801
 Owns: `scripts/check-steps.js`, `js/data/steps-core.js`, `scripts/validate.js`, `js/core/data-manifest.js`, `js/views/play.js`, `scripts/test-play.js`, `AGENTS.md`
@@ -14,3 +14,4 @@ Nghiệm thu: các bước kiểm tra ghi trong Task 12 của plan; `node script
 
 ## Notes
 - 2026-12-31 integrator: chuyển từ claude sang agent free (người dùng: "claude giữ token"). Đọc kỹ plan Task tương ứng + spec; App.game và view play đã có (6e9ddd05). Không mở trình duyệt; integrator kiểm UI sau.
+Reviewed-by: verify-only (code/UI task)

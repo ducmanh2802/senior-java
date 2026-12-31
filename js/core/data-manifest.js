@@ -52,6 +52,7 @@
         'lessons-spring.js', 'lessons-jpa.js', 'lessons-design.js', 'lessons-microservices.js', 'lessons-db.js',
         'lessons-jvm.js', 'lessons-sql.js', 'lessons-security.js', 'lessons-testing.js', 'lessons-api.js',
         'lessons-devops.js', 'lessons-architecture.js', 'lessons-ai.js', 'lessons-claude.js', 'lessons-aws.js', 'lessons-banking.js', 'lessons-autotest.js', 'lessons-osnet.js', 'lessons-frontend.js', 'lessons-patterns.js'],
+      steps: ['steps-core.js'],
       sd: ['sd-problems.js'],
       drills: ['drills-shadow.js', 'drills-qa.js', 'drills-term.js'],
       glossary: ['glossary-dist.js', 'glossary-java.js', 'glossary-infra.js'],
@@ -139,6 +140,7 @@
   // Per-track lesson groups 'l:<file>' (e.g. l:lessons-sql.js), like q:<file>: #/learn/<lessonId> awaits only the
   // file of that lesson's track (the lesson page lists and links lessons of the same track only).
   M.groups.lessons.forEach(f => { M.groups['l:' + f] = [f]; });
+  M.groups.steps.forEach(f => { M.groups['st:' + f] = [f]; });
   M.groups.labs.forEach(f => { M.groups['lab:' + f] = [f]; });
   // A lab category whose file grew too big is split by id: [[first NNN, file], …] ascending. #/labs/<id> loads only the
   // file of that id (2026-12-07: labs-sql.js was 1172 KB, #/labs/lab-sql-* 2238 KB of a 2500 KB budget).

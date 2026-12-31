@@ -414,3 +414,9 @@ Mỗi bài mô phỏng một **bug nghiêm trọng trên production** của mộ
 - Chạy `node scripts/test-clean.js [id]` (JDK 17 thật + máy chấm) và `node scripts/validate.js` → OK. Cùng quy tắc code như mục 12.
 - Topic `patterns` (Design Patterns & Clean Code): câu hỏi trong `q-patterns.js`, bài học `lessons-patterns.js`, trắc nghiệm `quiz-patterns.js`. Bài học pattern có tiêu đề **bắt đầu bằng tên pattern GoF** (ví dụ `Strategy: …`) để tab `#/clean/patterns` tự gắn link.
 - Bài học (mục 12) được có `refs` giống câu hỏi (mục 13); app tự hiện "📚 Tìm hiểu sâu hơn" cuối bài. Bài pattern nên có ~~~flow cấu trúc class, ~~~seq luồng gọi khi hữu ích, và ≥ 1 video đã kiểm bằng `node scripts/check-links.mjs`.
+
+## 19. Màn chơi thật: `window.LESSON_STEPS` (`js/data/steps-*.js`)
+
+Schema (spec 5.5): `{id, lesson, heading, type, prompt, explain}` + theo type:
+`predict {code?, options[4], answer}`, `order {lines[3..8]}`, `tapline {code, bad[1..2]}`, `blank {code, blanks[][]}`.
+Validator `scripts/check-steps.js` (gọi từ validate.js) kiểm tra schema, lesson tồn tại, heading có trong body (cảnh báo), không backtick/`${`, đáp án predict rải đều (cảnh báo >40% cùng chỉ số), id tăng dần. Manifest group `st:steps-<track>.js` sinh tự động như `l:`.
