@@ -12704,5 +12704,198 @@ Với hệ thống Spring Boot active-active hai vùng cần failover gần khô
     'Route 53 failover TTL 60 giây có ý nghĩa gì với client đã cache DNS?'
   ],
   tags: ['Route 53', 'Global Accelerator', 'CloudFront', 'failover', 'multi-region', 'lead']
+},
+{
+  id: 'aws-175',
+  topic: 'aws',
+  level: 'senior',
+  q: 'ECS Fargate ở private subnet của ngân hàng đã tạo VPC Interface Endpoint cho Secrets Manager, nhưng container vẫn gọi ra Internet qua NAT và hoá đơn NAT tăng. Vì sao endpoint không được dùng, và cách debug/fix thế nào?',
+  a: `**Tóm tắt:** Interface Endpoint chỉ hoạt động nếu Private DNS bật và security group cho phép 443 từ subnet app. Nếu Private DNS tắt, SDK resolve public endpoint rồi đi NAT; nếu SG/policy chặn, request fail (không tự chuyển public). Cần kiểm tra DNS resolution, endpoint policy, SG và route table.
+
+### Vì sao endpoint "không được dùng"
+
+Interface Endpoint (AWS PrivateLink) tạo ENI trong subnet bạn chọn, gắn private IP. SDK AWS khi gọi Secrets Manager sẽ resolve hostname {{secretsmanager.<region>.amazonaws.com}}. Nếu Private DNS bật, hostname đó resolve về IP private của ENI (trong VPC). Nếu tắt, resolve về public IP, traffic đi NAT Gateway → tốn tiền và đi qua Internet.
+
+### Các nguyên nhân thường gặp
+
+1. **Private DNS chưa bật** trên endpoint → DNS public.
+2. **Security group của endpoint** không cho phép inbound 443 từ SG của ECS task → timeout; SDK retry cùng endpoint, không tự chuyển sang public endpoint (nếu Private DNS bật, nó vẫn resolve private IP).
+3. **Endpoint policy** deny action {{secretsmanager:GetSecretValue}} → AccessDenied; retry không sửa được, cần sửa endpoint policy/IAM hoặc fallback sang nguồn secret khác (nếu có).
+4. **Endpoint chỉ ở một AZ**: task ở AZ khác vẫn kết nối được qua VPC local route nhưng trả cross-AZ data transfer và latency cao hơn; nên có endpoint ở mọi AZ task chạy.
+5. **VPC DNS settings**: {{enableDnsHostnames}}/{{enableDnsSupport}} tắt → không resolve private zone.
+
+### Debug từng bước
+
+~~~bash
+# 1. Xem DNS resolve từ trong container
+nslookup secretsmanager.ap-southeast-1.amazonaws.com
+# phải trả IP private 10.x/172.16-31.x/192.168.x, không phải public IP
+
+# 2. Kiểm tra endpoint
+aws ec2 describe-vpc-endpoints --filters Name=service-name,Values=com.amazonaws.ap-southeast-1.secretsmanager
+
+# 3. Test kết nối 443
+nc -vz <endpoint-eni-ip> 443
+~~~
+
+### Fix
+
+- Bật Private DNS trên endpoint.
+- SG endpoint: inbound 443 từ SG task (không mở 0.0.0.0/0).
+- Endpoint policy: cho phép {{secretsmanager:GetSecretValue}} cho principal là task role; IAM role của task cũng phải được phép action này.
+- Đặt endpoint ở mọi AZ mà task chạy, để tránh cross-AZ data transfer.
+
+### Gateway vs Interface endpoint
+
+S3 và DynamoDB dùng **Gateway Endpoint** (miễn phí, route table entry, không ENI). Secrets Manager, KMS, STS dùng **Interface Endpoint** (tính phí theo giờ + data). Nhầm loại → hoặc không route được, hoặc tốn tiền.
+
+### Ví dụ đời thực
+
+Ngân hàng: 500 task ECS đọc secret DB mỗi 5 phút qua SDK (cache TTL 5 phút) → ~4,3 triệu request/tháng; mỗi response ~5KB → ~21,6GB traffic. NAT data processing ~21,6GB × 0,045 USD/GB ≈ 970 USD/tháng (chưa tính phí cố định của NAT gateway). Tạo Interface Endpoint ở 3 AZ + Private DNS → traffic đi private, phần data transfer NAT cho traffic này giảm gần 100%; endpoint thêm ~22 USD giờ + ~21,6GB × 0,01 USD/GB ≈ 216 USD data, tổng ~238 USD, vẫn tiết kiệm ~730 USD. Nếu quên mở SG 443 → task fail health check, rollback; fix SG → OK.
+
+### Trả lời mẫu khi phỏng vấn
+
+Interface Endpoint hoạt động dựa vào Private DNS: hostname public resolve về IP private của ENI. Nếu DNS tắt hoặc SG chặn 443, SDK đi NAT, tốn tiền và tăng latency. Debug bằng nslookup trong container, kiểm tra endpoint describe, test nc 443. Với S3/DynamoDB dùng Gateway Endpoint miễn phí qua route table; với Secrets Manager/KMS dùng Interface Endpoint tính phí. Best practice: endpoint ở mọi AZ, SG least-privilege, endpoint policy giới hạn action và principal. Ngoài ra bật SDK caching secret để giảm số call.
+
+> Senior tip: luôn đo NAT data transfer trước/sau khi tạo endpoint; nhiều team tạo endpoint nhưng Private DNS/SG hoặc endpoint policy sai, hoặc traffic vẫn đi qua NAT cho service không có endpoint → bill không giảm. Không cần xóa route NAT: traffic tới ENI private của endpoint đi qua local route của VPC. Dùng VPC Flow Logs để xác nhận traffic đi endpoint ENI.
+`,
+  follow: [
+    'VPC Endpoint policy khác IAM policy thế nào, và khi nào endpoint policy deny nhưng IAM allow?',
+    'Gateway Endpoint cho S3 có cần Private DNS không, và cách route table entry hoạt động?',
+    'Làm sao giám sát chi phí data transfer cross-AZ khi dùng Interface Endpoint?'
+  ],
+  tags: ['VPC', 'PrivateLink', 'Secrets Manager', 'NAT', 'cost', 'senior']
+},
+{
+  id: 'aws-176',
+  topic: 'aws',
+  level: 'senior',
+  q: 'RDS PostgreSQL Multi-AZ failover xong, nhưng Spring Boot service vẫn báo lỗi kết nối 30–60 giây và một số request timeout. Nguyên nhân là gì và cấu hình Hikari/DNS thế nào để phục hồi nhanh?',
+  a: `**Tóm tắt:** Sau failover, DNS endpoint trỏ sang standby mới, nhưng JVM cache DNS (TTL) và Hikari giữ connection chết. Cần TTL thấp, validation query, và retry/backoff; RDS Proxy giúp giảm connection storm.
+
+### Cơ chế failover Multi-AZ
+
+RDS Multi-AZ giữ standby đồng bộ ở AZ khác. Khi primary fail, RDS tự promote standby và cập nhật DNS record của endpoint ({{mydb.xxx.rds.amazonaws.com}}). Thời gian: thường 60–120 giây với Multi-AZ DB instance (một standby); nếu dùng Multi-AZ DB cluster (hai standby đọc, write quorum) failover thường dưới 35 giây, vẫn phụ thuộc replica lag. Trong thời gian đó, connection cũ chết.
+
+### Vì sao app vẫn lỗi sau khi RDS ready
+
+1. **JVM DNS cache**: Java cache DNS theo {{networkaddress.cache.ttl}} (mặc định có thể vĩnh viễn trong security manager). App vẫn resolve IP cũ → kết nối fail.
+2. **Hikari giữ dead connection**: pool không biết connection chết cho đến khi query fail; {{connectionTestQuery}}/{{validationTimeout}} chưa cấu hình → request chờ đến timeout.
+3. **Connection storm**: sau failover, nhiều instance reconnect cùng lúc → RDS max_connections cạn, một số bị reject.
+4. **Transaction đang chạy**: failover giữa chừng → transaction rollback, app phải retry.
+
+### Cấu hình Java/Spring Boot
+
+~~~yaml
+spring:
+  datasource:
+    hikari:
+      connection-timeout: 3000      # 3s chờ pool
+      validation-timeout: 2000
+      max-lifetime: 1800000        # 30 phút, < DB wait_timeout
+      keepalive-time: 60000
+      connection-test-query: SELECT 1
+  jpa:
+    properties:
+      hibernate:
+        connection:
+          provider_disables_autocommit: true
+~~~
+
+~~~text
+# JVM argument, đặt trước khi app start:
+-Dnetworkaddress.cache.ttl=10
+
+# application.yml không kiểm soát TTL này.
+# System.setProperty(...) chỉ đúng nếu gọi trước lần DNS resolve đầu tiên.
+~~~
+
+### Retry với backoff
+
+Với transaction ghi, dùng Spring Retry hoặc Resilience4j retry với exponential backoff + jitter, chỉ retry khi lỗi kết nối/timeout, không retry lỗi business. Idempotency key để tránh double-write.
+
+### RDS Proxy
+
+RDS Proxy giữ một pool kết nối tới DB và multiplex nhiều client connection, giảm connection storm. Khi failover, proxy tự điều hướng request sang DB mới và giữ các connection idle, giảm ảnh hưởng DNS cache/timeout (thường giảm ~66% thời gian failover); transaction đang chạy vẫn bị hủy và client phải retry. Phù hợp Lambda/serverless và app có nhiều instance.
+
+### Ví dụ đời thực
+
+Ngân hàng: 20 task ECS, Multi-AZ DB instance failover lúc 02:10. Không có TTL DNS → lỗi kéo dài tới hết cache (có thể vài phút) dù DB đã sẵn sàng. Với TTL 10s + Hikari validation 2s + retry 3 lần, app phục hồi sau khi failover xong, thường ~75–130 giây sau khi phát sinh failover; thêm RDS Proxy (giảm ~66% thời gian failover) → ~25–40 giây, nhưng transaction đang chạy vẫn phải retry. Đo bằng Micrometer: db.connection.acquire time, Hikari active connections.
+
+### Trả lời mẫu khi phỏng vấn
+
+Sau failover, DNS endpoint đổi sang standby, nhưng JVM cache DNS và Hikari giữ connection chết nên app vẫn lỗi. Fix: đặt JVM DNS TTL thấp (10s), Hikari validation query + connection-timeout 3s + max-lifetime, retry transaction với backoff + idempotency. RDS Proxy giữ connection idle, tự điều hướng sang DB mới và giảm thời gian failover (thường ~66%), nhưng transaction đang chạy vẫn phải retry. Ngoài ra giám sát max_connections, replication lag, và test failover định kỳ (RDS reboot with failover) trong staging.
+
+> Senior tip: đừng đặt max-lifetime quá cao (gần DB wait_timeout) và đừng để pool size lớn hơn max_connections/instance_count. Luôn có health check query {{SELECT 1}} và readiness probe kiểm tra DB.
+`,
+  follow: [
+    'RDS Proxy khác PgBouncer thế nào, và khi nào không cần RDS Proxy?',
+    'Làm sao test failover Multi-AZ trong staging mà không ảnh hưởng prod?',
+    'JVM DNS cache TTL đặt thế nào trong container (ECS/K8s) và khác OS resolver?'
+  ],
+  tags: ['RDS', 'Multi-AZ', 'HikariCP', 'DNS', 'failover', 'senior']
+},
+{
+  id: 'aws-177',
+  topic: 'aws',
+  level: 'lead',
+  q: 'Hoá đơn AWS của hệ thống Java ngân hàng tăng 35% trong 2 tháng. Bạn được giao cắt 30% trong 6 tuần mà không giảm chất lượng dịch vụ. Lập kế hoạch đo lường và cắt giảm thế nào?',
+  a: `**Tóm tắt:** Không cắt theo cảm giác: bật Cost Explorer + tagging, xác định top 5 khoản, đo baseline, áp dụng rightsize/RI/Savings Plans, NAT/endpoint, storage lifecycle, và theo dõi SLO. Mỗi thay đổi có rollback và metric.
+
+### Bước 1: Đo lường (tuần 1)
+
+- Bật **AWS Cost Explorer**, group by service/tag. Tạo **Cost and Usage Report (CUR)** vào S3, query bằng Athena.
+- Tagging bắt buộc: {{Environment}}, {{Service}}, {{Team}}, {{CostCenter}}. Dùng SCP/tag policy để enforce.
+- Xác định top 5 khoản (thường: EC2/ECS compute, RDS, NAT data transfer, S3 storage, CloudWatch logs).
+- Baseline: p99 latency, error rate, throughput, cost per request (USD/1k req).
+
+### Bước 2: Các đòn bẩy theo thứ tự ROI
+
+1. **Compute (EC2/ECS/EKS)**:
+   - Rightsize: nếu CPU/mem ổn định < 40% và không có spike → xem xét giảm size; dùng Compute Optimizer.
+   - Graviton (ARM): chuyển workload Java sang arm64 (Spring Boot + JDK 17/21 hỗ trợ), tiết kiệm ~20%.
+   - Savings Plans 1 năm (Compute SP) cho baseline; Spot cho batch/worker.
+2. **RDS**:
+   - Rightsize instance, gp3 thay gp2, storage autoscaling.
+   - Reserved Instance 1 năm cho prod; dev dùng smaller + stop off-hours.
+   - Read replica chỉ khi cần; tránh over-provision.
+3. **NAT & data transfer**:
+   - Gateway Endpoint cho S3/DynamoDB (miễn phí), Interface Endpoint cho Secrets Manager/KMS.
+   - Cross-AZ traffic: đặt app và DB cùng AZ khi có thể; dùng zonal endpoint.
+4. **Storage & logs**:
+   - S3 lifecycle: Standard → IA (30 ngày) → Glacier (90 ngày), expire version cũ.
+   - CloudWatch Logs retention 30 ngày (không phải never expire), filter log level prod.
+   - Xóa snapshot/EBS volume không gắn.
+5. **Code-level**:
+   - Giảm N+1 query, cache (ElastiCache), batch write, connection pool đúng size → giảm CPU/RDS.
+
+### Bước 3: Triển khai an toàn (tuần 2–5)
+
+- Mỗi thay đổi trong staging trước, đo SLO. Canary rollout cho instance type change.
+- Feature flag để rollback nhanh.
+- Theo dõi daily cost (Cost Anomaly Detection alert).
+
+### Bước 4: Governance (tuần 6)
+
+- Budget + alert 80%/100%.
+- Showback/chargeback theo team.
+- Monthly review: cost per transaction, cost per user.
+
+### Ví dụ đời thực
+
+Ngân hàng: bill 40.000 USD. Top: ECS 14k, RDS 9k, NAT 4k, S3 3k, CW 2k, khác 8k. Rightsize ECS (CPU 25%) → -3k; Graviton → -2k; RDS RI + gp3 → -2.5k; endpoint + lifecycle → -3k; log retention → -1.5k. Tổng -12k (30%). p99 không đổi, error rate < 0.1%.
+
+### Trả lời mẫu khi phỏng vấn
+
+Cắt chi phí phải có số liệu: bật CUR + tagging, xác định top 5 khoản, baseline SLO. Áp dụng rightsize, Graviton, Savings Plans, endpoint thay NAT, storage lifecycle, log retention, code-level (N+1, cache). Mỗi thay đổi canary + rollback, theo dõi cost per request. Governance: budget alert, showback, monthly review. Không cắt theo cảm giác hay tắt monitoring.
+
+> Senior tip: "cost per transaction" là metric vàng; giảm bill mà tăng latency p99 là thất bại. Luôn đo before/after bằng cùng workload (load test) và giữ headroom 20%.
+`,
+  follow: [
+    'Savings Plans vs Reserved Instance: khác nhau ở đâu và khi nào chọn cái nào?',
+    'Graviton migration cho Spring Boot có rủi ro gì (native lib, JNI, Docker base image)?',
+    'Làm sao phân bổ chi phí cho từng team khi dùng shared EKS cluster?'
+  ],
+  tags: ['cost', 'FinOps', 'Savings Plans', 'Graviton', 'lead']
 }
 );
