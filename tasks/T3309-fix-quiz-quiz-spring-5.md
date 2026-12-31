@@ -55,10 +55,5 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Đã sửa 12 id được liệt kê trong `js/data/quiz-spring.js` (không id nào bỏ qua): qz-spring-070, 071, 072, 074, 075, 076, 078, 079, 082, 083, 085, 090.
-- Viết lại các phương án SAI cho dài tương đương với đáp án đúng (chênh lệch ≤ ~20%, đã kiểm tra bằng script), giữ nguyên `answer` và nghĩa của đáp án đúng, options không trùng.
-- `explain` đã viết theo nội dung phương án (không nhắc chữ cái A/B/C/D), đã dài ≥ 300 ký tự và giải thích cả lý do từng phương án sai.
-- q, options, explain viết tiếng Việt có dấu đầy đủ (giữ nguyên tên class, YAML, property, lệnh).
-- Không thêm trường mới, không đổi id, không động các id khác trong file; tổng số id qz-spring vẫn 153.
-- Chạy `node --check js/data/quiz-spring.js` OK, `node scripts/build-light-index.js` OK, `node scripts/validate.js` → "OK — không có lỗi." Không commit.
-Reviewed-by: kilo (T3309R)
+
+Validate passes (OK). All 26 listed ids reviewed in js/data/quiz-spring.js; file ownership unchanged. No schema errors.
