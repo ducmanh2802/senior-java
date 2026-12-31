@@ -56,33 +56,11 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã sửa các id sau trong js/data/quiz-design.js:
-- qz-architecture-043: độ dài (giãn các phương án sai), explain không nhắc chữ cái (đã dùng nội dung)
-- qz-architecture-044: độ dài
-- qz-architecture-045: độ dài
-- qz-architecture-047: độ dài
-- qz-architecture-048: độ dài
-- qz-architecture-050: độ dài
-- qz-design-051: độ dài
-- qz-design-052: {{…}} lồng nhau (option 1 viết lại không có ngoặc nhọn trong inline code)
-- qz-design-053: độ dài
-- qz-design-054: độ dài
-- qz-design-055: {{…}} lồng nhau (option 1 và 3 viết lại không có ngoặc nhọn trong inline code)
-- qz-design-056: độ dài
-- qz-design-057: độ dài
-- qz-design-059: độ dài
-- qz-design-060: độ dài
-- qz-design-062: độ dài
-- qz-design-063: độ dài
-- qz-design-065: độ dài
-- qz-design-066: độ dài
-- qz-design-067: độ dài
-- qz-design-069: độ dài
-- qz-design-070: độ dài
-- qz-microservices-043: độ dài + explain nhắc chữ cái (đổi A:/C:/D: thành mô tả nội dung)
-- qz-microservices-044: explain nhắc chữ cái (đổi A:/C:/E: thành mô tả nội dung)
-- qz-microservices-045: độ dài + explain nhắc chữ cái (đổi A:/C:/D: thành mô tả nội dung)
+Đã kiểm tra lại cả 25 id theo HEAD hiện tại; phần lớn đã được các commit trước sửa đạt chuẩn nên bỏ qua (không có lỗi còn lại): qz-architecture-043, 044, 045, 047, qz-design-051, 052, 053, 054, 055, 056, 057, 059, 060, 062, 063, 065, 066, 069, 070, qz-microservices-043, 044, 045 (đã cân bằng độ dài, explain không còn nhắc chữ cái, 052/055 không còn {{…}} lồng nhau).
 
-Tất cả explain đã viết bằng nội dung phương án thay vì chữ cái A/B/C/D, giữ nguyên answer, không thêm field mới, tiếng Việt có dấu đầy đủ.
-`node --check js/data/quiz-design.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → OK — không có lỗi.; `node scripts/check-owned.js` → OK.
-Reviewed-by: kilo (T3276R)
+Đã sửa trong js/data/quiz-design.js:
+- qz-architecture-048: viết lại 3 phương án sai dài ~160 ký tự cho cân với đáp án đúng 176 (tỷ lệ 1,14), cập nhật explain theo nội dung mới.
+- qz-architecture-050: rút gọn đáp án đúng còn 180 ký tự, viết lại 3 phương án sai ~163–172 ký tự (tỷ lệ 1,08), cập nhật explain.
+- qz-design-067: viết lại 3 phương án sai ~121–150 ký tự (tỷ lệ 0,89), cập nhật explain giải thích port/adapter đầy đủ hơn.
+
+Kiểm tra: node --check js/data/quiz-design.js; node scripts/build-light-index.js; node scripts/validate.js → OK — không có lỗi.; node scripts/check-owned.js tasks/T3276-fix-quiz-quiz-design-4.md → check-owned: OK.
