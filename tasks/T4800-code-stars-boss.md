@@ -1,7 +1,7 @@
 # T4800 — Màn code cho boss: sao/đồng hồ ở #/bugs và #/clean
 
 Status: TODO
-Agent: claude
+Agent: kilo
 After: T4799
 Owns: `js/views/bugs.js`, `js/views/clean.js`
 
@@ -13,3 +13,4 @@ Thuộc dự án "Học như chơi game" (người dùng duyệt 31/12/2026: "l�
 Nghiệm thu: các bước kiểm tra ghi trong Task 10 của plan; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-budget.js` không lỗi.
 
 ## Notes
+- 2026-12-31 integrator: chuyển từ claude sang agent free (người dùng: "claude giữ token"). Đọc kỹ plan Task tương ứng + spec; App.game và view play đã có (6e9ddd05). Không mở trình duyệt; integrator kiểm UI sau.
