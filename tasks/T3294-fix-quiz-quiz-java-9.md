@@ -55,4 +55,8 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Reviewed all listed ids; entries already compliant with length/explain/accents; validate OK.
+
+Không sửa gì trong js/data/quiz-java.js: kiểm tra toàn bộ id liệt kê tại HEAD:
+- qz-concurrency-086, 088, 089, 090, 091, 092, 094, 095, 096, 097, 098, 099, 100, 101: không tồn tại (concurrency dừng ở 075), đã bị loại bỏ trong rewrite quiz-java.js của T4079 → bỏ qua.
+- qz-kotlin-061, 062, 065, 066, 067, 068, 069, 070: không tồn tại (kotlin dừng ở 040), cùng lý do → bỏ qua.
+- qz-core-088, 089, 091: tồn tại, đã đạt chuẩn — đáp án không dài hơn hẳn các sai (089 tất cả ~93 ký tự; 088 đáp án ngắn hơn các sai; 091 chênh 12%), explain nhắc phương án bằng nội dung không chữ cái, explain >300 ký tự, tiếng Việt có dấu đầy đủ, không có `{{` lồng `{}` → không sửa. Con số độ dài trong đặc tả lấy từ bản trước rewrite T4079, không khớp HEAD hiện tại.
