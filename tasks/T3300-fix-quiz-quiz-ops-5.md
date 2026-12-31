@@ -55,4 +55,7 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Reviewed-by: kilo (T3300R)
+Đã sửa cả 25 id (không id nào báo nhầm): qz-aws-030, 031, 032, 034, 035, 037, 038, 039, 040, 042, 043, 047, 048, 049, 050, 052, 054, 074, 056, 057, 058, 060, 061, 062, 063.
+- Cân bằng độ dài các phương án sai với phương án đúng (chênh ≤ ~20% cho từng câu), giữ nguyên `answer` và nghĩa phương án đúng; options không trùng.
+- Viết lại explain cho khớp phương án mới; các explain ngắn (<300 ký tự) được mở rộng chi tiết (≥1200 ký tự), không nhắc chữ cái phương án.
+- Đã chạy `node --check js/data/quiz-ops.js`, `node scripts/build-light-index.js`, `node scripts/validate.js` → `OK — không có lỗi.`; `check-owned: OK`.
