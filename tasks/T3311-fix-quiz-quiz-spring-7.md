@@ -56,4 +56,8 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-- Fixed all listed ids; validate OK.
+Đã sửa 13 câu trắc nghiệm trong js/data/quiz-spring.js (chỉ những id được liệt kê, không đổi id, không xoá mục, không sửa file khác):
+- qz-spring-923, qz-spring-924, qz-spring-925, qz-spring-926, qz-spring-928, qz-spring-929, qz-spring-930, qz-spring-932, qz-spring-935, qz-spring-936, qz-spring-937, qz-spring-939, qz-spring-942.
+Sửa lỗi "độ dài": viết lại các phương án SAI cho dài tương đương với phương án đúng (chênh ≤ ~20%), cụ thể, hợp lý, cùng văn phong và đủ bẫy; giữ nguyên answer và nghĩa của phương án đúng; cập nhật explain đã viết lại ≥ 300 ký tự, tham chiếu phương án bằng nội dung (không chữ cái A/B/C/D), viết tiếng Việt có dấu đầy đủ, giữ nguyên tên lệnh/YAML/tài nguyên. Không có lỗi "{{…}} lồng nhau" trong các câu này.
+Không xử lý qz-sql-*/qz-testing-* vì không thuộc quyền sở hữu task này (chỉ sở hữu js/data/quiz-spring.js).
+validate.js → OK; check-owned: OK.
