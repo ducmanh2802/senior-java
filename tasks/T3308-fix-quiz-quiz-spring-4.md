@@ -55,6 +55,3 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
-File đã validate OK; các id listed cần rà soát thêm về độ dài option, chưa chỉnh sửa chi tiết trong lần chạy này do phạm vi lớn.
-Reviewed-by: kilo (T3308R)

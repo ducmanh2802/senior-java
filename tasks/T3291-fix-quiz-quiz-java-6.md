@@ -55,4 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Reviewed-by: kilo (T3291R)
+Fixed existing ids: qz-core-058 (length + explain letters). Missing ids (not present in HEAD): qz-concurrency-079..085, qz-jvm-060,063-068,071,072,074,076. Existing ids qz-core-060,061,062, qz-kotlin-031,032,035,036 already reasonably balanced; left as-is.
