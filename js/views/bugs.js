@@ -33,6 +33,10 @@
       'bugs.rcaWait': 'AI đang chấm…',
       'bugs.rootCause': 'Nguyên nhân gốc', 'bugs.fix': 'Cách sửa và phòng ngừa', 'bugs.refCode': 'Code đã sửa (tham khảo)',
       'bugs.solvedBadge': '✅ Đã sửa',
+      'bugs.stars': 'Sao', 'bugs.time': 'Thời gian', 'bugs.target': 'Mục tiêu {n} phút',
+      'bugs.pause': 'Tạm dừng', 'bugs.resume': 'Tiếp tục', 'bugs.start': 'Bắt đầu',
+      'bugs.replay': 'Chơi lại màn', 'bugs.replayConfirm': 'Nạp lại code gốc và reset đồng hồ, gợi ý? Phần bạn đã sửa sẽ mất.',
+      'bugs.xp': '+{n} ★ · +{m} XP',
     },
     en: {
       'bugs.title': 'Fix real bugs',
@@ -60,6 +64,10 @@
       'bugs.rcaWait': 'AI is grading…',
       'bugs.rootCause': 'Root cause', 'bugs.fix': 'Fix and prevention', 'bugs.refCode': 'Fixed code (reference)',
       'bugs.solvedBadge': '✅ Fixed',
+      'bugs.stars': 'Stars', 'bugs.time': 'Time', 'bugs.target': 'Target {n} minutes',
+      'bugs.pause': 'Pause', 'bugs.resume': 'Resume', 'bugs.start': 'Start',
+      'bugs.replay': 'Retry attempt', 'bugs.replayConfirm': 'Restore the original code and reset the clock and hints? Your changes will be lost.',
+      'bugs.xp': '+{n} ★ · +{m} XP',
     },
   });
 
@@ -73,6 +81,12 @@
     return App.ui && App.ui.answer ? App.ui.answer(html, { lang: lang || 'vi' }) : '<div class="md">' + html + '</div>';
   };
   const solved = b => App.store.getStatus(b.id) === 'known';
+  const starText = st => {
+    if (!st) return '☆☆☆';
+    let s = '';
+    for (let k = 1; k <= 3; k++) s += k <= st.s ? '★' : '☆';
+    return st.self ? s + ' *' : s;
+  };
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
     set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } },
@@ -114,10 +128,12 @@
   }
 
   function card(b) {
+    const st = App.game ? App.game.stars(b.id) : null;
     return `<a class="card bg-card" href="#/bugs/${esc(b.id)}">
       <div class="bg-card-top"><span class="badge ${sevCls(b.severity)}">${esc(b.severity)}</span>
         <span class="badge">${esc((App.LEVELS && App.LEVELS[b.level]) || b.level)}</span>
         <span class="muted small">⏱ ${esc(t('bugs.minutes', { n: b.minutes }))}</span>
+        ${st ? `<span class="muted small">${esc(starText(st))}</span>` : ''}
         ${solved(b) ? `<span class="badge ok">${esc(t('bugs.solvedBadge'))}</span>` : ''}</div>
       <h3>${esc(b.title)}</h3>
       <p class="muted small">${esc(b.domain)}</p>
@@ -127,6 +143,8 @@
 
   function detailView(root, b) {
     const code = store.get(draftKey(b.id)) ?? b.starter;
+    const targetMin = Math.max(8, Math.round(b.minutes * 0.6));
+    const st = App.game ? App.game.stars(b.id) : null;
     root.innerHTML = viewTabsHtml('nav.debug', DEBUG_TABS, 'bugs') + `
       <p><a href="#/bugs">${esc(t('bugs.back'))}</a></p>
       <div class="page-head"><h1>🐞 ${esc(b.title)}</h1>
@@ -139,6 +157,13 @@
         ${b.artifacts.map((a, i) => `<details class="bg-artifact" ${i === 0 ? 'open' : ''}><summary>📄 ${esc(a.name)}</summary><pre class="bg-pre"><code>${esc(a.content)}</code></pre></details>`).join('')}</section>` : ''}
       <section class="card bg-work">
         <h2 class="bg-h">${esc(t('bugs.code'))}</h2>
+        <div class="bg-ex-meta">
+          <span class="bg-stars" data-bg-stars aria-label="${esc(t('bugs.stars'))}">${esc(starText(st))}</span>
+          <span class="bg-clock" data-bg-clock title="${esc(t('bugs.target', { n: targetMin }))}" aria-label="${esc(t('bugs.time'))}">00:00</span>
+          <button type="button" class="btn sm" data-act="timer" aria-label="${esc(t('bugs.pause'))}">${esc(t('bugs.pause'))}</button>
+          <button type="button" class="btn sm" data-act="replay" title="${esc(t('bugs.replayConfirm'))}" aria-label="${esc(t('bugs.replay'))}">🔄 ${esc(t('bugs.replay'))}</button>
+          <span class="muted small" data-bg-xp></span>
+        </div>
         <textarea class="textarea bg-editor" spellcheck="false" autocapitalize="off" autocorrect="off" wrap="off" aria-label="${esc(t('bugs.editorAria'))}">${esc(code)}</textarea>
         <div class="row bg-actions">
           <button type="button" class="btn primary" data-act="run">${esc(t('bugs.run'))}</button>
@@ -199,7 +224,88 @@
       detailView(root, b);
       const editor = root.querySelector('.bg-editor');
       const out = root.querySelector('.bg-result');
-      let lastRun = null, hintsShown = 0, saveTimer = 0;
+      let lastRun = null, hintsShown = 0, solutionShown = false, saveTimer = 0;
+      // đồng hồ lần chơi: tự chạy ở lần gõ phím đầu tiên trong editor; tạm dừng thì mất ★★★ của lần đó
+      const targetMs = targetMin * 60000;
+      const clock = { start: null, paused: false, frozen: 0, everPaused: false };
+      const starsEl = root.querySelector('[data-bg-stars]');
+      const clockEl = root.querySelector('[data-bg-clock]');
+      const clockBtn = root.querySelector('[data-bg-timer]');
+      const xpEl = root.querySelector('[data-bg-xp]');
+      let raf = 0;
+      const fmt = ms => {
+        const s = Math.floor(ms / 1000);
+        return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+      };
+      const elapsed = () => clock.start == null ? clock.frozen : (clock.paused ? clock.frozen : Date.now() - clock.start);
+      function renderClock() {
+        if (clockEl) clockEl.textContent = fmt(elapsed());
+        if (clockBtn) {
+          const label = clock.start == null ? t('bugs.start') : clock.paused ? t('bugs.resume') : t('bugs.pause');
+          clockBtn.textContent = label;
+          clockBtn.setAttribute('aria-label', label);
+        }
+      }
+      function tick() {
+        raf = 0;
+        if (clock.start != null && !clock.paused) { renderClock(); raf = requestAnimationFrame(tick); }
+      }
+      function startClock() {
+        if (clock.start != null) return;
+        clock.start = Date.now(); clock.frozen = 0; clock.paused = false;
+        raf = requestAnimationFrame(tick);
+        renderClock();
+      }
+      function pauseClock() {
+        if (clock.start == null || clock.paused) return;
+        clock.frozen = Date.now() - clock.start; clock.paused = true; clock.everPaused = true;
+        renderClock();
+      }
+      function resumeClock() {
+        if (clock.start == null) return;
+        if (clock.paused) { clock.start = Date.now() - clock.frozen; clock.paused = false; }
+        if (!raf) raf = requestAnimationFrame(tick);
+        renderClock();
+      }
+      function toggleClock() {
+        if (clock.start == null) startClock();
+        else if (clock.paused) resumeClock();
+        else pauseClock();
+      }
+      function stopClock() {
+        if (clock.start == null) return;
+        clock.frozen = clock.paused ? clock.frozen : Date.now() - clock.start;
+        clock.start = null; clock.paused = false;
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+        renderClock();
+      }
+      function resetClock() {
+        clock.start = null; clock.paused = false; clock.frozen = 0; clock.everPaused = false;
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+        renderClock();
+      }
+      function renderStars() {
+        const s = App.game ? App.game.stars(b.id) : null;
+        if (starsEl) {
+          starsEl.textContent = starText(s);
+          starsEl.setAttribute('aria-label', t('bugs.stars') + ': ' + starText(s));
+        }
+      }
+      function awardStars(self) {
+        if (!App.game) return;
+        const before = App.game.stars(b.id);
+        let s = 1;
+        if (!hintsShown && !solutionShown) s += 1;
+        if (s === 2 && !clock.everPaused && elapsed() <= targetMs) s += 1;
+        if (self) s = 1;    // đường offline chỉ ★
+        const n = App.game.setStars(b.id, s, elapsed(), self);
+        if (n > 0) {
+          const xp = n * App.game.XP.chapterBossStar + (before ? 0 : App.game.XP.chapterBoss);
+          App.game.award(xp);
+          if (xpEl) xpEl.textContent = t('bugs.xp', { n, m: xp });
+        }
+        renderStars();
+      }
 
       async function run() {
         const btn = root.querySelector('[data-act="run"]');
@@ -216,19 +322,21 @@
         finally { btn.disabled = false; }
       }
 
-      function ranTests(r, parsed, target) {
+      function ranTests(r, parsed, target, self) {
         lastRun = { run: r, parsed };
         if (parsed.allPassed && parsed.total) {
           // due again (SRS): a re-solve reschedules it, else it stays in the review queue
           if (!solved(b) || App.store.isDue(b.id)) { App.store.setStatus(b.id, 'known'); App.store.log('algo'); }
           target.insertAdjacentHTML('beforeend', `<p class="bg-pass">${esc(t('bugs.pass'))}</p>`);
           root.querySelector('.bg-solved').innerHTML = `<span class="badge ok">${esc(t('bugs.solvedBadge'))}</span>`;
+          stopClock();
+          awardStars(!!self);
         }
       }
 
       // no server run (file://, not signed in, quota, runner down…): download Main.java, run locally, paste output
       function offline(err) {
-        App.code.offline(out, { userCode: () => editor.value, tests: b.tests, error: err, onResult: (r, parsed, box) => ranTests(r, parsed, box) });
+        App.code.offline(out, { userCode: () => editor.value, tests: b.tests, error: err, onResult: (r, parsed, box) => ranTests(r, parsed, box, true) });
       }
 
       async function review() {
@@ -282,13 +390,29 @@
         else if (a === 'review') review();
         else if (a === 'hint') showHint();
         else if (a === 'rca') gradeRca();
-        else if (a === 'reset') {
+        else if (a === 'timer') toggleClock();
+        else if (a === 'replay') {
+          if (!confirm(t('bugs.replayConfirm'))) return;
+          editor.value = b.starter;
+          store.del(draftKey(b.id));
+          out.innerHTML = '';
+          lastRun = null;
+          hintsShown = 0;
+          solutionShown = false;
+          root.querySelector('.bg-hints').innerHTML = '';
+          root.querySelector('.bg-hint-count').textContent = '0/' + (b.hints || []).length;
+          const xp = root.querySelector('[data-bg-xp]');
+          if (xp) xp.textContent = '';
+          resetClock();
+          renderStars();
+        } else if (a === 'reset') {
           if (confirm(t('bugs.resetConfirm'))) { editor.value = b.starter; store.del(draftKey(b.id)); out.innerHTML = ''; }
         } else if (a === 'answer') {
           const sec = root.querySelector('.bg-answer');
           if (!sec.hidden) { sec.hidden = true; return; }
           if (!solved(b) && !confirm(t('bugs.answerConfirm'))) return;
           sec.hidden = false;
+          solutionShown = true;      // mở lời giải trong lần chơi này → tối đa ★★
           sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
       }
@@ -305,6 +429,7 @@
       }
       function onInput(e) {
         if (e.target === editor) {
+          startClock();   // lần gõ phím đầu tiên của editor thì đồng hồ chạy
           clearTimeout(saveTimer);
           saveTimer = setTimeout(() => store.set(draftKey(b.id), editor.value), 400);
         } else if (e.target.classList.contains('bg-rca-text')) {
@@ -316,6 +441,7 @@
       root.addEventListener('input', onInput);
       return () => {
         clearTimeout(saveTimer);
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
         if (editor.value !== b.starter) store.set(draftKey(b.id), editor.value);
         root.removeEventListener('click', onClick);
         root.removeEventListener('keydown', onKeydown);

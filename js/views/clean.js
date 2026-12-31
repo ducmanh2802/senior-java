@@ -41,6 +41,10 @@
       'clean.patCreational': 'Khởi tạo (Creational)', 'clean.patStructural': 'Cấu trúc (Structural)', 'clean.patBehavioral': 'Hành vi (Behavioral)',
       'clean.patLesson': '📖 Bài học', 'clean.patSoon': 'đang soạn', 'clean.patOther': 'Bài học clean code và pattern khác',
       'clean.patBank': '📚 Câu hỏi phỏng vấn ({n})', 'clean.patFlash': '🃏 Flashcard', 'clean.patQuiz': '✅ Trắc nghiệm',
+      'clean.stars': 'Sao', 'clean.time': 'Thời gian', 'clean.targetTime': 'Mục tiêu {n} phút',
+      'clean.pause': 'Tạm dừng', 'clean.resume': 'Tiếp tục', 'clean.start': 'Bắt đầu',
+      'clean.replay': 'Chơi lại màn', 'clean.replayConfirm': 'Nạp lại code gốc và reset đồng hồ, gợi ý? Phần bạn đã sửa sẽ mất.',
+      'clean.xp': '+{n} ★ · +{m} XP',
     },
     en: {
       'clean.title': 'Clean code & Design patterns',
@@ -74,6 +78,10 @@
       'clean.patCreational': 'Creational', 'clean.patStructural': 'Structural', 'clean.patBehavioral': 'Behavioral',
       'clean.patLesson': '📖 Lesson', 'clean.patSoon': 'coming', 'clean.patOther': 'Other clean-code and pattern lessons',
       'clean.patBank': '📚 Interview questions ({n})', 'clean.patFlash': '🃏 Flashcards', 'clean.patQuiz': '✅ Quiz',
+      'clean.stars': 'Stars', 'clean.time': 'Time', 'clean.targetTime': 'Target {n} minutes',
+      'clean.pause': 'Pause', 'clean.resume': 'Resume', 'clean.start': 'Start',
+      'clean.replay': 'Retry attempt', 'clean.replayConfirm': 'Restore the original code and reset the clock and hints? Your changes will be lost.',
+      'clean.xp': '+{n} ★ · +{m} XP',
     },
   });
 
@@ -86,6 +94,12 @@
   };
   const MINE = 'sjp.clean.mine', INBOX = 'sjp.clean.inbox', draftKey = id => 'sjp.clean.draft.' + id;
   const solved = k => App.store.getStatus(k.id) === 'known';
+  const starText = st => {
+    if (!st) return '☆☆☆';
+    let s = '';
+    for (let k = 1; k <= 3; k++) s += k <= st.s ? '★' : '☆';
+    return st.self ? s + ' *' : s;
+  };
   const SEV_CLS = { high: 'bad', medium: 'warn', low: '', info: '' };
   const longAnswer = text => (App.ui && App.ui.answer ? App.ui.answer(App.md(text), { lang: 'vi' }) : '<div class="md">' + App.md(text) + '</div>');
   const SAMPLE = [
@@ -264,10 +278,14 @@
     root.innerHTML = tabs('kata') + head(t('clean.kataSub')) +
       '<div class="card"><div class="progress"><i class="ok" style="width:' + (list.length ? Math.round(done * 100 / list.length) : 0) + '%"></i></div>' +
       '<p class="muted small">' + esc(t('clean.solved')) + ': ' + done + '/' + list.length + '</p><p class="small">' + esc(t('clean.kataHow')) + '</p></div>' +
-      (list.length ? '<div class="cl-grid">' + list.map(k =>
-        '<a class="card cl-card" href="#/clean/' + esc(k.id) + '"><div class="cl-card-top"><span class="badge">' + esc((App.LEVELS && App.LEVELS[k.level]) || k.level) + '</span>' +
-        '<span class="muted small">⏱ ' + esc(t('clean.minutes', { n: k.minutes })) + '</span>' + (solved(k) ? '<span class="badge ok">' + esc(t('clean.solved')) + '</span>' : '') + '</div>' +
-        '<h3>' + esc(k.title) + '</h3><div class="cl-tags">' + (k.smells || []).slice(0, 4).map(s => '<span class="cl-tag">' + esc(App.clean.ruleName(s)) + '</span>').join('') + '</div></a>').join('') + '</div>'
+      (list.length ? '<div class="cl-grid">' + list.map(k => {
+        const st = App.game ? App.game.stars(k.id) : null;
+        return '<a class="card cl-card" href="#/clean/' + esc(k.id) + '"><div class="cl-card-top"><span class="badge">' + esc((App.LEVELS && App.LEVELS[k.level]) || k.level) + '</span>' +
+        '<span class="muted small">⏱ ' + esc(t('clean.minutes', { n: k.minutes })) + '</span>' +
+        (st ? '<span class="muted small">' + esc(starText(st)) + '</span>' : '') +
+        (solved(k) ? '<span class="badge ok">' + esc(t('clean.solved')) + '</span>' : '') + '</div>' +
+        '<h3>' + esc(k.title) + '</h3><div class="cl-tags">' + (k.smells || []).slice(0, 4).map(s => '<span class="cl-tag">' + esc(App.clean.ruleName(s)) + '</span>').join('') + '</div></a>';
+      }).join('') + '</div>'
         : '<div class="empty"><p>' + esc(t('clean.kataEmpty')) + '</p></div>');
     return () => {};
   }
@@ -288,6 +306,8 @@
   function renderKata(root, k) {
     const start = App.clean.check(k.starter), ref = App.clean.check(k.reference);
     const found = new Set(start.findings.map(f => f.rule)), target = Math.min(85, ref.score);
+    const targetMin = Math.max(8, Math.round(k.minutes * 0.6));
+    const st = App.game ? App.game.stars(k.id) : null;
     const code = LS.get(draftKey(k.id)) ?? k.starter;
     root.innerHTML = tabs('kata') + '<p><a href="#/clean/kata">' + esc(t('clean.back')) + '</a></p>' +
       '<div class="page-head"><h1>🧹 ' + esc(k.title) + '</h1><p class="cl-meta"><span class="badge">' + esc((App.LEVELS && App.LEVELS[k.level]) || k.level) + '</span> ' +
@@ -299,6 +319,11 @@
         '<label class="cl-opt"><input type="checkbox" value="' + esc(id) + '"> <span>' + esc(App.clean.ruleName(id)) + '</span> <i class="cl-mark" aria-hidden="true"></i></label>').join('') + '</fieldset>' +
       '<div class="row"><button type="button" class="btn" data-act="spot">' + esc(t('clean.spotCheck')) + '</button><span class="cl-spot-result small" aria-live="polite"></span></div></section>' +
       '<section class="card cl-work"><h2 class="cl-h">' + esc(t('clean.step2')) + '</h2><p class="small">' + esc(t('clean.target', { n: target })) + '</p>' +
+      '<div class="cl-ex-meta"><span class="cl-stars" data-cl-stars aria-label="' + esc(t('clean.stars')) + '">' + esc(starText(st)) + '</span>' +
+      '<span class="cl-clock" data-cl-clock title="' + esc(t('clean.targetTime', { n: targetMin })) + '" aria-label="' + esc(t('clean.time')) + '">00:00</span>' +
+      '<button type="button" class="btn sm" data-act="timer" data-cl-timer aria-label="' + esc(t('clean.pause')) + '">' + esc(t('clean.pause')) + '</button>' +
+      '<button type="button" class="btn sm" data-act="replay" title="' + esc(t('clean.replayConfirm')) + '" aria-label="' + esc(t('clean.replay')) + '">🔄 ' + esc(t('clean.replay')) + '</button>' +
+      '<span class="muted small" data-cl-xp></span></div>' +
       '<textarea class="textarea cl-editor" rows="18" spellcheck="false" autocapitalize="off" autocorrect="off" wrap="off" aria-label="' + esc(t('clean.step2')) + '">' + esc(code) + '</textarea>' +
       '<div class="row cl-actions"><button type="button" class="btn primary" data-act="check">' + esc(t('clean.checkKata')) + '</button>' +
       '<button type="button" class="btn" data-act="run">' + esc(t('clean.run')) + '</button>' +
@@ -313,25 +338,110 @@
       (App.ui.relatedQuestions && (k.related || []).length ? App.ui.relatedQuestions({ ids: k.related, tags: k.tags, limit: 4 }) : '');
 
     const editor = root.querySelector('.cl-editor'), report = root.querySelector('.cl-report'), runBox = root.querySelector('.cl-run');
-    let lastRun = null, hintsShown = 0, timer = 0;
+    let lastRun = null, hintsShown = 0, solutionShown = false, saveTimer = 0;
+    // đồng hồ lần chơi: tự chạy ở lần gõ phím đầu tiên trong editor; tạm dừng thì mất ★★★ của lần đó
+    const targetMs = targetMin * 60000;
+    const clock = { start: null, paused: false, frozen: 0, everPaused: false };
+    const starsEl = root.querySelector('[data-cl-stars]');
+    const clockEl = root.querySelector('[data-cl-clock]');
+    const clockBtn = root.querySelector('[data-cl-timer]');
+    const xpEl = root.querySelector('[data-cl-xp]');
+    let raf = 0;
+    const fmt = ms => {
+      const s = Math.floor(ms / 1000);
+      return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    };
+    const elapsed = () => clock.start == null ? clock.frozen : (clock.paused ? clock.frozen : Date.now() - clock.start);
+    function renderClock() {
+      if (clockEl) clockEl.textContent = fmt(elapsed());
+      if (clockBtn) {
+        const label = clock.start == null ? t('clean.start') : clock.paused ? t('clean.resume') : t('clean.pause');
+        clockBtn.textContent = label;
+        clockBtn.setAttribute('aria-label', label);
+      }
+    }
+    function tick() {
+      raf = 0;
+      if (clock.start != null && !clock.paused) { renderClock(); raf = requestAnimationFrame(tick); }
+    }
+    function startClock() {
+      if (clock.start != null) return;
+      clock.start = Date.now(); clock.frozen = 0; clock.paused = false;
+      raf = requestAnimationFrame(tick);
+      renderClock();
+    }
+    function pauseClock() {
+      if (clock.start == null || clock.paused) return;
+      clock.frozen = Date.now() - clock.start; clock.paused = true; clock.everPaused = true;
+      renderClock();
+    }
+    function resumeClock() {
+      if (clock.start == null) return;
+      if (clock.paused) { clock.start = Date.now() - clock.frozen; clock.paused = false; }
+      if (!raf) raf = requestAnimationFrame(tick);
+      renderClock();
+    }
+    function toggleClock() {
+      if (clock.start == null) startClock();
+      else if (clock.paused) resumeClock();
+      else pauseClock();
+    }
+    function stopClock() {
+      if (clock.start == null) return;
+      clock.frozen = clock.paused ? clock.frozen : Date.now() - clock.start;
+      clock.start = null; clock.paused = false;
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      renderClock();
+    }
+    function resetClock() {
+      clock.start = null; clock.paused = false; clock.frozen = 0; clock.everPaused = false;
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      renderClock();
+    }
+    function renderStars() {
+      const s = App.game ? App.game.stars(k.id) : null;
+      if (starsEl) {
+        starsEl.textContent = starText(s);
+        starsEl.setAttribute('aria-label', t('clean.stars') + ': ' + starText(s));
+      }
+    }
+    function awardStars(self) {
+      if (!App.game) return;
+      const before = App.game.stars(k.id);
+      let s = 1;
+      if (!hintsShown && !solutionShown) s += 1;
+      if (s === 2 && !clock.everPaused && elapsed() <= targetMs) s += 1;
+      if (self) s = 1;    // đường offline chỉ ★
+      const n = App.game.setStars(k.id, s, elapsed(), self);
+      if (n > 0) {
+        const xp = n * App.game.XP.chapterBossStar + (before ? 0 : App.game.XP.chapterBoss);
+        App.game.award(xp);
+        if (xpEl) xpEl.textContent = t('clean.xp', { n, m: xp });
+      }
+      renderStars();
+    }
     const score = () => {
       const r = App.clean.check(editor.value);
       report.innerHTML = reportHtml(r, t('clean.compare', { now: r.score == null ? 0 : r.score, start: start.score, ref: ref.score }));
       return r;
     };
     const isClean = r => r.score != null && r.score >= target && !r.findings.some(f => f.sev === 'high');
-    function verdict(parsed, box) {
+    function verdict(parsed, box, self) {
       lastRun = parsed;
       if (!(parsed.allPassed && parsed.total)) return;
       const ok = isClean(score());
       box.insertAdjacentHTML('beforeend', '<p class="cl-pass">' + esc(t(ok ? 'clean.pass' : 'clean.needClean')) + '</p>');
-      if (ok && !solved(k)) {
-        App.store.setStatus(k.id, 'known'); App.store.log('algo');
-        root.querySelector('.cl-solved').innerHTML = '<span class="badge ok">' + esc(t('clean.solved')) + '</span>';
+      if (ok) {
+        if (!solved(k)) {
+          App.store.setStatus(k.id, 'known'); App.store.log('algo');
+          root.querySelector('.cl-solved').innerHTML = '<span class="badge ok">' + esc(t('clean.solved')) + '</span>';
+        }
+        stopClock();
+        awardStars(!!self);
       }
     }
     function offline(err) {
-      App.code.offline(runBox, { userCode: () => editor.value, tests: k.tests, error: err, onResult: (r, parsed, box) => verdict(parsed, box) });
+      App.code.offline(runBox, { userCode: () => editor.value, tests: k.tests, error: err, onResult: (r, parsed, box) => verdict(parsed, box, true) });
     }
     async function runTests(btn) {
       if (btn.disabled) return;
@@ -354,8 +464,9 @@
       if (!a) return;
       const act = a.dataset.act;
       if (act === 'check') score();
-      else if (act === 'run') runTests(a);
-      else if (act === 'ai') aiReview(a, root.querySelector('.cl-ai'), {
+        else if (act === 'run') runTests(a);
+        else if (act === 'timer') toggleClock();
+        else if (act === 'ai') aiReview(a, root.querySelector('.cl-ai'), {
         title: 'Refactor clean code: ' + k.title, prompt: k.story + '\n\nRubric: ' + (k.rubric || []).join('; '), reference: k.reference, code: editor.value,
         run: lastRun ? { passed: lastRun.passed, total: lastRun.total, output: String(lastRun.stdout || '').slice(0, 3000) } : undefined,
         analysis: App.clean.summary(App.clean.check(editor.value, { lang: 'vi' })),
@@ -366,9 +477,22 @@
         hintsShown++;
         root.querySelector('.cl-hints').innerHTML = hints.slice(0, hintsShown).map((h, i) => '<div class="cl-hint">💡 ' + (i + 1) + '. ' + App.md(h).replace(/^<p>|<\/p>$/g, '') + '</div>').join('');
         root.querySelector('.cl-hint-count').textContent = hintsShown + '/' + hints.length;
-      } else if (act === 'reset') {
-        if (confirm(t('clean.resetConfirm'))) { editor.value = k.starter; LS.del(draftKey(k.id)); report.innerHTML = runBox.innerHTML = ''; }
-      } else if (act === 'spot') {
+        } else if (act === 'reset') {
+          if (confirm(t('clean.resetConfirm'))) { editor.value = k.starter; LS.del(draftKey(k.id)); report.innerHTML = runBox.innerHTML = ''; }
+        } else if (act === 'replay') {
+          if (!confirm(t('clean.replayConfirm'))) return;
+          editor.value = k.starter;
+          LS.del(draftKey(k.id));
+          report.innerHTML = runBox.innerHTML = root.querySelector('.cl-ai').innerHTML = root.querySelector('.cl-hints').innerHTML = '';
+          lastRun = null;
+          hintsShown = 0;
+          solutionShown = false;
+          root.querySelector('.cl-hint-count').textContent = '0/' + (k.hints || []).length;
+          const xp = root.querySelector('[data-cl-xp]');
+          if (xp) xp.textContent = '';
+          resetClock();
+          renderStars();
+        } else if (act === 'spot') {
         let ok = 0;
         const opts = root.querySelectorAll('.cl-opt');
         opts.forEach(o => {
@@ -378,13 +502,14 @@
           o.querySelector('.cl-mark').textContent = present ? '✓' : '✗';
         });
         root.querySelector('.cl-spot-result').textContent = t('clean.spotResult', { ok, total: opts.length });
-      } else if (act === 'answer') {
-        const sec = root.querySelector('.cl-answer');
-        if (!sec.hidden) { sec.hidden = true; return; }
-        if (!solved(k) && !confirm(t('clean.answerConfirm'))) return;
-        sec.hidden = false;
-        sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
+        } else if (act === 'answer') {
+          const sec = root.querySelector('.cl-answer');
+          if (!sec.hidden) { sec.hidden = true; return; }
+          if (!solved(k) && !confirm(t('clean.answerConfirm'))) return;
+          sec.hidden = false;
+          solutionShown = true;      // mở lời giải trong lần chơi này → tối đa ★★
+          sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
     };
     const onKey = e => {
       if (e.target !== editor) return;
@@ -393,12 +518,14 @@
     };
     const onInput = e => {
       if (e.target !== editor) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => LS.set(draftKey(k.id), editor.value), 400);
+      startClock();   // lần gõ phím đầu tiên của editor thì đồng hồ chạy
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => LS.set(draftKey(k.id), editor.value), 400);
     };
     root.addEventListener('click', onClick); root.addEventListener('keydown', onKey); root.addEventListener('input', onInput);
     return () => {
-      clearTimeout(timer);
+      clearTimeout(saveTimer);
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
       if (editor.value !== k.starter) LS.set(draftKey(k.id), editor.value);
       root.removeEventListener('click', onClick); root.removeEventListener('keydown', onKey); root.removeEventListener('input', onInput);
     };
