@@ -86,12 +86,28 @@
   }) : null;
 
   // ---------- merge (pure; exported for tests) ----------
+  const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+  const num = (v, dflt) => (typeof v === 'number' && isFinite(v) ? v : dflt);
+  const cmp = (p, q) => (p < q ? -1 : p > q ? 1 : 0);
+  // total order over star records (< 0 = x is better), so merge is order-independent:
+  // more stars, real run over pasted (self, as App.game.setStars), faster ms, earlier at, then content
+  function starCmp(x, y) {
+    return cmp(num(y.s, 0), num(x.s, 0))
+      || cmp(x.self ? 1 : 0, y.self ? 1 : 0)
+      || cmp(num(x.ms, Infinity), num(y.ms, Infinity))
+      || cmp(num(x.at, Infinity), num(y.at, Infinity))
+      || cmp(JSON.stringify(x), JSON.stringify(y));
+  }
+
   /**
    * Merge two copies of App.store.data. `local` wins for scalar fields it has (theme…).
    * - progress: per item, the newer self-assessment (higher t) wins — it carries its own SRS schedule
    * - bookmarks, roadmap.done: union (a bookmark removed on one device may come back from another)
    * - quiz/mock history: union by content, newest first, capped
-   * - daily log: per day, per counter, the max (devices are not additive; undercounts rather than doubles)
+   * - daily log: per day, per counter, the max (devices are not additive; undercounts rather than doubles);
+   *   daily note: the non-empty string, local first; a local '' (cleared) drops it
+   *   (like bookmarks, a copy still on another device may bring it back)
+   * - game.stars: per id, more stars wins, tie -> verified over pasted (self), then lower ms (see starCmp)
    * - roadmap.start: the earliest
    */
   function merge(local, remote) {
@@ -120,9 +136,24 @@
     const daily = {};
     [b.daily, a.daily].forEach(src => Object.entries(src || {}).forEach(([day, counters]) => {
       const d = daily[day] || (daily[day] = {});
-      Object.entries(counters || {}).forEach(([k, v]) => { d[k] = Math.max(d[k] || 0, Number(v) || 0); });
+      Object.entries(counters || {}).forEach(([k, v]) => {
+        // free-text day note (#/roadmap): local (applied last) over remote; '' = cleared on that device,
+        // so a local '' drops the remote note; non-strings (0 left by older merges) are ignored
+        if (k === 'note') { if (typeof v === 'string') { if (v) d.note = v; else delete d.note; } return; }
+        d[k] = Math.max(d[k] || 0, Number(v) || 0);
+      });
     }));
     out.daily = daily;
+
+    // game (#/play, code stages): stars per id by starCmp (higher s, verified, lower ms); other game keys local over remote
+    if (a.game || b.game) {
+      const ga = isObj(a.game) ? a.game : {}, gb = isObj(b.game) ? b.game : {};
+      const stars = {};
+      [gb.stars, ga.stars].forEach(src => Object.entries(isObj(src) ? src : {}).forEach(([id, x]) => {
+        if (isObj(x) && (!stars[id] || starCmp(x, stars[id]) < 0)) stars[id] = x;
+      }));
+      out.game = Object.assign({}, gb, ga, { stars });
+    }
 
     // user-authored lists (STAR stories, real interview log, followed jobs): union by id, the newer updatedAt wins
     ['stories', 'interviewLog', 'jobs'].forEach(k => {

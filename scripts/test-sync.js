@@ -98,6 +98,99 @@ const plain = x => JSON.parse(JSON.stringify(x));
     ['progress', 'bookmarks', 'daily', 'quizHistory', 'mockHistory', 'roadmap'].forEach(k => assert.deepStrictEqual(ab[k], ba[k], k));
   });
 
+  await test('game.stars merge keeps best', () => {
+    const local = { game: { stars: { a: { s: 1, ms: 9 }, b: { s: 3, ms: 50 } } } };
+    const remote = { game: { stars: { a: { s: 2, ms: 99 }, b: { s: 3, ms: 40 }, c: { s: 1, ms: 1 } } } };
+    [plain(merge(local, remote)), plain(merge(remote, local))].forEach(m => {
+      assert.strictEqual(m.game.stars.a.s, 2);
+      assert.strictEqual(m.game.stars.b.ms, 40);
+      assert.ok(m.game.stars.c, 'c present');
+    });
+    assert.deepStrictEqual(plain(merge(local, remote)).game, plain(merge(remote, local)).game);
+  });
+
+  await test('daily note string survives', () => {
+    const m = plain(merge({ daily: { '2026-12-30': { note: 'abc', review: 2 } } }, { daily: { '2026-12-30': { review: 5 } } }));
+    assert.strictEqual(m.daily['2026-12-30'].note, 'abc');
+    assert.strictEqual(m.daily['2026-12-30'].review, 5);
+    const r = plain(merge({ daily: { '2026-12-30': { review: 1 } } }, { daily: { '2026-12-30': { note: 'xyz', review: 3 } } }));
+    assert.strictEqual(r.daily['2026-12-30'].note, 'xyz');
+    assert.strictEqual(r.daily['2026-12-30'].review, 3);
+    assert.strictEqual(plain(merge({ daily: { d: { note: 'mine' } } }, { daily: { d: { note: 'theirs' } } })).daily.d.note, 'mine', 'local preferred');
+  });
+
+  await test('daily note cleared on this device stays cleared; old 0 notes are ignored', () => {
+    // #/roadmap saves '' when the user empties the note: the synced copy must not bring it back
+    const cleared = plain(merge({ daily: { d: { note: '', review: 1 } } }, { daily: { d: { note: 'old', review: 2 } } }));
+    assert.deepStrictEqual(cleared.daily.d, { review: 2 });
+    assert.deepStrictEqual(plain(merge(cleared, cleared)).daily.d, { review: 2 }, 'stable on the next sync');
+    // earlier merges turned notes into 0: a 0 never wins, never hides a real note, and is dropped
+    assert.strictEqual(plain(merge({ daily: { d: { note: 0 } } }, { daily: { d: { note: 'abc' } } })).daily.d.note, 'abc');
+    assert.strictEqual(plain(merge({ daily: { d: { note: 'abc' } } }, { daily: { d: { note: 0 } } })).daily.d.note, 'abc');
+    assert.ok(!('note' in plain(merge({ daily: { d: { note: 0, quiz: 1 } } }, {})).daily.d));
+    // an empty remote note is not a note
+    assert.ok(!('note' in plain(merge({ daily: { d: { quiz: 1 } } }, { daily: { d: { note: '' } } })).daily.d));
+  });
+
+  await test('store.replace(merged) keeps game.stars and repairs a broken game key', () => {
+    let saved = null;
+    const raw = JSON.stringify({ progress: {}, game: { stars: { 'x#1': { s: 2, ms: 5 } }, extra: 1 } });
+    const sb = {
+      window: { addEventListener() {} }, console, setTimeout, clearTimeout, setInterval() {}, addEventListener() {},
+      document: { addEventListener() {}, querySelectorAll() { return []; }, getElementById() { return null; }, documentElement: { lang: '' }, createElement() { return {}; }, head: { appendChild() {} } },
+      localStorage: { getItem(k) { return k === 'sjp.v1' ? raw : null; }, setItem(k, v) { saved = v; }, removeItem() {} },
+      location: { hash: '', protocol: 'file:' },
+    };
+    vm.createContext(sb);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/core/app.js'), 'utf8'), sb);
+    const S = sb.window.App.store;
+    assert.deepStrictEqual(plain(S.data.game), { stars: { 'x#1': { s: 2, ms: 5 } }, extra: 1 }, 'load keeps saved stars');
+    S.replace(merge(S.data, { game: { stars: { 'x#1': { s: 3, ms: 9 }, 'y#1': { s: 1 } } } }));
+    assert.deepStrictEqual(plain(S.data.game.stars), { 'x#1': { s: 3, ms: 9 }, 'y#1': { s: 1 } });
+    assert.ok(saved && JSON.parse(saved).game.stars['y#1'], 'saved to storage');
+    [undefined, null, 5, [], { stars: 'x' }, { stars: [] }].forEach(g => {
+      S.replace(g === undefined ? {} : { game: g });
+      assert.deepStrictEqual(plain(S.data.game.stars), {}, JSON.stringify(g));
+    });
+    S.reset();
+    assert.deepStrictEqual(plain(S.data.game), { stars: {} }, 'reset');
+  });
+
+  await test('game.stars merge is order-independent (ties, missing fields, one side only)', () => {
+    const A = { game: { stars: {
+      eq: { s: 2, ms: 30, at: 5 },              // same s and ms: real run beats pasted result
+      at: { s: 1, ms: 10, at: 7 },              // full tie but at: earlier wins
+      noms: { s: 3 },                           // missing ms loses to a recorded time
+      bad: null,                                // invalid entry: the other side's object is kept
+      onlyA: { s: 1, ms: 5 },
+    } } };
+    const B = { game: { stars: {
+      eq: { s: 2, ms: 30, at: 3, self: 1 },
+      at: { s: 1, ms: 10, at: 4 },
+      noms: { s: 3, ms: 70 },
+      bad: { s: 1, ms: 8 },
+      onlyB: { s: 2, ms: 6, self: 1 },
+    } } };
+    const ab = plain(merge(A, B)), ba = plain(merge(B, A));
+    assert.deepStrictEqual(ab.game, ba.game);
+    assert.deepStrictEqual(ab.game.stars, {
+      eq: { s: 2, ms: 30, at: 5 }, at: { s: 1, ms: 10, at: 4 }, noms: { s: 3, ms: 70 },
+      bad: { s: 1, ms: 8 }, onlyA: { s: 1, ms: 5 }, onlyB: { s: 2, ms: 6, self: 1 },
+    });
+    assert.deepStrictEqual(plain(merge(ab, ab)).game, ab.game, 'idempotent');
+    assert.ok(!('game' in merge({}, {})), 'no game key invented');
+  });
+
+  await test('game.stars: a pasted (self) result never beats a verified run with as many stars', () => {
+    // App.game.setStars refuses such a pasted tie locally (it stores a missing ms as 0); sync must agree
+    const verified = { game: { stars: { k: { s: 1, ms: 600000, at: 2 }, up: { s: 1, ms: 9 } } } };
+    const pasted = { game: { stars: { k: { s: 1, ms: 0, at: 1, self: 1 }, up: { s: 2, ms: 99, self: 1 } } } };
+    [plain(merge(verified, pasted)), plain(merge(pasted, verified))].forEach(m => {
+      assert.deepStrictEqual(m.game.stars.k, { s: 1, ms: 600000, at: 2 }, 'verified tie kept');
+      assert.deepStrictEqual(m.game.stars.up, { s: 2, ms: 99, self: 1 }, 'more stars still win');
+    });
+  });
+
   // ---------- API gate with a mocked Supabase ----------
   console.log('api/_lib guard + charge');
   const USER = '11111111-1111-1111-1111-111111111111';

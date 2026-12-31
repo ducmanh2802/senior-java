@@ -1,6 +1,6 @@
 /*
  * Minimal browser globals so core scripts can be exercised from Node:
- *   const App = require('./scripts/browser-shim.js');   // loads js/core/app.js + ai.js
+ *   const App = require('./scripts/browser-shim.js');   // loads js/core/app.js, i18n.js, ai.js, auth.js, game.js
  * Use it from a .js file. With `node -e`, a top-level `const App = …` is a global lexical binding
  * that shadows the global App the core scripts need ("App is not defined"); name it differently there:
  *   node -e "const A = require('./scripts/browser-shim.js'); console.log(A.md('**x**'))"
@@ -16,7 +16,17 @@ global.document = {
   createElement() { return { src: '', onload: null, onerror: null }; },
   head: { appendChild() {} },
 };
-global.localStorage = { getItem() { return null; }, setItem() {} };
+// in-memory Storage: code that reads back what it wrote (js/core/game.js 'sjp.game.seen') behaves as in a browser.
+// Items are own enumerable properties like a real Storage, so Object.keys(localStorage) lists them.
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+global.localStorage = Object.defineProperties({}, {
+  getItem: { value(k) { return own(this, k) ? this[k] : null; } },
+  setItem: { value(k, v) { this[k] = String(v); } },
+  removeItem: { value(k) { delete this[k]; } },
+  clear: { value() { Object.keys(this).forEach(k => { delete this[k]; }); } },
+  key: { value(i) { const k = Object.keys(this)[i]; return k === undefined ? null : k; } },
+  length: { get() { return Object.keys(this).length; } },
+});
 global.location = { hash: '', protocol: 'http:' };
 global.addEventListener = () => {};
 global.setInterval = () => {};
@@ -30,6 +40,8 @@ require(path.join(__dirname, '..', 'js', 'core', 'ai.js'));
 require(path.join(__dirname, '..', 'js', 'core', 'auth.js'));
 // Merge global.App (from ai.js/auth.js) into window.App (from app.js)
 Object.assign(global.window.App, global.App);
+// game core (index.html loads it after review.js; it needs only app.js + auth.js)
+require(path.join(__dirname, '..', 'js', 'core', 'game.js'));
 // Data in Node: App.loadData(['lessons']) requires the group's files synchronously (manifest order);
 // App.need/hasData behave like the browser loader but never inject <script> tags.
 const loaded = new Set();

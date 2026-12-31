@@ -19,6 +19,7 @@
     interviewLog: [],
     jobs: [],            // #/jobs: job postings the user follows (id, updatedAt, deleted: synced like stories)
     aiFlags: [],
+    game: { stars: {} }, // App.game: code-stage stars { '<id>': {s, ms, at, self?} } (synced, see auth.js merge)
   });
   const DAY = 86400000;
   // paid plans (payOS): the one switch is APP_CONFIG.payments in js/config.js; off = no pricing entry point anywhere
@@ -40,6 +41,8 @@
     ['quizHistory', 'mockHistory', 'aiFlags', 'stories', 'interviewLog', 'jobs'].forEach(k => { if (!Array.isArray(d[k])) d[k] = []; });
     if (!isObj(d.roadmap)) d.roadmap = { start: null, done: {} };
     else if (!isObj(d.roadmap.done)) d.roadmap.done = {};
+    if (!isObj(d.game)) d.game = { stars: {} };
+    else if (!isObj(d.game.stars)) d.game.stars = {};
     return d;
   }
   function loadData() {
