@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-31",
+  "intro": "Cuối năm tin ít hơn thường lệ nhưng có vài bài đáng đọc: Kubernetes v1.38 cắt mạnh allocation ở kube-apiserver, AWS hướng dẫn chọn Aurora I/O-Optimized và giữ logical replication slot khi nâng cấp PostgreSQL, còn đội OpenJDK giải thích vì sao String Templates bị gỡ.",
+  "editor": "claude",
+  "items": [
+    {
+      "title_vi": "Kubernetes v1.38: nâng thông lượng ghi của API server bằng cách giảm cấp phát bộ nhớ",
+      "title": "Kubernetes v1.38: Scaling API Server Write Throughput by Cutting Allocations",
+      "url": "https://kubernetes.io/blog/2026/12/29/kubernetes-v1-38-api-server-write-throughput/",
+      "source": "Kubernetes Blog",
+      "category": "devops",
+      "summary": "Nút thắt của cụm lớn hiện không còn là etcd mà là bộ gom rác Go trong kube-apiserver: mỗi lần cập nhật object phải decode, merge, validate và encode lại cả object, cấp phát gấp tới 150 lần dung lượng gốc. Bản v1.38 giảm 30% số byte cấp phát mỗi request (update/patch giảm 40%, watch giảm 73%). Kết quả theo bài: ngưỡng ghi Pod tăng 2,7 lần từ 1.800 lên 4.800 QPS, CPU API server ở 1.000 QPS giảm 54%.",
+      "why": "Nếu service Java của bạn chạy trên Kubernetes (operator, controller, job nhiều Pod), tải ghi lên control plane ảnh hưởng trực tiếp tới tốc độ rollout và độ ổn định khi burst. Bài cũng là ví dụ hay về việc GC và allocation rate mới là giới hạn thật, một bài học áp dụng được cho JVM.",
+      "interview_q": "Một service của bạn bị chậm vì allocation rate cao làm GC chiếm nhiều CPU. Bạn sẽ đo và giảm cấp phát như thế nào trước khi nghĩ tới việc tăng heap hoặc thêm replica?",
+      "related": [],
+      "tags": ["kubernetes", "gc", "performance"]
+    },
+    {
+      "title_vi": "Khi nào nên chuyển Aurora MySQL sang cấu hình I/O-Optimized",
+      "title": "Know when to switch Amazon Aurora MySQL-Compatible Edition to Aurora I/O-Optimized",
+      "url": "https://aws.amazon.com/blogs/database/know-when-to-switch-amazon-aurora-mysql-compatible-edition-to-aurora-i-o-optimized/",
+      "source": "AWS Database Blog",
+      "category": "cloud",
+      "summary": "Bài đưa ra quy trình quyết định: trước hết kiểm tra chi phí I/O có chiếm từ 25% hoá đơn Aurora trở lên không, vì I/O-Optimized tăng giá instance và storage nhưng bỏ phí theo từng request I/O. Nếu đạt, xem tiếp CPU writer chưa bão hoà, binary logging không làm chậm commit, wait event {{wait/io/redo_log_flush}} đứng đầu trong Database Load và CommitLatency tăng gần bằng CommitThroughput. Phần kiểm tra chi phí áp dụng cả Aurora PostgreSQL, phần wait event dành riêng cho Aurora MySQL.",
+      "why": "Backend Java dùng Aurora thường bị hỏi về chi phí và hiệu năng DB. Biết đọc CloudWatch và Database Insights để quyết định cấu hình lưu trữ là kỹ năng thực tế của Senior, không chỉ tối ưu SQL.",
+      "interview_q": "Hoá đơn Aurora của bạn tăng mạnh, phần lớn là phí I/O. Bạn sẽ phân tích thế nào để quyết định có nên chuyển sang I/O-Optimized, và những chỉ số nào cho thấy đây không phải giải pháp đúng?",
+      "related": [],
+      "tags": ["aurora", "cost", "database"]
+    },
+    {
+      "title_vi": "Giữ nguyên logical replication slot khi nâng cấp major version RDS for PostgreSQL",
+      "title": "Keep logical replication slots across RDS for PostgreSQL upgrades",
+      "url": "https://aws.amazon.com/blogs/database/keep-logical-replication-slots-across-rds-for-postgresql-upgrades/",
+      "source": "AWS Database Blog",
+      "category": "cloud",
+      "summary": "Từ PostgreSQL 17, {{pg_upgrade}} giữ lại logical replication slot trên publisher (không áp dụng cho read replica), nên nâng cấp từ 17 trở lên không cần drop slot rồi dựng lại pipeline. Bài minh hoạ nâng RDS từ 17 lên 18 với replication gốc và với AWS DMS (CDC không phải tạo lại task). Từ bản 16 trở xuống vẫn phải drop và tạo lại slot. Trước khi nâng cấp phải tiêu thụ hết transaction và logical decoding message, nếu không upgrade sẽ lỗi.",
+      "why": "Nhiều hệ thống Java dùng CDC (Debezium, DMS) sang Kafka hoặc data lake. Nâng cấp DB mà mất slot nghĩa là phải re-sync hàng TB dữ liệu và có thể mất sự kiện, nên cần lên kế hoạch nâng cấp có hiểu biết về replication slot.",
+      "interview_q": "Bạn cần nâng major version PostgreSQL đang là nguồn CDC cho Kafka. Bạn lên kế hoạch thế nào để không mất sự kiện và hạn chế downtime, và replication slot ảnh hưởng ra sao?",
+      "related": [],
+      "tags": ["postgresql", "cdc", "upgrade"]
+    },
+    {
+      "title_vi": "Podcast Inside Java: vì sao String Templates \"khó\"",
+      "title": "Episode 79 \"String Templates Are Hard\" [AtA]",
+      "url": "https://inside.java/podcast/79/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Nicolai Parlog trò chuyện với Maurizio Cimadamore (trưởng dự án Panama, kiến trúc sư compiler Java tại Oracle) về String Templates: tính năng preview ở Java 21 và 22 rồi bị gỡ ở Java 23. Theo bài, đề xuất đạt nhiều tiêu chí nhưng khi dùng nội bộ lộ ra những hạn chế bất ngờ, và OpenJDK hy vọng khắc phục trong một đề xuất tương lai. Tập này cũng bàn các yêu cầu cho một cơ chế template tốt: tính tiện dụng, khả năng kết hợp, hiệu năng và tích hợp với hệ sinh thái.",
+      "why": "Hiểu vì sao OpenJDK gỡ một preview feature giúp bạn không phụ thuộc vào tính năng chưa ổn định trong code production và biết cách theo dõi lộ trình ngôn ngữ Java.",
+      "interview_q": "Preview feature trong Java là gì và vì sao nhóm bạn không nên dùng chúng ở production? Hãy lấy String Templates làm ví dụ về rủi ro.",
+      "related": [],
+      "tags": ["java", "openjdk", "podcast"]
+    },
+    {
+      "title_vi": "ElastiCache re:Invent 2026: Valkey, giảm chi phí suy luận LLM và cache serverless",
+      "title": "Amazon ElastiCache re:Invent 2026 recap",
+      "url": "https://aws.amazon.com/blogs/database/amazon-elasticache-reinvent-2026-recap/",
+      "source": "AWS Database Blog",
+      "category": "cloud",
+      "summary": "Bài tổng kết ba chủ đề: giảm chi phí suy luận LLM bằng KV cache phân tán, gom cache, vector và search vào một engine Valkey, và mặc định dùng serverless cho workload cache mới. AWS cho biết toàn bộ 50 khách hàng lớn nhất của ElastiCache đã chạy Valkey. Valkey 9.1 và 9.2 có Sorted Set dùng B+ tree (nhanh khoảng 2 lần, bớt 36–43% overhead bộ nhớ) và hybrid search kết hợp full-text với vector. Các số liệu khách hàng như 6 lần request trên cùng GPU (Nutanix) là lời của AWS.",
+      "why": "Cache là phần gần như mọi backend Java đều có. Việc Valkey thay Redis trên AWS, cùng xu hướng gộp cache và vector search cho ứng dụng AI, ảnh hưởng tới quyết định kiến trúc và chi phí.",
+      "interview_q": "So sánh ElastiCache serverless với cluster tự quản về chi phí và vận hành. Khi nào bạn chọn cái nào, và bạn thiết kế chiến lược cache (TTL, invalidation) ra sao để tránh cache stampede?",
+      "related": [],
+      "tags": ["elasticache", "valkey", "cache"]
+    },
+    {
+      "title_vi": "Well-Architected optimization với AWS Ops Agent: thiết kế optimization profile",
+      "title": "Best practices for Well-Architected optimization with AWS Ops Agent – Part 1",
+      "url": "https://aws.amazon.com/blogs/architecture/best-practices-for-well-architected-optimization-with-aws-ops-agent-part-1/",
+      "source": "AWS Architecture Blog",
+      "category": "cloud",
+      "summary": "Well-Architected optimization (dịch vụ của AWS Support, tích hợp AWS Ops Agent) liên tục phân tích tài khoản và đưa khuyến nghị ưu tiên về chi phí, bảo mật, khả năng chịu lỗi và hiệu năng, làm mới mỗi hai tuần. Có thể tải project CloudFormation, CDK hoặc Terraform lên để review IaC trước khi deploy. Phần 1 hướng dẫn tạo optimization profile: chọn tài khoản và Region, các trụ cột quan tâm, mục tiêu kinh doanh và ngữ cảnh từng ứng dụng. Dịch vụ đi kèm gói Business Support+ trở lên.",
+      "why": "Senior thường phải giải thích cách rà soát kiến trúc theo Well-Architected. Bài cho thấy cách biến việc review thủ công thành quy trình liên tục, dùng được khi bạn chịu trách nhiệm chi phí và độ tin cậy trên AWS.",
+      "interview_q": "Bạn sẽ rà soát kiến trúc một hệ thống microservices trên AWS theo năm trụ cột Well-Architected như thế nào, và ưu tiên sửa điều gì trước khi nguồn lực có hạn?",
+      "related": [],
+      "tags": ["aws", "well-architected", "iac"]
+    }
+  ]
+}
