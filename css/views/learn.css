@@ -75,6 +75,11 @@
 .view-learn .ln-explain:not(:empty) { margin-top: 10px; }
 .view-learn .ln-footer { justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 24px 0; }
 
+/* ---------- lesson: bài tập — sao + đồng hồ + chơi lại ---------- */
+.view-learn .ln-ex-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; font-size: var(--fs-sm); }
+.view-learn .ln-stars { color: var(--warn); font: 600 15px var(--mono); letter-spacing: 1px; }
+.view-learn .ln-timer { color: var(--muted); font: 600 14px var(--mono); white-space: nowrap; }
+
 @media (max-width: 900px) {
   .view-learn .ln-jump { position: static; padding: 0; }
   .view-learn .ln-kbd { display: none; }

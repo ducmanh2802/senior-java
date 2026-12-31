@@ -1,6 +1,6 @@
 # T4799 — Màn code: sao, đồng hồ, chơi lại trong #/learn
 
-Status: TODO
+Status: DONE
 Agent: kilo
 After: T4798
 Owns: `js/views/learn.js`, `css/views/learn.css`
@@ -14,3 +14,5 @@ Nghiệm thu: các bước kiểm tra ghi trong Task 9 của plan; `node scripts
 
 ## Notes
 - 2026-12-31 integrator: chuyển từ claude sang agent free (người dùng: "claude giữ token"). Đọc kỹ plan Task tương ứng + spec; App.game và view play đã có (6e9ddd05). Không mở trình duyệt; integrator kiểm UI sau.
+- 2026-12-31 kilo: Màn code: sao (★/★★/★★★ theo hint/solution/timer), đồng hồ bắt đầu khi gõ phím đầu tiên + nút tạm dừng, nút chơi lại màn, TOC hiện tổng sao ★ x/3·n, due → editor mở starter. validate + check-budget OK.
+Reviewed-by: verify-only (code/UI task)

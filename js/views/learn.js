@@ -76,6 +76,15 @@
       'learn.readAria': 'Tiến độ đọc bài',
       'learn.resume': 'Đọc tiếp',
       'learn.kbdHint': 'Phím tắt: <kbd>T</kbd> lý thuyết · <kbd>E</kbd> bài tập · <kbd>C</kbd> kiểm tra · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> chạy test',
+      'learn.replay': '🔄 Chơi lại màn',
+      'learn.replayConfirm': 'Khôi phục code ban đầu, xóa gợi ý và đặt lại đồng hồ? Code bạn đang viết sẽ mất.',
+      'learn.pause': '⏸ Tạm dừng',
+      'learn.resume': '▶ Tiếp tục',
+      'learn.stars': 'Sao',
+      'learn.time': 'Thời gian',
+      'learn.target': 'Mục tiêu {n}′',
+      'learn.starTooltip': '★ pass test · ★★ không gợi ý/lời giải · ★★★ kịp giờ, không tạm dừng',
+      'learn.offlineStar': 'Offline chỉ nhận 1 sao',
     },
     en: {
       'learn.title': 'Lessons',
@@ -145,6 +154,15 @@
       'learn.readAria': 'Reading progress',
       'learn.resume': 'Resume',
       'learn.kbdHint': 'Shortcuts: <kbd>T</kbd> theory · <kbd>E</kbd> exercises · <kbd>C</kbd> check · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> run tests',
+      'learn.replay': '🔄 Replay',
+      'learn.replayConfirm': 'Restore starter code, clear hints and reset the timer? Your current work will be lost.',
+      'learn.pause': '⏸ Pause',
+      'learn.resume': '▶ Resume',
+      'learn.stars': 'Stars',
+      'learn.time': 'Time',
+      'learn.target': 'Target {n}m',
+      'learn.starTooltip': '★ pass tests · ★★ no hints/solution · ★★★ on time, no pause',
+      'learn.offlineStar': 'Offline earns 1 star only',
     },
   });
 
@@ -160,6 +178,9 @@
   const state = l => isDone(l) ? 'done' : solved(l) ? 'doing' : 'new';
   const STATE = { done: ['✅', App.t('learn.stateDone')], doing: ['🟡', App.t('learn.stateDoing')], new: ['○', App.t('learn.stateNew')] };
   const WIDE = () => (typeof window !== 'undefined' && window.innerWidth >= 720);
+
+  // tổng sao đã đạt của một bài (tổng theo mỗi bài tập, tối đa 3 × số bài tập)
+  const starsOf = l => { let s = 0; for (let i = 0; i < exCount(l); i++) { const st = App.game ? App.game.stars(exId(l, i)) : null; if (st) s += st.s; } return s; };
 
   function tracks(list) {
     const by = new Map();
@@ -197,7 +218,7 @@
             const s = STATE[state(l)];
             return `<li><a href="#/learn/${esc(l.id)}"><span class="ln-state" title="${s[1]}" aria-label="${s[1]}">${s[0]}</span>
               <span class="ln-title">${esc(l.title)}</span>
-              <span class="muted small">${esc(App.LEVELS[l.level] || l.level)} · ${App.t('learn.minutesUnit', {n: l.minutes})} · ${App.t('learn.exercisesUnit', {n: exCount(l)})}</span></a></li>`;
+              <span class="muted small">${esc(App.LEVELS[l.level] || l.level)} · ${App.t('learn.minutesUnit', {n: l.minutes})} · ${App.t('learn.exercisesUnit', {n: exCount(l)})}${starsOf(l) ? ' · ★ ' + starsOf(l) + '/' + (3 * exCount(l)) : ''}</span></a></li>`;
           }).join('')}</ol></section>`;
     }).join('');
   }
@@ -316,6 +337,85 @@
     const heads = lessonHeadings(l.body);
     const exCount = (l.exercises || []).length;
     const checkCount = (l.check || []).length;
+    // mục thời gian ★★★: max(8, round(minutes × 0,6 / số bài tập)) phút
+    const targetMin = Math.max(8, Math.round(l.minutes * 0.6 / Math.max(exCount, 1)));
+    const targetMs = targetMin * 60000;
+    const exState = {};   // ex index -> {start: number|null, paused: boolean, frozen: number, everPaused: boolean}
+    const solutionShown = {}; // ex index -> boolean
+    let timerRaf = 0;
+    function starText(i) {
+      const st = App.game ? App.game.stars(exId(l, i)) : null;
+      if (!st) return '☆☆☆';
+      let s = '';
+      for (let k = 1; k <= 3; k++) s += k <= st.s ? '★' : '☆';
+      return st.self ? s + ' *' : s;
+    }
+    function renderStar(i) {
+      const el = root.querySelector('[data-ln-stars="' + i + '"]');
+      if (el) el.textContent = starText(i);
+    }
+    function exRunning(i) {
+      const s = exState[i];
+      if (!s) return 0;
+      return s.paused ? s.frozen : (s.start ? Date.now() - s.start : 0);
+    }
+    function exStart(i) {
+      const s = exState[i] || (exState[i] = { start: null, paused: false, frozen: 0, everPaused: false });
+      if (!s.start) { s.start = Date.now(); s.frozen = 0; tickTimer(); }
+    }
+    function exToggle(i) {
+      const s = exState[i];
+      if (!s || !s.start) return;
+      if (s.paused) { s.start = Date.now() - s.frozen; s.paused = false; }
+      else { s.frozen = Date.now() - s.start; s.paused = true; s.everPaused = true; }
+      renderTimer(i);
+      tickTimer();
+    }
+    function renderTimer(i) {
+      const el = root.querySelector('[data-ln-timer="' + i + '"]');
+      const btn = root.querySelector('[data-ln-timerbtn="' + i + '"]');
+      if (!el) return;
+      const ms = exRunning(i);
+      const m = Math.floor(ms / 60000), sec = Math.floor((ms % 60000) / 1000);
+      el.textContent = (m < 10 ? '0' : '') + m + ':' + (sec < 10 ? '0' : '') + sec;
+      if (btn) btn.textContent = (exState[i] && exState[i].paused) ? App.t('learn.resume') : App.t('learn.pause');
+      el.title = App.t('learn.target', { n: targetMin });
+    }
+    function tickTimer() {
+      if (timerRaf) return;
+      function tick() {
+        timerRaf = 0;
+        let any = false;
+        for (const k in exState) { const s = exState[k]; if (s && s.start && !s.paused) { any = true; renderTimer(Number(k)); } }
+        if (any) timerRaf = requestAnimationFrame(tick);
+      }
+      timerRaf = requestAnimationFrame(tick);
+    }
+    function awardStars(i, { self = false } = {}) {
+      if (!App.game) return;
+      const id = exId(l, i);
+      const hintUsed = !!(hintsShown[i] || 0);
+      let s = 1;
+      if (!hintUsed && !solutionShown[i]) s += 1;
+      const st = exState[i];
+      if (s === 2 && st && !st.everPaused && exRunning(i) <= targetMs) s += 1;
+      const n = App.game.setStars(id, s, st ? exRunning(i) : 0, self);
+      if (n > 0) App.game.award(n * App.game.XP.star);
+      renderStar(i);
+    }
+    function replayEx(c, i) {
+      const x = ex(c);
+      c.querySelector('.ln-editor').value = x.starter;
+      saveDraft(l.id, i, x.starter);
+      exState[i] = { start: null, paused: false, frozen: 0, everPaused: false };
+      solutionShown[i] = false;
+      hintsShown[i] = 0;
+      c.querySelector('.ln-hints').innerHTML = '';
+      c.querySelector('.ln-hint-count').textContent = '0/' + (x.hints || []).length;
+      c.querySelector('.ln-solution').innerHTML = '';
+      renderTimer(i);
+      renderStar(i);
+    }
     // câu hỏi: related của bài + link chéo từ window.RELATED (js/data/related-index.js); lab/bug/dự án: chỉ từ RELATED
     const xl = App.related ? App.related(l.id) : [];
     const qIds = (l.related || []).concat(xl.filter(x => x.kind === 'question').map(x => x.id)).filter((x, i, a) => a.indexOf(x) === i);
@@ -372,10 +472,20 @@
   }
 
   function exerciseCard(l, x, i) {
-    const code = loadDraft(l.id, i) ?? x.starter;
+    const due = App.store.isDue(exId(l, i));
+    const code = due ? x.starter : (loadDraft(l.id, i) ?? x.starter);
     const ok = App.store.getStatus(exId(l, i)) === 'known';
+    const st = App.game ? App.game.stars(exId(l, i)) : null;
+    const stars = st ? (() => { let s = ''; for (let k = 1; k <= 3; k++) s += k <= st.s ? '★' : '☆'; return st.self ? s + ' *' : s; })() : '☆☆☆';
     return `<section class="card ln-ex" data-ex="${i}">
-      <div class="ln-ex-head"><h3>${i + 1}. ${esc(x.title)}</h3>${ok ? '<span class="badge ok">' + App.t('learn.passedBadge') + '</span>' : ''}</div>
+      <div class="ln-ex-head"><h3>${i + 1}. ${esc(x.title)}</h3>
+        <div class="ln-ex-meta">
+          ${ok ? '<span class="badge ok">' + App.t('learn.passedBadge') + '</span>' : ''}
+          <span class="ln-stars" data-ln-stars="${i}" aria-label="${App.t('learn.stars')}: ${esc(stars)}" title="${App.t('learn.starTooltip')}">${esc(stars)}</span>
+          <span class="ln-timer" data-ln-timer="${i}" aria-label="${App.t('learn.time')}" title="${App.t('learn.target', { n: targetMin })}">00:00</span>
+          <button type="button" class="btn sm" data-ln-timerbtn="${i}" data-act="timer" aria-label="${App.t('learn.pause')}">${App.t('learn.pause')}</button>
+          <button type="button" class="btn sm" data-act="replay" title="${App.t('learn.replayConfirm')}" aria-label="${App.t('learn.replay')}">🔄</button>
+        </div></div>
       <div class="md">${App.md(x.prompt)}</div>
       <textarea class="textarea ln-editor" spellcheck="false" autocapitalize="off" autocorrect="off" wrap="off"       aria-label="${App.t('learn.editorAria', {n: i + 1})}">${esc(code)}</textarea>
       <div class="row ln-ex-actions">
@@ -383,8 +493,7 @@
         <button class="btn" data-act="review">${App.t('learn.reviewBtn')}</button>
         <button class="btn" data-act="hint">${App.t('learn.hintBtn')} <span class="ln-hint-count">0/${(x.hints || []).length}</span></button>
         <button class="btn" data-act="solution">${App.t('learn.solutionBtn')}</button>
-        <button class="btn sm" data-act="reset" title="${App.t('learn.resetTitle')}" aria-label="${App.t('learn.resetTitle')}">↺</button>
-        <span class="muted small">${App.t('learn.shortcutTip')}</span>
+        <span class="muted small">${due ? App.t('learn.offlineStar') : ''} ${App.t('learn.shortcutTip')}</span>
       </div>
       <div class="ln-hints" aria-live="polite"></div><div class="ln-result" aria-live="polite"></div><div class="ln-solution"></div>
     </section>`;
@@ -470,11 +579,11 @@
       function offline(c, i, x, out, err) {
         App.code.offline(out, {
           userCode: () => c.querySelector('.ln-editor').value, tests: x.tests, error: err,
-          onResult: (r, parsed, box) => ranTests(c, i, r, parsed, box),
+          onResult: (r, parsed, box) => ranTests(c, i, r, parsed, box, { self: true }),
         });
       }
 
-      function ranTests(c, i, r, parsed, out) {
+      function ranTests(c, i, r, parsed, out, { self } = {}) {
         runs[i] = { run: r, parsed };
         if (!parsed.allPassed || !parsed.total) return;
         const id = exId(l, i);
@@ -483,6 +592,7 @@
         out.insertAdjacentHTML('beforeend', '<p class="ln-pass">' + App.t('learn.passMsg') + '</p>');
         const head = c.querySelector('.ln-ex-head');
         if (!head.querySelector('.badge')) head.insertAdjacentHTML('beforeend', '<span class="badge ok">' + App.t('learn.passedBadge') + '</span>');
+        awardStars(i, { self });
       }
 
       async function review(c) {
@@ -565,6 +675,7 @@
         switch (act.dataset.act) {
           case 'run': run(c); break;
           case 'review': review(c); break;
+          case 'timer': exToggle(Number(c.dataset.ex)); break;
           case 'hint': {
             const i = Number(c.dataset.ex), hs = ex(c).hints || [], n = Math.min(hs.length, (hintsShown[i] || 0) + 1);
             hintsShown[i] = n;
@@ -579,14 +690,11 @@
             const exLong = (String(x.explain).match(/^### /gm) || []).length >= 2;
             const exBody = exLong && App.ui.answer ? App.ui.answer(exHtml, { lang: 'vi' }) : '<div class="md">' + exHtml + '</div>';
             c.querySelector('.ln-solution').innerHTML = `<h4>${App.t('learn.solutionTitle')}</h4><pre class="code" data-lang="java"><code>${App.highlight(x.reference, 'java')}</code></pre>` + exBody;
+            solutionShown[i] = true;
             break;
           }
-          case 'reset':
-            if (confirm(App.t('learn.resetConfirm'))) {
-              const i = Number(c.dataset.ex);
-              c.querySelector('.ln-editor').value = ex(c).starter;
-              saveDraft(l.id, i, ex(c).starter);
-            }
+          case 'replay':
+            if (confirm(App.t('learn.replayConfirm'))) replayEx(c, Number(c.dataset.ex));
             break;
           case 'done':
             skipSave = true;
@@ -598,7 +706,10 @@
       }
       function onInput(e) {
         if (e.target.matches('.ln-eb-text')) { saveEb(l.id, e.target.value); return; }
-        if (e.target.matches('.ln-editor')) saveDraft(l.id, Number(card(e.target).dataset.ex), e.target.value);
+        if (e.target.matches('.ln-editor')) {
+          saveDraft(l.id, Number(card(e.target).dataset.ex), e.target.value);
+          exStart(Number(card(e.target).dataset.ex));
+        }
       }
       function onKeydown(e) {
         if (!e.target.matches('.ln-editor')) return;
@@ -622,6 +733,7 @@
       root.addEventListener('keydown', onKeydown);
       return () => {
         if (raf) cancelAnimationFrame(raf);
+        if (timerRaf) cancelAnimationFrame(timerRaf);
         window.removeEventListener('scroll', onScroll);
         window.removeEventListener('resize', onScroll);
         if (keyCleanup) keyCleanup();
