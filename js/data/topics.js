@@ -28,6 +28,7 @@ window.TOPICS = [
   { id: 'claude',        name: 'Claude Developer (CCDV-F)',  icon: '🟠', group: 'Cloud & AI',   file: 'q-claude.js' },
   { id: 'devops',        name: 'Docker, K8s, Linux & Git',   icon: '🐳', group: 'Cloud & AI',   file: 'q-devops.js' },
   { id: 'osnet',         name: 'OS & Networking cho backend', icon: '🖧', group: 'Cloud & AI',   file: 'q-osnet.js' },
+  { id: 'sysadmin',      name: 'IT System & Hạ tầng (SysAdmin → System Engineer)', icon: '🖥️', group: 'Cloud & AI', file: 'q-sysadmin.js' },
   { id: 'testing',       name: 'Testing & Quality',          icon: '🧪', group: 'Soft skills',  file: 'q-soft.js' },
   { id: 'autotest',      name: 'Automation Test (QA → SDET)', icon: '🤖', group: 'Soft skills',  file: 'q-autotest.js' },
   { id: 'behavioral',    name: 'Leadership & Behavioral',    icon: '🤝', group: 'Soft skills',  file: 'q-soft.js' },

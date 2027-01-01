@@ -31,9 +31,9 @@
       search: ['search-index.js'],
       questions: ['q-java.js', 'q-kotlin.js', 'q-concurrency-jvm.js', 'q-spring-data.js', 'q-sql.js', 'q-api.js',
         'q-security.js', 'q-microservices.js', 'q-system-design.js', 'q-scenario.js', 'q-banking.js', 'q-aws.js', 'q-ai.js',
-        'q-claude.js', 'q-primer.js', 'q-devops.js', 'q-soft.js', 'q-english.js', 'q-autotest.js', 'q-remote.js', 'q-frontend.js', 'q-osnet.js', 'q-patterns.js', 'q-python.js', 'q-dataeng.js', 'q-scm.js'],
+        'q-claude.js', 'q-primer.js', 'q-devops.js', 'q-soft.js', 'q-english.js', 'q-autotest.js', 'q-remote.js', 'q-frontend.js', 'q-osnet.js', 'q-patterns.js', 'q-python.js', 'q-dataeng.js', 'q-scm.js', 'q-sysadmin.js'],
       quiz: ['quiz.js', 'quiz-claude.js', 'quiz-java.js', 'quiz-spring.js', 'quiz-design.js', 'quiz-ops.js', 'quiz-gaps.js', 'quiz-autotest.js',
-        'quiz-cca-1.js', 'quiz-cca-2.js', 'quiz-cca-3.js', 'quiz-cca-4.js', 'quiz-cca-5.js', 'quiz-ccao-1.js', 'quiz-ccap-1.js', 'quiz-ccao-2.js', 'quiz-ccap-2.js', 'quiz-ccdv-1.js', 'quiz-ckad-1.js', 'quiz-ckad-2.js', 'quiz-osnet.js', 'quiz-patterns.js'],
+        'quiz-cca-1.js', 'quiz-cca-2.js', 'quiz-cca-3.js', 'quiz-cca-4.js', 'quiz-cca-5.js', 'quiz-ccao-1.js', 'quiz-ccap-1.js', 'quiz-ccao-2.js', 'quiz-ccap-2.js', 'quiz-ccdv-1.js', 'quiz-ckad-1.js', 'quiz-ckad-2.js', 'quiz-osnet.js', 'quiz-patterns.js', 'quiz-sysadmin.js'],
       // Per-file groups: one question file per topic, loaded only when the user opens that topic in #/bank or #/flash.
       // Named q:<file> (e.g. q:q-sql.js). The old 'questions' group is kept for routes that need the whole bank.
       'q:q-java.js': ['q-java.js'], 'q:q-kotlin.js': ['q-kotlin.js'],
@@ -43,7 +43,7 @@
       'q:q-scenario.js': ['q-scenario.js'], 'q:q-banking.js': ['q-banking.js'], 'q:q-aws.js': ['q-aws.js'],
       'q:q-ai.js': ['q-ai.js'], 'q:q-claude.js': ['q-claude.js'], 'q:q-devops.js': ['q-devops.js'],
       'q:q-soft.js': ['q-soft.js'], 'q:q-english.js': ['q-english.js'], 'q:q-autotest.js': ['q-autotest.js'],
-      'q:q-remote.js': ['q-remote.js'], 'q:q-frontend.js': ['q-frontend.js'], 'q:q-primer.js': ['q-primer.js'], 'q:q-osnet.js': ['q-osnet.js'], 'q:q-patterns.js': ['q-patterns.js'], 'q:q-python.js': ['q-python.js'], 'q:q-dataeng.js': ['q-dataeng.js'], 'q:q-scm.js': ['q-scm.js'],
+      'q:q-remote.js': ['q-remote.js'], 'q:q-frontend.js': ['q-frontend.js'], 'q:q-primer.js': ['q-primer.js'], 'q:q-osnet.js': ['q-osnet.js'], 'q:q-patterns.js': ['q-patterns.js'], 'q:q-python.js': ['q-python.js'], 'q:q-dataeng.js': ['q-dataeng.js'], 'q:q-scm.js': ['q-scm.js'], 'q:q-sysadmin.js': ['q-sysadmin.js'],
       exams: ['exams.js'],                                    // exam registry (#/exam)
       algos: ['algo.js'],
       companies: ['companies.js'],
@@ -51,8 +51,8 @@
       lessons: ['lessons-collections.js', 'lessons-core.js', 'lessons-modern.js', 'lessons-concurrency.js',
         'lessons-spring.js', 'lessons-jpa.js', 'lessons-design.js', 'lessons-microservices.js', 'lessons-db.js',
         'lessons-jvm.js', 'lessons-sql.js', 'lessons-security.js', 'lessons-testing.js', 'lessons-api.js',
-        'lessons-devops.js', 'lessons-architecture.js', 'lessons-ai.js', 'lessons-claude.js', 'lessons-aws.js', 'lessons-banking.js', 'lessons-autotest.js', 'lessons-osnet.js', 'lessons-frontend.js', 'lessons-patterns.js'],
-      steps: ['steps-core.js', 'steps-db.js', 'steps-microservices.js', 'steps-testing.js', 'steps-security.js', 'steps-api.js', 'steps-ai.js', 'steps-sql.js', 'steps-patterns.js', 'steps-collections.js', 'steps-concurrency.js', 'steps-jvm.js', 'steps-modern.js', 'steps-spring.js', 'steps-jpa.js'],
+        'lessons-devops.js', 'lessons-architecture.js', 'lessons-ai.js', 'lessons-claude.js', 'lessons-aws.js', 'lessons-banking.js', 'lessons-autotest.js', 'lessons-osnet.js', 'lessons-frontend.js', 'lessons-patterns.js', 'lessons-sysadmin.js'],
+      steps: ['steps-core.js', 'steps-db.js', 'steps-microservices.js', 'steps-testing.js', 'steps-security.js', 'steps-api.js', 'steps-ai.js', 'steps-sql.js', 'steps-patterns.js', 'steps-collections.js', 'steps-concurrency.js', 'steps-jvm.js', 'steps-modern.js', 'steps-spring.js', 'steps-jpa.js', 'steps-sysadmin.js'],
       sd: ['sd-problems.js'],
       drills: ['drills-shadow.js', 'drills-qa.js', 'drills-term.js'],
       glossary: ['glossary-dist.js', 'glossary-java.js', 'glossary-infra.js'],
