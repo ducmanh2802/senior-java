@@ -230,5 +230,159 @@
   code: 'containers:\n  - name: app\n    image: myapp:1.0\n    command: ["/bin/sh", "-c"]\n    args: ["java -jar app.jar"]',
   bad: [4, 5],
   explain: 'Dòng 4 và 5 gọi /bin/sh -c với toàn bộ câu lệnh là một chuỗi: /bin/sh trở thành PID 1 (process đầu tiên) và không chuyển SIGTERM cho JVM, nên log không có "Commencing graceful shutdown", Pod giữ đúng terminationGracePeriodSeconds rồi bị SIGKILL exit 137 và request đang chạy bị cắt. Cách sửa: command dạng exec không qua shell, tức command: ["java", "-jar", "app.jar"], hoặc trong script dùng exec java -jar app.jar, hoặc dùng init nhỏ như tini. Dòng 1–3 chỉ mô tả Pod và image, không phải nguyên nhân.'
+},
+{
+  id: 'step-devops-019',
+  lesson: 'lesson-devops-007',
+  heading: 'Retry storm: khi "thử lại cho chắc" đánh sập hệ thống',
+  type: 'predict',
+  prompt: 'Order nhận 1000 req/s, retry 3 lần, Payment chịu được 1500 req/s. Khi Payment timeout hết, tải thực tế lên Payment là bao nhiêu?',
+  options: ['1000 req/s', '1500 req/s', '4000 req/s', '3000 req/s'],
+  answer: 2,
+  explain: '1000 × 4 = 4000 req/s vì mỗi request gọi 4 lần (1 gốc + 3 retry), gấp 2,7 lần sức chịu. Phương án 1000 bỏ qua retry; 1500 là sức chịu chứ không phải tải; 3000 tính sai số retry. Đây là metastable failure: nguyên nhân gốc đã hết nhưng retry giữ Payment quá tải.'
+},
+{
+  id: 'step-devops-020',
+  lesson: 'lesson-devops-007',
+  heading: 'Các kiểu jitter',
+  type: 'order',
+  prompt: 'Sắp xếp các kiểu jitter từ đồng bộ nhất (tải dồn sóng) đến rải đều nhất.',
+  lines: [
+    'Không jitter: mọi client chờ đúng c → tải dồn thành từng đợt sóng',
+    'Equal jitter: chờ c/2 + random[0, c/2] → luôn chờ ít nhất c/2',
+    'Decorrelated: min(cap, random[base, prev × 3]) → hiệu quả gần full jitter',
+    'Full jitter: ngẫu nhiên đều trong [0, c] → rải đều nhất, tổng lời gọi ít nhất'
+  ],
+  explain: 'Không jitter đồng bộ nhất gây sóng; full jitter rải đều nhất và tổng công việc ít nhất. Equal jitter luôn chờ ít nhất c/2 nên rải kém hơn; decorrelated dựa trên lần chờ trước, hiệu quả gần full jitter. Có jitter tốt hơn hẳn không jitter.'
+},
+{
+  id: 'step-devops-021',
+  lesson: 'lesson-devops-007',
+  heading: 'Circuit breaker: state machine',
+  type: 'blank',
+  prompt: 'Điền tên trạng thái circuit breaker khi không gọi dependency và ném ngoại lệ ngay.',
+  code: 'State ___: không gọi dependency, ném CallNotPermittedException ngay (vài micro giây).',
+  blanks: [['OPEN']],
+  explain: 'OPEN: fail fast, giải phóng thread, cho dependency thời gian hồi phục. CLOSED là bình thường; HALF_OPEN cho số lượt thử giới hạn sau waitDuration. Đừng điền HALF_OPEN: đó là trạng thái thử lại dè dặt, không phải fail fast.'
+},
+{
+  id: 'step-devops-022',
+  lesson: 'lesson-devops-008',
+  heading: 'Rolling update là gì',
+  type: 'predict',
+  prompt: 'Deployment 4 Pod, maxSurge=1, maxUnavailable=1. Số Pod sẵn sàng thấp nhất trong quá trình rollout là bao nhiêu?',
+  options: ['2', '3', '4', '5'],
+  answer: 1,
+  explain: 'Sẵn sàng thấp nhất = replicas − maxUnavailable = 4 − 1 = 3. Phương án 2 sai vì maxUnavailable chỉ 1; 4 là khi maxUnavailable=0; 5 là tổng Pod tối đa (replicas + maxSurge), không phải sẵn sàng thấp nhất.'
+},
+{
+  id: 'step-devops-023',
+  lesson: 'lesson-devops-008',
+  heading: 'Readiness vs Liveness vs Startup',
+  type: 'tapline',
+  prompt: 'Cấu hình probe sai. Chạm vào 2 dòng gây sự cố.',
+  code: 'readinessProbe:\n  httpGet:\n    path: /actuator/health\n    port: 8080\nlivenessProbe:\n  httpGet:\n    path: /actuator/health/db\n    port: 8080',
+  bad: [3, 7],
+  explain: 'Dòng 3 readiness trỏ /actuator/health chung (không tách readiness) và dòng 7 liveness trỏ /actuator/health/db: DB chậm sẽ restart cả cụm. Readiness nên trỏ endpoint readiness riêng và không include DB; liveness nên kiểm process còn sống, không phụ thuộc dependency. Dòng khác chỉ mô tả cấu trúc probe.'
+},
+{
+  id: 'step-devops-024',
+  lesson: 'lesson-devops-009',
+  heading: 'Metric types',
+  type: 'predict',
+  prompt: 'Memory usage của JVM nên dùng loại metric nào?',
+  options: ['Counter', 'Gauge', 'Histogram', 'Summary'],
+  answer: 1,
+  explain: 'Gauge lên xuống theo giá trị thực (memory usage, queue size). Counter chỉ tăng; Histogram phân bố latency; Summary không có trong bài. Dùng counter cho memory là sai nghĩa vì memory giảm khi GC.'
+},
+{
+  id: 'step-devops-025',
+  lesson: 'lesson-devops-009',
+  heading: 'SLO và error budget',
+  type: 'blank',
+  prompt: 'SLO 99.9% trong 1.000.000 request cho phép bao nhiêu lỗi?',
+  code: 'error budget = (100 - 99.9) / 100 × 1000000 = ___',
+  blanks: [['1000']],
+  explain: '0.1% × 1.000.000 = 1000 lỗi. Đây là error budget; nếu đã dùng 1200 thì budget = -200, vi phạm SLO. Đừng điền 100 hay 10000: nhầm một chữ số thập phân.'
+},
+{
+  id: 'step-devops-026',
+  lesson: 'lesson-devops-010',
+  heading: 'Công thức cốt lõi và vì sao nó là phép chia',
+  type: 'predict',
+  prompt: 'HPA target CPU 50%, đang 4 Pod, CPU trung bình 90%. desiredReplicas là bao nhiêu?',
+  options: ['4', '6', '7', '8'],
+  answer: 3,
+  explain: 'desired = ceil(4 × 90/50) = ceil(7.2) = 8. Phương án 7 sai vì làm tròn xuống sẽ vượt target; 6 và 4 không khớp tỉ lệ. Kubernetes dùng ceil để mỗi Pod quay về ~45%.'
+},
+{
+  id: 'step-devops-027',
+  lesson: 'lesson-devops-010',
+  heading: 'Tolerance 0.1: "vùng chết" chống giật',
+  type: 'blank',
+  prompt: 'Điền tolerance mặc định của HPA (vùng chết quanh target).',
+  code: '--horizontal-pod-autoscaler-tolerance = ___',
+  blanks: [['0.1']],
+  explain: 'Mặc định 0.1: nếu metric dao động trong ±10% quanh target thì HPA giữ nguyên số Pod, tránh flapping. Đừng điền 0: sẽ nhảy lên xuống cả ngày. Đừng điền 1: quá rộng, không scale khi cần.'
+},
+{
+  id: 'step-devops-028',
+  lesson: 'lesson-devops-011',
+  heading: 'Vì sao ngưỡng tương đối suông cũng hỏng: sàn tuyệt đối',
+  type: 'predict',
+  prompt: 'baseline error rate = 0%, canary = 0.4%, FLOOR = 1%. Quyết định là gì?',
+  options: ['ROLLBACK', 'PROMOTE', 'CONTINUE', 'ERROR'],
+  answer: 1,
+  explain: 'canary 0.4% < FLOOR 1% nên không breach → PROMOTE. Phương án ROLLBACK là bug chia cho 0: nếu chỉ so tương đối, 1.5 × 0 = 0, một request lỗi cũng bị giết. CONTINUE chỉ khi chưa đủ mẫu. ERROR không phải quyết định hợp lệ.'
+},
+{
+  id: 'step-devops-029',
+  lesson: 'lesson-devops-011',
+  heading: 'Mẫu tối thiểu phải tăng theo bước rollout',
+  type: 'order',
+  prompt: 'Sắp xếp các bước rollout canary theo bằng chứng (số mẫu) tăng dần.',
+  lines: [
+    '10% traffic: cần 100 mẫu',
+    '25% traffic: cần 100 mẫu',
+    '50% traffic: cần 200 mẫu',
+    '100% traffic: cần 400 mẫu'
+  ],
+  explain: 'requiredSamples(step) = MIN_SAMPLES × max(1, ceil(step/25)). Blast radius lớn hơn → cần bằng chứng nhiều hơn. Chưa đủ mẫu thì CONTINUE, tuyệt đối không PROMOTE cũng không ROLLBACK.'
+},
+{
+  id: 'step-devops-030',
+  lesson: 'lesson-devops-012',
+  heading: 'Structured logging: mỗi dòng log là một JSON object một dòng',
+  type: 'predict',
+  prompt: 'Vì sao stack trace nên nằm trong một field của cùng object JSON?',
+  options: [
+    'Để nén log nhỏ hơn',
+    'Vì agent gom log đọc theo dòng, stack trace nhiều dòng sẽ bị cắt thành bản ghi rời',
+    'Vì JSON không hỗ trợ nhiều dòng',
+    'Để dễ grep hơn'
+  ],
+  answer: 1,
+  explain: 'Agent gom log đọc theo dòng nên stack trace 80 dòng bị cắt thành 80 bản ghi rời rạc, mất quan hệ với dòng ERROR. Phương án 1,3,4 không phải lý do chính. NDJSON là một JSON hoàn chỉnh trên một dòng.'
+},
+{
+  id: 'step-devops-031',
+  lesson: 'lesson-devops-012',
+  heading: 'Vì sao app chỉ ghi ra stdout, đừng tự ghi file trong container',
+  type: 'tapline',
+  prompt: 'Thiết kế logging trong container sai. Chạm vào dòng gây lỗi.',
+  code: 'app:\n  logging:\n    file: /var/log/app/app.log\n    rotation: 100MB',
+  bad: [3],
+  explain: 'Dòng 3 tự ghi file trong container: Pod bị xóa thì log mất, disk node bị đầy có thể eviction cả node. App nên ghi stdout/stderr; container runtime đã ghi stdout ra file JSON có rotation, agent DaemonSet đẩy về Loki/OpenSearch. Dòng 4 rotation không giải quyết vấn đề Pod tạm bợ.'
+},
+{
+  id: 'step-devops-032',
+  lesson: 'lesson-devops-012',
+  heading: 'correlation id / traceId: mã vận đơn của một lượt xử lý',
+  type: 'blank',
+  prompt: 'Điền tên header chuẩn W3C để truyền traceId giữa các service.',
+  code: 'request header: ___: 00-<32 hex traceId>-<16 hex spanId>-01',
+  blanks: [['traceparent']],
+  explain: 'traceparent: chuẩn W3C, dạng 00-traceId-spanId-flags; flags 01 nghĩa là trace được giữ lại (sampled). traceId không đổi suốt lượt xử lý, spanId định danh từng bước. Đừng điền traceId: đó là giá trị, không phải tên header.'
 }
 );
+

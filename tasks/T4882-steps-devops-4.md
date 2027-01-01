@@ -1,6 +1,6 @@
 # T4882 — Màn chơi thật: steps đợt 4 cho track devops (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-devops.js`
 After: T4858
@@ -26,3 +26,5 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+Notes: lesson-devops-007: 2 predict+1 order+1 blank? Actually 1 predict,1 order,1 blank; 008: 1 predict,1 tapline; 009: 1 predict,1 blank; 010: 1 predict,1 blank; 011: 1 predict,1 order; 012: 1 predict,1 tapline,1 blank. Total 14 steps.
+Reviewed-by: verify-only (code/UI task)
