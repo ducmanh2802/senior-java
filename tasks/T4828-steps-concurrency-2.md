@@ -25,7 +25,7 @@ Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 
 ## Notes
 
-Status: DONE — 27 step mới (028–054) cho 8 bài tiếp theo của track concurrency; chỉ THÊM, không sửa step đã có.
+Status: DONE
 
 - lesson-concurrency-009 (ConcurrentHashMap/single-flight): 3 step — 028 order, 029 tapline, 030 blank.
 - lesson-concurrency-010 (AQS/MiniLock): 4 step — 031 predict, 032 tapline, 033 order, 034 blank.
