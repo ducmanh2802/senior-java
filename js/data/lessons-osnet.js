@@ -318,7 +318,7 @@ Client -> Client: nhận Connection reset / NoHttpResponseException
 | **Apache HttpClient 5** | {{setValidateAfterInactivity(ms)}}, custom {{ConnectionKeepAliveStrategy}} | Không có evictor built-in; tự.schedule hoặc dùng {{CloseableHttpClient}} wrapper |
 | **Vert.x / Netty** | {{tcpKeepAlive}}, custom handler | IdleStateHandler + timeout handler |
 
-**HikariCP keepaliveTime** (từ 3.2/4.0, mặc định 0 = tắt): một luồng nền (HouseKeeper) mỗi {{keepaliveTime}} ms kiểm tra các kết nối nhàn rỗi > {{keepaliveTime}} và thực hiện {{connectionInitSql}} (ping). Nếu ping thất bại -> xoá khỏi pool. Đây là **cách hiện đại nhất** thay cho validateOnBorrow (gây latency cho request mượn kết nối).
+**HikariCP keepaliveTime** (từ 3.2/4.0, mặc định 0 = tắt): một luồng nền (HouseKeeper) mỗi {{keepaliveTime}} ms kiểm tra các kết nối nhàn rỗi > {{keepaliveTime}} và thực hiện ping qua {{isValid(validationTimeout)}} (hoặc {{connectionTestQuery}} nếu đặt). Nếu ping thất bại -> xoá khỏi pool. Đây là **cách hiện đại nhất** thay cho validateOnBorrow (gây latency cho request mượn kết nối). Lưu ý: {{connectionInitSql}} chỉ chạy một lần lúc tạo connection mới, dùng để đặt session variable (ví dụ: SET timezone, SET custom_variable = value), không phải câu lệnh ping.
 
 ### Ví dụ đời thực
 **Order-service** (Apache HttpClient pool, keepalive 120s) gọi **Payment-service** qua **AWS ALB** (idle timeout 60s). Mỗi ~60s, một loạt {{NoHttpResponseException}} xuất hiện lúc tải thấp. Điều tra bằng {{tcpdump}}: ALB gửi FIN cho kết nối rảnh 60s, nhưng pool vẫn giữ và cấp cho request mới. Xử lý: đặt HttpClient {{setKeepAliveStrategy}} trả về 30s, {{setValidateAfterInactivity(5000)}}, bật retry GET idempotent 1 lần. Kết quả: lỗi reset giảm từ ~0.5% xuống 0%, p99 giảm ~30ms (bớt bắt tay lại).
@@ -334,13 +334,13 @@ Client -> Client: nhận Connection reset / NoHttpResponseException
 ### Lỗi thường gặp
 - **Pool idle timeout > LB idle timeout** → Connection reset / NoHttpResponseException (xem osnet-003).
 - **Không bật validation** → cấp kết nối chết, client thấy lỗi ngẫu nhiên.
-- **validateOnBorrow ping chậm** (query phức tạp) → latency request tăng vọt. Chỉ dùng {{SELECT 1}} hoặc {{connectionInitSql}} nhẹ.
+- **validateOnBorrow ping chậm** (query phức tạp) → latency request tăng vọt. Chỉ dùng {{SELECT 1}} hoặc {{connectionTestQuery}} nhẹ.
 - **Quên retry idempotent** → POST bị duplicate khi retry sau connection reset.
 - **TCP keepalive OS (mặc định 2h) quá dài** → không kịp phát hiện half-open do LB/firewall. Phải cấu hình pool-level.
 
 ### Kiểm tra nhanh (nhớ cho phỏng vấn)
 1. **Pool idle timeout nên lớn hay nhỏ hơn LB?** → **Nhỏ hơn** (pool "thức dậy sớm hơn").
-2. **HikariCP param nào cho evictor nền?** → {{keepaliveTime}} (ms), kết hợp {{connectionInitSql}}.
+2. **HikariCP param nào cho evictor nền?** → {{keepaliveTime}} (ms), kết hợp {{isValid(validationTimeout)}} hoặc {{connectionTestQuery}}.
 3. **HttpClient validateAfterInactivity làm gì?** → Nếu kết nối rảnh > ms cho trước, ping nhẹ trước khi dùng.
 4. **Chỉ retry request nào khi gặp connection reset?** → Chỉ **idempotent** (GET, HEAD, PUT, DELETE – không POST/PATCH non-idempotent).
 
