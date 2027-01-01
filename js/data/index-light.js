@@ -5172,6 +5172,9 @@ window.DATA_INDEX = {
     {"id":"lesson-sysadmin-001","track":"sysadmin","order":1,"title":"IP, subnet mask và CIDR từ gốc: nhị phân, network/broadcast/host, chia subnet, gateway","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-sysadmin-002","track":"sysadmin","order":2,"title":"DNS phân giải thế nào và TTL: recursive, iterative, cache, CNAME, negative cache","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-sysadmin-003","track":"sysadmin","order":3,"title":"Quyền Linux: rwx, octal, umask, sudo — user/group/other và quyền thư mục","level":"mid","minutes":30,"ex":1},
+    {"id":"lesson-sysadmin-004","track":"sysadmin","order":4,"title":"Backup full/incremental/differential và retention GFS","level":"mid","minutes":30,"ex":2},
+    {"id":"lesson-sysadmin-005","track":"sysadmin","order":5,"title":"RAID: dung lượng, khả năng chịu lỗi, write penalty và rebuild","level":"mid","minutes":30,"ex":2},
+    {"id":"lesson-sysadmin-006","track":"sysadmin","order":6,"title":"RPO/RTO: định nghĩa, cách đo và kiểm tra lịch backup có đạt RPO","level":"mid","minutes":25,"ex":2},
   ],
   labs: [
     ["lab-thread-001","thread","Chuyển tiền giữa hai ví bị treo, jstack báo deadlock","senior"],

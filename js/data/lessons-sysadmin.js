@@ -720,4 +720,984 @@ Interviewer hay hỏi: ý nghĩa x trên thư mục, vì sao /tmp là 1777, umas
   related: ['devops-007', 'osnet-028'],
   tags: ['Linux', 'permission', 'umask', 'sudo'],
 },
+{
+  id: 'lesson-sysadmin-004',
+  track: 'sysadmin',
+  order: 4,
+  title: 'Backup full/incremental/differential và retention GFS',
+  level: 'mid',
+  minutes: 30,
+  goals: [
+    'Phân biệt full, incremental, differential và biết chuỗi khôi phục của từng loại',
+    'Tính dung lượng lưu và thời gian restore theo một bộ số liệu cụ thể',
+    'Áp được chính sách retention GFS (7 daily, 4 weekly, 12 monthly) trên danh sách ngày backup',
+  ],
+  body: `### Backup là gì và vì sao cần chiến lược
+
+**Backup** (sao lưu) là bản sao dữ liệu được cất ở nơi khác để khôi phục khi dữ liệu gốc bị mất, hỏng hoặc bị mã hoá. Một chiến lược backup có bốn phần: **lịch** (backup khi nào), **loại** (full/incremental/differential), **retention** (giữ bản nào, bao lâu) và **kiểm thử restore** (restore thử có chạy được không). Thiếu phần thứ tư thì "backup" chỉ là hy vọng: rất nhiều sự cố đau nhất không phải vì không có bản sao, mà vì bản sao **không restore được** khi cần.
+
+Backup **không thay thế** RAID (RAID chỉ chống hỏng ổ, xem bài RAID) và **không thay thế** replication (replication sao chép ngay cả lệnh xoá nhầm hay mã hoá ransomware sang bản replica). Quy tắc kinh điển **3-2-1**: giữ ít nhất **3 bản** (1 bản gốc + 2 bản backup), trên **2 loại media/kho khác nhau** (ví dụ NAS tại chỗ + object storage) và **1 bản ở ngoài site** hoặc offline/immutable để chống ransomware.
+
+### Ba loại backup và chuỗi khôi phục
+
+- **Full backup** (toàn phần): sao chép **toàn bộ** dữ liệu. Bản full đứng một mình, restore chỉ cần nó. Nhược điểm: tốn dung lượng và thời gian sao chép nhất.
+- **Incremental backup** (tăng dần): chỉ sao chép phần **thay đổi kể từ lần backup gần nhất** (dù lần đó là full hay incremental). Bản incremental nhỏ và nhanh, nhưng mỗi bản chỉ là "mảnh vá" nối tiếp bản trước. **Restore chain** (chuỗi khôi phục) = bản full gần nhất + **tất cả** incremental sau nó theo đúng thứ tự thời gian. Thiếu hoặc hỏng một mảnh giữa chuỗi thì không thể khôi phục các trạng thái sau mảnh đó.
+- **Differential backup** (khác biệt): chỉ sao chép phần **thay đổi kể từ bản FULL gần nhất**. Bản differential to dần qua các ngày trong tuần, nhưng restore chỉ cần **full gần nhất + differential mới nhất** (2 bước).
+
+~~~flow
+title: Chuỗi restore của incremental và differential
+dir: TB
+full[Bản FULL gần nhất] -> inc1[INC T2]
+inc1 -> inc2[INC T3]
+inc2 -> inc3[INC T4]
+inc3 -> now[Trạng thái thứ Tư]
+full -> diff[DIFF mới nhất thứ Tư]
+diff -> now
+~~~
+
+Ví dụ Chủ nhật full, thứ Hai đến thứ Tư có backup, sự cố tối thứ Tư:
+- Incremental: restore full Chủ nhật → inc thứ Hai → inc thứ Ba → inc thứ Tư (4 bước).
+- Differential: restore full Chủ nhật → diff thứ Tư (2 bước), bỏ qua diff thứ Hai/thứ Ba vì bản thứ Tư đã chứa mọi thay đổi cộng dồn từ full.
+
+### Dung lượng và thời gian restore: một ví dụ có số
+
+Giả sử dữ liệu **500 GB**, mỗi ngày phát sinh **20 GB** thay đổi, backup lúc 22:00, full vào Chủ nhật. Tốc độ ghi phục hồi giả định **100 MB/s** (500 GB ≈ 512.000 MB → khoảng 85 phút cho một lần copy đầy đủ).
+
+| Chiến lược trong 1 tuần | Dung lượng/tuần | Cần restore gì | Ghi chú |
+|---|---|---|---|
+| Full hằng ngày | 7 × 500 = 3.500 GB | 1 bản full | Restore đơn giản nhưng backup chậm và tốn kho |
+| Full CN + incremental T2–T7 | 500 + 6 × 20 = 620 GB | Full + tối đa 6 inc | Tiết kiệm nhất, nhưng chuỗi dài và dễ đứt |
+| Full CN + differential T2–T7 | 500 + (20+40+60+80+100+120) = 920 GB | Full + diff mới nhất | Cân bằng: ít bước restore, kho tốn hơn incremental |
+
+Đọc bảng theo hai câu hỏi: **backup mất bao lâu mỗi đêm** (incremental 20 GB nhanh nhất, differential thứ Bảy phải ghi 120 GB) và **restore mất bao lâu** (incremental phải đọc 7 mảnh, differential chỉ 2 mảnh, full chỉ 1 mảnh nhưng file lớn).
+
+### Retention GFS (Grandfather-Father-Son)
+
+**Retention** là chính sách quyết định giữ bản backup nào và xoá bản nào. Nếu giữ tất cả thì kho đầy; nếu chỉ giữ bản mới nhất thì không thể quay lại tháng trước khi phát hiện dữ liệu bị hỏng âm thầm. **GFS (Grandfather-Father-Son)** giữ ba tầng:
+
+- **Son (daily)**: 7 bản gần nhất — phủ 1 tuần gần đây để xử lý sự cố thường ngày.
+- **Father (weekly)**: 4 bản của 4 ngày Chủ nhật gần nhất — phủ khoảng 1 tháng.
+- **Grandfather (monthly)**: 12 bản của 12 ngày mùng 1 gần nhất — phủ 1 năm.
+
+Một bản có thể thuộc nhiều tầng: Chủ nhật ngày mùng 1 vừa là weekly vừa là monthly nhưng chỉ lưu **một** bản. Vì vậy tổng số bản giữ ít hơn 7 + 4 + 12 = 23. Ví dụ lịch backup hằng ngày cả tháng 1/2025 (ngày 1/1 là thứ Tư): daily giữ 25–31/1 (7 bản), weekly giữ các Chủ nhật 5, 12, 19, 26/1, monthly giữ 1/1. Hợp lại còn **11 bản** (26/1 vừa daily vừa weekly).
+
+### Pitfall thật khi dùng GFS với incremental
+
+Bản incremental phụ thuộc bản full và các incremental trước nó. Nếu retention xoá bản full Chủ nhật cũ trong khi vẫn giữ vài bản incremental của chuỗi đó thì các bản incremental còn lại **vô dụng** vì mất gốc. Có hai cách xử lý đúng:
+- Retention theo **chuỗi** (unit): giữ đủ full + inc liên quan như một gói.
+- Dùng công cụ backup **deduplication** kiểu "forever incremental" như restic/borg: mỗi snapshot là một điểm khôi phục hoàn chỉnh về mặt logic, dữ liệu trùng được chia chunk và chỉ lưu một lần; {{restic forget --prune}} xoá snapshot cũ rồi dọn các chunk không còn ai tham chiếu.
+
+~~~bash
+# rsync kiểu hardlink: mỗi thư mục ngày là ảnh chụp đầy đủ, file không đổi chỉ là hardlink
+rsync -a --delete --link-dest=/backup/2025-01-06 /data/ /backup/2025-01-07/
+
+# restic: lần đầu full, các lần sau chỉ lưu chunk mới (dedup); xem danh sách snapshot
+restic backup /data
+restic snapshots
+
+# áp retention GFS rồi dọn dữ liệu không còn snapshot nào tham chiếu
+restic forget --keep-daily 7 --keep-weekly 4 --keep-monthly 12 --prune
+
+# Windows Server Backup: liệt kê các bản backup đã có trên máy
+wbadmin get versions
+~~~
+
+Lưu ý với database: copy file đang mở có thể tạo bản backup **không nhất quán** (thiếu giao dịch đang dở). Với PostgreSQL dùng {{pg_basebackup}} kèm lưu trữ WAL để có **PITR** (Point-In-Time Recovery, khôi phục tới một giây bất kỳ); MySQL dùng xtrabackup hoặc dump có nhất quán; SQL Server dùng backup database + backup transaction log.
+
+### Ví dụ đời thực
+
+Công ty ABC (hư cấu) chạy PostgreSQL 500 GB, hằng đêm backup incremental lúc 22:00 và full Chủ nhật. Thứ Năm bị lỗi dữ liệu, họ restore full Chủ nhật + inc thứ Hai + thứ Ba thì phát hiện file inc thứ Ba bị cắt cụt do đĩa backup đầy giữa chừng. Vì chuỗi incremental đứt, họ chỉ khôi phục được tới hết thứ Hai, mất thêm dữ liệu thứ Ba và thứ Tư; tổng thời gian restore 9 giờ vì phải chạy lại nhiều lần. Sau sự cố họ chuyển sang restic snapshot hằng đêm (mỗi snapshot là một điểm restore hoàn chỉnh, có kiểm tra checksum), retention GFS 7/4/12, giám sát dung lượng kho và **restore thử hằng tuần** vào máy riêng: lần đo gần nhất restore 500 GB cả kiểm tra mất 1 giờ 20 phút, nằm trong RTO 2 giờ.
+
+### Trả lời mẫu khi phỏng vấn
+
+Em chọn chiến lược backup dựa trên RPO/RTO của nghiệp vụ. Full sao chép toàn bộ, đứng độc lập, restore nhanh nhưng tốn dung lượng. Incremental chỉ chép thay đổi so với lần gần nhất nên nhỏ nhất, nhưng restore phải đi cả chuỗi full cộng mọi incremental theo thứ tự, và một mảnh hỏng là đứt chuỗi. Differential chép thay đổi so với full gần nhất, lớn dần trong tuần nhưng chỉ cần full cộng bản differential mới nhất để restore. Về retention, em dùng GFS giữ 7 bản daily, 4 weekly và 12 monthly, một bản được tính một lần nếu trùng tầng. Em luôn kiểm tra rằng retention không xoá mất bản gốc của chuỗi incremental, có bản ngoài site hoặc immutable để chống ransomware, và quan trọng nhất là restore thử định kỳ để đo thời gian thực tế so với RTO.
+
+### Liên hệ phỏng vấn
+
+Interviewer hay hỏi tiếp: vì sao incremental restore lâu và rủi ro hơn differential, GFS xử lý ngày trùng tầng thế nào, vì sao không thể xoá bản full của chuỗi incremental, và câu hỏi tình huống "backup chạy thành công mỗi đêm nhưng sự cố vẫn mất dữ liệu — kiểm tra gì trước?". Làm xong 2 bài tập dưới đây (RestorePlanner và GfsRetention) là bạn trả lời được cả bốn.
+
+> Senior tip: Backup chỉ đáng tin khi đã restore thử. Hãy ghi vào runbook thời gian restore đo được cho từng mức dữ liệu, bật cảnh báo khi kho backup đầy hoặc job chạy quá cửa sổ, và giữ ít nhất một bản offline/immutable: ransomware thường tìm và mã hoá cả NAS backup đang mount sẵn.`,
+  refs: [
+    { type: 'doc', title: 'restic — Removing backup snapshots (retention policies)', url: 'https://restic.readthedocs.io/en/stable/060_forget.html' },
+    { type: 'doc', title: 'PostgreSQL — Continuous Archiving and Point-in-Time Recovery', url: 'https://www.postgresql.org/docs/current/continuous-archiving.html' },
+    { type: 'doc', title: 'Microsoft Learn — wbadmin command', url: 'https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/wbadmin' },
+  ],
+  exercises: [
+    {
+      title: 'RestorePlanner: chọn chuỗi backup cần restore',
+      prompt: `Cho danh sách bản backup của một hệ thống, mỗi bản là {{Backup(id, type, date)}} với {{type}} là {{FULL}}, {{INC}} hoặc {{DIFF}}, và thời điểm sự cố {{incident}}. Hãy trả về **danh sách id theo đúng thứ tự cần restore** để khôi phục trạng thái tại thời điểm sự cố.
+
+Quy tắc:
+1. Chọn bản FULL có ngày mới nhất **không muộn hơn** {{incident}}. Không có bản FULL nào như vậy thì trả về danh sách rỗng.
+2. Bỏ qua mọi bản có ngày sau {{incident}}.
+3. Trong các bản sau bản FULL vừa chọn và không muộn hơn {{incident}}: nếu có ít nhất một DIFF thì chỉ cần **DIFF mới nhất**, trả về {{[fullId, diffId]}}. Nếu không có DIFF thì lấy **tất cả** INC, sắp xếp theo ngày tăng dần, trả về {{[fullId, inc1, inc2, ...]}}.
+
+Mỗi test không có hai bản backup trùng ngày.`,
+      starter: `import java.time.LocalDate;
+import java.util.*;
+
+class Backup {
+    String id;
+    String type;
+    LocalDate date;
+    Backup(String id, String type, LocalDate date) {
+        this.id = id;
+        this.type = type;
+        this.date = date;
+    }
+}
+
+class RestorePlanner {
+    static List<String> plan(List<Backup> backups, LocalDate incident) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.time.LocalDate;
+import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    static Backup b(String id, String type, int y, int m, int d) {
+        return new Backup(id, type, LocalDate.of(y, m, d));
+    }
+    public static void main(String[] args) {
+        List<Backup> chain = Arrays.asList(
+            b("F1", "FULL", 2025, 1, 5),
+            b("I1", "INC", 2025, 1, 6),
+            b("I2", "INC", 2025, 1, 7),
+            b("I3", "INC", 2025, 1, 8)
+        );
+        List<String> r1 = RestorePlanner.plan(chain, LocalDate.of(2025, 1, 8));
+        check("full + all incs in order", r1.equals(Arrays.asList("F1", "I1", "I2", "I3")), "got " + r1);
+
+        List<String> r2 = RestorePlanner.plan(chain, LocalDate.of(2025, 1, 7));
+        check("ignore backups after incident", r2.equals(Arrays.asList("F1", "I1", "I2")), "got " + r2);
+
+        List<Backup> withDiff = Arrays.asList(
+            b("F2", "FULL", 2025, 2, 2),
+            b("D1", "DIFF", 2025, 2, 3),
+            b("D2", "DIFF", 2025, 2, 4),
+            b("I9", "INC", 2025, 2, 5),
+            b("F3", "FULL", 2025, 2, 6)
+        );
+        List<String> r3 = RestorePlanner.plan(withDiff, LocalDate.of(2025, 2, 5));
+        check("latest diff replaces incs", r3.equals(Arrays.asList("F2", "D2")), "got " + r3);
+
+        List<String> r4 = RestorePlanner.plan(withDiff, LocalDate.of(2025, 2, 6));
+        check("newest full <= incident is used", r4.equals(Arrays.asList("F3")), "got " + r4);
+
+        List<String> r5 = RestorePlanner.plan(chain, LocalDate.of(2025, 1, 4));
+        check("no full before incident returns empty", r5.isEmpty(), "got " + r5);
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.LocalDate;
+import java.util.*;
+
+class Backup {
+    String id;
+    String type;
+    LocalDate date;
+    Backup(String id, String type, LocalDate date) {
+        this.id = id;
+        this.type = type;
+        this.date = date;
+    }
+}
+
+class RestorePlanner {
+    static List<String> plan(List<Backup> backups, LocalDate incident) {
+        // 1. Full mới nhất không muộn hơn thời điểm sự cố
+        Backup full = null;
+        for (Backup x : backups) {
+            if (!x.type.equals("FULL") || x.date.isAfter(incident)) continue;
+            if (full == null || x.date.isAfter(full.date)) full = x;
+        }
+        List<String> result = new ArrayList<>();
+        if (full == null) return result;
+        result.add(full.id);
+
+        // 2. Nếu có DIFF sau full (và trước sự cố) thì chỉ thêm DIFF mới nhất
+        Backup latestDiff = null;
+        for (Backup x : backups) {
+            if (!x.type.equals("DIFF") || !x.date.isAfter(full.date) || x.date.isAfter(incident)) continue;
+            if (latestDiff == null || x.date.isAfter(latestDiff.date)) latestDiff = x;
+        }
+        if (latestDiff != null) {
+            result.add(latestDiff.id);
+            return result;
+        }
+
+        // 3. Không có DIFF: thêm mọi INC sau full theo thứ tự ngày tăng dần
+        List<Backup> incs = new ArrayList<>();
+        for (Backup x : backups) {
+            if (x.type.equals("INC") && x.date.isAfter(full.date) && !x.date.isAfter(incident)) incs.add(x);
+        }
+        incs.sort(Comparator.comparing(x -> x.date));
+        for (Backup x : incs) result.add(x.id);
+        return result;
+    }
+}`,
+      hints: [
+        'Tìm bản FULL mới nhất thỏa {{!date.isAfter(incident)}} trước; nếu null thì trả về danh sách rỗng.',
+        'Chỉ xét các bản có ngày **sau** ngày full và **không sau** ngày sự cố; nếu có DIFF thì lấy DIFF mới nhất và dừng.',
+        'Không có DIFF thì lọc INC, sort theo {{date}} tăng dần rồi nối vào sau full.',
+      ],
+      explain: `Điểm dễ sai nhất là quên lọc theo {{incident}}: bản backup ngày mai không được dùng để khôi phục hôm nay. Lỗi thứ hai là chọn FULL cũ nhất hoặc lấy phần tử cuối danh sách mà không kiểm tra loại/ngày.
+
+Với differential, bản diff ngày thứ Tư **đã chứa** mọi thay đổi từ full tới thứ Tư, nên chỉ cần full + diff mới nhất; cộng thêm diff cũ hay inc xen vào là sai (và trong thực tế trình restore sẽ báo lỗi hoặc ghi đè lẫn nhau). Với incremental thì ngược lại: mọi inc sau full phải có đủ và đúng thứ tự, thiếu một bản là không áp được các bản sau. Đó là lý do code phải sort INC theo ngày thay vì tin vào thứ tự trong danh sách đầu vào.`,
+    },
+    {
+      title: 'GfsRetention: áp chính sách 7 daily / 4 weekly / 12 monthly',
+      prompt: `Cho danh sách ngày backup {{dates}} (không trùng ngày, có thể chưa sắp xếp), hãy trả về **danh sách ngày được giữ lại** theo chính sách GFS rút gọn:
+- **Daily (son)**: giữ 7 bản của 7 ngày mới nhất trong danh sách.
+- **Weekly (father)**: giữ 4 bản rơi vào Chủ nhật gần nhất (duyệt từ ngày mới nhất lùi về, tối đa 4 ngày Chủ nhật).
+- **Monthly (grandfather)**: giữ 12 bản rơi vào ngày mùng 1 gần nhất (tối đa 12).
+
+Kết quả là **hợp** của ba nhóm trên, mỗi ngày chỉ xuất hiện một lần, sắp xếp tăng dần. Một ngày Chủ nhật đúng mùng 1 vừa là weekly vừa monthly nhưng chỉ tính một lần.`,
+      starter: `import java.time.LocalDate;
+import java.util.*;
+
+class GfsRetention {
+    static List<LocalDate> kept(List<LocalDate> dates) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.time.LocalDate;
+import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    static List<LocalDate> days(LocalDate start, int count) {
+        List<LocalDate> out = new ArrayList<>();
+        for (int i = 0; i < count; i++) out.add(start.plusDays(i));
+        return out;
+    }
+    public static void main(String[] args) {
+        List<LocalDate> jan = days(LocalDate.of(2025, 1, 1), 31);
+        List<LocalDate> expectedJan = Arrays.asList(
+            LocalDate.of(2025, 1, 1), LocalDate.of(2025, 1, 5), LocalDate.of(2025, 1, 12),
+            LocalDate.of(2025, 1, 19), LocalDate.of(2025, 1, 25), LocalDate.of(2025, 1, 26),
+            LocalDate.of(2025, 1, 27), LocalDate.of(2025, 1, 28), LocalDate.of(2025, 1, 29),
+            LocalDate.of(2025, 1, 30), LocalDate.of(2025, 1, 31)
+        );
+        List<LocalDate> k1 = GfsRetention.kept(jan);
+        check("January 2025 keeps exact union", k1.equals(expectedJan), "got " + k1);
+
+        List<LocalDate> year = days(LocalDate.of(2024, 1, 1), 366);
+        List<LocalDate> k2 = GfsRetention.kept(year);
+        check("full year 2024 keeps 22 dates", k2.size() == 22, "size " + k2.size() + " " + k2);
+
+        List<LocalDate> small = days(LocalDate.of(2025, 1, 6), 3);
+        List<LocalDate> k3 = GfsRetention.kept(small);
+        check("small list keeps all sorted", k3.equals(small), "got " + k3);
+
+        List<LocalDate> unsorted = Arrays.asList(
+            LocalDate.of(2025, 1, 31), LocalDate.of(2025, 1, 1), LocalDate.of(2025, 1, 5)
+        );
+        List<LocalDate> k4 = GfsRetention.kept(unsorted);
+        check("unsorted input is handled", k4.equals(Arrays.asList(
+            LocalDate.of(2025, 1, 1), LocalDate.of(2025, 1, 5), LocalDate.of(2025, 1, 31)
+        )), "got " + k4);
+
+        List<LocalDate> twelve = days(LocalDate.of(2025, 2, 3), 12); // 3/2..14/2, có Chủ nhật 9/2
+        List<LocalDate> k5 = GfsRetention.kept(twelve);
+        check("daily capped at last 7", k5.equals(days(LocalDate.of(2025, 2, 8), 7)), "got " + k5);
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.DayOfWeek;
+import java.time.LocalDate;
+import java.util.*;
+
+class GfsRetention {
+    static List<LocalDate> kept(List<LocalDate> dates) {
+        List<LocalDate> sorted = new ArrayList<>(dates);
+        Collections.sort(sorted);
+        Set<LocalDate> keep = new TreeSet<>();
+        int n = sorted.size();
+
+        // Daily: 7 ngày mới nhất
+        for (int i = Math.max(0, n - 7); i < n; i++) keep.add(sorted.get(i));
+
+        // Weekly: 4 Chủ nhật gần nhất
+        int weekly = 0;
+        for (int i = n - 1; i >= 0 && weekly < 4; i--) {
+            if (sorted.get(i).getDayOfWeek() == DayOfWeek.SUNDAY) {
+                keep.add(sorted.get(i));
+                weekly++;
+            }
+        }
+
+        // Monthly: 12 ngày mùng 1 gần nhất
+        int monthly = 0;
+        for (int i = n - 1; i >= 0 && monthly < 12; i--) {
+            if (sorted.get(i).getDayOfMonth() == 1) {
+                keep.add(sorted.get(i));
+                monthly++;
+            }
+        }
+        return new ArrayList<>(keep);
+    }
+}`,
+      hints: [
+        'Sao chép và sort danh sách đầu vào trước; dùng {{TreeSet}} vừa khử trùng vừa giữ thứ tự tăng dần.',
+        'Daily lấy 7 phần tử cuối; weekly/monthly duyệt từ cuối lên, đếm đủ 4/12 bản thỏa điều kiện thì dừng.',
+        'Chủ nhật là {{DayOfWeek.SUNDAY}}; ngày mùng 1 là {{getDayOfMonth() == 1}}.',
+      ],
+      explain: `GFS là phép **hợp** ba tập, nên dùng Set để một bản trùng tầng (ví dụ Chủ nhật ngày mùng 1) không bị đếm hai lần. Với tháng 1/2025 (1/1 là thứ Tư), daily giữ 25–31/1, weekly giữ 5, 12, 19, 26/1, monthly giữ 1/1; 26/1 nằm ở cả daily và weekly nên kết quả có 11 bản chứ không phải 12. Với cả năm 2024, daily 7 bản cuối tháng 12, weekly thêm 3 Chủ nhật (8, 15, 22/12 vì 29/12 đã có trong daily), monthly thêm 12 ngày mùng 1 → 22 bản.
+
+Lỗi hay gặp: lấy 7 ngày đầu danh sách thay vì 7 ngày mới nhất, quên sort đầu vào, hoặc đếm trùng nên trả về hơn 23. Trong thực tế retention còn phải tôn trọng ràng buộc chuỗi incremental (bài này giả định mỗi ngày là một điểm backup độc lập như restic snapshot).`,
+    },
+  ],
+  check: [
+    {
+      q: 'Bản backup incremental muốn restore tới thời điểm sự cố cần những gì?',
+      options: [
+        'Chỉ bản incremental mới nhất',
+        'Bản full gần nhất cộng tất cả incremental sau full theo thứ tự',
+        'Bản full cộng bản differential mới nhất',
+        'Chỉ bản full gần nhất',
+      ],
+      answer: 1,
+      explain: 'Incremental chỉ chứa thay đổi so với lần trước nên phụ thuộc cả chuỗi từ full. Differential mới chỉ cần full + diff mới nhất (đáp án 2 sai cho incremental).',
+    },
+    {
+      q: 'Khác biệt cốt lõi giữa differential và incremental là gì?',
+      options: [
+        'Incremental không cần bản full',
+        'Differential nén tốt hơn nên lúc nào cũng nhỏ hơn',
+        'Differential chỉ chứa thay đổi kể từ bản full gần nhất, nên lớn dần trong tuần nhưng restore chỉ 2 bước',
+        'Differential không thể chạy tự động',
+      ],
+      answer: 2,
+      explain: 'Differential luôn đo từ bản FULL gần nhất nên cộng dồn và to dần; restore cần full + diff mới nhất. Incremental đo từ lần backup ngay trước nên nhỏ hơn nhưng chuỗi restore dài.',
+    },
+    {
+      q: 'Chính sách GFS giữ 7 bản daily, 4 weekly (Chủ nhật), 12 monthly (mùng 1). Một bản backup vào Chủ nhật ngày mùng 1 được tính thế nào?',
+      options: [
+        'Chỉ tính một lần vì ba tập được lấy hợp',
+        'Tính ba lần, chiếm ba slot retention',
+        'Không được giữ vì trùng tầng',
+        'Bị xoá để nhường chỗ cho bản khác',
+      ],
+      answer: 0,
+      explain: 'GFS là hợp các tập ngày cần giữ, mỗi ngày chỉ lưu một bản. Vì vậy tổng bản giữ thường ít hơn 23.',
+    },
+    {
+      q: 'Backup chạy thành công mỗi đêm nhưng khi sự cố vẫn không khôi phục được. Việc nào quan trọng nhất để phòng điều này?',
+      options: [
+        'Tăng tần suất backup lên mỗi giờ',
+        'Mua thêm dung lượng ổ cứng',
+        'Đổi từ incremental sang full hằng ngày',
+        'Restore thử định kỳ vào môi trường riêng và kiểm tra dữ liệu, thời gian restore',
+      ],
+      answer: 3,
+      explain: 'Backup chỉ có giá trị khi restore được. Restore drill định kỳ phát hiện file hỏng, thiếu bản gốc chuỗi incremental, sai cấu hình hoặc thời gian restore vượt RTO. Các đáp án kia có thể hữu ích nhưng không chứng minh restore được.',
+    },
+  ],
+  related: ['devops-131', 'sysadmin-003'],
+  tags: ['backup', 'GFS', 'retention', 'restore', 'restic'],
+},
+{
+  id: 'lesson-sysadmin-005',
+  track: 'sysadmin',
+  order: 5,
+  title: 'RAID: dung lượng, khả năng chịu lỗi, write penalty và rebuild',
+  level: 'mid',
+  minutes: 30,
+  goals: [
+    'Tính dung lượng dùng được và số ổ được phép hỏng của RAID 0/1/5/6/10',
+    'Giải thích parity, write penalty và vì sao ghi ngẫu nhiên chậm hơn đọc',
+    'Xác định mảng RAID 10 còn sống hay không khi biết chính xác các ổ đã hỏng',
+  ],
+  body: `### RAID là gì
+
+**RAID** (Redundant Array of Independent Disks, có nơi đọc là mảng đĩa dự phòng) gộp nhiều ổ đĩa vật lý thành một **volume logic** để **tăng tốc** (đọc/ghi song song nhiều ổ) và/hoặc **chịu lỗi** (vẫn chạy khi một số ổ hỏng). Với hệ điều hành, mảng RAID trông như một ổ lớn.
+
+Điều phải nhớ trước tiên: **RAID không phải backup**. RAID bảo vệ khỏi **hỏng phần cứng ổ đĩa**, không bảo vệ khỏi xoá nhầm, lệnh {{DROP TABLE}}, ransomware, hỏng controller, mất cả server hay cháy phòng máy — vì mọi thay đổi xấu cũng được ghi (và nhân bản) lên mảng ngay lập tức.
+
+### Các khái niệm nền: striping, mirroring, parity
+
+- **Striping** (chia dải): chia dữ liệu thành từng khối (chunk/stripe) rải đều trên nhiều ổ. Nhiều ổ cùng đọc/ghi → throughput cao hơn một ổ. Nhưng mất một ổ là mất phần dữ liệu on đó → cả mảng chết (nếu không có dự phòng).
+- **Mirroring** (nhân bản): ghi cùng dữ liệu xuống 2 ổ (một cặp). Mất một ổ vẫn còn bản kia. Tốn gấp đôi dung lượng và ghi phải ghi 2 nơi.
+- **Parity** (chẵn lẻ): thay vì nhân bản toàn bộ, lưu thêm thông tin **parity** để tính lại dữ liệu khi một ổ hỏng. Ví dụ với phép XOR: dữ liệu khối A = {{1010}}, khối B = {{1100}}; parity P = A XOR B = {{0110}}. Nếu mất B, ta tính lại B = A XOR P = {{1010 XOR 0110}} = {{1100}}. Chỉ tốn dung lượng của một khối parity cho cả một dải nhiều khối dữ liệu.
+
+~~~flow
+title: Ghi xuống RAID 5 với parity phân tán
+dir: TB
+app[Ứng dụng ghi 1 khối] -> ctrl[RAID controller]
+ctrl -> calc[Tính parity XOR]
+calc -> d1[Ổ 1: A]
+calc -> d2[Ổ 2: B]
+calc -> d3[Ổ 3: parity P]
+~~~
+
+### Các cấp RAID phổ biến
+
+| Cấp | Cơ chế | Dung lượng dùng được | Chịu lỗi | Ghi ngẫu nhiên |
+|---|---|---|---|---|
+| RAID 0 | Stripe, không dự phòng | n × S | 0 ổ | Nhanh (write penalty 1) |
+| RAID 1 | Mirror 2 ổ | 1 × S (S là dung lượng 1 ổ) | 1 ổ | Ghi 2 nơi (penalty 2) |
+| RAID 5 | Stripe + 1 parity phân tán | (n - 1) × S | 1 ổ | Đọc-sửa-ghi (penalty 4) |
+| RAID 6 | Stripe + 2 parity độc lập | (n - 2) × S | 2 ổ | Penalty 6 |
+| RAID 10 | Stripe trên các cặp mirror | (n / 2) × S | mất 1 ổ mỗi cặp mirror | Penalty 2 |
+
+Trong đó **n** là số ổ và **S** là dung lượng một ổ. Cấu hình tối thiểu: RAID 0 cần 2 ổ, RAID 1 cần 2 ổ, RAID 5 cần 3 ổ, RAID 6 cần 4 ổ, RAID 10 cần 4 ổ và **số ổ chẵn**. RAID 5 dùng một khối parity cho mỗi dải (stripe) nhưng **phân tán** parity lên các ổ khác nhau để tránh một ổ parity thành điểm nghẽn; RAID 6 dùng hai parity khác nhau (thường gọi P và Q) nên chịu được 2 ổ hỏng cùng lúc.
+
+Với 4 ổ 4 TB: RAID 0 = 16 TB, RAID 1 (2 cặp mirror) = 8 TB, RAID 5 = 12 TB, RAID 6 = 8 TB, RAID 10 = 8 TB.
+
+### Write penalty: vì sao ghi ngẫu nhiên chậm
+
+**Write penalty** là số lần đọc/ghi vật lý cần để hoàn thành một lần ghi logic. Khi ghi ngẫu nhiên một khối nhỏ vào RAID 5 mà chưa biết parity mới, controller phải **đọc** khối cũ (R), **đọc** parity cũ (R), tính parity mới, rồi **ghi** khối mới (W) và **ghi** parity mới (W): 2 đọc + 2 ghi = **4 I/O** (gọi là read-modify-write). RAID 6 phải đọc khối dữ liệu cũ và 2 parity cũ, rồi ghi khối mới và 2 parity mới → **6 I/O**. RAID 10 chỉ cần ghi xuống 2 ổ của cặp mirror → **2 I/O**. RAID 0 là 1.
+
+Ví dụ dung lượng IOPS: 4 ổ HDD 7200 vòng mỗi ổ khoảng 100 IOPS ngẫu nhiên → tổng phía sau (backend) 400 IOPS. Ứng dụng ghi ngẫu nhiên nhiều (OLTP database):
+- RAID 5 (4 ổ): 400 / 4 = khoảng **100 IOPS ghi hiệu dụng**.
+- RAID 10 (4 ổ): 400 / 2 = khoảng **200 IOPS ghi hiệu dụng** (nhưng chỉ có 2 ổ dung lượng).
+
+Đọc ngẫu nhiên trên RAID 5 khi mảng bình thường chỉ đọc 1 ổ nên nhanh như RAID 0. Sequential write (ghi tuần tự khối lớn như log, sao lưu) gộp được cả dải nên penalty không tính từng khối nhỏ; penalty chủ yếu đánh vào ghi ngẫu nhiên nhỏ.
+
+### Rebuild và rủi ro mất dữ liệu kép
+
+Khi một ổ hỏng, mảng chuyển sang trạng thái **degraded** (giảm cấp): vẫn phục vụ nhờ dữ liệu/parity còn lại nhưng chậm và không còn dự phòng. Thay ổ mới, controller **rebuild** — đọc toàn bộ các ổ còn lại để tính lại dữ liệu cho ổ mới. Với RAID 5 4 ổ 4 TB, phải đọc cả 3 ổ còn lại (12 TB) để dựng lại 1 ổ; nếu mỗi ổ đọc ở 100 MB/s và 3 ổ đọc song song (~300 MB/s) thì đọc 12 TB mất khoảng 11 giờ, trong khi ổ mới nhận 4 TB ở 100 MB/s cũng mất khoảng 11 giờ, nên hai khâu gần bằng nhau. Thực tế có thể 18–30 giờ vì mảng vẫn phục vụ tải và controller kiểm tra.
+
+Rủi ro thứ hai là trong lúc rebuild có thể gặp lỗi đọc trên một ổ cũ khác. Ví dụ nhà sản xuất ghi thông số **URE** (Unrecoverable Read Error) khoảng 1 bit lỗi trên 10^14 bit đọc. Ví dụ với một ổ 3 TB: đọc 3 TB = khoảng 2,4 × 10^13 bit, xác suất gặp lỗi đọc không cứu được xấp xỉ 24% (với ổ spec 10^15 bit thì khoảng 2,4%). Con số này là minh hoạ theo spec, thực tế phụ thuộc ổ và số năm sử dụng — nhưng nó giải thích vì sao **RAID 5 với ổ lớn 8–16 TB bị xem là rủi ro** trong khi rebuild mất vài ngày: nếu hỏng thêm một ổ nữa trong lúc đó, mảng RAID 5 mất toàn bộ dữ liệu. Vì vậy nhiều nơi chọn RAID 6 cho ổ lớn, có **hot spare** (ổ dự phòng nóng lắp sẵn để tự rebuild), hoặc RAID 10 cho database.
+
+### RAID 10: sống hay chết phụ thuộc ổ nào hỏng
+
+RAID 10 (còn viết 1+0) tạo các cặp mirror rồi stripe dữ liệu qua các cặp đó. Với 4 ổ 0, 1, 2, 3: cặp mirror thứ nhất là (0, 1), cặp thứ hai là (2, 3). Có thể chịu tối đa 1 ổ mỗi cặp:
+
+- Hỏng ổ 0 và ổ 2 → mỗi cặp còn một ổ → mảng **degraded nhưng vẫn sống**.
+- Hỏng ổ 0 và ổ 1 → cả cặp mirror (0, 1) mất → **mất dữ liệu** dù mới hỏng 2 ổ.
+- Với 6 ổ có 3 cặp; nguy cơ mất dữ liệu tăng khi số cặp nhiều vì xác suất 2 ổ hỏng rơi vào cùng một cặp.
+
+Kết luận: RAID 10 đảm bảo chịu được 1 ổ hỏng bất kỳ; khả năng chịu nhiều ổ hỏng phụ thuộc **vị trí** các ổ hỏng. RAID 6 ngược lại: chịu được **bất kỳ** 2 ổ hỏng nào, nhưng write penalty cao hơn.
+
+### RAID mềm và lệnh kiểm tra thực tế
+
+RAID có thể là **hardware RAID** (card RAID controller có pin/ảnh cache bảo vệ dữ liệu khi mất điện — đừng bật write-back cache nếu pin hỏng) hoặc **software RAID** như Linux {{mdadm}} và Windows **Storage Spaces**. Windows Server 2019/2022/2025 dùng Storage Spaces với các kiểu mirror/parity và {{Get-StoragePool}}, {{Get-VirtualDisk}} để xem; Storage Spaces cũng có cơ chế rebuild tương tự.
+
+~~~bash
+# Tạo RAID 10 trên Linux từ 4 phân vùng (hoặc 4 ổ)
+mdadm --create /dev/md0 --level=10 --raid-devices=4 /dev/sdb1 /dev/sdc1 /dev/sdd1 /dev/sde1
+
+# Xem trạng thái rebuild/degraded
+cat /proc/mdstat
+mdadm --detail /dev/md0
+
+# Thay ổ hỏng: gỡ ổ cũ, thêm ổ mới để rebuild
+mdadm --manage /dev/md0 --remove /dev/sdc1
+mdadm --manage /dev/md0 --add /dev/sdf1
+~~~
+
+### Ví dụ đời thực
+
+Công ty XYZ (hư cấu) đặt database PostgreSQL 3 TB trên RAID 5 gồm 4 ổ nearline 4 TB. Một ổ hỏng lúc 02:00; rebuild chạy 19 giờ trong khi hệ thống vẫn nhận giao dịch. Chiều hôm sau một ổ khác báo lỗi đọc, controller không dựng nổi mảng → mất database, phải restore từ backup mất 6 giờ dữ liệu. Sau sự cố họ chuyển sang RAID 10 (6 ổ 4 TB → 12 TB dùng được, chịu 1 ổ mỗi cặp) cho database, bật hot spare, giám sát SMART và thời gian rebuild, đồng thời vẫn giữ backup hằng đêm vì RAID không chống được lỗi logic. Thời gian rebuild RAID 10 chỉ cần copy từ ổ mirror còn lại sang ổ mới nên nhanh hơn rebuild parity đáng kể.
+
+### Trả lời mẫu khi phỏng vấn
+
+Em nhớ RAID theo ba câu hỏi: dung lượng dùng được, chịu được mấy ổ hỏng, và ảnh hưởng ghi thế nào. RAID 0 chỉ stripe, nhanh nhưng mất một ổ là chết. RAID 1 mirror, dùng một nửa dung lượng, chịu 1 ổ. RAID 5 tốn 1 khối parity cho mỗi dải nên dung lượng (n-1) nhân S, chịu 1 ổ, nhưng ghi ngẫu nhiên có write penalty 4 vì phải đọc-sửa-ghi. RAID 6 có 2 parity, chịu 2 ổ, dung lượng (n-2) nhân S, penalty 6. RAID 10 stripe trên các cặp mirror, dung lượng n/2 nhân S, chịu 1 ổ mỗi cặp nên hai ổ hỏng cùng cặp là mất dữ liệu. Với database ghi nhiều em ưu tiên RAID 10; với ổ lớn rebuild lâu em cân nhắc RAID 6 và hot spare. Em luôn nói rõ RAID không thay thế backup và cần kiểm tra SMART, pin cache controller, restore drill.
+
+### Liên hệ phỏng vấn
+
+Interviewer hay đào sâu: tính IOPS hiệu dụng khi biết số ổ và cấp RAID, vì sao RAID 5 nguy hiểm với ổ 8–16 TB, RAID 10 hỏng 2 ổ nào thì chết, hot spare hoạt động thế nào, và khác nhau hardware RAID với mdadm/Storage Spaces. Làm 2 bài tập dưới đây là bạn tính được cả dung lượng lẫn tình trạng mảng.
+
+> Senior tip: Đừng chỉ nhìn số ổ chịu lỗi trên brochure. Hãy tính thời gian rebuild theo dung lượng thật và tải thực tế, theo dõi hàng đợi I/O trong lúc rebuild, và luôn giữ backup ngoài mảng. Với HDD nearline dung lượng lớn, RAID 5 là lựa chọn rủi ro cho dữ liệu quan trọng; RAID 6 hoặc RAID 10 kèm giám sát SMART là lựa chọn an toàn hơn.`,
+  refs: [
+    { type: 'doc', title: 'mdadm manual page (Linux software RAID)', url: 'https://man7.org/linux/man-pages/man8/mdadm.8.html' },
+    { type: 'doc', title: 'Microsoft Learn — Storage Spaces overview', url: 'https://learn.microsoft.com/en-us/windows-server/storage/storage-spaces/overview' },
+  ],
+  exercises: [
+    {
+      title: 'Raid.usableCapacity: dung lượng dùng được và cấu hình hợp lệ',
+      prompt: `Viết hàm {{usableCapacity(raid, n, diskSizeGb)}} trả về dung lượng **dùng được** (GB) của mảng RAID gồm {{n}} ổ, mỗi ổ {{diskSizeGb}} GB:
+- {{"0"}}: cần {{n >= 2}} → {{n * diskSizeGb}}
+- {{"1"}}: cần {{n >= 2}} (mirror mọi ổ về một bản; nhiều hơn 2 ổ vẫn chỉ dùng 1 ổ dung lượng) → {{diskSizeGb}}
+- {{"5"}}: cần {{n >= 3}} → {{(n - 1) * diskSizeGb}}
+- {{"6"}}: cần {{n >= 4}} → {{(n - 2) * diskSizeGb}}
+- {{"10"}}: cần {{n >= 4}} và {{n}} chẵn → {{(n / 2) * diskSizeGb}}
+- Cấu hình không hợp lệ (cấp RAID lạ, số ổ quá nhỏ, RAID 10 số ổ lẻ) → trả về {{-1}}`,
+      starter: `class Raid {
+    static long usableCapacity(String raid, int n, long diskSizeGb) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) {
+        check("raid0 4x1000 = 4000", Raid.usableCapacity("0", 4, 1000) == 4000L, "got " + Raid.usableCapacity("0", 4, 1000));
+        check("raid0 too small", Raid.usableCapacity("0", 1, 1000) == -1L, "got " + Raid.usableCapacity("0", 1, 1000));
+        check("raid1 2x1000 = 1000", Raid.usableCapacity("1", 2, 1000) == 1000L, "got " + Raid.usableCapacity("1", 2, 1000));
+        check("raid1 too small", Raid.usableCapacity("1", 1, 1000) == -1L, "got " + Raid.usableCapacity("1", 1, 1000));
+        check("raid5 4x4000 = 12000", Raid.usableCapacity("5", 4, 4000) == 12000L, "got " + Raid.usableCapacity("5", 4, 4000));
+        check("raid5 needs 3 disks", Raid.usableCapacity("5", 2, 1000) == -1L, "got " + Raid.usableCapacity("5", 2, 1000));
+        check("raid6 4x1000 = 2000", Raid.usableCapacity("6", 4, 1000) == 2000L, "got " + Raid.usableCapacity("6", 4, 1000));
+        check("raid6 needs 4 disks", Raid.usableCapacity("6", 3, 1000) == -1L, "got " + Raid.usableCapacity("6", 3, 1000));
+        check("raid10 4x1000 = 2000", Raid.usableCapacity("10", 4, 1000) == 2000L, "got " + Raid.usableCapacity("10", 4, 1000));
+        check("raid10 6x2000 = 6000", Raid.usableCapacity("10", 6, 2000) == 6000L, "got " + Raid.usableCapacity("10", 6, 2000));
+        check("raid10 odd disks invalid", Raid.usableCapacity("10", 5, 1000) == -1L, "got " + Raid.usableCapacity("10", 5, 1000));
+        check("unknown raid invalid", Raid.usableCapacity("50", 4, 1000) == -1L, "got " + Raid.usableCapacity("50", 4, 1000));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class Raid {
+    static long usableCapacity(String raid, int n, long diskSizeGb) {
+        if (raid == null || n < 2) return -1;
+        switch (raid) {
+            case "0":
+                return (long) n * diskSizeGb;
+            case "1":
+                return diskSizeGb;
+            case "5":
+                return n >= 3 ? (long) (n - 1) * diskSizeGb : -1;
+            case "6":
+                return n >= 4 ? (long) (n - 2) * diskSizeGb : -1;
+            case "10":
+                return (n >= 4 && n % 2 == 0) ? (long) (n / 2) * diskSizeGb : -1;
+            default:
+                return -1;
+        }
+    }
+}`,
+      hints: [
+        'Kiểm tra cấu hình tối thiểu từng cấp trước, không hợp lệ thì trả về {{-1}}.',
+        'RAID 5 tốn 1 ổ cho parity, RAID 6 tốn 2 ổ; RAID 10 dùng một nửa số ổ và cần số ổ chẵn.',
+        'Dùng {{(long)}} trước phép nhân để tránh tràn {{int}} khi số lớn.',
+      ],
+      explain: `Công thức tổng quát: dung lượng dùng được = (n - số ổ dự phòng) × S. Số ổ dự phòng: RAID 0 = 0, RAID 1 = n - 1 (chỉ đếm 1 bản dữ liệu), RAID 5 = 1, RAID 6 = 2, RAID 10 = n / 2 (mỗi cặp mirror chỉ tính một ổ). Lỗi hay gặp là quên điều kiện tối thiểu (RAID 5 với 2 ổ sẽ ra 1 ổ dung lượng nhưng thực tế không tạo được), quên RAID 10 yêu cầu số ổ chẵn, hoặc nhân {{int}} trước khi ép {{long}} gây tràn số với dung lượng lớn.`,
+    },
+    {
+      title: 'Raid10.status: OK / DEGRADED / FAILED theo ổ hỏng',
+      prompt: `Mảng RAID 10 có {{n}} ổ ({{n}} chẵn, {{n >= 4}}), đánh số 0..{{n-1}}. Các cặp mirror là (0,1), (2,3), (4,5), ... (tức cặp thứ i gồm {{2i}} và {{2i+1}}). Cho danh sách index ổ hỏng {{failed}} (không trùng, index hợp lệ), hãy trả về trạng thái mảng:
+- {{"FAILED"}}: có ít nhất một cặp mirror hỏng **cả hai** ổ.
+- {{"DEGRADED"}}: không cặp nào mất cả hai ổ nhưng có ít nhất một ổ hỏng.
+- {{"OK"}}: không có ổ nào hỏng.`,
+      starter: `import java.util.*;
+
+class Raid10 {
+    static String status(int n, List<Integer> failed) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    public static void main(String[] args) {
+        check("no failure is OK", Raid10.status(4, Arrays.asList()).equals("OK"), "4 disks empty");
+        check("one disk failed is DEGRADED", Raid10.status(4, Arrays.asList(0)).equals("DEGRADED"), "failed 0");
+        check("two disks in different pairs is DEGRADED", Raid10.status(4, Arrays.asList(0, 2)).equals("DEGRADED"), "failed 0,2");
+        check("both disks of pair 0 is FAILED", Raid10.status(4, Arrays.asList(0, 1)).equals("FAILED"), "failed 0,1");
+        check("both disks of a pair in 6-disk array", Raid10.status(6, Arrays.asList(0, 1, 4)).equals("FAILED"), "failed 0,1,4");
+        check("one disk per pair in 6-disk array is DEGRADED", Raid10.status(6, Arrays.asList(1, 3, 5)).equals("DEGRADED"), "failed 1,3,5");
+        check("one disk per pair in 8-disk array is DEGRADED", Raid10.status(8, Arrays.asList(0, 3, 4, 7)).equals("DEGRADED"), "failed 0,3,4,7");
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class Raid10 {
+    static String status(int n, List<Integer> failed) {
+        Set<Integer> f = new HashSet<>(failed);
+        if (f.isEmpty()) return "OK";
+        for (int i = 0; i < n; i += 2) {
+            if (f.contains(i) && f.contains(i + 1)) return "FAILED";
+        }
+        return "DEGRADED";
+    }
+}`,
+      hints: [
+        'Đưa danh sách ổ hỏng vào {{HashSet}} để kiểm tra nhanh.',
+        'Duyệt {{i = 0; i < n; i += 2}} và kiểm tra cả {{i}} lẫn {{i + 1}} có trong tập hỏng không.',
+        'Không có cặp nào mất cả hai nhưng danh sách hỏng không rỗng thì là DEGRADED.',
+      ],
+      explain: `Điểm mấu chốt của RAID 10 là khả năng chịu lỗi phụ thuộc **vị trí** ổ hỏng: hỏng 2 ổ khác cặp vẫn sống, hỏng 2 ổ cùng cặp là mất dữ liệu. Nếu code chỉ so {{failed.size() >= 2}} rồi kết luận FAILED sẽ sai với trường hợp (0, 2), còn nếu so theo tỉ lệ sẽ sai với (0, 1). Hãy luôn kiểm tra từng cặp mirror.
+
+Trong thực hành quản trị, đây cũng là lý do phải theo dõi **vị trí ổ** trong controller: khi mảng đã degraded (mất một ổ), thay ổ và chờ rebuild xong trước khi làm việc nặng, vì hỏng thêm đúng ổ bạn đời của ổ đã hỏng là mất cả mảng.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Mảng RAID 5 gồm 5 ổ, mỗi ổ 4 TB. Dung lượng dùng được là bao nhiêu?',
+      options: ['20 TB', '16 TB', '12 TB', '8 TB'],
+      answer: 1,
+      explain: 'RAID 5 tốn dung lượng tương đương 1 ổ cho parity: (5 - 1) × 4 = 16 TB. 20 TB là RAID 0; 12 TB là RAID 6 (hoặc RAID 5 với 4 ổ); 8 TB là RAID 10 với 4 ổ.',
+    },
+    {
+      q: 'Write penalty của RAID 6 đối với ghi ngẫu nhiên nhỏ là bao nhiêu?',
+      options: ['2', '4', '6', '1'],
+      answer: 2,
+      explain: 'RAID 6 có hai parity: mỗi lần ghi ngẫu nhiên phải đọc 2 khối dữ liệu/parity cũ và ghi 2 khối mới → 6 I/O. RAID 5 là 4, RAID 10/RAID 1 là 2, RAID 0 là 1.',
+    },
+    {
+      q: 'Cấp RAID nào chịu được 2 ổ hỏng bất kỳ mà không mất dữ liệu?',
+      options: ['RAID 6', 'RAID 5', 'RAID 1', 'RAID 0'],
+      answer: 0,
+      explain: 'RAID 6 có 2 parity độc lập nên dựng lại được khi mất bất kỳ 2 ổ. RAID 5 chỉ chịu 1 ổ; RAID 1 (2 ổ) chỉ chịu 1 ổ; RAID 0 không chịu được ổ nào.',
+    },
+    {
+      q: 'Vì sao không thể coi RAID 10 là giải pháp backup?',
+      options: [
+        'Vì RAID 10 chậm hơn ổ đơn',
+        'Vì RAID 10 chỉ dùng được một nửa dung lượng',
+        'Vì RAID 10 cần nhiều ổ hơn',
+        'Vì RAID 10 sao chép mọi thay đổi tức thời, kể cả xoá nhầm, ransomware và lỗi logic',
+      ],
+      answer: 3,
+      explain: 'RAID chỉ bảo vệ khỏi hỏng đĩa vật lý. Dữ liệu xấu bị ghi sẽ được mirror lên cặp còn lại ngay; lỗi logic, xoá nhầm hay ransomware phá cả mảng. Chậm hơn, ít dung lượng hay nhiều ổ là đặc điểm kỹ thuật, không phải lý do thiếu backup.',
+    },
+  ],
+  related: ['sysadmin-003', 'sysadmin-006'],
+  tags: ['RAID', 'storage', 'redundancy', 'parity', 'rebuild'],
+},
+{
+  id: 'lesson-sysadmin-006',
+  track: 'sysadmin',
+  order: 6,
+  title: 'RPO/RTO: định nghĩa, cách đo và kiểm tra lịch backup có đạt RPO',
+  level: 'mid',
+  minutes: 25,
+  goals: [
+    'Phát biểu đúng RPO và RTO, phân biệt chúng với nhau và với MTTR',
+    'Tính lượng dữ liệu mất tối đa từ lịch backup và thời điểm sự cố',
+    'Ánh xạ yêu cầu RPO sang tần suất backup/replication và kiểm tra lịch có đạt RPO không',
+  ],
+  body: `### RPO và RTO là gì
+
+Hai chỉ số này là **mục tiêu của doanh nghiệp** (business), không phải thông số kỹ thuật của phần mềm. Hiểu sai chúng là thiết kế nhầm hướng.
+
+- **RPO (Recovery Point Objective — mục tiêu điểm khôi phục)**: lượng dữ liệu **tối đa có thể mất**, đo bằng **thời gian** tính lùi từ thời điểm sự cố về bản backup/dữ liệu gần nhất. RPO = 1 giờ nghĩa là "chấp nhận mất nhiều nhất 1 giờ giao dịch". RPO = 0 nghĩa là "không được mất giao dịch nào đã xác nhận".
+- **RTO (Recovery Time Objective — mục tiêu thời gian khôi phục)**: thời gian **tối đa hệ thống được ngừng phục vụ**, tính từ lúc sự cố đến lúc hệ thống hoạt động lại và phục vụ được người dùng. RTO = 2 giờ nghĩa là "phải chạy lại trong vòng 2 giờ".
+
+Ví dụ đời thường: bạn đang viết báo cáo, tự động lưu mỗi 10 phút → nếu máy tắt đột ngột bạn mất tối đa 10 phút làm việc, đó là **RPO 10 phút**. Sau khi mở máy lại, bạn cần 5 phút để mở tài liệu và sửa lại phần lưu gần nhất, đó là **RTO 5 phút**.
+
+~~~text
+Bản backup gần nhất          Sự cố                    Hệ thống chạy lại
+02:00                        14:05                    18:05
+ |-----------------------------|                        |
+ |<--- dữ liệu có thể mất ---->|                        |
+ |           (RPO thực tế)     |<---- RTO thực tế ---->|
+ |                           phát hiện + restore + kiểm tra + chuyển traffic
+~~~
+
+Chú ý hướng đo: **RPO nhìn về trước** (từ sự cố lùi về bản dữ liệu tốt gần nhất), **RTO nhìn về sau** (từ sự cố tới lúc dịch vụ trở lại). Có thể có RPO rất tốt mà RTO rất tệ: dữ liệu gần như không mất nhưng restore/khởi động lại mất 8 giờ.
+
+### Cách đo RPO thực tế
+
+Với lịch backup S và thời điểm sự cố t: **lượng dữ liệu mất** = t − (thời điểm backup gần nhất không muộn hơn t). Nếu không có bản backup nào trước t thì coi như mất toàn bộ (không xác định/không đạt RPO).
+
+**RPO tệ nhất** của một lịch backup định kỳ = **khoảng cách lớn nhất giữa hai bản backup liên tiếp**. Vì sự cố có thể xảy ra ngay trước lần backup kế tiếp: backup mỗi 4 giờ (00:00, 04:00, 08:00, ...) thì tệ nhất mất gần 4 giờ; backup hằng đêm lúc 02:00 thì tệ nhất mất gần 24 giờ. Vì vậy muốn đạt RPO 1 giờ thì lịch backup tối đa mỗi 1 giờ, chứ không phải "trung bình mỗi giờ" hay "có backup trong ngày".
+
+Đo từ log thực tế: lấy danh sách thời điểm backup đã thành công (không phải thời điểm job dự kiến — job lỗi là không có backup), tính các khoảng cách liên tiếp, lấy max. Nếu có bản thiếu do job fail thì khoảng cách thực tế lớn hơn thiết kế.
+
+### Cách đo RTO thực tế
+
+RTO không đo bằng ước lượng mà bằng **diễn tập restore (drill)**. Các thành phần thời gian thường cộng lại:
+
+| Bước | Ví dụ thời gian |
+|---|---|
+| Phát hiện sự cố (monitoring báo / người dùng gọi) | 10 phút |
+| Ra quyết định khôi phục, huy động người | 10 phút |
+| Chuẩn bị hạ tầng/VM, cấu hình mạng, tài khoản | 20 phút |
+| Restore dữ liệu 500 GB ở 100 MB/s | khoảng 85 phút |
+| Chạy lại log/WAL tới thời điểm gần nhất (PITR) | 15 phút |
+| Kiểm tra ứng dụng, đối soát dữ liệu | 20 phút |
+| Chuyển traffic/DNS, chờ cache hết hạn | 5 phút |
+| **Tổng** | **khoảng 165 phút (2 giờ 45 phút)** |
+
+Nhìn bảng sẽ thấy nhiều thứ ngoài "restore database": phát hiện chậm, chờ DNS TTL, kiểm tra nghiệp vụ đều tính vào RTO. Vì vậy RTO thường dài hơn kỳ vọng; phải drill mới biết thật.
+
+### Ánh xạ RPO sang lịch backup, replication
+
+| RPO yêu cầu | Cơ chế thường dùng | Ghi chú |
+|---|---|---|
+| 24 giờ | Backup full hằng đêm | Rẻ nhất, mất tối đa gần 1 ngày dữ liệu |
+| 4 giờ | Backup incremental mỗi 4 giờ | Hoặc mỗi giờ nếu dữ liệu nhỏ |
+| 1 giờ | Incremental mỗi giờ; lưu trữ WAL/log transaction | PostgreSQL archive WAL liên tục, SQL Server backup log mỗi 15–60 phút |
+| 5–15 phút | Lưu WAL liên tục (archive_timeout nhỏ) / async replication với lag thấp / CDC | RPO thực tế phụ thuộc lag, cần giám sát lag |
+| 0 (không mất giao dịch) | Replication đồng bộ: commit chỉ trả về khi bản copy đã nhận | Latency ghi tăng; mất kết nối giữa hai site có thể phải đánh đổi availability; cần đa site |
+
+Điểm quan trọng: **backup** tạo bản sao rời để khôi phục khi lỗi logic/xoá nhầm; **replication** sao chép liên tục để giảm RPO nhưng cũng nhân bản lỗi xoá nhầm. Hệ thống nghiêm túc thường kết hợp cả hai: replication/HA để giảm downtime và RPO khi hỏng máy, cộng backup/archived log để quay lại trước lỗi logic. Snapshot LVM/ZFS/VM nhanh và tiện nhưng cần tính dung lượng, hiệu năng và vị trí (cùng kho có thể bị ransomware mã hoá chung).
+
+### Kiểm tra lịch có đạt RPO không
+
+Cách kiểm tra đơn giản mà hiệu quả:
+1. Với một thời điểm sự cố cụ thể, tính số phút từ bản backup gần nhất trước đó đến sự cố; so với RPO.
+2. Để đảm bảo cho **mọi** thời điểm, tính khoảng cách lớn nhất giữa hai backup liên tiếp (max gap) trong lịch; nếu max gap ≤ RPO thì lịch đạt RPO về lý thuyết (giả định mọi job đều chạy).
+3. Trong thực tế phải kiểm tra thêm: job có bị fail/skip không (cron server reboot, job chạy quá thời gian, hết đĩa), backup có nằm trong retention không, và restore thử có kịp RTO không.
+
+~~~bash
+# Ví dụ cron trên Linux: incremental mỗi giờ, full mỗi đêm
+0 * * * * /usr/local/bin/backup-incremental.sh >> /var/log/backup.log 2>&1
+15 1 * * * /usr/local/bin/backup-full.sh >> /var/log/backup.log 2>&1
+
+# Kiểm tra timer/cron và log các lần chạy gần nhất
+systemctl list-timers --all
+journalctl -u backup.service --since today
+~~~
+
+Với PostgreSQL, cấu hình lưu WAL liên tục trong {{postgresql.conf}} cho phép PITR tới từng thời điểm: {{archive_mode = on}}, {{archive_command}} trỏ tới kho lưu an toàn, {{archive_timeout = 60s}} ép đóng/đẩy file WAL sau tối đa 60 giây khi giao dịch ít. Nhờ vậy RPO không còn phụ thuộc "mỗi đêm backup một lần" mà chỉ còn lag của việc đẩy WAL, thường tính bằng phút hoặc giây.
+
+### Pitfall thường gặp
+
+- **Nhầm thời điểm dự kiến với thời điểm thực tế**: cron đặt 02:00 nhưng job chạy 02:17 hoặc fail lúc 02:00, dùng log thực tế mới đúng.
+- **Backup chạy lâu hơn khoảng cách giữa hai lần**: backup mỗi giờ nhưng mỗi lần chạy 70 phút sẽ chồng lên nhau, thiếu bản hoặc đè file — phải đo thời gian chạy.
+- **Múi giờ và giờ mùa hè (DST)**: dùng {{LocalDateTime}} dễ sai khi đổi giờ; trong hệ thống thật nên lưu {{Instant}} (UTC) cho mốc thời gian backup.
+- **RPO 0 bằng async replication là không thể**: async có độ trễ, mất kết nối đột ngột là mất các giao dịch chưa được sao chép. Muốn RPO 0 phải sync replication và chấp nhận đánh đổi latency/availability.
+- **Chỉ đo lúc bình thường**: RTO lúc sự cố thật có phát hiện chậm, thiếu người, DNS TTL, kiểm tra nghiệp vụ — chỉ drill mới lộ ra.
+
+### Ví dụ đời thực
+
+Công ty FinPay (hư cấu) vận hành hệ thống thanh toán yêu cầu **RPO 15 phút, RTO 2 giờ**. Ban đầu họ backup incremental mỗi 4 giờ lúc 00:00, 04:00, 08:00, ...; khi tính max gap thấy RPO tệ nhất là 4 giờ → không đạt yêu cầu, dù báo cáo backup vẫn "xanh". Họ đổi kiến trúc: bật lưu WAL liên tục với {{archive_timeout = 60s}} đẩy lên kho object storage, thêm streaming replica ở khu vực khác, và viết runbook có thứ tự các bước. Sau đó diễn tập restore thực tế: phát hiện 8 phút, quyết định 7 phút, promote replica và chạy lại WAL 20 phút, kiểm tra đối soát 25 phút, chuyển traffic 5 phút → tổng 65 phút, đạt RTO 2 giờ. Báo cáo ghi rõ RPO thực tế đo được là khoảng 1–2 phút (lag đẩy WAL) và lưu bằng chứng mỗi lần drill.
+
+### Trả lời mẫu khi phỏng vấn
+
+Em phân biệt RPO là lượng dữ liệu tối đa có thể mất, đo lùi từ thời điểm sự cố về bản backup hoặc bản dữ liệu gần nhất; RTO là thời gian tối đa hệ thống ngừng phục vụ, đo từ sự cố tới lúc dịch vụ chạy lại. Cả hai là yêu cầu nghiệp vụ, từ đó em chọn cơ chế: RPO 24 giờ thì backup hằng đêm; RPO 1 giờ thì backup mỗi giờ hoặc lưu WAL/transaction log liên tục; RPO gần 0 thì cần synchronous replication, chấp nhận latency ghi tăng. Để kiểm tra một lịch backup, em tính khoảng cách lớn nhất giữa hai bản backup liên tiếp, vì sự cố có thể xảy ra ngay trước lần backup kế tiếp; nếu max gap lớn hơn RPO là không đạt. RTO thì em không ước lượng mà đo bằng diễn tập restore định kỳ, tính cả thời gian phát hiện, restore, chạy log, kiểm tra dữ liệu và chuyển traffic. Em cũng nhấn mạnh backup để chống lỗi logic còn replication để giảm RPO/downtime khi hỏng máy.
+
+### Liên hệ phỏng vấn
+
+Interviewer hay hỏi tiếp: vì sao RPO 0 cần synchronous replication và đánh đổi gì, vì sao backup mỗi 4 giờ không đạt RPO 1 giờ, RTO gồm những bước nào, làm sao biết lịch backup có đạt RPO, và khác nhau backup với replication/snapshot. Làm 2 bài tập dưới đây là bạn tính được cả data loss lẫn max gap và kết luận lịch đạt RPO hay không.
+
+> Senior tip: Hãy biến RPO/RTO thành cảnh báo tự động: cảnh báo khi tuổi bản backup gần nhất vượt RPO (backup age alert), khi job fail, khi replication lag vượt ngưỡng, và ghi lại thời gian restore của mỗi lần drill. Khi trình bày với lãnh đạo, dùng số liệu đo được ("restore 500 GB mất 1 giờ 20 phút, đạt RTO 2 giờ") thay vì nói "đã có backup".`,
+  refs: [
+    { type: 'doc', title: 'PostgreSQL — Continuous Archiving and Point-in-Time Recovery', url: 'https://www.postgresql.org/docs/current/continuous-archiving.html' },
+  ],
+  exercises: [
+    {
+      title: 'RpoCalc.dataLossMinutes: lượng dữ liệu mất tối đa',
+      prompt: `Cho danh sách thời điểm backup thành công {{backups}} ({{LocalDateTime}}) và thời điểm sự cố {{incident}}, hãy trả về **số phút** từ bản backup gần nhất **không muộn hơn** {{incident}} đến {{incident}}. Đó chính là lượng dữ liệu có thể mất (RPO thực tế tại sự cố).
+
+- Backup đúng ngay thời điểm sự cố → trả về {{0}}.
+- Không có bản backup nào trước hoặc đúng thời điểm sự cố → trả về {{-1}}.
+- Danh sách có thể chưa sắp xếp; hãy tự tìm bản mới nhất thỏa điều kiện.`,
+      starter: `import java.time.LocalDateTime;
+import java.util.*;
+
+class RpoCalc {
+    static long dataLossMinutes(List<LocalDateTime> backups, LocalDateTime incident) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.time.LocalDateTime;
+import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    static LocalDateTime t(int day, int hour, int minute) {
+        return LocalDateTime.of(2025, 1, day, hour, minute);
+    }
+    public static void main(String[] args) {
+        List<LocalDateTime> backups = Arrays.asList(t(15, 2, 0), t(15, 8, 0), t(15, 14, 0));
+
+        check("incident 5 minutes after backup", RpoCalc.dataLossMinutes(backups, t(15, 14, 5)) == 5L,
+            "got " + RpoCalc.dataLossMinutes(backups, t(15, 14, 5)));
+        check("incident just before next backup", RpoCalc.dataLossMinutes(backups, t(15, 13, 59)) == 359L,
+            "got " + RpoCalc.dataLossMinutes(backups, t(15, 13, 59)));
+        check("incident exactly at backup", RpoCalc.dataLossMinutes(backups, t(15, 2, 0)) == 0L,
+            "got " + RpoCalc.dataLossMinutes(backups, t(15, 2, 0)));
+        check("no backup before incident", RpoCalc.dataLossMinutes(backups, t(15, 1, 59)) == -1L,
+            "got " + RpoCalc.dataLossMinutes(backups, t(15, 1, 59)));
+        check("incident next day uses last backup", RpoCalc.dataLossMinutes(backups, t(16, 9, 0)) == 1140L,
+            "got " + RpoCalc.dataLossMinutes(backups, t(16, 9, 0)));
+
+        List<LocalDateTime> unsorted = Arrays.asList(t(15, 14, 0), t(15, 2, 0), t(15, 8, 0));
+        check("unsorted list still picks latest", RpoCalc.dataLossMinutes(unsorted, t(15, 14, 30)) == 30L,
+            "got " + RpoCalc.dataLossMinutes(unsorted, t(15, 14, 30)));
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.Duration;
+import java.time.LocalDateTime;
+import java.util.*;
+
+class RpoCalc {
+    static long dataLossMinutes(List<LocalDateTime> backups, LocalDateTime incident) {
+        LocalDateTime latest = null;
+        for (LocalDateTime b : backups) {
+            if (b.isAfter(incident)) continue;                 // backup tương lai không dùng được
+            if (latest == null || b.isAfter(latest)) latest = b;
+        }
+        if (latest == null) return -1;
+        return Duration.between(latest, incident).toMinutes();
+    }
+}`,
+      hints: [
+        'Tìm backup lớn nhất thỏa {{!b.isAfter(incident)}}; không có thì trả về {{-1}}.',
+        'Dùng {{Duration.between(latest, incident).toMinutes()}} để ra số phút.',
+        'Đừng giả định danh sách đã sort: backup tương lai phải bị bỏ qua.',
+      ],
+      explain: `Kết quả là thời gian từ điểm khôi phục gần nhất trước sự cố đến sự cố. Lỗi hay gặp: lấy phần tử cuối danh sách mà không kiểm tra nó có sau sự cố không (khi đó ra số âm hoặc 0 sai), hoặc quên trường hợp backup đúng bằng thời điểm sự cố (kết quả phải là 0, không phải -1). Trong code thật hãy lưu mốc thời gian bằng {{Instant}} theo UTC để tránh lệch múi giờ và giờ mùa hè; bài tập dùng {{LocalDateTime}} cố định cho đơn giản.`,
+    },
+    {
+      title: 'RpoCheck: max gap và lịch có đạt RPO không',
+      prompt: `Viết hai hàm kiểm tra lịch backup định kỳ:
+- {{maxGapMinutes(backups)}}: sắp xếp các thời điểm backup theo thời gian tăng dần, trả về khoảng cách **lớn nhất** (phút) giữa hai bản backup liên tiếp — chính là RPO tệ nhất của lịch. Danh sách có ít hơn 2 bản → trả về {{-1}}.
+- {{meetsRpo(backups, rpoMinutes)}}: trả về {{true}} nếu lịch đạt RPO, tức có ít nhất 2 bản backup và **mọi** khoảng cách liên tiếp đều ≤ {{rpoMinutes}} (tương đương max gap ≤ RPO). Ít hơn 2 bản hoặc max gap > RPO → {{false}}.`,
+      starter: `import java.time.LocalDateTime;
+import java.util.*;
+
+class RpoCheck {
+    static long maxGapMinutes(List<LocalDateTime> backups) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static boolean meetsRpo(List<LocalDateTime> backups, long rpoMinutes) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.time.LocalDateTime;
+import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+    static LocalDateTime dt(int day, int hour, int minute) {
+        return LocalDateTime.of(2025, 1, day, hour, minute);
+    }
+    public static void main(String[] args) {
+        List<LocalDateTime> hourly = Arrays.asList(
+            dt(15, 0, 0), dt(15, 1, 0), dt(15, 2, 0), dt(15, 3, 0), dt(15, 4, 0), dt(15, 5, 0)
+        );
+        check("hourly maxGap is 60", RpoCheck.maxGapMinutes(hourly) == 60L, "got " + RpoCheck.maxGapMinutes(hourly));
+        check("hourly meets RPO 60", RpoCheck.meetsRpo(hourly, 60), "rpo 60");
+        check("hourly fails RPO 59", !RpoCheck.meetsRpo(hourly, 59), "rpo 59");
+
+        List<LocalDateTime> daily = Arrays.asList(dt(13, 2, 0), dt(14, 2, 0), dt(15, 2, 0));
+        check("daily maxGap is 1440", RpoCheck.maxGapMinutes(daily) == 1440L, "got " + RpoCheck.maxGapMinutes(daily));
+        check("daily meets RPO 1440", RpoCheck.meetsRpo(daily, 1440), "rpo 1440");
+        check("daily fails RPO 1439", !RpoCheck.meetsRpo(daily, 1439), "rpo 1439");
+
+        List<LocalDateTime> every6h = Arrays.asList(dt(15, 2, 0), dt(15, 8, 0), dt(15, 14, 0));
+        check("every 6h maxGap is 360", RpoCheck.maxGapMinutes(every6h) == 360L, "got " + RpoCheck.maxGapMinutes(every6h));
+        check("every 6h meets RPO 360", RpoCheck.meetsRpo(every6h, 360), "rpo 360");
+        check("every 6h fails RPO 300", !RpoCheck.meetsRpo(every6h, 300), "rpo 300");
+
+        List<LocalDateTime> single = Arrays.asList(dt(15, 2, 0));
+        check("single backup maxGap is -1", RpoCheck.maxGapMinutes(single) == -1L, "got " + RpoCheck.maxGapMinutes(single));
+        check("single backup cannot prove RPO", !RpoCheck.meetsRpo(single, 99999), "single");
+
+        List<LocalDateTime> unsorted = Arrays.asList(dt(15, 14, 0), dt(15, 2, 0), dt(15, 8, 0));
+        check("unsorted input sorted before gap", RpoCheck.maxGapMinutes(unsorted) == 360L, "got " + RpoCheck.maxGapMinutes(unsorted));
+
+        List<LocalDateTime> irregular = Arrays.asList(dt(1, 0, 0), dt(1, 1, 0), dt(1, 10, 0));
+        check("irregular maxGap is 540", RpoCheck.maxGapMinutes(irregular) == 540L, "got " + RpoCheck.maxGapMinutes(irregular));
+        check("irregular meets RPO 540", RpoCheck.meetsRpo(irregular, 540), "rpo 540");
+        check("irregular fails RPO 539", !RpoCheck.meetsRpo(irregular, 539), "rpo 539");
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.Duration;
+import java.time.LocalDateTime;
+import java.util.*;
+
+class RpoCheck {
+    static long maxGapMinutes(List<LocalDateTime> backups) {
+        if (backups.size() < 2) return -1;
+        List<LocalDateTime> sorted = new ArrayList<>(backups);
+        Collections.sort(sorted);
+        long maxGap = 0;
+        for (int i = 1; i < sorted.size(); i++) {
+            long gap = Duration.between(sorted.get(i - 1), sorted.get(i)).toMinutes();
+            if (gap > maxGap) maxGap = gap;
+        }
+        return maxGap;
+    }
+
+    static boolean meetsRpo(List<LocalDateTime> backups, long rpoMinutes) {
+        long maxGap = maxGapMinutes(backups);
+        return maxGap >= 0 && maxGap <= rpoMinutes;
+    }
+}`,
+      hints: [
+        'Sao chép rồi sort danh sách trước khi tính khoảng cách giữa các phần tử liền kề.',
+        'Dùng {{Duration.between(a, b).toMinutes()}} cho từng cặp và lấy max.',
+        '{{meetsRpo}} chỉ cần gọi {{maxGapMinutes}}: trả về true khi maxGap ≥ 0 và ≤ RPO.',
+      ],
+      explain: `Vì sự cố có thể xảy ra ngay trước lần backup kế tiếp, khả năng chịu đựng của lịch được quyết định bởi **khoảng cách lớn nhất**, không phải khoảng cách trung bình. Backup mỗi 4 giờ (00:00, 04:00, 08:00...) có max gap 240 phút nên không đạt RPO 60 phút dù mỗi ngày chạy 6 lần. Ranh giới đúng là ≤ RPO: max gap đúng bằng RPO vẫn đạt (kịch bản xấu nhất mất đúng RPO cho phép).
+
+Với danh sách ít hơn 2 bản không thể kết luận lịch định kỳ, nên trả về false. Trong giám sát thật, max gap lý thuyết còn phải đối chiếu các lần job fail hoặc chưa từng chạy bản đầu tiên — khi đó dữ liệu mất không bị chặn bởi bất kỳ khoảng cách nào.`,
+    },
+  ],
+  check: [
+    {
+      q: 'RPO (Recovery Point Objective) nghĩa là gì?',
+      options: [
+        'Thời gian tối đa hệ thống được ngừng phục vụ',
+        'Số bản backup tối thiểu phải giữ',
+        'Lượng dữ liệu tối đa có thể mất, đo bằng thời gian tính lùi từ sự cố về bản dữ liệu gần nhất',
+        'Tốc độ ghi của hệ thống lưu trữ',
+      ],
+      answer: 2,
+      explain: 'RPO là mục tiêu về dữ liệu có thể mất (nhìn về trước sự cố). Thời gian tối đa ngừng phục vụ là RTO; số bản backup là retention; tốc độ ghi không phải RPO.',
+    },
+    {
+      q: 'Hệ thống backup mỗi 4 giờ vào 00:00, 04:00, 08:00, 12:00, 16:00, 20:00 và yêu cầu RPO 1 giờ. Kết luận nào đúng?',
+      options: [
+        'Không đạt, vì sự cố ngay trước lần backup kế tiếp có thể mất tới 4 giờ dữ liệu',
+        'Đạt, vì mỗi ngày có tới 6 bản backup',
+        'Đạt, vì trung bình mỗi lần chỉ cách 4 giờ nhưng chia đều cho 24 giờ',
+        'Không đạt, vì RPO 1 giờ chỉ có thể đạt bằng synchronous replication',
+      ],
+      answer: 0,
+      explain: 'RPO tệ nhất là khoảng cách lớn nhất giữa hai backup liên tiếp = 4 giờ > 1 giờ. Cần backup mỗi giờ hoặc lưu WAL/log liên tục. RPO 1 giờ hoàn toàn có thể đạt bằng incremental mỗi giờ, không bắt buộc synchronous replication.',
+    },
+    {
+      q: 'Cách đo RTO đáng tin cậy nhất là gì?',
+      options: [
+        'Lấy thời gian restore ghi trong tài liệu nhà sản xuất',
+        'Ước lượng theo dung lượng dữ liệu chia cho tốc độ mạng',
+        'Hỏi người từng làm sự cố trước đây',
+        'Diễn tập restore thực tế định kỳ, bấm giờ từ lúc sự cố đến lúc dịch vụ kiểm tra xong và chuyển traffic',
+      ],
+      answer: 3,
+      explain: 'RTO gồm phát hiện, quyết định, chuẩn bị hạ tầng, restore, chạy log, kiểm tra và chuyển traffic; chỉ drill thực tế mới đo đủ và phát hiện điểm nghẽn. Tài liệu và ước lượng không tính các bước vận hành thực tế.',
+    },
+    {
+      q: 'Muốn RPO gần 0 cho giao dịch ngân hàng thì lựa chọn nào phù hợp và đánh đổi là gì?',
+      options: [
+        'Backup full hằng đêm, đánh đổi là tốn dung lượng',
+        'Replication đồng bộ (commit chờ bản sao nhận), đánh đổi latency ghi tăng và khả năng sẵn sàng khi đường truyền giữa hai site lỗi',
+        'Snapshot mỗi 15 phút, không có đánh đổi đáng kể',
+        'Async replication, đánh đổi là mất tối đa 1 ngày dữ liệu',
+      ],
+      answer: 1,
+      explain: 'RPO gần 0 cần bản sao nhận dữ liệu trước khi giao dịch được xác nhận (synchronous replication). Đánh đổi là độ trễ ghi tăng theo RTT và nếu mất kết nối tới bản sao thì phải chọn giữa từ chối ghi hoặc chấp nhận rủi ro dữ liệu. Snapshot/async đều có cửa sổ mất dữ liệu; backup đêm thì RPO tới 24 giờ.',
+    },
+  ],
+  related: ['devops-251', 'devops-131', 'sysadmin-003'],
+  tags: ['RPO', 'RTO', 'backup', 'replication', 'disaster recovery'],
+},
 );

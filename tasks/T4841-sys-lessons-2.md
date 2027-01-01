@@ -1,6 +1,6 @@
 # T4841 — 3 bài học sysadmin (backup, RAID, RPO/RTO) vào lessons-sysadmin.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/lessons-sysadmin.js`
 After: T4840
@@ -29,3 +29,11 @@ Mỗi bài theo AGENTS.md mục 12 (**đọc kỹ bài mẫu `lesson-collections
 Xong: `Status: DONE`, Notes ghi id + tên bài + số test.
 
 ## Notes
+- Đã hoàn thành 3 bài trong `js/data/lessons-sysadmin.js` (giữ nguyên lesson-sysadmin-001..003; 004..006 bị gián đoạn lần trước, đã sửa lỗi cú pháp và viết lại đầy đủ):
+  - `lesson-sysadmin-004` — Backup full/incremental/differential và retention GFS: body 7822 ký tự, 2 bài tập (RestorePlanner 5 test, GfsRetention 5 test), 4 câu check (đáp án 1,2,0,3), 3 refs đã kiểm bằng `check-links.mjs`.
+  - `lesson-sysadmin-005` — RAID: dung lượng, khả năng chịu lỗi, write penalty và rebuild: body 8326 ký tự, 2 bài tập (Raid.usableCapacity 12 test, Raid10.status 7 test), 4 câu check (đáp án 1,2,0,3), 2 refs.
+  - `lesson-sysadmin-006` — RPO/RTO: định nghĩa, cách đo và kiểm tra lịch backup có đạt RPO: body 8844 ký tự, 2 bài tập (RpoCalc.dataLossMinutes 6 test, RpoCheck 15 test), 4 câu check (đáp án 2,0,3,1), 1 ref.
+- Tất cả exercise dùng Java thuần, LocalDate/LocalDateTime cố định, test xác định; reference pass 100%, starter biên dịch được và không pass hết.
+- Kiểm tra: `node --check js/data/lessons-sysadmin.js`, `node scripts/build-light-index.js`, `node scripts/validate.js` → `OK — không có lỗi.`, `node scripts/test-lessons.js lesson-sysadmin-004/005/006`, `node scripts/check-owned.js tasks/T4841-sys-lessons-2.md` → `check-owned: OK`.
+- Không trùng nội dung q-devops/q-osnet/q-sysadmin; related dùng id thật (`devops-131`, `devops-251`, `sysadmin-003`, `sysadmin-006`). Không sửa file khác, không commit.
+Reviewed-by: opencode (T4841R)
