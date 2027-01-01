@@ -42,7 +42,7 @@ Tổng: predict 7, order 8, tapline 6, blank 4 (đủ 4 type); predict answer r�
 
 Đã kiểm:
 - `node --check js/data/steps-collections.js` OK.
-- `node scripts/check-steps.js` → OK; không cảnh báo heading mồ côi. Hai WARN `id không tăng` ở steps[2..3] là do checker so số suffix toàn cục với step-core/other track (prefix track khác), không phải lỗi của file; id trong file tăng dần 001→025.
+- `node scripts/check-steps.js` → OK; không cảnh báo heading mồ côi. Có 16 WARN `id không tăng` cho step-collections-001..016 vì checker so số suffix toàn cục (không phân biệt track) với step của track khác đang nạp trước (chúng ở 001..016); id trong file tăng dần 001→025 và dữ liệu không lỗi — chỉ là nhiễu của checker khi nhiều track chạy song song.
 - Chạy thật JDK 17 (`C:/Program Files/Java/jdk-17/bin/java.exe`) cho 11 snippet predict/blank: output khớp đáp án (001 "2 2", 003 "10", 006 "10", 008 "1", 010 "10 70 c", 014 "a 2", 016 "[4, 8]", 018 "[b, c]", 021 "1", 024 "4", 025 "null 2"). 6 tapline compile được; 012 ném NPE đúng dòng 7 (`TreeMap.put` null), 015 buggy in `[9, 9]` vs fixed `[9, 2]`, 017 ném `IllegalStateException` ở dòng 8, 004/009/022 compile và dòng `bad` đúng.
 - `node scripts/validate.js` → `OK — không có lỗi.` (có cảnh báo `search-index.js` đã cũ do track khác, không thuộc file này).
 - `node scripts/check-owned.js tasks/T4804-steps-collections-1.md` → `check-owned: OK (js/data/steps-collections.js)`.
