@@ -1,6 +1,6 @@
 # T4884 — Màn chơi thật: steps đợt 4 cho track spring (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-spring.js`
 After: T4860
@@ -26,3 +26,24 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Đã THÊM 17 step (048–064) vào `js/data/steps-spring.js`; không sửa step cũ, không sửa file khác.
+
+| Bài | Tổng step | predict | order | tapline | blank | id |
+|---|---|---|---|---|---|---|
+| lesson-spring-023 | 2 | 0 | 0 | 1 | 1 | 048 blank, 049 tapline |
+| lesson-spring-024 | 2 | 1 | 1 | 0 | 0 | 050 order, 051 predict |
+| lesson-spring-025 | 3 | 0 | 1 | 1 | 1 | 052 order, 053 blank, 054 tapline |
+| lesson-spring-026 | 4 | 1 | 1 | 1 | 1 | 055 order, 056 blank, 057 tapline, 058 predict |
+| lesson-spring-027 | 2 | 0 | 0 | 1 | 1 | 059 blank, 060 tapline |
+| lesson-spring-028 | 4 | 2 | 1 | 1 | 0 | 061 order, 062 tapline, 063 predict, 064 predict |
+
+Tổng: 17 step = predict 4 + order 4 + tapline 5 + blank 4. Mỗi bài 2–4 step, đủ 4 type; predict rải 0:4, 1:8, 2:4, 3:4 (20 predict/file, 1 chiếm 40% = ngưỡng).
+
+Verify:
+- `node --check js/data/steps-spring.js` OK.
+- `node scripts/check-steps.js` → 0 lỗi, không warning heading-orphan cho step mới (4 predict Java được biên dịch + chạy JDK 17, output đúng: `pool=4 queue=2`, `abc`, `pool=10 queue=40`, `ran [0, 2]`).
+- `node scripts/validate.js` → `OK — không có lỗi.`
+- `node scripts/check-owned.js tasks/T4884-steps-spring-4.md` → `check-owned: OK`.
+- Không commit, không sửa file ngoài quyền sở hữu.
+Reviewed-by: verify-only (code/UI task)

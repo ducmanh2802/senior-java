@@ -539,5 +539,203 @@
   code: '___ class OrderModule { }',
   blanks: [['@ApplicationModule', '@Modulith']],
   explain: 'Spring Modulith dùng @ApplicationModule để khai báo module và kiểm tra ranh giới lúc test.'
+},
+{
+  id: 'step-spring-048',
+  lesson: 'lesson-spring-023',
+  heading: 'BeanPostProcessor: "dao can thiệp" của Spring',
+  type: 'blank',
+  prompt: 'Điền interface Spring mà class này implement để Spring gọi nó trong vòng đời bean.',
+  code: 'class MyPostProcessor implements ___ {\n  public Object postProcessBeforeInitialization(Object bean, String name) { return bean; }\n}',
+  blanks: [['BeanPostProcessor']],
+  explain: '**Đáp án:** BeanPostProcessor. Đây là interface có hai method: postProcessBeforeInitialization chạy trước @PostConstruct/afterPropertiesSet, postProcessAfterInitialization chạy sau và là chỗ Spring tạo AOP proxy. Spring lấy mọi bean implement interface này và xếp chúng vào chuỗi processor. BeanFactoryPostProcessor là interface khác, tác động lên BeanDefinition trước khi tạo instance; điền sai tên đó thì class không được gọi là BPP và không có postProcessBeforeInitialization/AfterInitialization. InitializingBean là callback của chính bean, không phải processor. Vì vậy chỉ BeanPostProcessor mới làm class này nằm trong chuỗi tạo bean.'
+},
+{
+  id: 'step-spring-049',
+  lesson: 'lesson-spring-023',
+  heading: 'Pitfall production',
+  type: 'tapline',
+  prompt: 'Chương trình biên dịch được nhưng nhiều request chạy đồng thời có thể thấy dữ liệu của người dùng này ở người dùng khác. Tìm dòng gây ra.',
+  code: 'public class CartService {\n  private User currentUser;\n\n  public void login(User user) { this.currentUser = user; }\n\n  public Cart view() { return currentUser.cart(); }\n}',
+  bad: [4],
+  explain: '**Dòng 4 là dòng gây ra:** CartService là singleton nên mọi request dùng cùng một instance. Field currentUser là state thay đổi của instance đó; dòng 4 gán user của request B vào field, request A đọc ở dòng 6 sẽ thấy user B → sai giỏ hàng và rò rỉ dữ liệu giữa người dùng. Sửa: bỏ field, làm service stateless và truyền User qua tham số (view(User user)), hoặc dùng scope request cho state theo request. Nếu buộc dùng ThreadLocal phải cleanup trong finally; ưu tiên truyền dữ liệu rõ ràng. Đây là lỗi singleton + mutable state rất hay gặp trên production.'
+},
+{
+  id: 'step-spring-050',
+  lesson: 'lesson-spring-024',
+  heading: 'Cơ chế từng bước: proxy @Async submit task lên executor',
+  type: 'order',
+  prompt: 'Sắp xếp lại các bước khi caller gọi một method @Async qua proxy.',
+  lines: [
+    'Caller có tham chiếu tới proxy bean, không phải target gốc',
+    'Proxy thấy method có @Async và tạo Runnable/Callable bọc lời gọi tới target',
+    'Proxy lấy Executor đúng tên nếu có, hoặc applicationTaskExecutor mặc định',
+    'Proxy submit task lên Executor và trả về ngay cho caller',
+    'Thread pool chạy task: target.sendEmail(...) trên thread nền',
+    'Exception trong task void được chuyển cho AsyncUncaughtExceptionHandler'
+  ],
+  explain: 'Thứ tự đúng: caller nhận proxy → proxy chặn và bọc lời gọi thành task → chọn executor → submit và trả về ngay → thread pool chạy target → xử lý exception theo kiểu trả về. Điểm mấu chốt là caller không chờ target và lời gọi đi qua proxy, không phải this.method() trong chính bean. Với void thì exception không ai trong caller bắt nên Spring chuyển cho AsyncUncaughtExceptionHandler; với Future/CompletableFuture thì exception nằm trong future.'
+},
+{
+  id: 'step-spring-051',
+  lesson: 'lesson-spring-024',
+  heading: 'Executor: chọn pool đúng cho CPU-bound vs IO-bound',
+  type: 'predict',
+  prompt: 'Chạy 6 task chờ latch trên pool core=2, max=4, queue=2. In ra pool size và queue size trước khi bật latch. Đoán output.',
+  code: 'import java.util.concurrent.*;\npublic class P1 {\n  public static void main(String[] args) throws Exception {\n    ThreadPoolExecutor ex = new ThreadPoolExecutor(2, 4, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(2));\n    CountDownLatch go = new CountDownLatch(1);\n    for (int i = 0; i < 6; i++) {\n      int n = i;\n      ex.execute(() -> {\n        try { go.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }\n      });\n    }\n    System.out.println("pool=" + ex.getPoolSize() + " queue=" + ex.getQueue().size());\n    go.countDown();\n    ex.shutdown();\n    ex.awaitTermination(5, TimeUnit.SECONDS);\n  }\n}',
+  options: ['pool=2 queue=2', 'pool=4 queue=0', 'pool=4 queue=2', 'pool=6 queue=0'],
+  answer: 2,
+  explain: '**Vì sao:** 2 task đầu (0,1) chạy trên 2 thread core; 2 task kế (2,3) vào queue khi queue còn chỗ; 2 task cuối (4,5) đến khi queue đã đầy nên pool mở thêm thread tới max 4 và chạy ngay. Kết quả thật là pool=4 queue=2: hai task 2,3 vẫn đang chờ. Phương án pool=2 queue=2 sai vì queue đầy đã kích hoạt tạo thread vượt core; pool=4 queue=0 sai vì task 2,3 chưa chạy; pool=6 queue=0 sai vì max là 4. Đây là chỗ dễ sai: ThreadPoolExecutor chỉ tạo thread vượt core khi queue đầy, nên queue nhỏ mới làm max có tác dụng.'
+},
+{
+  id: 'step-spring-052',
+  lesson: 'lesson-spring-025',
+  heading: 'Cơ chế từng bước: BFPP trong vòng đời context',
+  type: 'order',
+  prompt: 'Sắp xếp lại các bước của ApplicationContext.refresh() liên quan đến BeanFactoryPostProcessor.',
+  lines: [
+    'ApplicationContext.refresh() gọi invokeBeanFactoryPostProcessors(bf)',
+    'Container lấy tất cả BeanFactoryPostProcessor, kể cả đăng ký bằng code',
+    'Sắp xếp theo PriorityOrdered rồi Ordered rồi thứ tự đăng ký',
+    'Mỗi BFPP gọi postProcessBeanFactory(bf) và có thể sửa BeanDefinition',
+    'Sau khi tất cả BFPP xong, bf.freezeConfiguration() đóng băng definition',
+    'Container tạo instance singleton, rồi BPP và init callbacks'
+  ],
+  explain: 'Thứ tự đúng: refresh gọi invokeBeanFactoryPostProcessors → lấy mọi BFPP (kể cả đăng ký thủ công) → sắp xếp theo PriorityOrdered/Ordered/registration order → chạy từng postProcessBeanFactory và sửa definition → freezeConfiguration → instantiate singleton rồi mới tới BPP/init. Điểm then chốt là BFPP chỉ thấy BeanDefinition (chưa có instance) và phải xong trước khi bean factory bị đóng băng; sửa definition sau freeze sẽ ném IllegalStateException.'
+},
+{
+  id: 'step-spring-053',
+  lesson: 'lesson-spring-025',
+  heading: 'BFPP vs BPP: hai mốc thời gian khác nhau',
+  type: 'blank',
+  prompt: 'Điền interface mà class này implement để sửa BeanDefinition trước khi tạo instance.',
+  code: 'class TenantBFPP implements ___ {\n  @Override\n  public void postProcessBeanFactory(ConfigurableListableBeanFactory bf) { }\n}',
+  blanks: [['BeanFactoryPostProcessor']],
+  explain: '**Đáp án:** BeanFactoryPostProcessor. Method postProcessBeanFactory(ConfigurableListableBeanFactory) là dấu hiệu nhận diện BFPP; nó chạy trước khi instantiate bean và cho phép thêm/sửa/xoá BeanDefinition. BeanPostProcessor có postProcessBeforeInitialization/AfterInitialization và nhận object bean, nên không khớp interface này. ConfigurationClassPostProcessor và PropertySourcesPlaceholderConfigurer cũng là BFPP. Điền sai interface khiến class không được container gọi trong pha này, logic đăng ký tenant không chạy.'
+},
+{
+  id: 'step-spring-054',
+  lesson: 'lesson-spring-025',
+  heading: 'Lỗi hay gặp trên production',
+  type: 'tapline',
+  prompt: 'Ứng dụng Spring ném IllegalStateException: BeanFactory has been frozen lúc khởi động. Tìm dòng gây ra.',
+  code: '@Component\nclass ExtraConfig {\n  @PostConstruct\n  void add() {\n    context.getBeanFactory().registerBeanDefinition("extraService", new GenericBeanDefinition());\n  }\n}',
+  bad: [5],
+  explain: '**Dòng 5 là dòng gây ra:** @PostConstruct của một bean thường chạy sau khi refresh đã gọi freezeConfiguration(), nên bean factory bị đóng băng; registerBeanDefinition lúc này ném IllegalStateException: BeanFactory has been frozen. Sửa: đăng ký BeanDefinition trong một BeanFactoryPostProcessor (chạy trước freeze) hoặc khai báo bean bằng @Bean trong @Configuration; đừng sửa definition từ @PostConstruct/init của bean thường. Code minh hoạ bỏ qua chỗ inject context; bản thật cần @Autowired ApplicationContext hoặc ApplicationContextInitializer.'
+},
+{
+  id: 'step-spring-055',
+  lesson: 'lesson-spring-026',
+  heading: 'Cơ chế từng bước: @Async composition → virtual thread → structured concurrency',
+  type: 'order',
+  prompt: 'Sắp xếp lại các bước của luồng composition, virtual thread và structured concurrency trong một use case.',
+  lines: [
+    'Caller nhận nhiều CompletableFuture từ các method @Async trả CompletableFuture',
+    'Dùng allOf/anyOf/thenCompose/thenCombine để chạy song song, chain hoặc chọn kết quả',
+    'Khi bật virtual thread, executor per-task nhận task và tạo virtual thread cho mỗi submit',
+    'Task IO-bound park khi chờ socket/DB, platform thread chạy task khác',
+    'StructuredTaskScope fork các task con trong scope cha',
+    'scope.join() chờ tất cả; policy interrupt anh em khi có lỗi; throwIfFailed() ném lỗi tập trung'
+  ],
+  explain: 'Thứ tự đúng: caller nhận các leaf future từ @Async → dựng composition bằng allOf/anyOf/thenCompose/thenCombine → executor (nếu bật virtual thread) nhận task và tạo virtual thread → task IO-bound park, platform thread không bị chặn → StructuredTaskScope fork task con trong scope cha → join chờ tất cả và policy quyết định interrupt/collect exception. Composition nên ở tầng use case, không lồng @Async; structured concurrency chỉ nên dùng khi quan hệ cha-con cần fail-fast cùng lúc.'
+},
+{
+  id: 'step-spring-056',
+  lesson: 'lesson-spring-026',
+  heading: 'Virtual Thread cho @Async (Java 21 + Spring Boot 3.2+)',
+  type: 'blank',
+  prompt: 'Điền giá trị bật virtual thread cho @Async trong Spring Boot 3.2+ chạy Java 21+.',
+  code: 'spring:\n  threads:\n    virtual:\n      enabled: ___',
+  blanks: [['true', 'True']],
+  explain: '**Đáp án chấp nhận:** true (True cũng đúng, YAML coi giá trị boolean không phân biệt hoa thường). Thuộc tính spring.threads.virtual.enabled=true bật virtual thread cho executor/@Async từ Boot 3.2+ trên Java 21+. Khi bật, executor dùng cho @Async trở thành kiểu virtual thread per-task: mỗi submit một virtual thread, không pool/queue, phù hợp IO-bound. Sai tên property hoặc false thì @Async vẫn dùng pool của Boot (mặc định core 8, queue vô hạn nếu không cấu hình), nên task vẫn chạy nhưng không có lợi ích virtual thread. Với CPU-bound, virtual thread không giúp và có thể pinning; vẫn nên dùng fixed platform pool.'
+},
+{
+  id: 'step-spring-057',
+  lesson: 'lesson-spring-026',
+  heading: 'Lỗi hay gặp trên production',
+  type: 'tapline',
+  prompt: 'Chạy trên Java 21 với virtual thread, throughput giảm rõ rệt. Tìm dòng có thể gây pinning.',
+  code: 'public void report() {\n  synchronized (lock) {\n    httpClient.send(request);\n  }\n}',
+  bad: [2],
+  explain: '**Dòng 2 là dòng gây ra:** khối synchronized không bị virtual thread nhường khi block bên trong (JDK 21-23), nên virtual thread pin platform thread; httpClient.send(request) block IO ngay trong khối đó, giảm số virtual thread chạy cùng lúc. Sửa: dùng ReentrantLock hoặc đưa gọi IO ra khỏi synchronized; nếu chỉ cần bảo vệ state nhẹ thì giữ synchronized nhưng không block IO. Từ JDK 24 (JEP 491) block trong synchronized không còn pinning, nhưng code target Java 21 vẫn phải tránh. Có thể đo bằng -Djdk.tracePinnedThreads=full.'
+},
+{
+  id: 'step-spring-058',
+  lesson: 'lesson-spring-026',
+  heading: 'CompletableFuture Composition: chạy song song, chain, chọn cái đầu',
+  type: 'predict',
+  prompt: 'Đoán output của chuỗi thenApply rồi thenCompose.',
+  code: 'import java.util.concurrent.*;\npublic class P2 {\n  public static void main(String[] args) {\n    CompletableFuture<String> f = CompletableFuture.completedFuture("a")\n        .thenApply(s -> s + "b")\n        .thenCompose(s -> CompletableFuture.completedFuture(s + "c"));\n    System.out.println(f.join());\n  }\n}',
+  options: ['abc', 'acb', 'a', 'Exception'],
+  answer: 0,
+  explain: '**Vì sao:** thenApply biến "a" thành "ab"; thenCompose nhận Function trả về một CompletableFuture, nên nó nối tiếp future đó và kết quả cuối là "abc". thenCompose dùng khi bước sau trả về future; nếu dùng thenApply với kiểu trả về future thì kết quả lồng future và join ra future chứ không phải chuỗi. Phương án acb sai vì thứ tự chain giữ đúng trình tự; a sai vì thiếu hai bước; Exception sai vì mọi bước đều completedFuture, không có lỗi.'
+},
+{
+  id: 'step-spring-059',
+  lesson: 'lesson-spring-027',
+  heading: 'Nhắc lại ngắn gọn về vòng đời',
+  type: 'blank',
+  prompt: 'Điền interface callback mà Spring gọi sau khi property đã set, trước postProcessAfterInitialization.',
+  code: 'class OrderService implements ___ {\n  @Override public void afterPropertiesSet() { /* ... */ }\n}',
+  blanks: [['InitializingBean']],
+  explain: '**Đáp án:** InitializingBean. Spring gọi afterPropertiesSet() sau @PostConstruct và trước postProcessAfterInitialization (nơi AOP proxy được tạo). Nếu dùng @Bean(initMethod = "...") hoặc @Component(initMethod = "...") thì có thể bỏ interface. Điền BeanPostProcessor là sai: đó là interface processor của container, không phải callback của bean, và class đó không có afterPropertiesSet. InitializingBean thuộc nhóm callback khởi tạo của bean.'
+},
+{
+  id: 'step-spring-060',
+  lesson: 'lesson-spring-027',
+  heading: 'Thay bean: quyền năng và hai lỗi chết người',
+  type: 'tapline',
+  prompt: 'Bean được khai báo là interface Greeter, nhưng BPP trả String. Tìm dòng là lỗi.',
+  code: 'class GreeterBeanPostProcessor implements BeanPostProcessor {\n  public Object postProcessAfterInitialization(Object bean, String name) {\n    return new String("wrapped");\n  }\n}',
+  bad: [3],
+  explain: '**Dòng 3 là dòng lỗi:** BPP được kỳ vọng trả object cùng kiểu (hoặc compatible) với bean vì object đó sẽ thay bean gốc trong container. String không implement Greeter, nên bean mất kiểu; mini container kiểm tra type.isInstance và ném lỗi kèm tên bean, còn Spring thật ném lỗi muộn khi inject/cast về Greeter (BeanNotOfRequiredTypeException hoặc ClassCastException). Sửa: trả proxy/decorator implement Greeter, ví dụ JDK dynamic proxy hoặc lambda, giữ nguyên contract; không trả object khác kiểu. Trả null cũng là lỗi nhưng cách xử lý khác: Spring giữ kết quả trước và dừng lượt, mini container từ chối ngay.'
+},
+{
+  id: 'step-spring-061',
+  lesson: 'lesson-spring-028',
+  heading: 'Vì sao cần tính, không đoán',
+  type: 'order',
+  prompt: 'Sắp xếp lại quy trình chọn kích thước pool bằng định luật Little.',
+  lines: [
+    'Đo λ: số việc đến mỗi giây từ metric hoặc log (ví dụ email/giây)',
+    'Đo W: thời gian xử lý trung bình một việc, gồm cả thời gian chờ IO',
+    'Tính L = λ × W: số thread/việc đang xử lý trung bình',
+    'Cộng biên an toàn 20-30% cho đột biến và chọn core/max',
+    'Đặt queue hữu hạn theo burst và chọn rejection policy',
+    'Đo lại bằng executor.active/queued và điều chỉnh, thay vì tin công thức mù'
+  ],
+  explain: 'Thứ tự đúng: đo tốc độ đến, đo thời gian xử lý, nhân ra L, cộng biên an toàn, rồi mới cấu hình core/max/queue/policy và cuối cùng đo lại bằng metric. L = λ × W chỉ đúng khi λ và W cùng đơn vị (việc/giây và giây). Nếu đo W thiếu thời gian chờ IO, L sẽ bé hơn thực tế và pool quá nhỏ. Công thức là điểm khởi đầu, không thay thế việc theo dõi executor.active, executor.queued và số rejection trong production.'
+},
+{
+  id: 'step-spring-062',
+  lesson: 'lesson-spring-028',
+  heading: 'Ví dụ số liệu cụ thể',
+  type: 'tapline',
+  prompt: 'Ví dụ 83 email/giây, mỗi email mất 2 giây. Code in ra 85 thay vì 166. Tìm dòng sai.',
+  code: 'int lambda = 83;\nint w = 2;\nint threads = lambda + w;\nSystem.out.println(threads);',
+  bad: [3],
+  explain: '**Dòng 3 là dòng sai:** threads phải là lambda × w = 83 × 2 = 166, nhưng code dùng + nên ra 85. Thiếu khoảng một nửa số thread, pool quá nhỏ so với Little, queue phình và độ trễ tăng. Sửa thành lambda * w và cộng biên 20-30% cho đột biến. Dòng 1-2 đúng: λ = 83 việc/giây, W = 2 giây; dòng 4 chỉ in kết quả.'
+},
+{
+  id: 'step-spring-063',
+  lesson: 'lesson-spring-028',
+  heading: 'Anatomy của ThreadPoolExecutor: core → queue → max → reject',
+  type: 'predict',
+  prompt: 'Chạy 50 task chờ latch trên pool core=10, max=200, queue=100000. In ra pool size và queue size trước khi bật latch. Đoán output.',
+  code: 'import java.util.concurrent.*;\npublic class P3 {\n  public static void main(String[] args) throws Exception {\n    ThreadPoolExecutor ex = new ThreadPoolExecutor(10, 200, 60, TimeUnit.SECONDS, new ArrayBlockingQueue<>(100000));\n    CountDownLatch go = new CountDownLatch(1);\n    for (int i = 0; i < 50; i++) {\n      ex.execute(() -> {\n        try { go.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }\n      });\n    }\n    System.out.println("pool=" + ex.getPoolSize() + " queue=" + ex.getQueue().size());\n    go.countDown();\n    ex.shutdown();\n    ex.awaitTermination(5, TimeUnit.SECONDS);\n  }\n}',
+  options: ['pool=10 queue=40', 'pool=10 queue=50', 'pool=200 queue=0', 'pool=200 queue=40'],
+  answer: 0,
+  explain: '**Vì sao:** 10 task chạy trên 10 thread core, 40 task còn lại xếp queue vì queue rộng 100000; pool không mở vượt core cho tới khi queue đầy nên max 200 không dùng. Kết quả thật là pool=10 queue=40. Phương án pool=10 queue=50 sai vì 10 task đã chạy; pool=200 queue=0 sai vì max chỉ mở khi queue đầy; pool=200 queue=40 sai vì không có thread vượt core. Đây là lý do core/max/queue phải cùng thiết kế: queue lớn làm max gần như vô tác dụng.'
+},
+{
+  id: 'step-spring-064',
+  lesson: 'lesson-spring-028',
+  heading: 'Rejection policy: chọn cách chết có kiểm soát',
+  type: 'predict',
+  prompt: 'Pool core=1, max=1, queue=1, dùng DiscardOldestPolicy; 3 task chờ latch. In ra danh sách task thực thi sau khi bật latch. Đoán output.',
+  code: 'import java.util.*;\nimport java.util.concurrent.*;\npublic class P5 {\n  public static void main(String[] args) throws Exception {\n    ThreadPoolExecutor ex = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1),\n        new ThreadPoolExecutor.DiscardOldestPolicy());\n    CountDownLatch go = new CountDownLatch(1);\n    List<Integer> ran = Collections.synchronizedList(new ArrayList<>());\n    for (int i = 0; i < 3; i++) {\n      int n = i;\n      ex.execute(() -> {\n        ran.add(n);\n        try { go.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }\n      });\n    }\n    go.countDown();\n    ex.shutdown();\n    ex.awaitTermination(5, TimeUnit.SECONDS);\n    System.out.println("ran " + ran);\n  }\n}',
+  options: ['ran [0, 1]', 'ran [1, 2]', 'ran [0, 1, 2]', 'ran [0, 2]'],
+  answer: 3,
+  explain: '**Vì sao:** task 0 chạy trên thread core, task 1 vào queue (đầy 1); task 2 đến khi queue đầy nên DiscardOldestPolicy bỏ task cũ nhất (task 1) và đưa task 2 vào queue. Sau khi bật latch chỉ task 0 và task 2 chạy, nên output thật là ran [0, 2]. Phương án [0, 1] sai vì task 1 bị bỏ; [1, 2] sai vì task 0 vẫn chạy; [0, 1, 2] sai vì không có policy nào giữ cả ba khi queue đầy. DiscardOldestPolicy phù hợp khi dữ liệu mới quan trọng hơn dữ liệu cũ; với nghiệp vụ không được mất thì dùng AbortPolicy/CallerRunsPolicy hoặc outbox.'
 }
 );
