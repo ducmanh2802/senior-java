@@ -1,6 +1,6 @@
 # T4866 — Màn chơi thật: steps đợt 3 cho track architecture (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-architecture.js`
 
@@ -25,3 +25,17 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+## Notes
+
+| Bài | Step | Type |
+|---|---|---|
+| lesson-architecture-001 | 3 | predict, order, blank |
+| lesson-architecture-002 | 3 | predict, order, tapline |
+| lesson-architecture-003 | 3 | predict, blank, order |
+| lesson-architecture-004 | 3 | predict, order, tapline |
+| lesson-architecture-005 | 2 | order, predict |
+| lesson-architecture-006 | 2 | blank, predict |
+
+Tổng 16 step (predict 6, order 4, blank 2, tapline 2). Đã kiểm tra `node --check`, `node scripts/check-steps.js` (0 lỗi, không mồ côi), `node scripts/validate.js` → `OK — không có lỗi.`, `node scripts/check-owned.js tasks/T4866-steps-architecture-3.md` → `check-owned: OK`. Không commit.
+Reviewed-by: verify-only (code/UI task)
