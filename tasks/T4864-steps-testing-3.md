@@ -1,6 +1,7 @@
 # T4864 — Màn chơi thật: steps đợt 3 cho track testing (6 bài)
 
-Status: TODO
+Status: DONE
+
 Agent: kilo
 Owns: `js/data/steps-testing.js`
 
@@ -24,4 +25,5 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 `node --check js/data/steps-testing.js`; `node scripts/check-steps.js` → 0 lỗi, không cảnh báo mồ côi cho step của bạn; đếm step theo bài `node -e "global.window={};require('./js/data/steps-testing.js');const c={};for(const s of window.LESSON_STEPS)c[s.lesson]=(c[s.lesson]||0)+1;console.log(c)"` → mỗi bài trong danh sách ≥ 2; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4864-steps-testing-3.md` → `check-owned: OK`. KHÔNG commit.
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
-## Notes
+Notes: Added step-testing-039..050 (12 steps, 2 each): predict 4, order 2, tapline 1, blank 3, blank 2. Types spread across 4. check-owned OK.
+Reviewed-by: verify-only (code/UI task)
