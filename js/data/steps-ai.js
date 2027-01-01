@@ -446,5 +446,170 @@
   ],
   answer: 2,
   explain: 'Đáp án đúng là phương án 3 (index 2). Prompt có thể giúp model tạo đúng định dạng hơn, nhưng không phải validator và model không phải ranh giới bảo mật: input vẫn có thể sai, bị prompt injection, hoặc đến từ client khác. Server phải coi mọi trường do model gửi là input bên ngoài, validate schema/invariant, kiểm tra authorization và idempotency. Phương án 1 sai vì model có thể bị lừa; phương án 2 sai vì schema vẫn cần; phương án 4 sai vì tool chạy ở server, không phải client.'
+},
+{
+  id: 'step-ai-036',
+  lesson: 'lesson-ai-009',
+  heading: '1. Vì sao cần cắt tài liệu thành chunk?',
+  type: 'predict',
+  prompt: 'Overlap trong chunking có tác dụng chính là gì?',
+  options: [
+    'Tạo thêm dữ liệu mới cho model',
+    'Thay embedding model mà không re-index',
+    'Giữ ngữ cảnh khi một ý nằm vắt qua ranh giới chunk',
+    'Làm cosine similarity luôn bằng 1'
+  ],
+  answer: 2,
+  explain: 'Overlap lặp lại phần cuối chunk trước ở đầu chunk sau, giúp giữ nghĩa khi ý nằm gần ranh giới. Nó không tạo dữ liệu mới, không đổi model và không làm vector giống nhau tự động.'
+},
+{
+  id: 'step-ai-037',
+  lesson: 'lesson-ai-009',
+  heading: '2. Tìm đoạn liên quan bằng vector',
+  type: 'blank',
+  prompt: 'Điền khái niệm: embedding biến văn bản thành dãy số gọi là ___.',
+  code: 'double cosine(double[] a, double[] b) {\n    // đo góc giữa hai ___\n}',
+  blanks: [['vector']],
+  explain: 'Embedding là phép biến văn bản thành vector, một dãy số. Cosine similarity đo góc giữa hai vector đó.'
+},
+{
+  id: 'step-ai-038',
+  lesson: 'lesson-ai-009',
+  heading: '3. Ghép context và citation',
+  type: 'tapline',
+  prompt: 'Chạm vào dòng sai: server tạo link citation trực tiếp từ chuỗi model trả về.',
+  code: 'List<String> sent = List.of("policy-12", "policy-18");\nString answer = llm.answer(context);\nfor (String c : answer.citations()) {\n    ui.link(c); // dùng id model viết\n}',
+  bad: [4],
+  explain: 'Dòng 4 tạo link từ id model viết mà không kiểm tra id đó có nằm trong tập chunk đã gửi. Model có thể bịa id; server chỉ được render link từ allowlist source id của lần retrieval hiện tại.'
+},
+{
+  id: 'step-ai-039',
+  lesson: 'lesson-ai-010',
+  heading: '1. Vì sao cần eval set?',
+  type: 'order',
+  prompt: 'Sắp xếp các bước đánh giá prompt theo thứ tự hợp lý.',
+  lines: [
+    'Tạo eval set có nhãn từ tình huống thật',
+    'Chạy baseline và candidate trên cùng eval set',
+    'Tính pass rate và so sánh theo từng case id',
+    'Quyết định release nếu không có regression critical'
+  ],
+  explain: 'Phải có bộ nhãn trước, rồi chạy hai bản trên cùng input, sau đó so kết quả theo id để phát hiện regression, cuối cùng mới quyết định release.'
+},
+{
+  id: 'step-ai-040',
+  lesson: 'lesson-ai-010',
+  heading: '2. Chạy eval và tính pass rate',
+  type: 'predict',
+  prompt: 'Điều kiện tối thiểu để phép đo pass rate công bằng khi so baseline và candidate là gì?',
+  options: [
+    'Chạy mỗi prompt trên bộ câu hỏi do prompt đó tự chọn',
+    'Dùng cùng eval case, expected behavior và cấu hình được ghi nhận',
+    'Chỉ chạy candidate vì baseline đã cũ',
+    'Chọn output đẹp nhất trong nhiều lần chạy'
+  ],
+  answer: 1,
+  explain: 'Hai bản phải gặp cùng input và expected criteria; đồng thời cần ghi model/config vì chúng cũng làm output thay đổi. Bộ input khác nhau hoặc chỉ giữ lần chạy đẹp nhất tạo thiên lệch.'
+},
+{
+  id: 'step-ai-041',
+  lesson: 'lesson-ai-011',
+  heading: '2. Ngân sách token của một request',
+  type: 'blank',
+  prompt: 'Điền tên: phần gửi cho model trong request gọi là chat ___.',
+  code: 'memory = [ system ] + [ tóm tắt ] + [ 6 lượt gần nhất ] + [ user mới ]\n// phần gửi cho model trong request gọi là chat ___',
+  blanks: [['memory']],
+  explain: 'Chat memory là tập message thực sự được nhồi vào request, khác với chat history đầy đủ và long-term memory lưu ở database.'
+},
+{
+  id: 'step-ai-042',
+  lesson: 'lesson-ai-011',
+  heading: '3. Cắt thế nào cho đúng: cắt trọn lượt, không cắt giữa cặp',
+  type: 'predict',
+  prompt: 'Vì sao không nên cắt history bằng cách bỏ message cũ nhất cho đủ 10 message?',
+  options: [
+    'Vì message cũ luôn quan trọng hơn message mới',
+    'Vì có thể cắt mất system prompt hoặc để lại tool call/tool result mồ côi, khiến provider trả lỗi hoặc model hiểu sai',
+    'Vì provider không cho phép quá 10 message',
+    'Vì token của message cũ tính đắt hơn'
+  ],
+  answer: 1,
+  explain: 'Số message không tỉ lệ với token, và một lượt gồm nhiều message. Cắt mù theo số có thể bỏ system message hoặc bỏ tool call mà giữ tool result; nhiều provider từ chối tool result mồ côi. Đơn vị cắt đúng là lượt (turn), và phải tính theo token.'
+},
+{
+  id: 'step-ai-043',
+  lesson: 'lesson-ai-012',
+  heading: '1. Thành phần và luồng gọi',
+  type: 'order',
+  prompt: 'Sắp xếp luồng gọi tool qua MCP theo thứ tự đúng.',
+  lines: [
+    'Client xin danh sách tool (tools/list)',
+    'Server trả tên, mô tả và inputSchema',
+    'Model đề xuất tool call',
+    'Client gửi tools/call tới server',
+    'Server validate, kiểm quyền, chạy handler',
+    'Kết quả được trả lại để model diễn giải'
+  ],
+  explain: 'Discovery (liệt kê tool) xảy ra trước execution (gọi tool). Chỉ server chạy handler; model không tự chạm database.'
+},
+{
+  id: 'step-ai-044',
+  lesson: 'lesson-ai-012',
+  heading: '2. Vì sao registry cần schema?',
+  type: 'tapline',
+  prompt: 'Chạm vào dòng sai: tin tenantId do model gửi vì schema yêu cầu trường đó.',
+  code: 'String tenantId = (String) args.get("tenantId");\nOrder o = orderRepo.findById(tenantId, orderId);\nreturn o;',
+  bad: [1],
+  explain: 'Dòng 1 lấy tenantId từ input model là không tin cậy, dù schema yêu cầu trường đó. Backend phải lấy identity/tenant từ principal đã xác thực và kiểm quyền trong service sở hữu dữ liệu.'
+},
+{
+  id: 'step-ai-045',
+  lesson: 'lesson-ai-013',
+  heading: '1. Fake client: test xác định không tốn tiền',
+  type: 'blank',
+  prompt: 'Điền tên class fake client giữ hàng đợi kịch bản response.',
+  code: 'LlmClient c = new ___(List.of(new LlmResponse(429, ""), new LlmResponse(200, "OK")));',
+  blanks: [['ScriptedLlmClient']],
+  explain: 'ScriptedLlmClient giữ List<LlmResponse> và trả phần tử kế tiếp mỗi lần call, giúp test deterministic không tốn tiền.'
+},
+{
+  id: 'step-ai-046',
+  lesson: 'lesson-ai-013',
+  heading: '2. Retry có kiểm soát: chỉ retry lỗi tạm thời',
+  type: 'predict',
+  prompt: 'Lỗi nào KHÔNG nên retry tự động?',
+  options: [
+    '429 Too Many Requests',
+    '529 Overloaded',
+    '503 Service Unavailable',
+    '401 Unauthorized (sai API key)'
+  ],
+  answer: 3,
+  explain: '401/403/400 là lỗi do request hoặc xác thực sai: thử lại y như cũ sẽ vẫn thất bại. 429, 529, 5xx là lỗi tạm thời/tải cao nên có thể retry với backoff và giới hạn số lần.'
+},
+{
+  id: 'step-ai-047',
+  lesson: 'lesson-ai-014',
+  heading: '3. Precision@k và Recall@k',
+  type: 'predict',
+  prompt: 'relevant = {C1, C3}, ranked = [C1, C7, C3, C9], k=3. Precision@3 và Recall@3 là bao nhiêu?',
+  options: [
+    'precision@3 = 1/2, recall@3 = 1/2',
+    'precision@3 = 2/3, recall@3 = 1.0',
+    'precision@3 = 2/4, recall@3 = 2/3',
+    'precision@3 = 1.0, recall@3 = 2/3'
+  ],
+  answer: 1,
+  explain: 'Top-3 là [C1, C7, C3] có 2 phần tử đúng (C1, C3). Precision@3 = 2/3 (chia cho k). Recall@3 = 2/2 = 1.0 (tìm đủ cả 2 chunk đúng).'
+},
+{
+  id: 'step-ai-048',
+  lesson: 'lesson-ai-014',
+  heading: '4. Hai chiến lược chunking: Fixed-size vs Delimiter-based',
+  type: 'tapline',
+  prompt: 'Chạm vào dòng sai: chunk lớn luôn tăng recall@1 lên 1.0.',
+  code: 'FixedSizeChunker c = new FixedSizeChunker(500);\n// chunk lớn luôn tăng recall@1 lên 1.0\n// vector store vẫn lưu được chunk lớn',
+  bad: [2],
+  explain: 'Chunk lớn chứa nhiều nội dung khác nhau nên vector đại diện kém đặc thù, dễ match rộng và đưa nhiễu vào context; không đảm bảo recall@1 tăng. Vector store vẫn lưu được chunk lớn, và LLM đọc được đoạn dài nhưng chi phí token tăng.'
 }
 );

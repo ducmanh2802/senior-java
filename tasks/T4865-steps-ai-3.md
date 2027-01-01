@@ -1,6 +1,7 @@
 # T4865 — Màn chơi thật: steps đợt 3 cho track ai (6 bài)
 
-Status: TODO
+Status: DONE
+Notes: 6 bài (lesson-ai-009..014), 13 step mới (step-ai-036..048): predict 5, order 2, tapline 3, blank 3. check-owned OK.
 Agent: kilo
 Owns: `js/data/steps-ai.js`
 
@@ -25,3 +26,4 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)
