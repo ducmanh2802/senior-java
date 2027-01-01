@@ -5771,6 +5771,8 @@ window.DATA_INDEX = {
     ["bug-080","Retry ở cả 3 tầng và không truyền deadline: app bỏ cuộc sau 3 giây, DB vẫn chạy 27 query cho mỗi request đã chết","lead",["microservices","api"]],
     ["bug-081","Đối soát giao dịch: 10.0 và 10.00 bị coi là khác nhau","mid",[]],
     ["bug-082","Chia phí cho 3 phần: tổng lệch 1 đồng do HALF_UP","mid",[]],
+    ["bug-083","Hạn mức API: hai request cùng lúc vượt hạn mức 50 triệu/ngày","senior",[]],
+    ["bug-084","Batch import: ngày tháng bị parse sai ngẫu nhiên","senior",[]],
   ],
   sd: [
     {"id":"sd-001","title":"Chuyển tiền liên ngân hàng qua Napas"},

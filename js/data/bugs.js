@@ -17292,4 +17292,246 @@ Thêm: kiểm tra tổng các phần == gốc trước khi lưu, và scale cố 
   related: [],
   tags: ['BigDecimal', 'rounding', 'allocation', 'money']
 }
+,
+{
+  id: 'bug-083',
+  title: 'Hạn mức API: hai request cùng lúc vượt hạn mức 50 triệu/ngày',
+  domain: 'Fintech / Hạn mức',
+  level: 'senior',
+  severity: 'P1',
+  minutes: 25,
+  story: `**Bối cảnh:** Service hạn mức chi tiêu theo ngày, 50.000.000 VND/ngày. Service đọc số đã dùng, kiểm tra còn đủ, rồi cộng thêm.
+
+**Sự cố:** Kiểm toán: nhiều người dùng vượt hạn mức; hai request cùng người dùng cùng lúc đều thấy used=40M và cùng cộng 20M -> 80M.
+
+**Nhiệm vụ:** Sửa QuotaService.consume để không vượt hạn mức.`,
+  artifacts: [{ name: 'quota-audit.txt', lang: 'text', content: `user=U-100 limit=50000000 used_before=40000000 reqA=20000000 reqB=20000000 used_after=80000000 (vuot 30000000)
+user=U-200 limit=50000000 used_before=49000000 reqA=2000000 reqB=2000000 used_after=53000000` }],
+  starter: `interface QuotaStore { long get(String userId); void set(String userId, long v); }
+class QuotaService {
+    private final QuotaStore store;
+    QuotaService(QuotaStore store) { this.store = store; }
+    boolean consume(String userId, long amount, long limit) {
+        long used = store.get(userId);
+        if (used + amount > limit) return false;
+        store.set(userId, used + amount);
+        return true;
+    }
+}`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) { total++; if (ok) { passed++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name + ": " + detail); }
+    static class RacyStore implements QuotaStore {
+        final java.util.concurrent.ConcurrentHashMap<String, Long> data = new java.util.concurrent.ConcurrentHashMap<>();
+        volatile java.util.concurrent.CountDownLatch gate;
+        public long get(String id) {
+            long v = data.getOrDefault(id, 0L);
+            java.util.concurrent.CountDownLatch g = gate;
+            if (g != null) { g.countDown(); try { g.await(300, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
+            return v;
+        }
+        public void set(String id, long b) { Thread.yield(); data.put(id, b); }
+    }
+    public static void main(String[] args) throws Exception {
+        RacyStore s1 = new RacyStore(); s1.data.put("A", 0L);
+        QuotaService q1 = new QuotaService(s1);
+        check("consume_binh_thuong", q1.consume("A", 30000000, 50000000) && s1.data.get("A") == 30000000L, "ok");
+        check("vuot_han_muc", !q1.consume("A", 30000000, 50000000) && s1.data.get("A") == 30000000L, "ok");
+        RacyStore s3 = new RacyStore(); s3.data.put("B", 30000000L); s3.gate = new java.util.concurrent.CountDownLatch(2);
+        QuotaService q3 = new QuotaService(s3);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        java.util.concurrent.Future<Boolean> f1 = pool.submit(() -> q3.consume("B", 20000000, 50000000));
+        java.util.concurrent.Future<Boolean> f2 = pool.submit(() -> q3.consume("B", 20000000, 50000000));
+        int success = (f1.get(5, java.util.concurrent.TimeUnit.SECONDS) ? 1 : 0) + (f2.get(5, java.util.concurrent.TimeUnit.SECONDS) ? 1 : 0);
+        s3.gate = null;
+        check("hai_request_dong_thoi", success == 1, "chi 1 thanh cong, thuc te " + success);
+        check("used_khong_vuot", s3.data.get("B") <= 50000000L, "used=" + s3.data.get("B"));
+        pool.shutdownNow();
+        System.out.println("RESULT " + passed + "/" + total);
+        System.exit(0);
+    }
+}`,
+  reference: `import java.util.concurrent.*;
+interface QuotaStore { long get(String userId); void set(String userId, long v); }
+class QuotaService {
+    private final QuotaStore store;
+    private final ConcurrentHashMap<String, Object> locks = new ConcurrentHashMap<>();
+    QuotaService(QuotaStore store) { this.store = store; }
+    boolean consume(String userId, long amount, long limit) {
+        Object lock = locks.computeIfAbsent(userId, k -> new Object());
+        synchronized (lock) {
+            long used = store.get(userId);
+            if (used + amount > limit) return false;
+            store.set(userId, used + amount);
+            return true;
+        }
+    }
+}`,
+  hints: ['Hai request cùng thấy used=40M rồi cùng cộng 20M.', 'Check-then-act không nguyên tử.', 'Khoá theo userId.'],
+  rootCause: `**Check-then-act trên hạn mức.** Ba bước đọc-kiểm tra-ghi không nguyên tử. Hai request cùng người dùng chen vào nhau -> vượt hạn mức.`,
+  fix: `### Cách sửa
+Khoá theo userId để đọc-kiểm tra-ghi nguyên tử.
+
+### Production
+Dùng UPDATE có điều kiện trong DB: UPDATE quota SET used=used+:amount WHERE user_id=:id AND used+:amount<=:limit.
+
+### Phòng ngừa
+Test tải đồng thời cùng người dùng.
+
+### Liên hệ phỏng vấn
+Chống vượt hạn mức = race condition check-then-act + atomic update.
+
+### So sánh
+| Cách | Đúng trên nhiều pod | Ghi chú |
+|---|---|---|
+| synchronized trong JVM | Không | Chỉ trong một JVM |
+| UPDATE có điều kiện | Có | Nên là lựa chọn đầu tiên |
+
+Thêm: kiểm tra tổng các phần == gốc trước khi lưu.
+
+### So sánh
+| Cách | Đúng trên nhiều pod | Ghi chú |
+|---|---|---|
+| synchronized trong JVM | Không | Chỉ trong một JVM |
+| UPDATE có điều kiện | Có | Nên là lựa chọn đầu tiên |
+| Redis INCR | Một phần | Không cùng transaction với DB |
+
+Thêm: kiểm tra tổng các phần == gốc trước khi lưu, và scale cố định 2 chữ số.`,
+  related: [],
+  tags: ['race condition', 'quota', 'concurrency']
+}
+,
+{
+  id: 'bug-084',
+  title: 'Batch import: ngày tháng bị parse sai ngẫu nhiên',
+  domain: 'Backend / Batch import',
+  level: 'senior',
+  severity: 'P2',
+  minutes: 20,
+  story: `**Bối cảnh dự án:** Service import batch đọc file CSV chứa ngày tháng định dạng yyyy-MM-dd và parse sang LocalDate. Để tiết kiệm, code dùng một instance SimpleDateFormat dùng chung cho nhiều thread xử lý song song. Service chạy 8 thread.
+
+**Sự cố:** Sau khi bật xử lý đa luồng, khoảng 3% bản ghi bị parse sai ngày (ngày bị lệch, tháng bị đổi). Lỗi không tái hiện được trên máy dev (chạy đơn luồng). Log không có exception, dữ liệu sai âm thầm vào DB. Kiểm toán phát hiện 2877 bản ghi sai trong 100000.
+
+**Nhiệm vụ của bạn:** Sửa DateParser.parseAll để parse chính xác trong môi trường đa luồng.`,
+  artifacts: [{ name: 'import-report.txt', lang: 'text', content: `batch=2026-11-07 total=100000 threads=8
+parsed_ok=97123 parsed_wrong=2877 (2.88%)
+example: input=2026-11-07 output=2026-09-12 (sai)
+example: input=2026-03-15 output=2026-03-03 (sai)` }],
+  starter: `import java.text.*;
+import java.time.*;
+import java.util.*;
+class DateParser {
+    private static final SimpleDateFormat SDF = new SimpleDateFormat("yyyy-MM-dd");
+    List<LocalDate> parseAll(List<String> dates) {
+        List<LocalDate> out = new ArrayList<>(dates.size());
+        for (String d : dates) {
+            try {
+                Date parsed = SDF.parse(d);
+                out.add(parsed.toInstant().atZone(ZoneId.systemDefault()).toLocalDate());
+            } catch (ParseException e) { throw new RuntimeException(e); }
+        }
+        return out;
+    }
+}`,
+  tests: `import java.text.*;
+import java.time.*;
+import java.util.*;
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok, String detail) { total++; if (ok) { passed++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name + ": " + detail); }
+    public static void main(String[] args) throws Exception {
+        List<String> dates = new ArrayList<>();
+        for (int i = 0; i < 2000; i++) {
+            int y = 2020 + (i % 5); int m = 1 + (i % 12); int d = 1 + (i % 28);
+            dates.add(String.format("%04d-%02d-%02d", y, m, d));
+        }
+        DateParser p = new DateParser();
+        List<LocalDate> single = p.parseAll(dates);
+        boolean singleOk = true;
+        for (int i = 0; i < dates.size(); i++) {
+            String[] parts = dates.get(i).split("-");
+            LocalDate exp = LocalDate.of(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), Integer.parseInt(parts[2]));
+            if (!single.get(i).equals(exp)) { singleOk = false; break; }
+        }
+        check("don_luong_dung", singleOk, "parse đơn luồng phải đúng");
+        int threads = 8; int chunk = dates.size() / threads;
+        List<LocalDate> result = new ArrayList<>(dates.size());
+        for (int i = 0; i < dates.size(); i++) result.add(null);
+        List<Thread> ts = new ArrayList<>();
+        for (int t = 0; t < threads; t++) {
+            final int from = t * chunk; final int to = (t == threads - 1) ? dates.size() : (t + 1) * chunk;
+            Thread th = new Thread(() -> {
+                List<String> sub = dates.subList(from, to);
+                List<LocalDate> parsed = p.parseAll(sub);
+                for (int i = 0; i < parsed.size(); i++) result.set(from + i, parsed.get(i));
+            });
+            ts.add(th);
+        }
+        for (Thread th : ts) th.start();
+        for (Thread th : ts) th.join();
+        boolean multiOk = true;
+        for (int i = 0; i < dates.size(); i++) {
+            String[] parts = dates.get(i).split("-");
+            LocalDate exp = LocalDate.of(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), Integer.parseInt(parts[2]));
+            if (!exp.equals(result.get(i))) { multiOk = false; break; }
+        }
+        check("da_luong_dung", multiOk, "parse đa luồng phải đúng");
+        List<LocalDate> empty = p.parseAll(new ArrayList<>());
+        check("danh_sach_rong", empty.isEmpty(), "danh sách rỗng trả về rỗng");
+        System.out.println("RESULT " + passed + "/" + total);
+        System.exit(0);
+    }
+}`,
+  reference: `import java.time.*;
+import java.time.format.*;
+import java.util.*;
+class DateParser {
+    private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
+    List<LocalDate> parseAll(List<String> dates) {
+        List<LocalDate> out = new ArrayList<>(dates.size());
+        for (String d : dates) out.add(LocalDate.parse(d, FMT));
+        return out;
+    }
+}`,
+  hints: ['SimpleDateFormat không thread-safe.', 'DateTimeFormatter bất biến, thread-safe.', 'LocalDate.parse.'],
+  rootCause: `**SimpleDateFormat dùng chung giữa các thread.** Không thread-safe, state bị ghi đè -> parse sai ngẫu nhiên, không exception.`,
+  fix: `### Cách sửa
+Dùng DateTimeFormatter + LocalDate.parse.
+
+### Production
+Ưu tiên java.time; nếu dùng SimpleDateFormat thì ThreadLocal hoặc instance mới.
+
+### Phòng ngừa
+Test đa luồng cho parser.
+
+### Liên hệ phỏng vấn
+SimpleDateFormat thread-safe không? Không. Thay bằng DateTimeFormatter.
+
+### So sánh
+| Cách | Thread-safe | Ghi chú |
+|---|---|---|
+| SimpleDateFormat static | Không | Smell |
+| DateTimeFormatter | Có | Bất biến, khuyến nghị |
+
+Thêm: kiểm tra tổng các phần == gốc trước khi lưu.
+
+### So sánh
+| Cách | Thread-safe | Ghi chú |
+|---|---|---|
+| SimpleDateFormat static | Không | Smell |
+| DateTimeFormatter | Có | Bất biến, khuyến nghị |
+
+Thêm: kiểm tra tổng các phần == gốc trước khi lưu.
+
+### So sánh
+| Cách | Thread-safe | Ghi chú |
+|---|---|---|
+| SimpleDateFormat static | Không | Smell |
+| ThreadLocal<SimpleDateFormat> | Có | Tốn bộ nhớ |
+| DateTimeFormatter | Có | Bất biến, khuyến nghị |
+
+Thêm: kiểm tra tổng các phần == gốc trước khi lưu, và scale cố định 2 chữ số.`,
+  related: [],
+  tags: ['SimpleDateFormat', 'DateTimeFormatter', 'thread-safety']
+}
 );
