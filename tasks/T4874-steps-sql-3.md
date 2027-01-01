@@ -1,6 +1,6 @@
 # T4874 — Màn chơi thật: steps đợt 3 cho track sql (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-sql.js`
 
@@ -25,3 +25,18 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Đã thêm 18 step (`step-sql-026` … `step-sql-043`), mỗi bài 3 step:
+
+| Bài | Step | predict | order | tapline | blank |
+|---|---|---|---|---|---|
+| lesson-sql-009 | 026-028 | 0 | 1 | 1 | 1 |
+| lesson-sql-010 | 029-031 | 1 | 1 | 0 | 1 |
+| lesson-sql-011 | 032-034 | 1 | 0 | 1 | 1 |
+| lesson-sql-012 | 035-037 | 1 | 1 | 1 | 0 |
+| lesson-sql-013 | 038-040 | 0 | 1 | 1 | 1 |
+| lesson-sql-014 | 041-043 | 1 | 1 | 0 | 1 |
+| **Cả task** | **026-043** | **4** | **5** | **4** | **5** |
+
+Kết quả kiểm tra: `node --check js/data/steps-sql.js` OK; `node scripts/check-steps.js` → 0 lỗi (17 cảnh báo đều ở file khác: db/microservices/patterns/spring/sysadmin, không có cảnh báo nào cho steps-sql.js); `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4874-steps-sql-3.md` → `check-owned: OK`. Java của predict 029/032/035/041 và tapline 027/033/040 đã biên dịch + chạy bằng JDK 17, output khớp đáp án (027 ném ArrayIndexOutOfBoundsException đúng dòng 11). Không commit, không sửa file ngoài phạm vi sở hữu.
+Reviewed-by: verify-only (code/UI task)

@@ -564,5 +564,409 @@ byCustomer.values().forEach(g -> g.stream()
     .forEach(t -> System.out.println(t.customer + " " + t.amount)));
 ~~~
 Kết quả sẽ có A 200, A 100, B 70, B 50. Trong SQL cũng vậy: {{RANK() OVER (PARTITION BY customer_id ORDER BY amount DESC)}} rồi lọc ngoài {{WHERE rk <= 3}}; nếu lấy LIMIT 3 khi chưa phân vùng thì chỉ còn top 3 toàn bảng. Đây cũng là cái bẫy hay gặp khi đặt LIMIT vào subquery tính ROW_NUMBER: nó cắt dữ liệu trước khi xếp hạng từng nhóm.`
+},
+{
+  id: 'step-sql-026',
+  lesson: 'lesson-sql-009',
+  heading: 'Keyset pagination (seek method): nhớ "mốc cuối" thay vì đếm lại',
+  type: 'order',
+  prompt: 'Keyset pagination (phân trang theo khóa/seek method) với ORDER BY created_at DESC, id DESC và index B-tree trên (created_at, id). Sắp xếp lại các bước lấy trang sau từ cursor là khóa của dòng cuối trang trước.',
+  lines: [
+    'Client gửi cursor = (created_at, id) của dòng cuối trang trước, hoặc không cursor cho trang đầu',
+    'DB đi xuống index B-tree trên (created_at, id) tới vị trí cursor trong O(log n) — logarit, rất nhanh',
+    'DB đọc tiếp đúng LIMIT 20 dòng đứng sau cursor theo ORDER BY created_at DESC, id DESC',
+    'Trả 20 dòng; nếu fewer than 20 thì hết dữ liệu và client dừng (hoặc dùng hasMore)',
+    'Cursor cho trang sau là khóa (created_at, id) của dòng cuối trong kết quả vừa trả'
+  ],
+  explain: `**Thứ tự đúng:** tạo cursor ở trang đầu/lần đầu → tìm vị trí cursor bằng B-tree → đọc đúng LIMIT dòng sau cursor → trả trang và cập nhật cursor cho lần sau → lặp theo lịch sử hoặc stop khi hết dữ liệu.
+
+**Vì sao phải tìm vị trí trước khi đọc:** OFFSET phải đếm bỏ qua N dòng từ đầu, nên chi phí tăng theo OFFSET. Keyset có một mốc giá trị cụ thể nên DB nhảy thẳng tới mốc trong index B-tree (O(log n)) rồi đọc tuần tự 20 dòng; trang 1 và trang 5.000 tốn gần như nhau.
+
+**Vì sao cursor là (created_at, id) chứ không chỉ created_at:** nhiều đơn có cùng thời điểm; chỉ so created_at sẽ bỏ sót hoặc lặp dòng hòa. ID duy nhất làm cặp khóa xác định một vị trí. Hướng so sánh phải khớp ORDER BY DESC, nên dùng dấu < với tuple. Nếu thiếu id hoặc sai chiều, trang sau sẽ trùng hoặc sót dòng.`
+},
+{
+  id: 'step-sql-027',
+  lesson: 'lesson-sql-009',
+  heading: 'Mô phỏng trên List đã sắp xếp bằng Java',
+  type: 'tapline',
+  prompt: 'Java binary search tìm vị trí chèn (index đầu tiên có khoá >= target) trên list đã sắp. Với target lớn hơn mọi khoá chương trình in ra ArrayIndexOutOfBoundsException. Tìm dòng thiếu kiểm tra biên.',
+  code: `public class Main {
+  public static void main(String[] args) {
+    int[] keys = {100, 200, 300, 400, 500};
+    int lo = 0, hi = keys.length;
+    int target = 600;
+    while (lo < hi) {
+      int mid = (lo + hi) / 2;
+      if (keys[mid] < target) lo = mid + 1;
+      else hi = mid;
+    }
+    System.out.println(keys[lo]);
+  }
+}`,
+  bad: [11],
+  explain: `**Dòng 11 là dòng sai:** sau vòng lặp, khi target = 600 lớn hơn mọi khoá, binary search trả lo = keys.length = 5 (vị trí chèn cuối), rồi keys[5] truy cập ngoài mảng và ném ArrayIndexOutOfBoundsException. Thuật toán tìm đúng vị trí chèn, nhưng chưa kiểm tra xem vị trí đó có nằm trong khoảng [0, keys.length] hay không.
+
+**Cách sửa:** sau vòng lặp, kiểm tra trước khi in:
+~~~java
+if (lo == keys.length) {
+  System.out.println("no more rows");
+} else {
+  System.out.println(keys[lo]);
 }
+~~~
+Trên production, "không có dòng nào đứng sau cursor" chính là dấu hiệu hết trang; client phải dừng thay vì truy cập phần tử cursor tiếp.
+
+**Vì sao dòng khác không sai:** dòng 4 khởi tạo lo = 0, hi = keys.length là quy ước tìm vị trí chèn; dòng 8-9 điều kiện nhị phân đúng (nếu keys[mid] < target thì đáp án sau mid, ngược lại bao gồm mid). Chỉ thiếu lớp kiểm tra kết quả.`
+},
+{
+  id: 'step-sql-028',
+  lesson: 'lesson-sql-009',
+  heading: 'Ví dụ đời thực',
+  type: 'blank',
+  prompt: 'Điền cột đầu của index để keyset pagination trên lịch sử giao dịch của một tài khoản lọc theo account_id và sắp created_at DESC, id DESC.',
+  code: `-- Truy vấn keyset: lọc theo account_id và lấy trang sau theo created_at DESC, id DESC
+SELECT id, created_at, amount
+FROM orders
+WHERE account_id = 42
+  AND (created_at, id) < (:last_created_at, :last_id)
+ORDER BY created_at DESC, id DESC
+LIMIT 20;
+
+-- Index khớp đúng điều kiện lọc + thứ tự sắp xếp, điền các cột:
+CREATE INDEX idx_orders_cursor ON orders (___, created_at DESC, id DESC);`,
+  blanks: [['account_id']],
+  explain: `**Vì sao điền account_id:** truy vấn có điều kiện equality {{account_id = 42}} trước, rồi range/cursor trên (created_at, id). Index phải bắt đầu bằng cột dùng equality để DB nhảy thẳng vào nhóm của tài khoản 42; nếu index chỉ là (created_at, id), PostgreSQL phải duyệt toàn bộ index và lọc account_id, rất chậm trên bảng lớn. Thứ tự sau account_id là created_at DESC, id DESC để khớp ORDER BY và điều kiện cursor, giúp đọc tiếp 20 dòng sau mốc.
+
+**Vì sao các cột khác không thay thế:** nếu đặt created_at trước, mỗi tài khoản vẫn phải scan index rồi lọc; nếu bỏ id, không có tie-breaker và điều kiện tuple không xác định vị trí khi trùng created_at. Index này cũng phục vụ truy vấn danh sách đơn của một tài khoản theo thời gian, không chỉ keyset.`
+},
+{
+  id: 'step-sql-029',
+  lesson: 'lesson-sql-010',
+  heading: 'Vì sao thiếu index làm JOIN chậm',
+  type: 'predict',
+  prompt: 'Nested loop join không có index trên bên inner duyệt toàn bộ inner cho mỗi dòng outer: n × m phép so sánh. Hash join equi-join đọc mỗi bên một lần: n + m. Với outer = 1.000 và inner = 5.000, chương trình in ra hai con số đó theo thứ tự n*m rồi n+m. Đoán output.',
+  code: `public class Main {
+  public static void main(String[] args) {
+    long outer = 1000;
+    long inner = 5000;
+    System.out.println(outer * inner);
+    System.out.println(outer + inner);
+  }
+}`,
+  options: ['5000000 6000000', '6000 5000000', '5000000 6000', '500000000 6000'],
+  answer: 2,
+  explain: `**Vì sao đúng là 5000000 6000:** outer × inner = 1000 × 5000 = 5.000.000 cho nested loop không index; outer + inner = 1000 + 5000 = 6.000 cho hash join. Chương trình in dòng 1 là 5000000, dòng 2 là 6000.
+
+**Vì sao các phương án khác sai:**
+- "5000000 6000000": dòng 2 sai vì cộng thay vì nhân; hash join không nhân hai kích thước.
+- "6000 5000000": hai con số bị đảo, không theo thứ tự in của chương trình.
+- "500000000 6000": 500 triệu là 1000 × 500.000, không phải 1000 × 5.000; đây là lỗi bậc thang.
+
+**Liên hệ:** với index trên inner, nested loop chỉ tốn khoảng n × log2(m) = 1000 × 12 ≈ 12.000 bước, nhanh hơn 5 triệu nhiều lần; hash join vẫn n + m nhưng cần bảng băm và chỉ dùng cho equi-join. Dấu hiệu thiếu index trong EXPLAIN ANALYZE là inner Seq Scan với loops lớn.`
+},
+{
+  id: 'step-sql-030',
+  lesson: 'lesson-sql-010',
+  heading: 'Merge Join',
+  type: 'order',
+  prompt: 'Merge join (join hai bảng đã sắp xếp theo khoá nối) dùng hai con trỏ trộn hai danh sách đã sắp. Sắp xếp lại các bước PostgreSQL thực hiện cho equi-join bằng dấu =.',
+  lines: [
+    'Cả hai bảng đã được sắp xếp theo cột khoá join (nhờ index B-tree hoặc một bước sort trước đó)',
+    'Dùng hai con trỏ, một cho từng bảng, bắt đầu từ dòng đầu của mỗi bảng',
+    'So sánh khoá join: khoá nhỏ hơn thì tiến con trỏ của bảng đó',
+    'Khi khoá bằng nhau, phát hết các dòng khớp (kể cả nhiều dòng cùng khoá) rồi tiến cả hai con trỏ',
+    'Lặp đến khi một bảng hết; dòng còn lại ở bảng kia không khớp được nữa nên dừng',
+    'Chi phí O(n + m) nếu đã có thứ tự, cộng O(n log n) nếu phải sort trước; chỉ dùng cho equi-join bằng ='
+  ],
+  explain: `**Thứ tự đúng:** đảm bảo cả hai bên có thứ tự theo khoá join → đặt hai con trỏ ở đầu → so sánh khoá và tiến bên nhỏ hơn → khi bằng nhau, xuất toàn bộ cặp khớp rồi tiến cả hai → dừng khi một bảng hết → tổng chi phí O(n + m) (nhân với chi phí sort nếu có).
+
+**Vì sao phải có thứ tự trước:** merge join giống merge sort: nó chỉ tiến một chiều trên hai dãy đã sắp, không quay lại. Nếu một bên chưa sắp, DB phải sort (O(n log n)) hoặc dùng thuật toán khác. Vì chỉ so sánh bằng = nên merge join không hỗ trợ điều kiện nối không đẳng thức như BETWEEN hoặc >.
+
+**Vì sao phát hết các dòng cùng khoá:** nếu bảng có nhiều dòng cùng khoá join, mỗi dòng bên này phải khớp với tất cả dòng cùng khoá bên kia; bỏ sót sẽ mất cặp kết quả. Vì vậy khi khoá bằng nhau phải xử lý cả nhóm, không chỉ một cặp.`
+},
+{
+  id: 'step-sql-031',
+  lesson: 'lesson-sql-010',
+  heading: 'Null key không khớp trong equi-join (ngữ nghĩa SQL)',
+  type: 'blank',
+  prompt: 'Điền toán tử join để coi NULL = NULL là đúng (NULL-safe join) trong PostgreSQL, trong khi join thường bỏ qua dòng có khoá NULL.',
+  code: `-- Join thường: dòng có NULL ở customer_id KHÔNG khớp, vì NULL = NULL là UNKNOWN chứ không phải TRUE
+SELECT o.id, c.name
+FROM orders o
+JOIN customer c ON o.customer_id = c.id;
+
+-- Muốn join NULL-safe trong PostgreSQL (coi NULL = NULL là đúng):
+SELECT o.id, c.name
+FROM orders o
+JOIN customer c ON o.customer_id ___ c.id;`,
+  blanks: [['IS NOT DISTINCT FROM']],
+  explain: `**Vì sao điền IS NOT DISTINCT FROM:** trong SQL, NULL là "không biết", nên {{NULL = NULL}} trả về UNKNOWN (không phải TRUE). Vì vậy join bằng {{=}} bỏ qua mọi dòng có khoá NULL, kể cả cả hai bên đều NULL. {{IS NOT DISTINCT FROM}} là toán tử so sánh coi hai NULL là giống nhau (NULL-safe equality), nên dòng NULL = NULL sẽ khớp.
+
+**Vì sao không dùng {{=}}:** ngữ nghĩa chuẩn của equi-join là UNKNOWN không được coi là khớp; đây là hành vi bắt buộc, không phải lỗi. Nếu cần giữ dòng NULL, có thể dùng {{IS NOT DISTINCT FROM}} (PostgreSQL và nhiều CSDL theo SQL standard) hoặc chuẩn hoá giá trị (ví dụ COALESCE(khoá, giá trị duy nhất)) nhưng phải chắc giá trị không đụng tới dữ liệu thật.
+
+**Lưu ý:** {{IS DISTINCT FROM}} là bản phủ định. Với {{NOT IN}}, một NULL trong danh sách làm kết quả UNKNOWN, một bẫy hay gặp khác.`
+},
+{
+  id: 'step-sql-032',
+  lesson: 'lesson-sql-011',
+  heading: 'Mô phỏng bằng Java TreeMap: thấy con số chênh lệch đó',
+  type: 'predict',
+  prompt: 'Mô hình số liệu: bảng 1.000.000 dòng, mỗi trang 20 dòng, trang 5.001. Code tính số entry phải đọc cho OFFSET (offset + limit) và cho keyset (limit + 20 bước tìm mốc trong B-tree). Đoán output.',
+  code: `public class Main {
+  public static void main(String[] args) {
+    int page = 5001;
+    int pageSize = 20;
+    int offset = (page - 1) * pageSize;
+    int offsetReads = offset + pageSize;
+    int logN = 20;
+    int keysetReads = pageSize + logN;
+    System.out.println(offsetReads + " " + keysetReads);
+  }
+}`,
+  options: ['100000 20', '100020 20', '100040 40', '100020 40'],
+  answer: 3,
+  explain: `**Vì sao đúng là 100020 40:** offset = (5001 - 1) × 20 = 5000 × 20 = 100.000; OFFSET phải đọc offset dòng rồi thêm limit 20 dòng nên 100.020 entry. Keyset chỉ đọc limit 20 dòng sau khi tìm vị trí cursor, tốn khoảng log2(1.000.000) ≈ 20 bước (ở đây code cố định 20), nên 20 + 20 = 40.
+
+**Vì sao các phương án khác sai:**
+- "100000 20": quên cộng limit vào OFFSET; 100.000 chỉ là số dòng phải bỏ qua, chưa tính 20 dòng trả về.
+- "100020 20": đúng số entry OFFSET nhưng bỏ qua chi phí tìm mốc O(log n) của keyset; keyset không chỉ là 20 dòng đọc.
+- "100040 40": dùng offset = page × pageSize = 5001 × 20 = 100.020 rồi thêm 20 → 100.040, lỗi off-by-one vì trang 1 phải có offset 0, nên trang 5.001 là (5001-1) × 20.
+
+**Liên hệ:** đây là lý do OFFSET tăng tuyến tính theo trang còn keyset gần như không đổi; sai một đơn vị offset cũng có thể làm trang trùng hoặc sót dòng.`
+},
+{
+  id: 'step-sql-033',
+  lesson: 'lesson-sql-011',
+  heading: 'Offset pagination: quen thuộc nhưng có hai vấn đề',
+  type: 'tapline',
+  prompt: 'API phân trang dùng số trang tính từ 1 và pageSize = 20. Code in offset của trang 1 nhưng in ra 20, tức là mất 20 dòng đầu. Tìm dòng sai.',
+  code: `public class Main {
+  public static void main(String[] args) {
+    int pageSize = 20;
+    int page = 1;
+    int totalPages = 500;
+    int offset = page * pageSize;
+    System.out.println(offset);
+    if (page > totalPages) System.out.println("end");
+  }
+}`,
+  bad: [6],
+  explain: `**Dòng 6 là dòng sai:** trang API tính từ 1 nên offset của trang 1 phải là 0, công thức đúng là (page - 1) × pageSize. Dùng {{page * pageSize}} cho trang 1 ra 20, làm mất 20 dòng đầu (dòng 1..20) và mọi trang lệch thêm 20 dòng; trang 500 sẽ dùng offset 10.000 thay vì 9.980.
+
+**Cách sửa:** đổi dòng 6 thành {{int offset = (page - 1) * pageSize;}}. Có thể kiểm tra thêm: page 1 → 0, page 2 → 20, page 500 → 9.980, và không cho page < 1.
+
+**Vì sao dòng khác không sai:** pageSize và page là tham số đúng; totalPages chỉ dùng để kiểm tra trang cuối; in ra offset không phải lỗi logic. Lỗi nằm đúng một chỗ là công thức offset khi page bắt đầu từ 1.`
+},
+{
+  id: 'step-sql-034',
+  lesson: 'lesson-sql-011',
+  heading: 'Ví dụ số liệu minh họa',
+  type: 'blank',
+  prompt: 'Bảng 1.000.000 dòng, mỗi trang 20 dòng. Điền OFFSET của trang 5.001 (trang tính từ 1) để dùng với LIMIT 20.',
+  code: `-- Trang 5.001, mỗi trang 20 dòng, OFFSET đếm từ 0
+int page = 5001;
+int pageSize = 20;
+int offset = ___;`,
+  blanks: [['100000', '5000 * 20']],
+  explain: `**Vì sao điền 100000:** trang 1 có offset 0, nên trang n có offset (n - 1) × pageSize. Với n = 5001 và pageSize = 20: (5001 - 1) × 20 = 5000 × 20 = 100.000. Truy vấn sẽ đọc 100.000 dòng để bỏ qua rồi trả 20 dòng, tổng 100.020 entry.
+
+**Vì sao chấp nhận cả "5000 * 20":** đó cùng giá trị 100.000, chỉ viết dưới dạng biểu thức; app so sánh sau khi bỏ khoảng trắng và không phân biệt hoa thường, nên cả hai đều đúng. Nếu gõ 5001 * 20 = 100.020 thì sai vì đã cộng nhầm limit vào offset.
+
+**Kiểm tra nhanh:** trang 1 → 0, trang 2 → 20, trang 5.001 → 100.000; OFFSET càng lớn càng tốn, và keyset không cần con số này.`
+},
+{
+  id: 'step-sql-035',
+  lesson: 'lesson-sql-012',
+  heading: 'Bitmap Index Scan / Bitmap Heap Scan',
+  type: 'predict',
+  prompt: 'Bitmap scan: index scan tạo bitmap đánh dấu page chứa dòng khớp, rồi bitmap heap scan chỉ đọc những page đó. Code mô phỏng 3 page (100 dòng mỗi page), có 3 dòng khớp ở page 1 và 1 dòng khớp ở page 3, page 2 không khớp. Đoán số page đọc và số row đọc.',
+  code: `public class Main {
+  public static void main(String[] args) {
+    int[] rowsPerPage = {100, 100, 100};
+    int[] matches = {3, 0, 1};
+    int pages = 0;
+    int rowsRead = 0;
+    for (int i = 0; i < rowsPerPage.length; i++) {
+      if (matches[i] > 0) {
+        pages++;
+        rowsRead += rowsPerPage[i];
+      }
+    }
+    System.out.println(pages + " " + rowsRead);
+  }
+}`,
+  options: ['2 300', '2 200', '3 200', '1 200'],
+  answer: 1,
+  explain: `**Vì sao đúng là 2 200:** bitmap đánh dấu page 1 (có 3 dòng khớp) và page 3 (1 dòng khớp), còn page 2 không có dòng khớp nên không nằm trong bitmap. Bitmap heap scan chỉ đọc 2 page, mỗi page 100 dòng, tổng 200 row. Index scan vẫn phải duyệt index để tạo bitmap, nhưng không đọc cả 3 page heap.
+
+**Vì sao các phương án khác sai:**
+- "2 300": đọc cả 3 page heap, tức là không dùng bitmap để lọc page; bitmap có ích khi các page khớp rải rác.
+- "3 200": đọc đủ 3 page nhưng chỉ cộng row của page khớp, không nhất quán; page 2 không khớp thì không được đọc.
+- "1 200": chỉ đếm 1 page, thiếu page 3 có 1 dòng khớp.
+
+**Khi nào bitmap hợp lý:** nhiều điều kiện trên nhiều index, hoặc dòng khớp rải rác trên nhiều page nhưng lượng khớp không quá lớn; bitmap chuyển từ random access theo từng dòng sang đọc page theo thứ tự vật lý. Nếu chỉ khớp rất ít dòng, index scan thường đơn giản hơn; nếu khớp phần lớn bảng, seq scan thường thắng.`
+},
+{
+  id: 'step-sql-036',
+  lesson: 'lesson-sql-012',
+  heading: 'EXPLAIN ANALYZE cho bạn thấy DB thật sự làm gì',
+  type: 'order',
+  prompt: 'Quy trình debug một query chậm bằng EXPLAIN ANALYZE. Sắp xếp lại các bước: từ chạy lệnh, đọc kế hoạch, so số dòng ước lượng với thực tế, đến kiểm tra buffer và chọn cách sửa.',
+  lines: [
+    'Chạy EXPLAIN (ANALYZE, BUFFERS) trên môi trường giống production với dữ liệu đại diện',
+    'Xem node trên cùng (root) để biết thuật toán tổng thể: scan, join, aggregate, sort',
+    'Đọc node con chạy trước (leaf) để thấy nguồn dữ liệu và loại scan/join thực tế',
+    'So rows ước lượng với actual rows và loops với số lần node chạy; lệch nhiều lần là dấu hiệu thống kê sai',
+    'Xem Buffers (shared hit/read) và Batches > 1 nếu có hash/sort để biết đọc từ bộ nhớ hay đĩa, tràn bộ nhớ',
+    'Chọn gốc rễ để sửa: thêm/sửa index, chạy ANALYZE, viết lại điều kiện, hoặc tăng work_mem cục bộ rồi đo lại'
+  ],
+  explain: `**Thứ tự đúng:** chạy lệnh có ANALYZE và BUFFERS → xem root để biết thuật toán → đọc leaf để thấy dữ liệu từ đâu → so rows/actual và loops → xem Buffers/Batches → sửa gốc rễ và đo lại.
+
+**Vì sao đọc trước root rồi leaf:** node trên cùng cho biết toàn bộ kế hoạch (ví dụ Hash Join hay Nested Loop), còn node con cho biết từng bảng được quét thế nào. Nếu chỉ nhìn leaf mà không thấy root, có thể bỏ sót việc join bị chọn sai vì ước lượng. Trong plan, node con chạy trước và kết quả truyền lên node cha.
+
+**Vì sao so rows với actual rows:** planner chọn plan theo chi phí ước lượng từ thống kê. Nếu ước lượng sai (thống kê cũ sau import, phân bố lệch), plan có thể rất tệ dù nhìn qua. Lệch trên khoảng 10 lần là manh mối mạnh. Buffers cho biết mức độ đọc từ bộ nhớ đệm vs đĩa; Batches > 1 nghĩa là hash/sort tràn work_mem và ghi tạm ra đĩa.`
+},
+{
+  id: 'step-sql-037',
+  lesson: 'lesson-sql-012',
+  heading: 'Index Scan và Index Only Scan',
+  type: 'tapline',
+  prompt: 'Query lọc theo status nhưng bọc cột trong hàm lower(status), nên index trên status không dùng được; query vẫn chạy đúng nhưng chậm. Tìm dòng gây ra.',
+  code: `SELECT id, status, amount
+FROM orders
+WHERE lower(status) = 'paid'
+ORDER BY id
+LIMIT 20;`,
+  bad: [3],
+  explain: `**Dòng 3 là dòng sai:** {{lower(status) = 'paid'}} áp dụng hàm lên cột, nên giá trị trong index (lưu status gốc, thường 'PAID') không còn khớp trực tiếp với biểu thức. PostgreSQL không dùng được index trên status cho điều kiện này (trừ khi có expression index trên lower(status)); planner thường phải seq scan hoặc filter sau khi đọc, nên chậm hơn nhiều.
+
+**Cách sửa:** lưu status đã chuẩn hoá (ví dụ lowercase) trong cột và so {{status = 'paid'}}, hoặc tạo expression index {{CREATE INDEX ... ON orders (lower(status))}} nếu không đổi được dữ liệu, hoặc truyền đúng giá trị đã chữ hoa như dữ liệu đang có. Nếu cần index-only scan, mọi cột trong SELECT (id, status, amount) phải nằm trong index, kể cả amount; nếu không, DB vẫn phải fetch heap.
+
+**Vì sao dòng khác không sai:** SELECT và ORDER BY id chỉ là cột/sắp xếp, không làm mất khả năng dùng index trên status; LIMIT 20 không phải nguyên nhân. Vấn đề là biểu thức trên cột trong WHERE.`
+},
+{
+  id: 'step-sql-038',
+  lesson: 'lesson-sql-013',
+  heading: 'OFFSET pagination: dễ viết nhưng trả giá ở trang sâu',
+  type: 'order',
+  prompt: 'API lấy trang 500 với LIMIT 20 và OFFSET 9980, index trên (account_id, created_at DESC, id DESC). Sắp xếp lại các bước database phải làm để trả trang này.',
+  lines: [
+    'Nhận LIMIT 20 và OFFSET 9980 (trang 500, đếm từ trang 1) từ tham số phân trang',
+    'Đi theo index B-tree trên (account_id, created_at DESC, id DESC) từ đầu, đúng thứ tự sắp xếp',
+    'Với mỗi entry index, đọc heap để lấy id, created_at, amount — vẫn phải duyệt qua 9.980 dòng trước',
+    'Bỏ qua 9.980 dòng đầu và trả 20 dòng kế tiếp; chi phí khoảng offset + limit',
+    'Kết luận: trang càng sâu càng phải đọc nhiều dòng; keyset sẽ nhảy tới mốc cursor thay vì đếm bỏ qua'
+  ],
+  explain: `**Thứ tự đúng:** nhận limit/offset → duyệt index theo thứ tự sắp xếp → đọc heap cho từng entry → bỏ qua offset dòng → trả limit dòng → nhận ra chi phí tỉ lệ với offset và so sánh với keyset.
+
+**Vì sao phải duyệt index từ đầu:** OFFSET là "bỏ qua N dòng" theo vị trí, không phải "nhảy tới giá trị". DB không biết dòng thứ 9.981 là dòng nào nếu không đếm/đi qua các dòng trước; index chỉ giúp duyệt nhanh theo thứ tự, không bỏ được bước đếm. Nếu không có index, DB còn phải đọc toàn bảng và sort, tệ hơn.
+
+**Vì sao phải đọc heap:** index thường chỉ chứa cột khoá và con trỏ tới dòng thật (TID/ctid); câu SELECT cần id, created_at, amount nên mỗi dòng phải quay lại heap. Với 9.980 dòng bị bỏ qua, cả chi phí duyệt index lẫn đọc heap đều tăng, nên trang 500 tốn khoảng 10.000 dòng so với 20 dòng của trang 1.`
+},
+{
+  id: 'step-sql-039',
+  lesson: 'lesson-sql-013',
+  heading: 'Keyset pagination (seek/cursor): neo theo mốc',
+  type: 'blank',
+  prompt: 'Điền dấu so sánh cho tuple cursor khi ORDER BY created_at DESC, id DESC, để lấy các dòng đứng sau mốc (created_at, id) của dòng cuối trang trước.',
+  code: `-- ORDER BY created_at DESC, id DESC; cursor là (last_created_at, last_id) của dòng cuối trang trước
+WHERE (created_at, id) ___ (:last_created_at, :last_id)
+ORDER BY created_at DESC, id DESC
+LIMIT 20;`,
+  blanks: [['<']],
+  explain: `**Vì sao điền <:** với thứ tự giảm dần, các dòng "đứng sau" mốc có khoá nhỏ hơn: tuple (a,b) < (x,y) nghĩa là a < x hoặc (a = x và b < y). Dùng > sẽ lấy lại các dòng mới hơn cursor (đã xem ở trang trước) và bỏ sót dòng cũ hơn; dùng <= sẽ bao gồm chính cursor và gây lặp dòng.
+
+**Cách viết thay thế:** PostgreSQL hỗ trợ so sánh tuple; DB không hỗ trợ tốt có thể viết tường minh: {{created_at < :last_created_at OR (created_at = :last_created_at AND id < :last_id)}}. Điều kiện này phải khớp cả ORDER BY; nếu sắp ASC thì đổi thành >.
+
+**Vì sao cần cả id:** nhiều đơn cùng created_at; chỉ so created_at sẽ bỏ sót các dòng cùng thời điểm nhưng id nhỏ hơn (đứng sau theo thứ tự desc).`
+},
+{
+  id: 'step-sql-040',
+  lesson: 'lesson-sql-013',
+  heading: 'Mô phỏng trong Java',
+  type: 'tapline',
+  prompt: 'Java mô phỏng keyset trên List đã sắp: cursorIndex là chỉ số của dòng cuối trang trước. Code trả về [30, 40] nhưng đúng phải là [40, 50] vì nó trả lại cả dòng cursor. Tìm dòng sai.',
+  code: `import java.util.*;
+public class Main {
+  public static void main(String[] args) {
+    List<Integer> rows = List.of(10, 20, 30, 40, 50, 60);
+    int cursorIndex = 2;
+    int limit = 2;
+    List<Integer> page = new ArrayList<>(rows.subList(cursorIndex, cursorIndex + limit));
+    System.out.println(page);
+  }
+}`,
+  bad: [7],
+  explain: `**Dòng 7 là dòng sai:** cursorIndex = 2 trỏ vào dòng 30, mà 30 đã nằm ở trang trước. Gọi {{subList(cursorIndex, cursorIndex + limit)}} lấy từ 30 nên kết quả [30, 40] lặp lại dòng cursor. Vì cursor là khoá/dòng cuối trang trước, trang tiếp phải bắt đầu từ cursorIndex + 1, tức {{subList(cursorIndex + 1, cursorIndex + 1 + limit)}} → [40, 50].
+
+**Cách sửa:** dùng chỉ số sau cursor, và chặn khi {{cursorIndex + 1 >= rows.size()}} thì trả list rỗng (không có trang tiếp). Nếu dùng khóa (createdAt, id) thay vì chỉ số, phải tìm vị trí đầu tiên "sau" cursor bằng binary search/comparator như bài tập của lesson, không dùng chỉ số cứng.
+
+**Vì sao dòng khác không sai:** rows, cursorIndex, limit là dữ liệu đầu vào đúng; lỗi nằm đúng chỗ chuyển chỉ số cursor sang chỉ số bắt đầu của trang.`
+},
+{
+  id: 'step-sql-041',
+  lesson: 'lesson-sql-014',
+  heading: 'ROW_NUMBER và RANK: xếp hạng trong từng partition',
+  type: 'predict',
+  prompt: 'Mô phỏng xếp hạng cho amount = {500, 500, 200}: ROW_NUMBER tăng 1,2,3; RANK cho các dòng bằng nhau cùng hạng và nhảy hạng tiếp theo. Code in "rowNumber rank" từng dòng. Đoán output.',
+  code: `public class Main {
+  public static void main(String[] args) {
+    int[] amount = {500, 500, 200};
+    int rowNumber = 0;
+    int rank = 1;
+    int prev = -1;
+    for (int i = 0; i < amount.length; i++) {
+      rowNumber++;
+      if (i > 0 && amount[i] != prev) rank = i + 1;
+      prev = amount[i];
+      System.out.println(rowNumber + " " + rank);
+    }
+  }
+}`,
+  options: ['1 1 / 2 1 / 3 3', '1 1 / 2 1 / 3 2', '1 1 / 2 2 / 3 3', '1 1 / 2 2 / 3 4'],
+  answer: 0,
+  explain: `**Vì sao đúng là 1 1 / 2 1 / 3 3:** ROW_NUMBER tăng dần 1, 2, 3 cho mọi dòng. RANK: dòng 1 là hạng 1; dòng 2 bằng 500 nên vẫn hạng 1; dòng 3 là 200, hạng tiếp theo là vị trí 3 (không phải 2) vì hai dòng trước đã chiếm hạng 1. Output đúng là "1 1", "2 1", "3 3".
+
+**Vì sao các phương án khác sai:**
+- "1 1 / 2 1 / 3 2": DENSE_RANK (không nhảy hạng), không phải RANK; dense rank của 500,500,200 là 1,1,2.
+- "1 1 / 2 2 / 3 3": mỗi dòng đều có hạng riêng, tức ROW_NUMBER mà gọi tên RANK; bỏ qua tie.
+- "1 1 / 2 2 / 3 4": vừa tính sai tie vừa nhảy hạng theo cách không chuẩn (sau hạng 1 phải là 3).
+
+**Liên hệ SQL:** {{ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY amount DESC, tx_id)}} cho hạng duy nhất (thêm tx_id để ổn định khi bằng), {{RANK()}} cho cùng hạng khi bằng và nhảy, {{DENSE_RANK()}} không nhảy. Chọn theo nghiệp vụ: đúng 1 dòng → ROW_NUMBER; tất cả dòng ở mức cao nhất → RANK.`
+},
+{
+  id: 'step-sql-042',
+  lesson: 'lesson-sql-014',
+  heading: 'Window function là gì',
+  type: 'order',
+  prompt: 'PostgreSQL tính một window function như SUM() OVER (PARTITION BY account_id ORDER BY tx_date). Sắp xếp lại các bước từ dữ liệu nguồn tới dòng đầu ra có thêm cột tính toán.',
+  lines: [
+    'Đọc dữ liệu nguồn sau FROM/JOIN và các lọc WHERE (nếu có)',
+    'Định nghĩa PARTITION BY để chia dữ liệu thành các nhóm độc lập; bỏ qua thì cả bảng là một partition',
+    'Định nghĩa ORDER BY trong OVER để xác định thứ tự dòng trong từng partition và frame',
+    'DB sắp dữ liệu theo (partition, order) hoặc dùng index khớp, rồi duyệt từng dòng một lần',
+    'Tính hàm trên frame của dòng hiện tại (SUM, RANK, LAG...) và gắn kết quả lên đúng dòng, không gộp dòng',
+    'Trả về đủ số dòng đầu với thêm cột tính toán; ORDER BY/LIMIT ở tầng ngoài nếu cần sắp/xếp kết quả'
+  ],
+  explain: `**Thứ tự đúng:** đọc dữ liệu sau FROM/JOIN và WHERE → xác định PARTITION BY và ORDER BY trong OVER → DB sắp theo (partition, order) hoặc dùng index khớp → duyệt một lần và tính trên frame → gắn kết quả lên từng dòng, giữ nguyên số dòng → ORDER BY/LIMIT ở tầng ngoài nếu cần.
+
+**Vì sao phải chia partition trước:** window function không gộp dòng; PARTITION BY làm mỗi tài khoản có "trục" tính toán riêng. Không có PARTITION BY thì cả bảng là một partition, tổng lũy kế sẽ chạy xuyên tài khoản và sai cho sao kê nhiều tài khoản.
+
+**Vì sao ORDER BY và frame quan trọng:** ORDER BY quyết định thứ tự cộng dồn/xếp hạng; frame quy định tính trên những dòng nào so với dòng hiện tại. Nếu chỉ ghi ORDER BY mà không ghi frame, PostgreSQL mặc định dùng RANGE CURRENT ROW và có thể gộp các dòng cùng thời điểm, làm running total nhảy. Với tiền nên ghi rõ ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW và thêm cột tie-breaker như tx_id.`
+},
+{
+  id: 'step-sql-043',
+  lesson: 'lesson-sql-014',
+  heading: 'Ví dụ đời thực',
+  type: 'blank',
+  prompt: 'Bảng bank_txn cần index khớp PARTITION BY account_id và ORDER BY tx_date, tx_id để DB không phải sort. Điền cột đầu của index.',
+  code: `-- Bảng bank_txn, index khớp PARTITION BY account_id và ORDER BY tx_date, tx_id
+CREATE INDEX idx_txn_account_time ON bank_txn (___, tx_date, tx_id);`,
+  blanks: [['account_id']],
+  explain: `**Vì sao điền account_id:** PARTITION BY account_id chia báo cáo theo từng tài khoản, và ORDER BY tx_date, tx_id định thứ tự trong từng partition. Index phải bắt đầu bằng account_id để DB nhảy thẳng vào từng nhóm rồi đọc theo thứ tự (tx_date, tx_id), tránh bước sort toàn bảng. Nếu index chỉ là (tx_date, tx_id), DB phải sort dữ liệu của mọi tài khoản rồi mới tính window, tốn O(n log n) và có thể tốn bộ nhớ.
+
+**Vì sao cần tx_id cuối:** thêm cột duy nhất làm thứ tự xác định khi nhiều giao dịch cùng tx_date, giúp running balance và ROW_NUMBER/LAG không phụ thuộc thứ tự vật lý. Index (account_id, tx_date, tx_id) cũng hỗ trợ truy vấn lọc theo khoảng thời gian của một tài khoản.
+
+**Kiểm tra:** EXPLAIN ANALYZE nên không còn node Sort lớn trước WindowAgg nếu dữ liệu vừa index; nếu vẫn còn Sort, kiểm tra xem có cột/lọc nào làm index không khớp thứ tự và xem Buffers/actual rows.`
+},
 );
