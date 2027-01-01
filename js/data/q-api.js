@@ -2046,4 +2046,265 @@ Tôi ký HMAC-SHA256 với timestamp và nonce, receiver kiểm tra window thờ
   ],
   tags: ['Webhook', 'HMAC', 'Retry', 'Idempotency', 'Replay Protection'],
 },
+{
+  id: 'api-103',
+  topic: 'api',
+  level: 'lead',
+  q: 'Giữ nhiều version REST trong cùng một service khi 40 client mobile không update kịp: route, cấu hình, schema, test thế nào và giới hạn bao nhiêu version là hợp lý?',
+  a: `**Tóm tắt:** Version là một **hợp đồng** (contract) với client, không phải một bản sao toàn bộ service. Giữ nhiều version trong cùng một deployment bằng cách route theo version, dùng **một domain model** (mô hình nghiệp vụ trung gian) và **một service nghiệp vụ dùng chung**, rồi có **adapter** (lớp chuyển đổi) và **DTO** (data transfer object — lớp chỉ để đóng gói dữ liệu trả về) riêng cho từng version. Mỗi version phải có owner, ngày sunset và hạn mức; khi hết hạn mức thì cắt bằng **410 Gone** sau khi telemetry (dữ liệu đo traffic/lỗi) cho thấy không còn traffic, không âm thầm đổi ngữ nghĩa. Nếu copy cả service cho từng version, bạn sẽ có N bộ bug, N lần deploy và N lần sửa lỗi bảo mật; nếu dùng chung DTO, client cũ có thể nhận field/enum mới và crash. Nên chia sẻ nghiệp vụ, cô lập contract.
+
+### Cái gì → vì sao cần
+
+Bạn có 40 client mobile (app nội bộ hoặc app của đối tác) và mỗi client có nhiều phiên bản đang chạy; người dùng không cập nhật ngay, App Store/Google Play cần duyệt, có người tắt tự động cập nhật. API version là **hợp đồng**: client viết code dựa trên trường, kiểu, giá trị enum và quy tắc lỗi của một version. Nếu bạn đổi tên field, thêm field bắt buộc, đổi kiểu hoặc đổi ý nghĩa field, client cũ có thể lỗi ngay. Nếu bạn giữ mọi version nhưng copy toàn bộ service, bạn tạm thời an toàn nhưng càng ngày càng rủi ro: một lỗi SQL, một lỗi phân quyền hoặc một lỗi bảo mật sửa ở v1 có thể quên v2, và mỗi version cần deploy/giám sát riêng.
+
+Ví dụ đời thường: một quầy thu ngân có nhiều loại khách hàng. Bạn không dựng N quầy hoàn toàn riêng cho từng loại khách; bạn có một người thu ngân (nghiệp vụ), một quy trình chung, và từng loại khách có form/ứng dụng riêng để nhập/xuất dữ liệu. Adapter là "form riêng", domain/service là "người thu ngân". Nếu form riêng lại tự tính tiền, kiểm tra số dư... thì bạn có N logic khác nhau và dễ lệch.
+
+### Cơ chế từng bước
+
+1. **Chọn route và giữ một deployment.** Với 40 client mobile, version trong path ({{/v1/payments}}, {{/v2/payments}}) dễ log/route/cache hơn header; gateway hoặc Spring {{RouterFunction}}/controller match prefix rồi forward tới **cùng một** service. Header version ({{Accept: application/vnd.bank.v2+json}}) giữ URL sạch nhưng cần {{Vary: Accept}} và gateway không được bỏ header; CDN/cache phải có version trong khoá cache. "Version là route, không nhất thiết là deployment": một deployment có thể phục vụ v1 và v2 cùng lúc; tách deployment chỉ nên khi stack, schema, scaling hoặc yêu cầu tuân thủ khác nhau — nếu không, bạn trả giá bằng N lần deploy mà không giảm được bug.
+
+2. **Domain chung, adapter/DTO theo version.** Business logic (kiểm tra số dư, trạng thái, luật) chỉ viết một lần. Service trả về domain object {{Payment}}; mỗi version có DTO riêng và mapper/adapter. v1 không được thấy field/enum mới của v2; v2 có thể thêm field. Nếu v2 đổi **ý nghĩa** trạng thái, adapter phải map rõ từng trạng thái; nếu một trạng thái mới của v2 không biểu diễn được bằng trạng thái v1, đừng ép v1 dùng chung — cô lập endpoint/read model đó hoặc chắc chắn trạng thái đó không xuất hiện phía v1. Code ngắn:
+
+~~~java
+@RestController
+@RequestMapping("/api/{version}/payments")
+public class PaymentController {
+  private final PaymentService service;               // nghiệp vụ dùng chung
+  private final Map<String, PaymentAdapter> adapters; // v1 -> DTO v1, v2 -> DTO v2
+
+  @GetMapping("/{id}")
+  public Object get(@PathVariable String version, @PathVariable String id) {
+    Payment p = service.find(id);                     // một lần, logic nghiệp vụ một chỗ
+    PaymentAdapter a = adapters.get(version);
+    if (a == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Unsupported version");
+    return a.toResponse(p);
+  }
+}
+~~~
+
+{{PaymentAdapter}} là interface có {{Object toResponse(Payment p)}}; {{PaymentResponseV1}}/{{PaymentResponseV2}} là DTO. Điều quan trọng: adapter không được chứa logic nghiệp vụ (kiểm tra số dư, ghi ledger); nếu có, bạn đang tạo service thứ hai và sẽ lệch.
+
+3. **Cấu hình/feature flag theo version.** Gateway nên gán version chuẩn (ví dụ {{X-API-Version: v2}}) dựa trên route/header, không tin client tự gửi nhầm; client còn có {{X-Client-Version}} (phiên bản app) để bật tính năng cho subset, nhưng đó là **feature flag**, không thay thế contract. Cờ phải chia sẻ giữa các instance (Redis/DB), không bộ nhớ cục bộ, và mặc định hành vi cũ nếu cờ lỗi. Đừng dùng version để bỏ qua auth/rate limit/giới hạn; version chỉ chọn representation/behavior được phép.
+
+4. **Database/schema: mặc định một schema, migration tương thích mọi version.** v1 và v2 cùng đọc/ghi bảng; cột mới thêm nullable (expand), v1 bỏ qua, v2 đọc, sau đó backfill; không xóa cột/đổi nghĩa cột khi v1 còn sống. Nếu v2 cần mô hình dữ liệu thật khác (ví dụ tách ledger, thêm bảng), cân nhắc schema/read model riêng hoặc dual-write có reconciliation; đó là chi phí lớn, chỉ làm khi lý do nghiệp vụ rõ. Mỗi bước migration phải chạy được với cả pod cũ và pod mới (rolling deploy), như expand-and-contract; migration chỉ hiểu bởi v2 là lỗi kinh điển.
+
+5. **Test contract, replay traffic thật và canary.** Mỗi version có OpenAPI/contract riêng; {{oasdiff}}/so sánh schema chặn breaking change. Test bằng request/response đã bắt real traffic của v1 replay lên build mới, kèm test mapper cho mọi enum/null/trường hợp biên; ma trận "client v1/v2 x server cũ/mới" trong rolling deploy. Canary: chỉ 1–5% traffic (hoặc 1–5% client version) tới build mới, so sánh error rate/latency/payload; nếu adapter v1 lộ field/enum mới, test/canary phải bắt. Ghi metric theo version, theo client version, endpoint, status; cảnh báo nếu v1 error tăng sau deploy.
+
+6. **Hạn mức, sunset và cắt version.** Với API public/partner, thực tế giữ **2 major** cùng lúc (v1, v2) là hợp lý; internal có thể nhiều minor nhưng major chỉ khi breaking. Mỗi version có owner, tài liệu, test, monitoring, on-call; tính chi phí (test, docs, hỗ trợ) — thường lớn hơn code. Khi v1 < 1% traffic và đã qua cửa sổ hỗ trợ, thông báo -> brownout (503 có Retry-After trong cửa sổ cố định) -> 410 Gone kèm Link migration; không âm thầm serve semantics mới ở route cũ. Client không gửi version thì ghim một version mặc định đã công bố, không rơi vào "latest". Enterprise/kiosk có thể được miễn thường niên có hạn và ghi rõ; nếu bắt buộc giữ v1 rất lâu, đó là dấu hiệu nên tách bounded context/service riêng chứ không giữ vô hạn.
+
+### Bảng trade-off
+
+| Lựa chọn | Ưu | Nhược |
+|---|---|---|
+| Một deployment, nhiều version | Giá trị thấp, dễ cập nhật chung | Adapter/mapper phức tạp, rủi ro lẫn field/enum |
+| Tách service/version | Cô lập tốt, scaling/tuân thủ linh hoạt | N deploy, N data, khó chia sẻ logic |
+| Chỉ version path | Rõ, log/cache dễ | URL nhiều biến thể, client thấy version |
+| Header/media type | URL sạch | Cần Vary/cache key đúng, dễ mất header |
+
+### Pitfall production
+
+- Dùng chung DTO cho v1/v2: v1 nhận field mới, enum mới, hoặc required mới -> client cũ crash/400.
+- Gateway/CDN không gán hoặc bỏ version; cache v1 trả cho v2 (thiếu version trong cache key/Vary).
+- Migration chỉ hiểu bởi v2 khi còn pod v1; rollback không quay lại được schema cũ.
+- Feature flag cục bộ/đồng bộ kém: một pod bật hành vi mới, pod khác chưa; client thấy phản hồi không đồng nhất.
+- Adapter chứa logic nghiệp vụ, copy luật từ service -> lệch sau mỗi thay đổi.
+- Không test "client cũ + server mới"; chỉ test "client mới + server mới".
+- Giữ v1 vô hạn vì "có khách nào đó"; chi phí support/test tích lũy, không ai sunset.
+- 410 bị client retry như 5xx; tài liệu phải nói 410 không retry, kèm Link.
+
+### Ví dụ đời thực
+
+Một ví điện tử có 2,4 triệu thiết bị, 14 phiên bản app, 40 client chính. Team cần v2 vì mô hình trạng thái thanh toán thay đổi: v1 dùng {{PENDING/SUCCESS/FAILED}}, v2 dùng {{AUTHORIZED/CAPTURED/REFUNDED}}. Họ không copy service: gateway route {{/v2/payments}} tới cùng deployment; {{PaymentService}} một chỗ; adapter V1/V2; DB thêm cột {{capture_state}} nullable, v1 vẫn đọc trạng thái cũ, v2 đọc cột mới với fallback; backfill batch; migration expand trước. Contract test replay 20.000 request v1 thật, kiểm tra response không có enum/refund field mới; canary 5% traffic tới build mới (cả hai adapter) so sánh error/latency. Sau 11 tháng: v1 còn 1,2% traffic (một kiosk 0,3% được miễn có hạn), v2 98,8%; 0 lỗi v1 trong production, 1 lỗi phát hiện ở staging khi adapter v1 lỡ trả {{REFUNDED}}; họ chặn trước, sửa mapper, quay lại canary. Chi phí: thêm 1 lớp adapter/test và ~0,4 FTE; cắt v1 sau 11 tháng với 410 + Link, không có sự cố dữ liệu.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Với 40 client không update kịp, tôi giữ v1 và v2 trong cùng một deployment, không copy service. Gateway route theo version tới cùng một service; nghiệp vụ chỉ viết một lần trong PaymentService, mỗi version có DTO và adapter để map sang response. v1 không được thấy field/enum mới; nếu v2 đổi ý nghĩa trạng thái, tôi kiểm tra mọi trạng thái có map được cho v1 không, không thì cô lập endpoint/read model đó. Database dùng một schema, migration expand-and-contract: cột mới nullable, v1 bỏ qua, backfill, không xóa cột khi v1 còn. Tôi test bằng replay request v1 thật, contract test, ma trận client/server, và canary 5% để so lỗi/latency. Mỗi version có owner, docs, ngày sunset; public thường giữ 2 major, không thêm v3 khi chưa cắt v1. Khi v1 xuống dưới 1% và hết hỗ trợ, tôi brownout rồi 410 kèm Link, không rơi vào latest. Chi phí thật là adapter, test, docs và support; tôi tính trước và cắt version thay vì giữ vô hạn."
+
+> Senior tip: Mỗi version là một hợp đồng có giá: test, tài liệu, monitoring và support. Nếu bạn đang giữ 3 major, hãy tính chi phí thật và cắt/ tách bounded context trước khi thêm v4; chia sẻ nghiệp vụ, cô lập contract.`,
+  follow: [
+    'Làm sao đảm bảo adapter v1 không vô tình nhận field/enum mới của v2?',
+    'Khi nào nên tách ra service riêng cho một version thay vì dùng chung deployment?',
+    'Làm sao đo traffic từng version khi gateway không log header version?'
+  ],
+  tags: ['API Versioning', 'Mobile', 'Backward Compatibility', 'Architecture', 'Multi-version']
+},
+{
+  id: 'api-104',
+  topic: 'api',
+  level: 'senior',
+  q: 'API trả 401/403 theo RFC 9457: Spring Security map lỗi xác thực và phân quyền sang ProblemDetail thế nào, kèm WWW-Authenticate và mã lỗi, và làm sao không lộ thông tin để dò tài khoản/permission?',
+  a: `**Tóm tắt:** 401 (Unauthorized) nghĩa là chưa xác thực: thiếu token, token sai/đã hết hạn; 403 (Forbidden) nghĩa là đã xác thực nhưng không đủ quyền. Cả hai nên trả application/problem+json theo RFC 9457 với type ổn định và extension code (ví dụ invalid_token, insufficient_scope, forbidden). 401 phải kèm WWW-Authenticate theo RFC 6750; 403 có thể kèm challenge insufficient_scope khi token hợp lệ nhưng thiếu scope, còn nếu chỉ thiếu role/thẩm quyền thường không cần challenge. Trong Spring Security, lỗi ném ở filter (thiếu/sai token) dùng AuthenticationEntryPoint, lỗi bị chặn dùng AccessDeniedHandler; lỗi ở method security (@PreAuthorize) có thể là AuthorizationDeniedException (Spring Security 6.1+) nên cần xử lý theo đúng chỗ. Không log/return token, stack trace, hay chi tiết cho phép attacker dò tồn tại tài khoản; với tài nguyên tư nhân, cân nhắc 404 thay vì 403.
+
+### Cái gì → vì sao cần
+
+Xác thực (authentication) trả lời "bạn là ai"; phân quyền (authorization) trả lời "bạn được làm gì". 401 là "chưa có thông tin xác thực hợp lệ, hãy cung cấp"; 403 là "bạn đã được xác thực nhưng không được phép". Khác biệt này quyết định client nên làm gì: 401 thường làm mới token/đăng nhập lại; 403 hiển thị "không có quyền" và không refresh token vô ích. Nếu lẫn, app có thể lặp refresh token mãi hoặc báo sai cho người dùng. Lưu ý: 401 bị gọi là Unauthorized nhưng thực chất là "chưa xác thực", không phải "bạn không được phép".
+
+Problem Detail (RFC 9457, thay RFC 7807) là body lỗi chuẩn application/problem+json với type, title, status, detail, instance và extension. WWW-Authenticate là header HTTP cho client biết cách cung cấp thẩm quyền (ví dụ Bearer token). Scope là phạm vi quyền của token (ví dụ payments:write); role là nhóm quyền trong hệ thống. Token JWT (chuỗi ký chứa claim) hay token opaque (mã ngẫu nhiên, server tra cứu) đều có thể; lỗi 401/403 cần xử lý theo kiểu token.
+
+### Cơ chế từng bước
+
+1. **Phân loại lỗi trước khi viết code.** Thiếu header Authorization, token không hợp lệ/ký sai/hết hạn/đã revoke -> 401, kèm challenge. Token hợp lệ nhưng thiếu scope -> 403 kèm WWW-Authenticate: Bearer error="insufficient_scope", scope="..." (RFC 6750). Token hợp lệ nhưng không phải chủ tài nguyên/đúng role -> 403; với tài nguyên tư nhân, có thể 404 để không lộ tồn tại. Request sai cú pháp -> 400, không phải 401. Đừng trả 401 cho "thiếu role" vì client sẽ refresh/đăng nhập lại vô ích; cũng đừng trả 403 cho token hết hạn vì client sẽ không biết cần refresh.
+
+2. **Vị trí lỗi trong Spring Security.** Request đi qua filter chain (xác thực token, authorization) trước khi tới Controller. AuthenticationEntryPoint được gọi khi chưa xác thực (401); AccessDeniedHandler khi đã xác thực nhưng bị chặn (403). ExceptionHandler trong @RestControllerAdvice chỉ xử lý exception ở tầng controller/advice; exception ném trong filter thường không đi qua đây, nên phải cấu hình entry point/denied handler (hoặc ExceptionTranslationFilter). Với @PreAuthorize/method security, Spring Security 6.1+ có thể ném AuthorizationDeniedException (một exception phân quyền riêng; tùy phiên bản và đường ném, handler cho AccessDeniedException có thể không match nếu bạn lọc theo loại chính xác), nên cần test đúng đường. Bật @EnableMethodSecurity nếu dùng method security. Nếu bạn vừa có advice vừa cấu hình handler, ghi rõ ai thắng để tránh hai body khác nhau.
+
+~~~java
+@Component
+class ApiProblemHandlers implements AuthenticationEntryPoint, AccessDeniedHandler {
+  private final ObjectMapper om;
+
+  ApiProblemHandlers(ObjectMapper om) { this.om = om; }
+
+  private void write(HttpServletResponse res, HttpStatus status, String code,
+                     String detail) throws IOException {
+    ProblemDetail p = ProblemDetail.forStatusAndDetail(status, detail);
+    p.setType(URI.create("https://api.bank/errors/" + code));
+    p.setProperty("code", code);
+    res.setStatus(status.value());
+    res.setContentType("application/problem+json");
+    om.writeValue(res.getWriter(), p);   // tránh body HTML rỗng mặc định của Security
+  }
+
+  @Override
+  public void commence(HttpServletRequest req, HttpServletResponse res,
+                       AuthenticationException e) throws IOException {
+    write(res, HttpStatus.UNAUTHORIZED, "unauthenticated", "Chưa xác thực.");
+  }
+
+  @Override
+  public void handle(HttpServletRequest req, HttpServletResponse res,
+                     AccessDeniedException e) throws IOException {
+    write(res, HttpStatus.FORBIDDEN, "forbidden", "Không đủ quyền.");
+  }
+}
+~~~
+
+3. **ProblemDetail và header.** Tạo ProblemDetail.forStatusAndDetail(status, detail), set type URI ổn định (ví dụ https://api.bank/errors/unauthenticated), title ngắn, detail an toàn; thêm extension code, traceId, có thể required_scope/missing_scopes. Trả Content-Type: application/problem+json và status khớp body. Với 401: WWW-Authenticate: Bearer realm="api", error="invalid_token", error_description="Token đã hết hạn"; error_description nên ngắn, không chứa token/stack/chi tiết nội bộ. Với 403 thiếu scope: Bearer error="insufficient_scope", scope="payments:write"; với 403 do role thường không cần challenge. Đừng để type đổi theo request; type là mã lỗi máy đọc, title/detail có thể i18n qua Accept-Language nhưng type/code phải ổn định.
+
+4. **Không lộ thông tin.** Với login, trả cùng 401/generic khi "user không tồn tại" và "sai mật khẩu" để không dò tài khoản; với API, nếu tài nguyên tư nhân và caller không được xem, cân nhắc 404 thay vì 403, nhưng phải nhất quán và tài liệu hóa; nếu 403, không nói "bạn không có quyền trên tài khoản X" nếu điều đó lộ tồn tại. Không trả token, claim nhạy cảm, stack trace, tên class/SQL; log nội bộ có traceId và reason (no_token, invalid_token, insufficient_scope, forbidden), không log Authorization header. Rate limit/lockout chống brute force; cảnh báo spike 401/403. Một số lỗi có thể khác thời gian phản hồi; tránh phân biệt rõ bằng status/body khi không cần.
+
+5. **Client/i18n và test.** Client switch trên type/code, không parse detail; 401 -> refresh token một lần rồi retry, thất bại -> đăng nhập; 403 -> thông báo quyền, không refresh; 404 -> không tồn tại/không có quyền theo policy. Title/detail có thể dịch, nhưng type/code giữ nguyên. Test integration: request không token -> 401 + challenge + ProblemDetail; token sai -> 401; token hợp lệ thiếu scope -> 403 + insufficient_scope; không token -> không 500; body không chứa token/stack; Content-Type đúng. Metric theo reason; alert 401 spike (brute force/cấu hình token) và 403 spike (lỗi phân quyền); đừng đánh 401 như 5xx.
+
+### Bảng trade-off
+
+| Quyết định | Ưu | Nhược |
+|---|---|---|
+| 403 cho mọi từ chối | Rõ cho client/support | Có thể lộ tài nguyên tồn tại |
+| 404 cho tài nguyên tư nhân khi không có quyền | Che tồn tại | Client khó hiểu, support khó |
+| ProblemDetail | Chuẩn, client dùng type/code | Phải tuân thủ, không phù hợp mọi client cũ |
+| Entry point/denied handler | Bắt lỗi filter | Phải cấu hình, không chỉ @ExceptionHandler |
+| i18n title/detail | UX tốt | type/code phải ổn định |
+
+### Pitfall production
+
+- Mặc định Spring Security trả body rỗng/HTML cho API; mobile không parse được.
+- @ExceptionHandler không bắt exception ở filter; 401/403 vẫn mặc định.
+- 401 thiếu WWW-Authenticate; client/OAuth lib không biết cách refresh.
+- 401 cho insufficient scope hoặc 403 cho token hết hạn -> vòng refresh vô tội/không bao giờ sửa được.
+- Lộ "user không tồn tại" qua 401/404/chi tiết; dò tài khoản.
+- Log Authorization/token/claim; trả stack trace/SQL trong detail.
+- Bật @PreAuthorize nhưng quên @EnableMethodSecurity; hoặc method security không được áp dụng.
+- Spring Security 6.1+ thêm AuthorizationDeniedException; handler cũ chỉ bắt AccessDeniedException có thể không match nếu bạn lọc theo loại chính xác, nên phải test đúng đường (và bật @EnableMethodSecurity).
+- CORS preflight nhận 401/403 do thiếu cấu hình; preflight không nên cần credentials.
+
+### Ví dụ đời thực
+
+Một ngân hàng số có 1,2 triệu lượt đăng nhập/ngày. Token JWT hết hạn đúng 00:00; app nhận 401 body rỗng và hiển thị "lỗi hệ thống", khoảng 300 ticket/tháng. Đồng thời một tính năng vay yêu cầu scope loans:write; client gọi mà thiếu scope nhận 403 "Forbidden" chung chung, khách hàng tưởng bị khoá. Team sửa: 401 trả ProblemDetail unauthenticated kèm WWW-Authenticate: Bearer realm="api", error="invalid_token"; app refresh token một lần rồi retry, thất bại mới đăng nhập. 403 thiếu scope trả insufficient_scope + scope thiếu; app hiện "bạn không có quyền mở tính năng này". Tài nguyên tư nhân của user khác trả 404 để không lộ tồn tại. Metric: 401 hết hạn 12%, token sai 0,4%, thiếu scope 1,8%. Sau 2 tháng: 99,3% refresh thành công, ticket giảm ~50%, 0 incident 500 do lỗi security. Một lần ban đầu 401 không kèm challenge khiến app refresh vòng lặp; họ thêm test "chỉ refresh một lần khi 401 invalid_token, không refresh khi 403".
+
+### Trả lời mẫu khi phỏng vấn
+
+"Tôi phân biệt rõ 401 và 403: 401 là chưa xác thực, token thiếu/sai/hết hạn, nên trả ProblemDetail và WWW-Authenticate để client refresh/đăng nhập; 403 là đã xác thực nhưng thiếu scope/role, trả code insufficient_scope/forbidden và thông báo quyền, không refresh vô ích. Trong Spring Security, lỗi ở filter dùng AuthenticationEntryPoint và AccessDeniedHandler; lỗi ở @PreAuthorize có thể là AuthorizationDeniedException ở 6.1+, nên tôi xử lý theo đúng chỗ và bật method security. Body là application/problem+json, type URI ổn định, extension code/traceId, không log token hay stack. Với tài nguyên tư nhân, tôi cân nhắc 404 để không lộ tồn tại, nhưng phải nhất quán. Tôi test cả ba trường hợp, kiểm tra Content-Type và không lộ dữ liệu, đồng thời metric theo reason và cảnh báo spike 401/403. Trước đây token hết hạn làm app hiện lỗi hệ thống và 300 ticket/tháng; sau khi chuẩn hoá 401/403, refresh thành công 99,3% và ticket giảm khoảng một nửa."
+
+> Senior tip: 401/403 là quyết định bảo mật, không chỉ status code: chọn status theo "cần làm gì tiếp", viết contract và test, log reason nhưng không log secret. Một lỗi 401 không kèm challenge hoặc 403 cho token hết hạn có thể tạo vòng lặp refresh hoặc che lỗi phân quyền.`,
+  follow: [
+    'Làm sao xử lý 401/403 cho cả endpoint cơ bản và endpoint dùng API key/OAuth2 client credentials?',
+    'Khi nào nên trả 404 thay vì 403 cho tài nguyên tư nhân, và làm sao test nhất quán?',
+    'Làm sao metric 401/403 không lộ dữ liệu nhưng vẫn giúp chẩn đoán brute force/lỗi phân quyền?'
+  ],
+  tags: ['Security', 'RFC 9457', 'ProblemDetail', 'Spring Security', '401', '403']
+},
+{
+  id: 'api-105',
+  topic: 'api',
+  level: 'senior',
+  q: 'Webhook gửi/nhận với body nén và nhiều proxy: tại sao HMAC trên JSON parse rồi serialize lại hay sai, làm sao ký đúng raw bytes (gzip, charset, header), khi nào dùng JWS/HTTP Message Signatures thay HMAC, và làm sao debug signature mismatch, chống replay khi không có nonce?',
+  a: `**Tóm tắt:** HMAC là MAC (Message Authentication Code — mã xác thực thông điệp) dùng secret chung để tạo tag trên byte thô của request. Ký JSON sau khi parse rồi serialize lại thường sai vì thứ tự field, khoảng trắng, định dạng số, charset/BOM hoặc nén đã thay đổi byte. Phải đọc một lần raw body, ký đúng những byte được gửi, và thống nhất rõ: ký plaintext trước khi gzip và verify sau khi giải nén, hay ký bytes đã nén và verify trước; proxy không được sửa body. Nếu cần chuẩn hóa nhiều header/key rotation, dùng JWS (RFC 7515) hoặc HTTP Message Signatures (RFC 9421). Chống replay cần timestamp + id sự kiện/nonce lưu unique, TTL lớn hơn cửa sổ retry; không có nonce thì dùng timestamp + delivery id + hash payload, đồng hồ phải sync (NTP).
+
+### Cái gì → vì sao cần
+
+Webhook là HTTP request từ hệ thống bạn tới URL đối tác, kèm body (thường JSON). Bạn muốn đối tác tin rằng request thật từ bạn và body không bị sửa. HMAC (Hash-based Message Authentication Code) là thuật toán dùng secret chung để tạo tag; ai có secret tính lại được tag, không có secret thì không. HMAC không mã hóa nội dung; nó bảo minh tính toàn vẹn và nguồn gốc (với secret được phân biệt). Raw body là byte thô mà HTTP gateway gửi tới app, trước khi JSON parse; charset là bảng mã ký (thường UTF-8); BOM là ký tự dấu đầu bảng mã (UTF-8 BOM) có thể làm sai byte đầu; Content-Encoding: gzip nghĩa là body được nén gzip trước khi gửi, còn Transfer-Encoding: chunked là cách chuyển dữ liệu theo khối, không phải nén body. Nonce là giá trị dùng một lần; replay là tấn công ghi lại request hợp lệ và gửi lại; TTL là thời gian tồn tại; JWS (JSON Web Signature, RFC 7515) là chuẩn ký đối tượng JSON; HTTP Message Signatures (RFC 9421) là chuẩn ký các thành phần HTTP; mTLS là mutual TLS, cả hai phía chứng minh bằng certificate.
+
+### Cơ chế từng bước
+
+1. **Vì sao parse rồi serialize lại làm hỏng chữ ký.** HMAC tính trên byte, không trên "nội dung JSON hợp lý". {"a":1,"b":2} và {"b":2,"a":1} là hai JSON cùng nghĩa nhưng byte khác; 1.0 vs 1, 1e3 vs 1000, khoảng trắng, \\u00e9 vs é, BOM, newline cuối cũng làm byte khác. Jackson/Gson có thể sắp xếp key, định dạng số, escaping khác; nếu bạn ký object sau khi parse rồi serialize, tag không khớp với byte partner nhận. Vì vậy phải ký đúng byte stream được gửi (sau khi gateway dechunk, trước/after nén theo thỏa thuận).
+
+2. **Đọc raw body một lần, đúng thứ tự.** Trong Spring, @RequestBody String/Jackson parse body; nếu bạn cần cả chữ ký và JSON, hãy đọc HttpServletRequest.getInputStream() một lần thành byte[], rồi parse JSON từ new String(raw, UTF_8) cho nghiệp vụ. Đừng đọc stream hai lần (stream thường chỉ đọc một lần). ContentCachingRequestWrapper có thể cache nhưng phụ thuộc cấu hình/filter; hãy chốt một chỗ đọc duy nhất. Nếu body là gzip và bạn ký plaintext trước khi nén: nén JSON sau khi ký, gửi Content-Encoding: gzip; partner giải nén rồi verify trên plaintext. Nếu bạn ký bytes đã nén: verify trước khi giải nén. Cả hai đều đúng nếu hai bên cùng thỏa thuận; đừng ký plaintext mà partner verify bytes nén (hoặc ngược lại) — đây là lỗi phổ biến nhất. Transfer-Encoding: chunked không làm thay đổi byte representation sau khi dechunk; proxy không được nén lại/đổi encoding mà không thống nhất, và không nên ký header do proxy thêm (X-Forwarded-For, Via) nếu header đó có thể thay đổi.
+
+3. **Code verify đúng byte.** Code này ký timestamp + "." + raw; nếu bạn ký thêm method/path/content-type, phải cập nhật đúng chuỗi cho cả hai bên và tránh delimiter nhầm (dùng length prefix hoặc JWS/9421). MessageDigest.isEqual so sánh hằng thời gian; đừng dùng String.equals cho tag. Nếu body gzip, raw ở đây phải là byte cùng loại mà cả hai bên ký: plaintext đã giải nén hoặc bytes đã nén, tuỳ thỏa thuận.
+
+~~~java
+byte[] raw = request.getInputStream().readAllBytes(); // một lần, đúng byte trên wire (sau dechunk)
+String ts = request.getHeader("X-Timestamp");
+String sig = request.getHeader("X-Signature");
+
+Mac mac = Mac.getInstance("HmacSHA256");
+mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+mac.update(ts.getBytes(StandardCharsets.UTF_8));
+mac.update((byte) '.');
+byte[] expected = mac.doFinal(raw);
+
+byte[] actual = HexFormat.of().parseHex(sig.substring("sha256=".length()));
+if (!MessageDigest.isEqual(expected, actual)) {
+  throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Chữ ký không khớp");
+}
+~~~
+
+4. **Nén, charset và header.** Content-Encoding: gzip (hoặc br) là nén representation; Transfer-Encoding: chunked là transfer coding. Nên ký plaintext trước khi nén để signature không phụ thuộc thư viện/nấc nén; gzip có thể ra byte khác giữa các lần nén (mtime/OS byte), nên nếu ký bytes đã nén thì retry phải giữ nguyên byte đã ký hoặc ký lại cả hai. Charset JSON nên là UTF-8 không BOM; nếu partner gửi UTF-16/BOM, byte khác và signature sai. Đừng ký header do proxy thêm; nếu cần bảo vệ header, ký một tập header cố định (method, path, content-type, content-digest) và chốt thứ tự/định dạng. JWS/9421 giúp chuẩn hóa: JWS có alg/kid và ký header+payload; 9421 ký @method, @path, content-digest, content-type qua Signature-Input/Signature, hỗ trợ nhiều signer, nhưng cần partner hỗ trợ.
+
+### Bảng trade-off
+
+| Cách | Ưu | Nhược |
+|---|---|---|
+| HMAC-SHA256 | Đơn giản, nhanh, JDK sẵn | Secret chung, xoay khóa phức tạp hơn |
+| JWS (RFC 7515) | Chuẩn, có kid/key rotation, có thể asymmetric | Payload/header HTTP không mặc định được ký; partner phải hỗ trợ |
+| HTTP Message Signatures (RFC 9421) | Ký component HTTP chuẩn, nhiều signer | Ít partner hỗ trợ, phức tạp hơn |
+| mTLS | Xác thực endpoint/certificate, mạnh cho internal | Không bảo toàn payload end-to-end qua proxy; cần quản lý certificate |
+
+### Debug signature mismatch
+
+Log (không log secret/body đầy đủ): sha256(raw) hex, độ dài, vài byte đầu, X-Timestamp, keyId, alg, Content-Encoding, Content-Type, User-Agent của proxy nếu có. So sánh hash sender/receiver: nếu khác -> body bị sửa/nén/charset/BOM/newline; nếu cùng mà tag sai -> secret, encoding secret (hex/base64), alg, định dạng timestamp (ms/s), prefix sha256=, hoặc hai bên ký chuỗi khác (có/không dấu chấm). Thử bằng curl --data-binary (giữ nguyên byte) và một test Java với secret/body vector; kiểm tra byte đầu gzip 1f 8b; tắt nén tạm thời để isolate; test qua đúng gateway/proxy, không chỉ app trực tiếp. Đừng bật log body nhạy cảm; dùng hash + độ dài + traceId.
+
+### Chống replay khi không có nonce
+
+Dùng timestamp trong cửa sổ (ví dụ ±5 phút) + X-Event-Id/X-Delivery-Id stable + hash payload; lưu id đã thấy trong DB unique hoặc Redis SETNX/dedup có TTL lớn hơn cửa sổ retry tối đa. Check-and-insert phải atomic (unique constraint), không "kiểm tra rồi insert" (race khi hai request đồng thời). Nếu không có event id, hash canonical payload + timestamp + keyId; nhưng nếu bạn ký lại mỗi retry với timestamp mới, hash body vẫn có thể giống nhau nếu body immutable — hãy giữ body và delivery id immutable, ký lại chỉ phần header/chữ ký nếu thiết kế cho phép; partner dedup theo event id, không theo hash chữ ký. Clock skew: dùng NTP/chrony, cho phép ±5 phút (không ±1 giờ) và theo dõi skew; nhiều instance dùng cùng nguồn thời gian. Nếu retry đến sau cửa sổ và bạn giữ timestamp cũ, partner có thể từ chối; nên ký lại với timestamp mới nhưng giữ event id, hoặc dùng cửa sổ đủ lớn + dedup. Đây là đánh đổi: timestamp cũ bảo mật hơn (không dùng lại), timestamp mới giúp retry sớm; event id là chốt chống xử lý trùng.
+
+### Retry và thứ tự
+
+Chỉ retry 5xx/timeout/429 (có Retry-After), không retry 4xx như 400/401/403/410; exponential backoff + jitter, trần số lần/tuổi, hết thì DLQ/outbox. Giữ cùng event/delivery id và body nghiệp vụ; nếu ký lại, giữ event id để partner dedup. Thứ tự: sequence per aggregate + outbox/partition; retry có thể đảo thứ tự giữa partition, nên receiver buffer theo sequence hoặc query trạng thái chuẩn; không tin thứ tự tuyệt đối nếu không có sequence. Trả 2xx nhanh, xử lý async; 410/404 dừng retry; 429 tôn trọng Retry-After.
+
+### Pitfall production
+
+- Ký JSON parse/serialize lại, hoặc ký plaintext mà partner verify bytes đã nén (và ngược lại).
+- Charset/BOM/newline/key order/number formatting làm byte khác; nén gzip có byte khác giữa các lần nén.
+- Proxy/gateway sửa body, nén lại, thêm/bớt header; không test qua đúng đường production.
+- Secret lưu hex/base64/không thống nhất; so sánh bằng equals (timing); không dùng constant-time.
+- Timestamp ms vs s, clock skew lớn, nhiều instance lệch giờ; nonce check-then-insert race.
+- Retry không giữ event id/body, hoặc retry 4xx/410; event lặp gây double charge.
+- Log body/secret; lỗi signature không có traceId khiến điều tra khó.
+
+### Ví dụ đời thực
+
+Hệ thống gửi ~2,5 triệu webhook/ngày (khoảng 29 request/giây). Một partner chiếm ~10% (~7.000 event/40 phút). Khi bật nén gzip, sender ký bytes đã nén, partner giải nén rồi verify plaintext -> 100% 401 cho partner trong 40 phút, ~7.000 event nằm trong outbox/DLQ, 0 event đến. Điều tra: log sha256 của bytes sender vs partner khác; byte đầu partner là 1f 8b (gzip), còn hash họ tính sau khi giải nén khớp plaintext. Fix: ký plaintext JSON trước khi gzip, gửi Content-Encoding: gzip, partner giải nén rồi verify; giữ event/delivery id và body không đổi; replay outbox 7.000 event sau khi deploy, dedup theo event id -> 0 giao dịch trùng, 0 event mất, phục hồi ~1 giờ. Sau đó thêm test end-to-end qua gateway với gzip và một test vector ký/verify để chặn regression.
+
+### Trả lời mẫu khi phỏng vấn
+
+"HMAC ký byte thô, không ký object JSON sau khi parse/serialize. Tôi đọc raw body một lần, ký timestamp + '.' + raw (hoặc method/path/body) với SHA-256, so sánh hằng thời gian. Nếu body nén, tôi chốt rõ ký plaintext trước khi gzip và partner verify sau khi giải nén; nếu ký bytes nén thì verify trước, và nhớ gzip có thể ra byte khác giữa các lần nén. Proxy không được sửa body; tôi test qua đúng gateway. Khi cần chuẩn hóa/key rotation, tôi cân nhắc JWS hoặc HTTP Message Signatures thay vì tự làm header. Chống replay dùng timestamp ±5 phút, event/delivery id stable và dedup unique/TTL lớn hơn retry; nếu không có nonce, hash payload + timestamp + keyId, check-and-insert atomic. Retry chỉ 5xx/timeout/429, backoff+jitter, giữ event id; thứ tự theo sequence per aggregate hoặc query trạng thái. Trước đây ký bytes nén mà partner verify plaintext làm 100% 401 trong 40 phút, ~7.000 event; sửa ký plaintext trước nén và replay outbox, 0 trùng, 0 mất."
+
+> Senior tip: Ký byte gốc, không ký kết quả parse; nếu phải nén, ký plaintext trước khi nén và ghi rõ thứ tự verify. Khi debug, so SHA-256 của bytes trước khi bỏ qua chữ ký; hash khớp nhưng tag sai là secret/alg/encoding, hash khác là body bị đổi.`,
+  follow: [
+    'Làm sao chọn giữa ký plaintext trước nén và ký bytes đã nén khi nhiều partner/client khác nhau?',
+    'JWS hoặc HTTP Message Signatures phù hợp hơn HMAC trong tình huống nào, và chi phí vận hành là gì?',
+    'Làm sao chống replay khi partner không hỗ trợ nonce và timestamp lệch giờ nhiều?'
+  ],
+  tags: ['Webhook', 'HMAC', 'Signature', 'Raw Body', 'Replay', 'Compression']
+},
 );
