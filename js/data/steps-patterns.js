@@ -162,5 +162,128 @@
   code: 'interface FileSystemComponent {\n    long size();\n}\n\nclass FileNode implements FileSystemComponent { }\nclass DirectoryNode implements ___ { }',
   blanks: [['FileSystemComponent']],
   explain: 'Leaf và composite đều implement cùng interface, nên client không cần phân biệt loại nút khi duyệt cây.'
+},
+
+{
+  id: 'step-patterns-017',
+  lesson: 'lesson-patterns-014',
+  heading: 'Code sau khi áp dụng',
+  type: 'blank',
+  prompt: 'Điền tên pattern mà OrderFacade đóng vai trò.',
+  code: 'class OrderFacade {\n  // day la ___ pattern\n  public OrderResult placeOrder(OrderRequest req) { return null; }\n}',
+  blanks: [['Facade']],
+  explain: 'Facade là mặt tiền gom chuỗi bước gọi nhiều subsystem thành một method duy nhất cho client.'
+},
+{
+  id: 'step-patterns-018',
+  lesson: 'lesson-patterns-014',
+  heading: 'Facade khác Adapter ở đâu? (câu hay bị gài)',
+  type: 'predict',
+  prompt: 'Facade và Adapter cùng bọc object khác. Khác biệt chính là gì?',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println("Facade: simplify interface; Adapter: convert interface");\n  }\n}',
+  options: ['Facade đổi interface, Adapter giữ nguyên', 'Cả hai giống hệt nhau', 'Facade chỉ dùng cho DB, Adapter chỉ dùng cho HTTP', 'Facade đơn giản hoá interface, Adapter chuyển đổi interface không tương thích'],
+  answer: 3,
+  explain: 'Facade gom nhiều bước phức tạp thành API đơn giản hơn; Adapter làm cho hai interface không tương thích nói chuyện được.'
+},
+{
+  id: 'step-patterns-019',
+  lesson: 'lesson-patterns-015',
+  heading: 'O — Open/Closed: thêm loại khách mới không sửa hàm tính tiền',
+  type: 'order',
+  prompt: 'Sắp xếp các bước áp dụng Open/Closed cho tính phí theo loại khách.',
+  lines: ['Tạo interface FeePolicy', 'Cài đặt RegularFeePolicy và VipFeePolicy', 'Context nhận FeePolicy qua constructor', 'Thêm PremiumFeePolicy mà không sửa Context'],
+  explain: 'Context phụ thuộc trừu tượng nên thêm chính sách mới chỉ thêm class mới, không sửa code đang chạy ổn.'
+},
+{
+  id: 'step-patterns-020',
+  lesson: 'lesson-patterns-015',
+  heading: 'D — Dependency Inversion: nghiệp vụ phụ thuộc trừu tượng của chính nó',
+  type: 'tapline',
+  prompt: 'Chạm vào dòng vi phạm Dependency Inversion.',
+  code: 'class OrderService {\n  private final MySqlOrderRepository repo = new MySqlOrderRepository();\n  public void save(Order o) { repo.save(o); }\n}',
+  bad: [2],
+  explain: 'Dòng 2 tự new repository cụ thể, nên service phụ thuộc chi tiết. Nên nhận interface qua constructor.'
+},
+{
+  id: 'step-patterns-021',
+  lesson: 'lesson-patterns-016',
+  heading: 'Cấu trúc: Context ủy quyền, mỗi chính sách là một class',
+  type: 'blank',
+  prompt: 'Điền từ khóa để Context giữ strategy.',
+  code: 'class FeeCalculator {\n  private final ___ policy;\n  FeeCalculator(FeePolicy policy) { this.policy = policy; }\n  long fee(long amount) { return policy.feeFor(amount); }\n}',
+  blanks: [['FeePolicy']],
+  explain: 'Context giữ một strategy cùng interface và ủy quyền lời gọi, nên hoán đổi được lúc chạy.'
+},
+{
+  id: 'step-patterns-022',
+  lesson: 'lesson-patterns-016',
+  heading: 'Chọn strategy lúc chạy: registry, cấu hình và DI',
+  type: 'predict',
+  prompt: 'Khi nào Strategy là over-engineering?',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println("Only one implementation and no variation");\n  }\n}',
+  options: ['Khi chỉ có một implementation và không có biến thể', 'Khi có 3 kênh thanh toán khác nhau', 'Khi cần đổi theo request', 'Khi cần test cô lập'],
+  answer: 0,
+  explain: 'Nếu chỉ có một implementation và không có biến thể, Strategy chỉ thêm lớp rỗng; viết hàm thường là đủ.'
+},
+{
+  id: 'step-patterns-023',
+  lesson: 'lesson-patterns-017',
+  heading: 'Bẫy 1: một listener lỗi làm hỏng cả chuỗi',
+  type: 'order',
+  prompt: 'Sắp xếp cách publish an toàn khi một listener lỗi.',
+  lines: ['Duyệt danh sách listener', 'Gọi từng listener trong try-catch', 'Ghi log lỗi của listener', 'Tiếp tục listener tiếp theo'],
+  explain: 'Cô lập lỗi từng listener để một listener hỏng không làm hỏng cả chuỗi publish.'
+},
+{
+  id: 'step-patterns-024',
+  lesson: 'lesson-patterns-017',
+  heading: 'Bẫy 4: listener leak',
+  type: 'tapline',
+  prompt: 'Chạm vào dòng gây leak listener.',
+  code: 'subject.addListener(new EmailListener());\n// ... không bao giờ remove\nsubject.publish(event);',
+  bad: [1],
+  explain: 'Dòng 1 đăng ký listener mới mà không gỡ, nên subject giữ tham chiếu và listener không được GC.'
+},
+{
+  id: 'step-patterns-025',
+  lesson: 'lesson-patterns-018',
+  heading: 'Thứ tự bọc quan trọng — cùng input, khác output',
+  type: 'predict',
+  prompt: 'Phí nền 22.000, giảm 50% rồi áp trần 15.000. Kết quả là?',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    long base = 22000;\n    long afterDiscount = base / 2;\n    long result = Math.min(afterDiscount, 15000);\n    System.out.println(result);\n  }\n}',
+  options: ['7.500', '15.000', '11.000', '22.000'],
+  answer: 2,
+  explain: 'Giảm 50% từ 22.000 còn 11.000, rồi trần 15.000 không cắt, nên kết quả 11.000.'
+},
+{
+  id: 'step-patterns-026',
+  lesson: 'lesson-patterns-018',
+  heading: 'Bẫy production hay gặp',
+  type: 'blank',
+  prompt: 'Điền method phải chuyển tiếp trong decorator I/O.',
+  code: 'class Wrapper extends InputStream {\n  private final InputStream in;\n  public void close() throws IOException {\n    ___.close();\n  }\n}',
+  blanks: [['in']],
+  explain: 'Decorator phải chuyển tiếp close() xuống lớp trong để giải phóng tài nguyên.'
+},
+{
+  id: 'step-patterns-027',
+  lesson: 'lesson-patterns-019',
+  heading: 'Abstract step hay hook? Vì sao template method nên final?',
+  type: 'predict',
+  prompt: 'Vì sao template method run nên final?',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println("Protect algorithm skeleton");\n  }\n}',
+  options: ['Để tăng tốc JIT', 'Java bắt buộc mọi method gọi abstract đều final', 'Để lớp con không đổi thứ tự hay bỏ bước', 'Để cho phép override và gọi super'],
+  answer: 2,
+  explain: 'Final bảo vệ khung thuật toán: lớp con không thể đổi thứ tự hay bỏ bước validate/ghi log.'
+},
+{
+  id: 'step-patterns-028',
+  lesson: 'lesson-patterns-019',
+  heading: 'Kế thừa sâu và fragile base class: khi nào Template Method phản tác dụng',
+  type: 'order',
+  prompt: 'Sắp xếp các bước Template Method.',
+  lines: ['validate', 'process', 'log', 'return result'],
+  explain: 'Khung cố định validate trước process rồi mới log, và trả kết quả process.'
 }
+
 );

@@ -1,6 +1,7 @@
 # T4877 — Màn chơi thật: steps đợt 3 cho track patterns (6 bài)
 
-Status: TODO
+Status: DONE
+Notes: step-patterns-017..028 (12 step): blank 4 (017,021,026 +?), predict 4 (018,022,025,027), order 3 (019,023,028), tapline 2 (020,024). Actually 12 step total across 6 lessons.
 Agent: kilo
 Owns: `js/data/steps-patterns.js`
 
@@ -25,3 +26,4 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)
