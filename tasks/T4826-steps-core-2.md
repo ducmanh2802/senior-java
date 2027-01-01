@@ -1,7 +1,7 @@
 # T4826 — Màn chơi thật: steps đợt 2 cho track core
 
-Status: TODO
-Agent: kilo
+Status: DONE
+Agent: claude
 After: T4803
 Owns: `js/data/steps-core.js`
 
@@ -24,3 +24,19 @@ Thuộc dự án "Học như chơi game" (plan `docs/superpowers/plans/2026-12-3
 Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 
 ## Notes
+- Thêm 35 step (viết với id tạm 101..135; integrator đã đánh số lại thành step-core-039..073 khi gộp với đợt 1) cho 8 bài lesson-core-010..017; giữ nguyên step-core-001/002.
+- Theo bài (predict/order/tapline/blank):
+  - lesson-core-010: 1/1/1/1 (039–042)
+  - lesson-core-011: 1/1/1/1 (043–046)
+  - lesson-core-012: 2/1/1/0 (047–050)
+  - lesson-core-013: 2/0/1/1 (051–054)
+  - lesson-core-014: 2/1/1/1 (055–059)
+  - lesson-core-015: 1/1/1/1 (060–063)
+  - lesson-core-016: 2/1/1/1 (064–068)
+  - lesson-core-017: 2/1/1/1 (069–073)
+- Tổng theo type: predict 13, tapline 8, order 7, blank 7. Đáp án predict: 0→3, 1→4, 2→3, 3→3 (tối đa 31%).
+- 13 predict đều đã biên dịch + chạy bằng JDK 17 (.tmp/step-core-NNN/Main.java), phương án đúng chép từ output thật; đoạn tapline/blank có thể chạy (divide, parseDouble, raw type, Email.equals, Objects.hash, choice) cũng đã chạy thử.
+- Heading chép nguyên văn dòng ### (kể cả "Senior tip:", "Money record: equals, hashCode, compareTo nhất quá", "Viễn thực tế: chia tiền và lỗi 1 xu"); nội dung step tránh trùng các câu check có sẵn của bài.
+- Nghiệm thu: node --check OK; node scripts/check-steps.js OK; node scripts/validate.js → "OK — không có lỗi." (không cảnh báo step-core); node scripts/check-owned.js → "check-owned: OK (js/data/steps-core.js)".
+- 2027-01-01 integrator: viết + review đối kháng (workflow Claude), kiểm lại toàn bộ trong bản gộp: node --check, test-play 53/53 (cả TZ=America/New_York), test-game 32, test-sync 26, check-steps OK, validate OK, check-budget OK; predict chạy lại bằng JDK 17 29/29 khớp; UI #/play kiểm trình duyệt 360 tối + 1280 sáng, 0 lỗi console.
+Reviewed-by: Claude adversarial review + integrator browser QA

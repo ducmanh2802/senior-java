@@ -4,7 +4,9 @@
  * localStorage, game quiz items (shuffle + answer remap, quizKeepOrder), the .ics reminder, part 1 (Ôn nhanh): the
  * review queue, the grade of a lesson and its 2 rotating check questions; part 2 (Màn mới theo thẻ): lesson body →
  * cards, check questions → cards, the play order, the combo multiplier; part 3 (Boss): the question, the self-grade,
- * the "Tóm tắt:" reference and the "Liên hệ phỏng vấn" fallback. No browser, no network.
+ * the "Tóm tắt:" reference and the "Liên hệ phỏng vấn" fallback; "Học lại theo thẻ" XP, nights this week. Last, the
+ * view itself on a minimal fake DOM with real lessons: home (week line, badges), part 1's relearn (XP, reload, leave
+ * midway, session untouched), the track map. No browser, no network.
  *   node scripts/test-play.js
  */
 'use strict';
@@ -12,7 +14,11 @@
 const assert = require('assert');
 const path = require('path');
 const App = require('./browser-shim.js');
+let playView = null;   // the registered view, for the fake-DOM tests at the end
+const register = App.registerView;
+App.registerView = (name, def) => { if (name === 'play') playView = def; return register(name, def); };
 require(path.join(__dirname, '..', 'js', 'views', 'play.js'));   // top level only registers the view + App.play
+App.registerView = register;
 
 let failed = 0, passed = 0;
 function test(name, fn) {
@@ -263,6 +269,103 @@ test('levelEnd: new lesson +newLesson once; noHeart only with all hearts and a r
   assert.deepStrictEqual(end({ fresh: true, progress: true, status: 'review' }).n, 0, 'progress since the part began: not new');
 });
 
+test('levelEnd relearn (T4811): marked known again, never +newLesson or +noHeart, even with 3 hearts', () => {
+  const XP = App.game.XP, end = o => P.levelEnd(Object.assign({ fresh: false, relearn: true, progress: true, status: 'unknown', due: false, hearts: 3 }, o), XP);
+  assert.deepStrictEqual(end({}), { known: true, n: 0, h: 0 });                        // review 0/2 → unknown → relearn → known
+  assert.deepStrictEqual(end({ fresh: true, progress: false }), { known: true, n: 0, h: 0 }, 'relearn is never a new lesson');
+  assert.deepStrictEqual(end({ status: 'known', due: true }), { known: true, n: 0, h: 0 });
+  // known again elsewhere meanwhile (not due): no real state change, no second SRS write
+  assert.deepStrictEqual(end({ status: 'known', due: false }), { known: false, n: 0, h: 0 });
+});
+
+test('relearnGain (T4811): a right answer pays part 2\'s gain, capped by what a clean review pays (A2)', () => {
+  const XP = App.game.XP, g = o => P.relearnGain(Object.assign({ gain: XP.cardQ, paid: 0, asked: 2, reviewX: 0, status: 'unknown', due: false }, o), XP);
+  assert.strictEqual(g({}), XP.cardQ);
+  assert.strictEqual(g({ gain: 0 }), 0, 'wrong answer');
+  assert.strictEqual(g({ paid: XP.cardQ }), XP.reviewQ * 2 - XP.cardQ);
+  assert.strictEqual(g({ paid: XP.reviewQ * 2 }), 0, 'cap reached');
+  assert.strictEqual(g({ gain: 10, paid: 7 }), XP.reviewQ * 2 - 7, 'a combo gain is cut at the cap');
+  assert.strictEqual(g({ asked: 1 }), Math.min(XP.cardQ, XP.reviewQ));
+  assert.strictEqual(g({ asked: 0 }), 0);
+  assert.strictEqual(g({ reviewX: XP.reviewQ * 2 }), 0, 'the review paid its maximum already');
+  assert.strictEqual(g({ status: 'known' }), 0, 'known again elsewhere: no state change left');
+  assert.strictEqual(g({ status: 'known', due: true }), XP.cardQ, 'known but due: the relearn still changes it');
+  assert.strictEqual(g({ status: null }), XP.cardQ);
+});
+
+test('relearnGain (T4811): failing a review then relearning never beats a clean review, whatever the answers', () => {
+  const XP = App.game.XP, clean = XP.reviewQ * 2;
+  // every answer pattern of a 4-question lesson, with part 2's combo gains
+  for (let mask = 0; mask < 16; mask++) {
+    let paid = 0, combo = 0;
+    for (let i = 0; i < 4; i++) {
+      const ok = !!(mask & (1 << i));
+      const gain = ok ? Math.round(XP.cardQ * P.comboMult(++combo)) : (combo = 0);
+      paid += P.relearnGain({ gain, paid, asked: 2, reviewX: 0, status: 'unknown', due: false }, XP);
+    }
+    assert.ok(paid <= clean, 'mask ' + mask + ': relearn paid ' + paid + ' > ' + clean);
+    if (mask === 15) assert.strictEqual(paid, clean, 'all right: exactly what a clean review pays');
+  }
+});
+
+// weekNights (T4817): days Monday..today with daily[day].play > 0
+const played = keys => Object.fromEntries(keys.map(k => [k, { play: 1, xp: 30 }]));
+
+test('weekNights: mid-week counts this Monday..today only (not last Sunday, not later days)', () => {
+  // 2027-01-06 is a Wednesday: Monday 2027-01-04
+  const d = played(['2027-01-03', '2027-01-04', '2027-01-06', '2027-01-07', '2027-01-11']);
+  assert.strictEqual(P.weekNights(d, '2027-01-06'), 2);
+  assert.strictEqual(P.weekNights(d, '2027-01-04'), 1, 'Monday: only today');
+  assert.strictEqual(P.weekNights(d, '2027-01-05'), 1, 'Tuesday without a run');
+});
+
+test('weekNights: Sunday counts the whole week Monday..Sunday (7 days)', () => {
+  const d = played(['2027-01-04', '2027-01-05', '2027-01-06', '2027-01-07', '2027-01-08', '2027-01-09', '2027-01-10']);
+  assert.strictEqual(P.weekNights(d, '2027-01-10'), 7);
+  assert.strictEqual(P.weekNights(d, '2027-01-11'), 0, 'the next Monday starts a new week');
+});
+
+test('weekNights: a week across the new year (Mon 2026-12-28 .. Sun 2027-01-03)', () => {
+  const d = played(['2026-12-27', '2026-12-28', '2026-12-31', '2027-01-01', '2027-01-03']);
+  assert.strictEqual(P.weekNights(d, '2027-01-01'), 3, 'Friday 1/1: 28, 31 and 1/1; Sunday 27/12 is last week');
+  assert.strictEqual(P.weekNights(d, '2027-01-03'), 4, 'Sunday 3/1');
+  assert.strictEqual(P.weekNights(d, '2026-12-31'), 2);
+  assert.strictEqual(P.weekNights(d, '2026-12-27'), 1, 'Sunday 27/12 ends the previous week');
+});
+
+test('weekNights: days without a run do not count (play 0, missing, other activity only); bad input → 0', () => {
+  const d = { '2027-01-04': { play: 0, xp: 50 }, '2027-01-05': { review: 3, known: 1 }, '2027-01-06': { play: 2 }, '2027-01-07': null };
+  assert.strictEqual(P.weekNights(d, '2027-01-07'), 1);
+  assert.strictEqual(P.weekNights({}, '2027-01-07'), 0);
+  assert.strictEqual(P.weekNights(null, '2027-01-07'), 0);
+  assert.strictEqual(P.weekNights(d, ''), 0);
+  assert.strictEqual(P.weekNights(d, 'abc'), 0);
+  assert.strictEqual(P.weekNights(d, '2027-02-30'), 0, 'not a real day');
+  // Date.parse rolls 30/2 over to Tuesday 2/3: without the day-key check it would count that week's runs
+  assert.strictEqual(P.weekNights(played(['2027-03-01', '2027-03-02']), '2027-02-30'), 0, '30/2 is not 2/3');
+  assert.strictEqual(P.weekNights(d, undefined), 0);
+});
+
+test('weekNights: same count in every time zone, DST weeks included', () => {
+  // Node keeps the last zone set even after delete process.env.TZ: restore the zone itself, or the later tests would
+  // run in the last one of the list
+  const tz0 = process.env.TZ, zone0 = Intl.DateTimeFormat().resolvedOptions().timeZone, off0 = new Date(2027, 0, 1).getTimezoneOffset();
+  // Asia/Jerusalem springs forward on Friday 26/3/2027 (mid-week): a walk back from local midnight would shift a day
+  const d = played(['2027-03-08', '2027-03-10', '2027-03-13', '2027-03-14', '2027-03-22', '2027-03-26', '2027-03-27', '2027-03-28',
+    '2027-11-01', '2027-11-07', '2026-12-28', '2027-01-01']);
+  const cases = [['2027-03-14', 4], ['2027-03-27', 3], ['2027-03-28', 4], ['2027-11-07', 2], ['2027-01-03', 2], ['2027-03-09', 1]];
+  try {
+    ['UTC', 'Asia/Ho_Chi_Minh', 'America/New_York', 'America/Los_Angeles', 'Europe/Berlin', 'Asia/Jerusalem', 'Australia/Lord_Howe',
+      'Pacific/Kiritimati', 'Pacific/Pago_Pago']
+      .forEach(tz => {
+        process.env.TZ = tz;
+        cases.forEach(([k, n]) => assert.strictEqual(P.weekNights(d, k), n, tz + ' ' + k));
+        assert.strictEqual(P.weekNights(d, App.dayKey(Date.parse('2027-03-14T12:00'))), 4, tz + ' today from App.dayKey');
+      });
+  } finally { process.env.TZ = tz0 || zone0; }
+  assert.strictEqual(new Date(2027, 0, 1).getTimezoneOffset(), off0, 'time zone restored');
+});
+
 test('bossPick: first related question in the bank, a not-known one first', () => {
   const bank = { 'spring-003': { topic: 'spring' }, 'spring-007': { topic: 'spring' }, 'tx-002': { topic: 'tx' } };
   const rowOf = id => bank[id], st = { 'spring-003': 'known' }, statusOf = id => st[id] || null;
@@ -410,5 +513,152 @@ test('chapterState: current khi id khớp cur, ready nếu không', () => {
   } finally { window.PATH = PATH; }
 });
 
-console.log('\n' + passed + ' passed, ' + failed + ' failed');
-process.exit(failed ? 1 : 0);
+// ---------- the view on a minimal fake DOM (real lessons-collections.js, identity shuffle) ----------
+// stage.querySelector('[data-act="a"], [data-act="b"]') gives the first match in document order, as a browser does
+function fakeDom() {
+  const D = { root: '', stage: '', click: null, key: null };
+  const el = extra => Object.assign({ dataset: {}, classList: { add() {}, remove() {}, toggle() {} }, focus() {}, scrollIntoView() {},
+    getBoundingClientRect: () => ({ top: 0 }), querySelector: () => null, querySelectorAll: () => [] }, extra);
+  const act = (a, data) => D.click({ target: { closest: () => ({ dataset: Object.assign({ act: a }, data) }) } });
+  const stage = el({
+    querySelector(sel) {
+      if (sel === '.pl-explain') return { set innerHTML(v) { D.stage += v; } };
+      if (sel === '.pl-ls-top') return { set innerHTML(v) { /* HUD */ } };
+      let at = -1, a = null;
+      for (const m of sel.matchAll(/data-act="([^"]+)"/g)) { const i = D.stage.indexOf('data-act="' + m[1] + '"'); if (i >= 0 && (at < 0 || i < at)) { at = i; a = m[1]; } }
+      if (!a) return null;
+      const id = (new RegExp('data-act="' + a + '" data-id="([^"]+)"').exec(D.stage) || [])[1];
+      return el({ click: () => act(a, id ? { id } : {}) });
+    },
+  });
+  Object.defineProperty(stage, 'innerHTML', { get: () => D.stage, set: v => { D.stage = v; } });
+  const root = el({ querySelector: sel => (sel === '.pl-stage' ? stage : null), contains: () => true,
+    addEventListener: (t, f) => { if (t === 'click') D.click = f; }, removeEventListener() {} });
+  Object.defineProperty(root, 'innerHTML', { get: () => D.root, set: v => { D.root = v; D.stage = ''; } });
+  D.el = root;
+  D.act = act;
+  D.has = a => D.stage.includes('data-act="' + a + '"');
+  D.press = k => D.key({ key: k, target: null, preventDefault() {} });
+  return D;
+}
+const tick = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)); };
+
+async function viewTests() {
+  const S = App.store, G = App.game, today = App.dayKey(Date.now()), D = fakeDom(), shuffle = App.shuffle, onKey = App.onKey;
+  const ses = () => JSON.parse(localStorage.getItem('sjp.play.session'));
+  const xpLog = () => +(S.data.daily[today] || {}).xp || 0;   // XP the game awarded today (not the derived outside XP)
+  const lesson = id => App.lessons().find(x => x.id === id);
+  const onScreen = id => lesson(id).check.find(c => D.stage.includes(App.md(c.q)));
+  // part 2's cards until the end screen: flip / got it, every question right (or wrong), Enter where a player would
+  async function playCards(id, right) {
+    for (let guard = 0; !D.has('ls-back') && guard < 300; guard++) {
+      if (D.has('opt') && !D.has('ls-go')) { const c = onScreen(id); D.act('opt', { opt: String(right ? c.answer : (c.answer + 1) % c.options.length) }); }
+      else D.press('Enter');
+    }
+    assert.ok(D.has('ls-back'), 'the relearn ends on its summary: ' + D.stage.slice(0, 200));
+  }
+  function failReview(id) {
+    for (let k = 0; k < 2; k++) {
+      const c = lesson(id).check[ses().review.q[id][k]];
+      D.act('opt', { opt: String((c.answer + 1) % c.options.length) });
+      if (k === 0) D.act('rv-next');
+    }
+  }
+  App.shuffle = a => a.slice();
+  App.onKey = fn => { D.key = fn; return () => { D.key = null; }; };
+  let off = null, marked = 0;
+  const markSeen = G.markSeen;
+  G.markSeen = ids => { marked++; return markSeen(ids); };
+  try {
+    S.data.prefs.gameGoal = 200;   // no goal bonus in the XP counts below
+    S.data.daily[today] = Object.assign(S.data.daily[today] || {}, { play: 1 });
+    const A = 'lesson-collections-001', B = 'lesson-collections-002', now = Date.now();
+    [A, B].forEach((id, i) => { S.data.progress[id] = { s: 'review', n: 0, iv: 2, ef: 2.5, t: now - 5 * App.DAY, due: App.startOfDay(now) - (3 - i) * App.DAY }; });
+    S.save();
+
+    await atest('view home (T4817): the week line and the 12 badges, no markSeen', async () => {
+      off = playView.render(D.el, []);
+      const n = P.weekNights(S.data.daily, today);
+      assert.ok(n >= 1 && D.root.includes(App.esc(App.t('play.week', { n, m: 5 }))), 'week line');
+      assert.strictEqual((D.root.match(/<li class="pl-bdg-i/g) || []).length, 12);
+      assert.strictEqual(marked, 0, 'the home screen never marks badges seen');
+    });
+
+    await atest('view relearn (T4811): 0/2 → cards → reload resumes, no double pay → capped XP, known, back to part 1', async () => {
+      D.act('start');
+      await tick();
+      assert.deepStrictEqual(ses().review.ids, [A, B]);
+      failReview(A);
+      assert.strictEqual(S.getStatus(A), 'unknown');
+      assert.ok(D.has('rv-relearn') && !D.stage.includes('#/learn/' + A + '"'), 'relearn button, not the #/learn link');
+      const x0 = xpLog();
+      D.press('r');
+      await tick();
+      assert.strictEqual(ses().review.on, A);
+      assert.strictEqual(ses().part, 1, 'still part 1');
+      assert.deepStrictEqual(ses().lesson, {}, 'part 2 state untouched');
+      assert.ok(D.has('ls-quit'), 'a way back midway');
+      for (let guard = 0; !(D.has('opt') && !D.has('ls-go')) && guard < 50; guard++) D.press('Enter');   // cards read: 0 XP
+      assert.strictEqual(xpLog(), x0, 'card reads pay nothing in a relearn');
+      D.act('opt', { opt: String(onScreen(A).answer) });
+      const paid = ses().review.rl[A].xp;
+      assert.strictEqual(paid, G.XP.cardQ);
+      off(); off = playView.render(D.el, []);   // reload
+      D.act('start');
+      await tick();
+      assert.strictEqual(ses().review.on, A, 'a reload resumes the relearn');
+      assert.strictEqual(ses().review.rl[A].xp, paid, 'the answer before the reload is not paid twice');
+      await playCards(A, true);
+      assert.deepStrictEqual(ses().review.rl[A].bonus, { n: 0, h: 0 }, 'no +newLesson, no +noHeart');
+      assert.strictEqual(xpLog() - x0, G.XP.reviewQ * 2, 'every answer right: exactly a clean review');
+      assert.strictEqual(S.getStatus(A), 'known');
+      D.press('Enter');
+      await tick();
+      assert.strictEqual(ses().review.on, '');
+      assert.ok(D.has('opt') && D.stage.includes(App.esc(lesson(B).title)), 'back at the next review lesson');
+    });
+
+    await atest('view relearn (T4811): left midway, resumed from the summary; known elsewhere → 0 XP, no second SRS write', async () => {
+      failReview(B);
+      S.setStatus(B, 'known');   // another tab
+      const n0 = S.data.progress[B].n, x0 = xpLog();
+      D.act('rv-relearn', { id: B });
+      await tick();
+      D.act('ls-quit');
+      assert.strictEqual(ses().review.on, '');
+      assert.ok(D.has('rv-relearn') && D.has('next'), 'the summary offers the relearn again');
+      assert.ok(D.stage.includes(App.esc(App.t('play.rv.relearned'))), 'A is relearned');
+      D.act('rv-relearn', { id: B });
+      await tick();
+      await playCards(B, true);
+      assert.strictEqual(xpLog(), x0, 'no state change left: no XP');
+      assert.strictEqual(S.data.progress[B].n, n0, 'no second SRS write');
+      D.press('Enter');
+      await tick();
+      assert.ok(!D.has('rv-relearn') && D.has('next'), 'summary: both relearned');
+      assert.ok(D.stage.includes('<p class="pl-rv-xp"><span class="badge accent">' + App.esc(App.t('play.rv.xp', { n: G.XP.reviewQ * 2 }))),
+        'the part 1 XP line counts the relearn XP');
+      assert.strictEqual(ses().part, 1);
+      assert.strictEqual(ses().xp, G.XP.reviewQ * 2, 'the session counts the relearn XP');
+    });
+
+    await atest('view map: chapters ready for their boss render (boss title of a bug)', async () => {
+      off(); off = null;
+      lite.forEach(l => { S.data.progress[l.id] = S.data.progress[l.id] || { s: 'known', n: 1, iv: 3, ef: 2.5, t: now, due: now + 3 * App.DAY }; });
+      off = playView.render(D.el, ['map']);
+      assert.ok(/class="btn pl-map-boss" href="#\/(bugs|clean)\//.test(D.root), 'a boss link');
+    });
+  } finally {
+    if (off) off();
+    App.shuffle = shuffle; App.onKey = onKey; G.markSeen = markSeen;
+  }
+}
+async function atest(name, fn) {
+  try { await fn(); passed++; console.log('  ✔ ' + name); }
+  catch (e) { failed++; console.log('  ✘ ' + name + '\n    ' + (e && e.message)); }
+}
+
+viewTests().catch(e => { failed++; console.log('  ✘ view tests: ' + (e && e.stack)); }).then(() => {
+  console.log('\n' + passed + ' passed, ' + failed + ' failed');
+  process.exit(failed ? 1 : 0);
+});

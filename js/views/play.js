@@ -1,12 +1,14 @@
 /*
  * View "play" (#/play): Trận tối, today's ~30-minute game session, phone first (spec 5.2 of
  * docs/superpowers/specs/2026-12-31-game-learning-design.md, plan docs/superpowers/plans/2026-12-31-game-learning.md).
- *   #/play       home: XP today / goal, streak, level, track picker, the 3 parts, start / continue, daily goal, reminder
+ *   #/play       home: XP today / goal, streak, level, track picker, the 3 parts, start / continue, daily goal, reminder,
+ *                nights played this week (N/5), the 12 badges
  *   #/play/map   track map (plan Task 11; a "coming soon" note until then)
  * Session (this device only, never synced): localStorage 'sjp.play.session' = {day, part, review, lesson, boss, xp};
  * part 0 = not started, 1-3 = in part N, 4 = done; another day starts fresh. The dashboard "Hôm nay" card reads its
  * {day, part}. XP, level, streak, goal and the next lesson come from App.game (js/core/game.js) only.
- * Parts: 1 Ôn nhanh (runReview), 2 Màn mới theo thẻ (runLesson: the lesson cut into cards, each with a recall action,
+ * Parts: 1 Ôn nhanh (runReview; a lesson graded 0 right can be relearned there with part 2's cards, "Học lại theo
+ * thẻ"), 2 Màn mới theo thẻ (runLesson: the lesson cut into cards, each with a recall action,
  * hearts + combo), 3 Boss phỏng vấn (runBoss: one interview question of the lesson, self-graded); then the run's
  * summary (renderEnd: XP, level, streak, new badges).
  * A part plugs in as PARTS[i].run(ctx), ctx = {el, ses, n, alive(), save(), next(), keys, act, stop}; keys(e) gets the
@@ -52,6 +54,8 @@
       'play.rv.right': 'Đúng rồi!', 'play.rv.wrong': 'Chưa đúng.', 'play.rv.next': 'Tiếp',
       'play.rv.g.known': 'Nhớ tốt', 'play.rv.g.review': 'Còn mơ hồ', 'play.rv.g.unknown': 'Đã quên', 'play.rv.xp': '+{n} XP',
       'play.rv.relearn': 'Học lại theo thẻ', 'play.rv.trackFail': 'Không tải được bài {track}, bỏ qua',
+      'play.rv.relearnHint': 'Chơi lại các thẻ của bài này ngay, không có thưởng bài mới.', 'play.rv.relearnTag': 'Học lại',
+      'play.rv.relearned': 'Đã học lại', 'play.rv.relearnDone': 'Học lại xong: {title}', 'play.rv.relearnBack': 'Quay lại ôn nhanh',
       'play.rv.done': 'Xong phần ôn nhanh', 'play.rv.left': 'Còn {n} bài đến hạn, để mai',
       'play.rv.none': 'Hôm nay không có bài học nào đến hạn.', 'play.rv.code': '{n} màn code đến hạn — làm trên máy tính',
       'play.rv.toPart': 'Sang phần {n}',
@@ -95,6 +99,15 @@
       'play.b.streak-30': 'Chuỗi 30 ngày', 'play.b.lessons-10': '10 bài học xong', 'play.b.lessons-50': '50 bài học xong',
       'play.b.lessons-100': '100 bài học xong', 'play.b.clean-queue': 'Ôn sạch hàng đợi', 'play.b.stars3-10': '10 màn 3 sao',
       'play.b.boss-1': 'Boss chương đầu tiên', 'play.b.chapter-1': 'Hoàn thành một chương', 'play.b.track-1': 'Hoàn thành một track',
+      'play.badges': 'Huy hiệu', 'play.badgeGot': 'Đã đạt', 'play.badgeNot': 'Chưa đạt:',
+      'play.bh.first-play': 'Chơi xong một trận tối', 'play.bh.streak-3': 'Đạt mục tiêu 3 ngày liền',
+      'play.bh.streak-7': 'Đạt mục tiêu 7 ngày liền', 'play.bh.streak-30': 'Đạt mục tiêu 30 ngày liền',
+      'play.bh.lessons-10': 'Học xong 10 bài', 'play.bh.lessons-50': 'Học xong 50 bài', 'play.bh.lessons-100': 'Học xong 100 bài',
+      'play.bh.clean-queue': 'Ôn hết bài đến hạn trong một trận', 'play.bh.stars3-10': 'Đạt 3 sao ở 10 màn code',
+      'play.bh.boss-1': 'Qua một boss chương (bug hoặc kata) trên máy tính', 'play.bh.chapter-1': 'Học xong mọi bài của một chương',
+      'play.bh.track-1': 'Học xong mọi bài của một track',
+      'play.week': 'Tuần này: {n}/{m} tối', 'play.weekAria': 'Tuần này đã chơi {n} trên {m} tối',
+      'play.weekHint': 'Mục tiêu {m} tối mỗi tuần, tính từ thứ Hai.',
     },
     en: {
       'play.title': 'Night run',
@@ -129,6 +142,8 @@
       'play.rv.right': 'Correct!', 'play.rv.wrong': 'Not quite.', 'play.rv.next': 'Next',
       'play.rv.g.known': 'Remembered', 'play.rv.g.review': 'A bit fuzzy', 'play.rv.g.unknown': 'Forgotten', 'play.rv.xp': '+{n} XP',
       'play.rv.relearn': 'Relearn with cards', 'play.rv.trackFail': 'Could not load the {track} lessons, skipped',
+      'play.rv.relearnHint': 'Replay this lesson’s cards now, with no new-lesson bonus.', 'play.rv.relearnTag': 'Relearn',
+      'play.rv.relearned': 'Relearned', 'play.rv.relearnDone': 'Relearned: {title}', 'play.rv.relearnBack': 'Back to the quick review',
       'play.rv.done': 'Quick review done', 'play.rv.left': '{n} due lessons left for tomorrow',
       'play.rv.none': 'No lessons are due today.', 'play.rv.code': '{n} code levels due — do them on a computer',
       'play.rv.toPart': 'On to part {n}',
@@ -172,6 +187,15 @@
       'play.b.streak-30': '30-day streak', 'play.b.lessons-10': '10 lessons done', 'play.b.lessons-50': '50 lessons done',
       'play.b.lessons-100': '100 lessons done', 'play.b.clean-queue': 'Review queue cleared', 'play.b.stars3-10': '10 three-star levels',
       'play.b.boss-1': 'First chapter boss', 'play.b.chapter-1': 'A chapter completed', 'play.b.track-1': 'A track completed',
+      'play.badges': 'Badges', 'play.badgeGot': 'Earned', 'play.badgeNot': 'Not yet:',
+      'play.bh.first-play': 'Finish one Night run', 'play.bh.streak-3': 'Reach your daily goal 3 days in a row',
+      'play.bh.streak-7': 'Reach your daily goal 7 days in a row', 'play.bh.streak-30': 'Reach your daily goal 30 days in a row',
+      'play.bh.lessons-10': 'Finish 10 lessons', 'play.bh.lessons-50': 'Finish 50 lessons', 'play.bh.lessons-100': 'Finish 100 lessons',
+      'play.bh.clean-queue': 'Clear every due review in one run', 'play.bh.stars3-10': 'Get 3 stars on 10 code levels',
+      'play.bh.boss-1': 'Beat a chapter boss (bug or kata) on a computer', 'play.bh.chapter-1': 'Finish every lesson of a chapter',
+      'play.bh.track-1': 'Finish every lesson of a track',
+      'play.week': 'This week: {n}/{m} nights', 'play.weekAria': 'Played {n} of {m} nights this week',
+      'play.weekHint': 'Goal: {m} nights a week, counted from Monday.',
     },
   });
 
@@ -321,12 +345,22 @@
   const comboMult = n => (n >= 5 ? 2 : n >= 3 ? 1.5 : 1);
   const HEARTS = 3;
   /** End of a part 2 level (spec 5.2, A2: XP only for a real state change). o = {fresh (no progress entry when the
-   *  part began), progress (has one now), status, due, hearts}. known: mark the lesson known (it is new, not known yet
-   *  or due); n: +XP.newLesson only when it was and still is new; h: +XP.noHeart with every heart left, only with
-   *  that status change (a lesson learned elsewhere meanwhile gets no bonus). */
+   *  part began), progress (has one now), status, due, hearts, relearn}. known: mark the lesson known (it is new, not
+   *  known yet or due); n: +XP.newLesson only when it was and still is new; h: +XP.noHeart with every heart left, only
+   *  with that status change (a lesson learned elsewhere meanwhile gets no bonus). relearn (part 1's "Học lại theo
+   *  thẻ"): the lesson is not new, so no bonus at all (n = h = 0); it is still marked known. */
   function levelEnd(o, XP) {
-    const known = o.status !== 'known' || !!o.due;
-    return { known, n: o.fresh && !o.progress ? XP.newLesson : 0, h: known && o.hearts >= HEARTS ? XP.noHeart : 0 };
+    const known = o.status !== 'known' || !!o.due, re = !!o.relearn;
+    return { known, n: o.fresh && !o.progress && !re ? XP.newLesson : 0, h: known && !re && o.hearts >= HEARTS ? XP.noHeart : 0 };
+  }
+  /** XP for an answer in "Học lại theo thẻ" (part 1 → part 2's cards of a lesson its review got 0 right; spec 5.2
+   *  Phần 1, A2). o = {gain (what part 2 pays: XP.cardQ × combo, 0 when wrong), paid (this relearn so far), asked,
+   *  reviewX (the review's questions and XP), status, due}. Pays only while the status change (→ known) is still ahead,
+   *  and the relearn in total never exceeds what a clean review pays (XP.reviewQ × asked − reviewX): failing a review on
+   *  purpose, then relearning, never beats passing it. Card reads pay nothing in a relearn (read before). */
+  function relearnGain(o, XP) {
+    if (!(o.gain > 0) || (o.status === 'known' && !o.due)) return 0;
+    return Math.max(0, Math.min(o.gain, XP.reviewQ * (+o.asked || 0) - (+o.reviewX || 0) - (+o.paid || 0)));
   }
   /** Part 3 boss (spec 5.2 Phần 3): the first id of a lesson's related list that is a question in the bank
    *  (rowOf(id) gives its light row), one not known yet (statusOf(id) !== 'known') first; '' when there is none. */
@@ -340,6 +374,17 @@
   function brief(a) {
     const m = /\*\*(?:Tóm tắt|Summary|TL;DR)\s*:?\s*\*\*[\s\S]*?(?=\n[ \t]*\n|\n###|$)/i.exec(String(a || ''));
     return m ? m[0].trim() : '';
+  }
+  /** Nights played this week (spec 2 "≥ 5 tối/tuần"): the days from this week's Monday to todayKey ('YYYY-MM-DD',
+   *  local day) with daily[day].play > 0 (logged once per finished run). Steps back from local noon, DST-safe as
+   *  js/core/game.js, so every time zone counts the same day keys; a bad key or no daily gives 0. */
+  const WEEK_NIGHTS = 5;
+  function weekNights(daily, todayKey) {
+    const t = Date.parse(todayKey + 'T12:00');
+    if (!obj(daily) || typeof todayKey !== 'string' || !isFinite(t) || App.dayKey(t) !== todayKey) return 0;
+    let n = 0;
+    for (let i = (new Date(t).getDay() + 6) % 7; i >= 0; i--) { const d = daily[App.dayKey(t - i * App.DAY)]; if (d && d.play > 0) n++; }
+    return n;
   }
   /** A lesson body's "### Liên hệ phỏng vấn" section(s) as markup ('' without one): the boss reference when the
    *  lesson has no interview question to load. */
@@ -438,7 +483,7 @@
     return new Set(Object.keys(count).filter(b => count[b] > 5));
   }
   App.play = { sessionFrom, quizItem, ics, pickReview, gradeReview, pickChecks, splitCards, assignChecks, deck, comboMult, levelEnd,
-    bossPick, selfGrade, brief, interviewPart, chapters, chapterState, pickBoss, hubs, cutLessons };
+    relearnGain, bossPick, selfGrade, brief, interviewPart, weekNights, chapters, chapterState, pickBoss, hubs, cutLessons };
 
   // ---------- session + prefs ----------
   const session = () => sessionFrom(lsGet(KEY), App.dayKey(Date.now()));
@@ -507,7 +552,33 @@
     return '<section class="card pl-goal" aria-labelledby="pl-goal-h"><h2 id="pl-goal-h">' + esc(t('goalTitle')) + '</h2>' +
       '<div class="chips" role="group" aria-label="' + esc(t('goalAria')) + '">' + App.game.GOALS.map(v =>
         '<button type="button" class="chip" data-goal="' + v + '" aria-pressed="' + (v === g) + '">' + esc(t('goalXp', { n: v })) + '</button>').join('') +
-      '</div><p class="muted small">' + esc(t('goalHint', { n: App.game.XP.goal })) + '</p></section>';
+      '</div><p class="muted small">' + esc(t('goalHint', { n: App.game.XP.goal })) + '</p>' + weekHtml() + '</section>';
+  }
+  // "Tuần này: N/5 tối" (spec 2: ≥ 5 nights a week) with a small bar
+  function weekHtml() {
+    const n = weekNights(App.store.data.daily, App.dayKey(Date.now())), m = WEEK_NIGHTS;
+    return '<div class="pl-week"><div class="pl-week-top"><b>' + esc(t('week', { n, m })) + '</b>' +
+        '<span class="muted small">' + esc(t('weekHint', { m })) + '</span></div>' +
+      '<div class="progress pl-week-bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + m + '" aria-valuenow="' + Math.min(n, m) +
+        '" aria-label="' + esc(t('weekAria', { n, m })) + '"><i class="' + (n >= m ? 'ok' : 'accent') + '" style="width:' +
+        Math.min(100, Math.round(n / m * 100)) + '%"></i></div></div>';
+  }
+  // the 12 badges of App.game.badges(): earned ones lit with their name, the others dimmed with how to earn them.
+  // Never markSeen here: only the run's summary celebrates (and marks) new badges.
+  function badgesHtml() {
+    const list = App.game.badges(), got = list.filter(b => b.got).length;
+    return '<section class="card pl-bdg" aria-labelledby="pl-bdg-h"><h2 id="pl-bdg-h">' + esc(t('badges')) +
+        ' <span class="pl-bdg-n">' + got + '/' + list.length + '</span></h2>' +
+      '<ul class="pl-bdg-grid">' + list.map(b => '<li class="pl-bdg-i' + (b.got ? ' is-got' : '') + '">' +
+        '<span class="pl-bdg-ic" aria-hidden="true">' + (BADGE_ICON[b.id] || '🏅') + '</span>' +
+        '<span class="pl-bdg-t"><b>' + esc(t('b.' + b.id)) + '</b><span class="pl-bdg-s">' +
+          (b.got ? esc(t('badgeGot')) : '<span class="pl-sr">' + esc(t('badgeNot')) + ' </span>' + esc(t('bh.' + b.id))) + '</span></span></li>').join('') +
+      '</ul></section>';
+  }
+  // PATH arrived (chapter badges need it): the badges again, no re-render of the page
+  function updateBadges() {
+    const s = rootEl && rootEl.querySelector('.pl-bdg');
+    if (s) s.outerHTML = badgesHtml();
   }
 
   // the part on screen leaves it: its own cleanup first (part 3 stops the mic, which saves the dictated answer)
@@ -545,7 +616,7 @@
           remindHtml(remindTime()) +
         '</div>' +
       '</section>' +
-      goalHtml(g);
+      goalHtml(g) + badgesHtml();
   }
   function homeKeys(e) {
     if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -594,22 +665,35 @@
   // indexes (fixed when first asked), res = its answers so far (true/false), g = its grade once graded (setStatus and XP
   // done), x = the XP it gave, clean = 1 once 'qclean' is logged. Saved after every answer: a reload resumes at the next
   // unanswered question and never grades a lesson twice. A track whose file does not load is skipped for this visit.
+  // "Học lại theo thẻ" (a lesson graded 0 right): part 2's cards for it (runLesson with ctx.rl), its card state in
+  // rl[id] (same fields as ses.lesson; done = 1 once finished), on = the lesson whose relearn is on screen (a reload
+  // resumes it); back to the next review lesson or the summary, once done or left midway (ls-quit: its state stays and
+  // its button resumes it, the XP cap included). session.part stays 1, ses.lesson is untouched.
   const GRADE_CLS = { known: 'ok', review: 'warn', unknown: 'bad' };
   const trackOfId = id => { const m = /^lesson-(.+)-\d+$/.exec(id); return m ? m[1] : ''; };
   // without the light index App.dueItems() sees no lessons (as js/views/review.js): never fix an empty queue or log 'qclean'
   const listOk = () => !!window.DATA_INDEX || App.hasData(['index']);
   function runReview(ctx) {
     const R = ctx.ses.review, G = App.game, failed = [];
-    ['q', 'res', 'g', 'x'].forEach(k => { if (!obj(R[k])) R[k] = {}; });
+    ['q', 'res', 'g', 'x', 'rl'].forEach(k => { if (!obj(R[k])) R[k] = {}; });
     const rows = {};
     App.lite('lessons').forEach(l => { rows[l.id] = l; });
     const trackOf = id => (rows[id] || {}).track || trackOfId(id);
     const lessonOf = id => (window.LESSONS || []).find(l => l.id === id);
-    let now = null;   // the question on screen: {id, l, qi, ans, it, picked}
+    let now = null, sub = null;   // now: the question on screen {id, l, qi, ans, it, picked}; sub: the relearn's context
 
-    ctx.act = (act, el) => { if (act === 'opt') pick(+el.dataset.opt); else if (act === 'rv-next') step(); };
+    ctx.act = (act, el) => {
+      if (sub) { if (sub.act) sub.act(act, el); } else if (act === 'opt') pick(+el.dataset.opt);
+      else if (act === 'rv-next') step(); else if (act === 'rv-relearn') relearn(el.dataset.id);
+    };
     ctx.keys = e => {
+      if (sub) { if (sub.keys) sub.keys(e); return; }
       if (/^[1-9]$/.test(e.key) && now && now.picked < 0) { e.preventDefault(); pick(+e.key - 1); return; }
+      if ((e.key === 'r' || e.key === 'R') && now) {
+        const b = ctx.el.querySelector('[data-act="rv-relearn"]');
+        if (b) { e.preventDefault(); b.click(); }
+        return;
+      }
       if ((e.key !== 'Enter' && e.key !== ' ') || (e.target && e.target.closest && e.target.closest('button, a, summary'))) return;
       const b = ctx.el.querySelector('[data-act="rv-next"], [data-act="next"]');
       if (b) { e.preventDefault(); b.click(); }
@@ -629,7 +713,9 @@
 
     const tracks = R.ids.filter(id => !R.g[id]).map(trackOf).filter((tr, i, a) => tr && a.indexOf(tr) === i);
     ctx.el.innerHTML = '<p class="muted" role="status">' + esc(t('rv.loading')) + '</p>';
-    Promise.all(tracks.map(tr => loadTrack(tr).then(ok => { if (!ok) failed.push(tr); }))).then(() => { if (ctx.alive()) step(); });
+    Promise.all(tracks.map(tr => loadTrack(tr).then(ok => { if (!ok) failed.push(tr); }))).then(() => {
+      if (ctx.alive()) { if (obj(R.rl[R.on]) && !R.rl[R.on].done) relearn(R.on); else step(); }
+    });
 
     const notes = () => failed.map(tr => '<p class="pl-note pl-warn" role="status"><span aria-hidden="true">⚠️</span> ' +
       esc(t('rv.trackFail', { track: App.topic(tr).name })) + '</p>').join('');
@@ -688,26 +774,50 @@
       G.setStatus(id, g);
       if (xp) G.award(xp);
     }
-    // 0 right: relearn the lesson. Plan Task 7 can route this into part 2's cards (no new-lesson XP); until then its page.
-    const relearn = id => '<a class="btn" href="#/learn/' + esc(encodeURIComponent(id)) + '">🃏 ' + esc(t('rv.relearn')) + '</a>';
+    // 0 right: "Học lại theo thẻ" replays part 2's cards for the lesson, here in part 1 (once: then a "relearned" badge)
+    const relearnBtn = (id, kbd) => ((R.rl[id] || {}).done ? '<span class="badge ok">✓ ' + esc(t('rv.relearned')) + '</span>'
+      : '<button type="button" class="btn" data-act="rv-relearn" data-id="' + esc(id) + '">🃏 ' + esc(t('rv.relearn')) + (kbd ? ' <kbd>R</kbd>' : '') + '</button>');
+    function relearn(id) {
+      const ans = R.res[id];
+      if (!R.g[id] || !Array.isArray(ans) || ans.some(Boolean)) return;
+      const L = obj(R.rl[id]) ? R.rl[id] : (R.rl[id] = {});
+      Object.assign(L, { id, track: trackOf(id) });
+      R.on = id;
+      now = null;
+      ctx.save();
+      const me = sub = { el: ctx.el, ses: ctx.ses, n: ctx.n, keys: null, act: null, save: ctx.save,
+        alive: () => ctx.alive() && sub === me, rl: { L, asked: ans.length, reviewX: R.x[id] || 0, back } };
+      runLesson(me);
+      if (ctx.el.getBoundingClientRect().top < 0) ctx.el.scrollIntoView({ block: 'start' });
+    }
+    // the relearn ends (or the player leaves it): the next review lesson, else the summary
+    function back() {
+      if (!sub) return;
+      sub = null;
+      R.on = '';
+      ctx.save();
+      step();
+      if (ctx.el.getBoundingClientRect().top < 0) ctx.el.scrollIntoView({ block: 'start' });
+    }
     function resultHtml(id) {
       const ans = R.res[id], right = ans.filter(Boolean).length, g = R.g[id];
       return '<p class="pl-rv-res"><span class="badge ' + GRADE_CLS[g] + '">' + right + '/' + ans.length + '</span> <b>' + esc(t('rv.g.' + g)) + '</b>' +
-        (R.x[id] ? ' <span class="badge accent">' + esc(t('rv.xp', { n: R.x[id] })) + '</span>' : '') + '</p>' + (right ? '' : '<p>' + relearn(id) + '</p>');
+        (R.x[id] ? ' <span class="badge accent">' + esc(t('rv.xp', { n: R.x[id] })) + '</span>' : '') + '</p>' +
+        (right ? '' : '<p class="pl-rv-re">' + relearnBtn(id, true) + '<span class="muted small">' + esc(t('rv.relearnHint')) + '</span></p>');
     }
     function summary() {
       now = null;
       const done = R.ids.filter(id => R.g[id]), left = App.dueItems({ kinds: ['lesson'] }).length;
       if (!left && !R.clean && listOk()) { R.clean = 1; ctx.save(); App.store.log('qclean'); }
       const code = App.review ? App.review.items().filter(x => x.kind === 'exercise') : [];
-      const xp = done.reduce((s, id) => s + (R.x[id] || 0), 0);
+      const xp = done.reduce((s, id) => s + (R.x[id] || 0) + (+(R.rl[id] || {}).xp || 0), 0);
       ctx.el.innerHTML = notes() +
         '<h2 class="pl-rv-h">' + esc(R.ids.length ? '✅ ' + t('rv.done') : t('reviewEmpty')) + '</h2>' +
         (done.length ? '<ul class="pl-rv-list">' + done.map(id => {
           const ans = R.res[id], right = ans.filter(Boolean).length;
           return '<li><span class="pl-rv-name">' + esc((rows[id] || lessonOf(id) || { title: id }).title) + '</span>' +
             '<span class="badge ' + GRADE_CLS[R.g[id]] + '" title="' + esc(t('rv.g.' + R.g[id])) + '">' + right + '/' + ans.length + '</span>' +
-            (right ? '' : relearn(id)) + '</li>';
+            (right ? '' : relearnBtn(id)) + '</li>';
         }).join('') + '</ul>' : '') +
         (xp ? '<p class="pl-rv-xp"><span class="badge accent">' + esc(t('rv.xp', { n: xp })) + '</span></p>' : '') +
         (left ? '<p class="muted">' + esc(t('rv.left', { n: left })) + '</p>'
@@ -728,8 +838,10 @@
   const inl = s => App.md(String(s)).replace(/^<p>|<\/p>$/g, '');
   const headHtml = h => App.md('### ' + h).replace(/^<h4>|<\/h4>$/g, '');   // inline, as the heading renders in the body
   const plain = s => String(s).replace(/\{\{|\}\}|\*\*/g, '');
+  // ctx.rl (part 1's "Học lại theo thẻ"): {L (the state, in ses.review.rl), asked, reviewX, back}: the same cards for a
+  // lesson already learned: no bonus (levelEnd relearn), card reads pay nothing, answers pay relearnGain; ends on back().
   function runLesson(ctx) {
-    const L = ctx.ses.lesson, G = App.game;
+    const RL = ctx.rl || null, L = RL ? RL.L : ctx.ses.lesson, G = App.game;
     let l = null, cards = [], as = { byCard: {}, tail: [] }, steps = [], now = null;   // now: the step on screen
 
     ctx.act = (act, el) => {
@@ -738,6 +850,7 @@
       else if (act === 'ls-go') go(false);
       else if (act === 'ls-again') go(true);
       else if (act === 'ls-retry') runLesson(ctx);
+      else if ((act === 'ls-back' || act === 'ls-quit') && RL) RL.back();   // ls-quit: leave a relearn midway (resumable)
     };
     ctx.keys = e => {
       if (/^[1-9]$/.test(e.key) && now && now.it && now.picked < 0) { e.preventDefault(); pick(+e.key - 1); return; }
@@ -747,7 +860,7 @@
         return;
       }
       if ((e.key !== 'Enter' && e.key !== ' ') || (e.target && e.target.closest && e.target.closest('button, a, summary'))) return;
-      const b = ctx.el.querySelector('[data-act="ls-flip"], [data-act="ls-go"], [data-act="next"]');
+      const b = ctx.el.querySelector('[data-act="ls-flip"], [data-act="ls-go"], [data-act="next"], [data-act="ls-back"]');
       if (b) { e.preventDefault(); b.click(); }
     };
 
@@ -768,7 +881,7 @@
         if (!ctx.alive()) return;
         l = ok ? App.lessons().find(x => x.id === L.id) : null;   // App.lessons(): body with its refs section
         if (!l) { note(t('rv.trackFail', { track: App.topic(track).name }), 'data-act="ls-retry"'); return; }
-        if (fastNet()) { const b = bossOf(l); if (b.topic) App.needTopics([b.topic]); }   // part 3's question file, early on a good network
+        if (!RL && fastNet()) { const b = bossOf(l); if (b.topic) App.needTopics([b.topic]); }   // part 3's question file, early on a good network
         cards = splitCards(l.body);
         as = assignChecks(cards, l.check || []);
         steps = deck(cards, as, L.again);
@@ -783,13 +896,19 @@
       L.hearts = h >= 0 && h <= HEARTS ? h : HEARTS;
       ['pos', 'combo', 'xp'].forEach(k => { L[k] = Math.max(0, Math.floor(+L[k]) || 0); });
     }
+    // the way on: part 3, or (relearn) back to part 1
+    const endBtn = () => '<button type="button" class="btn primary" data-act="' + (RL ? 'ls-back' : 'next') + '">' +
+      esc(RL ? t('rv.relearnBack') : t('rv.toPart', { n: 3 })) + ' <kbd>Enter</kbd></button>';
+    // a relearn is optional: a way back to part 1 on every card and question (its state stays, the button resumes it).
+    // Its own act, not ls-back, so Enter (which clicks ls-go / ls-flip / ls-back) never leaves by accident.
+    const quitHtml = () => (RL ? '<p class="pl-rl-quit"><button type="button" class="btn ghost sm" data-act="ls-quit">↩ ' +
+      esc(t('rv.relearnBack')) + '</button></p>' : '');
     // part 2 cannot run (no lesson list, no lesson left, its file did not load): say so, never hang
     function note(msg, retry) {
       now = null;
       ctx.el.innerHTML = (retry ? '<p class="pl-note pl-warn" role="alert"><span aria-hidden="true">⚠️</span> ' : '<p class="pl-note" role="status">') +
         esc(msg) + '</p><div class="row">' + (retry ? '<button type="button" class="btn" ' + retry + '>↻ ' + esc(t('ls.retry')) + '</button>' : '') +
-        '<button type="button" class="btn primary" data-act="next">' + esc(t('rv.toPart', { n: 3 })) + ' <kbd>Enter</kbd></button></div>' +
-        '<p class="muted small pl-kbd">' + t('partKbd') + '</p>';
+        endBtn() + '</div><p class="muted small pl-kbd">' + t('partKbd') + '</p>';
     }
     const head = ci => cards[ci].heading || l.title;   // the intro card is named after the lesson
     const cardOf = qi => { for (const k in as.byCard) if (as.byCard[k].indexOf(qi) >= 0) return +k; return -1; };
@@ -800,7 +919,7 @@
     function hud() {
       const m = comboMult(L.combo), i = Math.min(L.pos, steps.length), n = steps.length;
       return '<div class="pl-ls-hud"><span class="pl-ls-name">' + esc(App.topic(l.track).name + ' · ' + t('lessonN', { n: l.order }) + ': ' + l.title) + '</span>' +
-        '<span class="pl-ls-stats">' + heartsHtml() +
+        '<span class="pl-ls-stats">' + (RL ? '<span class="badge">🃏 ' + esc(t('rv.relearnTag')) + '</span>' : '') + heartsHtml() +
           (m > 1 ? '<span class="badge warn">' + esc(t('ls.combo', { m: App.lang === 'en' ? m : String(m).replace('.', ',') })) + '</span>' : '') +
           (L.xp ? '<span class="badge accent">' + esc(t('rv.xp', { n: L.xp })) + '</span>' : '') + '</span></div>' +
         '<div class="progress pl-ls-bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + n + '" aria-valuenow="' + i +
@@ -821,7 +940,7 @@
           '<div class="pl-opts">' + it.options.map((o, j) => '<button type="button" class="btn pl-opt" data-act="opt" data-opt="' + j + '"><b>' +
             String.fromCharCode(65 + j) + '.</b> <span>' + inl(o) + '</span></button>').join('') + '</div>' +
           '<div class="pl-explain"></div>' +
-          '<p class="muted small pl-kbd">' + t('rv.kbd') + '</p>';
+          '<p class="muted small pl-kbd">' + t('rv.kbd') + '</p>' + quitHtml();
         return;
       }
       const ci = s.c, card = cards[ci];
@@ -842,11 +961,11 @@
           ? '<button type="button" class="btn primary" data-act="ls-go">' + esc(t(hasQ ? 'ls.check' : card.extra ? 'rv.next' : 'ls.got')) + ' <kbd>Enter</kbd></button>' +
             (canAgain ? '<button type="button" class="btn" data-act="ls-again">' + esc(t('ls.again')) + ' <kbd>R</kbd></button>' : '')
           : '<button type="button" class="btn primary" data-act="ls-flip">' + esc(t('ls.flip')) + ' <kbd>Space</kbd></button>') + '</div>' +
-        '<p class="muted small pl-kbd">' + (open ? t(canAgain ? 'ls.kbdBack' : 'partKbd') : t('ls.kbdFront')) + '</p>';
+        '<p class="muted small pl-kbd">' + (open ? t(canAgain ? 'ls.kbdBack' : 'partKbd') : t('ls.kbdFront')) + '</p>' + quitHtml();
       const b = ctx.el.querySelector('[data-act="ls-go"], [data-act="ls-flip"]');
       if (b) b.focus({ preventScroll: true });
     }
-    // XP.cardQ × combo for a right answer; a wrong one costs a heart (none left: the player still goes on)
+    // XP.cardQ × combo for a right answer (relearn: relearnGain); a wrong one costs a heart (none left: the player still goes on)
     function pick(j) {
       const s = steps[L.pos], q = now;
       if (!s || s.q == null || !q || !q.it || q.picked >= 0 || L.ans[s.q] != null || !(j >= 0 && j < q.it.options.length)) return;
@@ -854,8 +973,9 @@
       const ok = j === q.it.answer, lost = !ok && L.hearts > 0;
       let gain = 0;
       L.ans[s.q] = ok;
-      if (ok) { L.combo++; gain = Math.round(G.XP.cardQ * comboMult(L.combo)); L.xp += gain; ctx.ses.xp += gain; }
-      else { L.combo = 0; if (lost) L.hearts--; }
+      if (ok) { L.combo++; gain = Math.round(G.XP.cardQ * comboMult(L.combo)); } else { L.combo = 0; if (lost) L.hearts--; }
+      if (RL) gain = relearnGain({ gain, paid: L.xp, asked: RL.asked, reviewX: RL.reviewX, status: App.store.getStatus(L.id), due: App.store.isDue(L.id) }, G.XP);
+      L.xp += gain; ctx.ses.xp += gain;
       ctx.save();
       if (gain) G.award(gain);
       ctx.el.querySelector('.pl-ls-top').innerHTML = hud();
@@ -875,7 +995,7 @@
       if (!s || (s.q != null && L.ans[s.q] == null)) return;
       let paid = 0;
       if (s.q == null && cards[s.c] && !cards[s.c].extra) {
-        if (L.read.indexOf(s.c) < 0) { L.read.push(s.c); paid = G.XP.card; L.xp += paid; ctx.ses.xp += paid; }
+        if (L.read.indexOf(s.c) < 0) { L.read.push(s.c); paid = RL ? 0 : G.XP.card; L.xp += paid; ctx.ses.xp += paid; }
         if (again && !s.again && L.again.indexOf(s.c) < 0) { L.again.push(s.c); steps = deck(cards, as, L.again); }   // inserted after pos
       }
       L.pos++;
@@ -885,10 +1005,12 @@
       if (ctx.el.getBoundingClientRect().top < 0) ctx.el.scrollIntoView({ block: 'start' });
     }
     // end of the level: the lesson is learned (SRS schedules its review), +XP.newLesson the first time, +XP.noHeart
+    // (relearn: known again, no bonus)
     function finish() {
       now = null;
       if (!L.done) {
-        const S = App.store, e = levelEnd({ fresh: !!L.fresh, progress: !!S.data.progress[L.id], status: S.getStatus(L.id), due: S.isDue(L.id), hearts: L.hearts }, G.XP);
+        const S = App.store, e = levelEnd({ fresh: !!L.fresh, relearn: !!RL, progress: !!S.data.progress[L.id], status: S.getStatus(L.id),
+          due: S.isDue(L.id), hearts: L.hearts }, G.XP);
         L.bonus = { n: e.n, h: e.h };
         const b = e.n + e.h;
         L.done = 1; L.xp += b; ctx.ses.xp += b;
@@ -898,7 +1020,7 @@
       }
       const B = obj(L.bonus) ? L.bonus : {}, qs = steps.filter(s => s.q != null && l.check[s.q]).map(s => s.q);
       const wrong = qs.filter(qi => L.ans[qi] === false), right = qs.filter(qi => L.ans[qi] === true).length;
-      ctx.el.innerHTML = '<h2 class="pl-rv-h">✅ ' + esc(t('ls.done', { title: l.title })) + '</h2>' +
+      ctx.el.innerHTML = '<h2 class="pl-rv-h">✅ ' + esc(t(RL ? 'rv.relearnDone' : 'ls.done', { title: l.title })) + '</h2>' +
         '<p class="pl-rv-res"><span class="badge">' + esc(t('ls.cards', { n: cards.filter(c => !c.extra).length })) + '</span>' +
           (qs.length ? '<span class="badge ' + (wrong.length ? 'warn' : 'ok') + '">' + esc(t('ls.right', { r: right, n: qs.length })) + '</span>' : '') +
           heartsHtml() + '</p>' +
@@ -912,7 +1034,7 @@
         }).join('') + '</ol>' : qs.length ? '<p class="pl-rv-clean">' + esc(t('ls.allRight')) + '</p>' : '') +
         ((l.exercises || []).length ? '<p class="pl-rv-code"><span aria-hidden="true">💻</span> <a href="#/learn/' + esc(encodeURIComponent(l.id)) + '">' +
           esc(t('ls.code')) + '</a></p>' : '') +
-        '<div class="row"><button type="button" class="btn primary" data-act="next">' + esc(t('rv.toPart', { n: 3 })) + ' <kbd>Enter</kbd></button></div>' +
+        '<div class="row">' + endBtn() + '</div>' +
         '<p class="muted small pl-kbd">' + t('partKbd') + '</p>';
     }
   }
@@ -1215,8 +1337,8 @@
     }).join('<span class="pl-map-link" aria-hidden="true">─</span>');
     const bossHtml = boss
       ? '<a class="btn pl-map-boss' + (bossReady ? '' : ' pl-map-boss-off') + '" href="' + (boss.kind === 'clean' ? '#/clean/' : '#/bugs/') +
-        esc(encodeURIComponent(boss.id)) + '" aria-label="' + esc(t(bossReady ? 'map.bossReady' : 'map.bossWait', { title: bossTitle(boss.id, liteBugs) })) + '">' +
-        '<span aria-hidden="true">' + (boss.kind === 'clean' ? '♻️' : '👾') + '</span> ' + esc(t('map.boss', { title: bossTitle(boss.id, liteBugs) })) + '</a>'
+        esc(encodeURIComponent(boss.id)) + '" aria-label="' + esc(t(bossReady ? 'map.bossReady' : 'map.bossWait', { title: bugTitle(boss.id, liteBugs) })) + '">' +
+        '<span aria-hidden="true">' + (boss.kind === 'clean' ? '♻️' : '👾') + '</span> ' + esc(t('map.boss', { title: bugTitle(boss.id, liteBugs) })) + '</a>'
       : '<span class="pl-map-boss pl-map-boss-off">' + esc(t('map.noBoss')) + '</span>';
     return '<div class="pl-map-chapter pl-map-' + state + '" role="listitem" aria-label="' +
       esc(head + ch.title + ', ' + stateLabel + ', ' + known + '/' + total + ' bài') + '">' +
@@ -1293,7 +1415,7 @@
         App.game.newBadges();
         renderHome();
         // the next lesson follows the learning path (pathdata is not in this route): recompute that row once it is in
-        if (!window.PATH) App.need(['pathdata']).then(() => { if (g === gen && window.PATH) updateLesson(); });
+        if (!window.PATH) App.need(['pathdata']).then(() => { if (g === gen && window.PATH) { updateLesson(); updateBadges(); } });
       }
       return () => {
         gen++;
