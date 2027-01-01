@@ -27,16 +27,16 @@ Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
 
-Đã THÊM 17 step (048–064) vào `js/data/steps-spring.js`; không sửa step cũ, không sửa file khác.
+Đã THÊM 17 step (047–063) vào `js/data/steps-spring.js`; không sửa step cũ, không sửa file khác.
 
 | Bài | Tổng step | predict | order | tapline | blank | id |
 |---|---|---|---|---|---|---|
-| lesson-spring-023 | 2 | 0 | 0 | 1 | 1 | 048 blank, 049 tapline |
-| lesson-spring-024 | 2 | 1 | 1 | 0 | 0 | 050 order, 051 predict |
-| lesson-spring-025 | 3 | 0 | 1 | 1 | 1 | 052 order, 053 blank, 054 tapline |
-| lesson-spring-026 | 4 | 1 | 1 | 1 | 1 | 055 order, 056 blank, 057 tapline, 058 predict |
-| lesson-spring-027 | 2 | 0 | 0 | 1 | 1 | 059 blank, 060 tapline |
-| lesson-spring-028 | 4 | 2 | 1 | 1 | 0 | 061 order, 062 tapline, 063 predict, 064 predict |
+| lesson-spring-023 | 2 | 0 | 0 | 1 | 1 | 047 blank, 048 tapline |
+| lesson-spring-024 | 2 | 1 | 1 | 0 | 0 | 049 order, 050 predict |
+| lesson-spring-025 | 3 | 0 | 1 | 1 | 1 | 051 order, 052 blank, 053 tapline |
+| lesson-spring-026 | 4 | 1 | 1 | 1 | 1 | 054 order, 055 blank, 056 tapline, 057 predict |
+| lesson-spring-027 | 2 | 0 | 0 | 1 | 1 | 058 blank, 059 tapline |
+| lesson-spring-028 | 4 | 2 | 1 | 1 | 0 | 060 order, 061 tapline, 062 predict, 063 predict |
 
 Tổng: 17 step = predict 4 + order 4 + tapline 5 + blank 4. Mỗi bài 2–4 step, đủ 4 type; predict rải 0:4, 1:8, 2:4, 3:4 (20 predict/file, 1 chiếm 40% = ngưỡng).
 
