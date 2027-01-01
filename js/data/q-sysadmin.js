@@ -698,4 +698,761 @@ Tôi dùng Ansible với inventory theo env/ role, role common/ app/ db, module 
   ],
   tags: ['Ansible', 'configuration management', 'idempotency', 'vault', 'drift', 'automation']
 },
+{
+  id: 'sysadmin-009',
+  topic: 'sysadmin',
+  level: 'mid',
+  q: 'Người dùng báo "không vào được mạng/website". Bạn loại trừ từng tầng (link, IP/DHCP, gateway, DNS, firewall, proxy) thế nào với lệnh ip a, ip r, ping, traceroute/tracert, nslookup/dig, curl -v, và cái gì nên hỏi người dùng trước?',
+  a: `**Tóm tắt:** Khi người dùng nói "không vào được mạng", đừng đoán ngay. Hỏi trước: có mọi người hay chỉ mình họ, website nào, từ lúc nào, có đổi gì (cáp, VPN, proxy, DNS), có vào được website khác không, có thông báo lỗi gì. Sau đó loại trừ từ gần máy tới xa: link layer (ip a, ip link, ethtool), IP/DHCP (ip a, ip r, DHCP lease), gateway (ping gateway), routing (ip r, traceroute), DNS (nslookup/dig), firewall (iptables/nftables, security group), proxy (env proxy, curl -v). Mỗi bước có lệnh cụ thể và cách đọc kết quả.
+
+### Hiểu nhanh
+Hãy tưởng tượng bạn đi từ nhà đến công ty: đầu tiên kiểm tra xe có nổ máy (link), rồi có địa chỉ nhà (IP), có bản đồ đường (gateway/route), có biết tên công ty (DNS), có bị cổng bảo vệ chặn (firewall), có phải đi qua trạm trung chuyển (proxy). Nếu xe không nổ, không cần kiểm tra bản đồ.
+
+### Thuật ngữ (giải thích từ gốc)
+- **Link layer**: lớp vật lý/data-link; cáp, switch port, Wi-Fi association. ip link show và ethtool cho biết link up/down, speed/duplex.
+- **DHCP**: máy xin IP/gateway/DNS từ server; lease có thời hạn. Nếu không có IP, DHCP có thể fail (không reach server, VLAN sai, scope hết).
+- **Gateway**: router đầu tiên máy gửi traffic ra ngoài subnet. Nếu ping gateway fail, vấn đề ở link/IP/gateway.
+- **DNS**: phân giải tên miền thành IP. Nếu ping IP được nhưng tên miền không, DNS fail.
+- **Firewall**: lọc packet theo rule. Có thể chặn theo port/protocol/IP.
+- **Proxy**: máy trung gian HTTP/HTTPS; nếu env HTTP_PROXY set sai, curl fail nhưng ping OK.
+- **traceroute/tracert**: hiện từng hop từ máy đến đích; giúp xác định đâu bị drop.
+- **curl -v**: hiển thị chi tiết TLS/DNS/HTTP, hữu ích xác định proxy/TLS.
+
+### Những gì hỏi người dùng trước
+1. Có bao nhiêu người bị? (1 người vs nhiều người → client vs network)
+2. Website nào? (một site vs mọi site)
+3. Từ lúc nào? (sau thay đổi nào)
+4. Có đổi gì? (cáp, VPN, proxy, DNS, captive portal)
+5. Có vào được website khác/IP khác không?
+6. Thông báo lỗi: "DNS_PROBE_FINISHED_NXDOMAIN", timeout, 403, certificate error.
+7. Có dùng VPN/proxy doanh nghiệp không?
+
+### Bước 1: link layer
+~~~bash
+ip link show
+ip a
+ethtool eth0 | grep -i "link detected\|speed\|duplex"
+~~~
+- ip link: state UP/DOWN, LOWER_UP (có carrier). Nếu DOWN → kiểm tra cáp/switch port/Wi-Fi.
+- ip a: có IP không? Nếu không có IP → DHCP fail (bước 2).
+- ethtool: speed/duplex; mismatch duplex có thể gây chậm/loss.
+
+### Bước 2: IP/DHCP
+~~~bash
+ip a show eth0
+cat /var/lib/dhcp/dhclient.leases 2>/dev/null | tail -20
+journalctl -u NetworkManager -n 50 --no-pager
+~~~
+- Nếu IP 169.254.x.x (APIPA) → DHCP fail, máy tự gán link-local. Kiểm tra DHCP server, VLAN, scope.
+- Nếu IP tĩnh sai subnet → sửa cấu hình.
+- DHCP lease: xem thời hạn, server cấp. Nếu hết hạn và không renew → DHCP server unreachable.
+
+### Bước 3: gateway
+~~~bash
+ip r
+ping -c 4 <gateway_ip>
+~~~
+- ip r: default via <gateway>. Nếu không có default route → DHCP không cấp gateway hoặc config sai.
+- ping gateway: nếu fail → link/switch/VLAN/gateway down. Nếu OK → tiếp.
+
+### Bước 4: DNS
+~~~bash
+nslookup example.com
+dig +short example.com
+dig @8.8.8.8 example.com
+cat /etc/resolv.conf
+~~~
+- nslookup: nếu NXDOMAIN → tên không tồn tại hoặc DNS server sai.
+- dig @8.8.8.8: bypass local DNS; nếu OK thì DNS local sai.
+- resolv.conf: nameserver có đúng không? (DHCP cấp hay tĩnh)
+
+### Bước 5: firewall
+~~~bash
+sudo nft list ruleset 2>/dev/null || sudo iptables -L -n -v
+sudo ss -tlnp | grep -E ":80|:443"
+~~~
+- Kiểm tra OUTPUT/FORWARD chain có DROP không.
+- Nếu ping OK nhưng HTTP fail → firewall có thể chặn port 80/443.
+
+### Bước 6: proxy
+~~~bash
+env | grep -i proxy
+curl -v https://example.com 2>&1 | head -30
+~~~
+- HTTP_PROXY/HTTPS_PROXY set sai → curl fail. Test với --noproxy '*' để bypass.
+- curl -v: xem resolving, connecting, TLS handshake, HTTP response.
+
+### Bước 7: traceroute
+~~~bash
+traceroute -n example.com
+# Windows:
+tracert example.com
+~~~
+- Hop nào timeout? Nếu hop đầu (gateway) timeout → local. Nếu giữa đường → ISP. Nếu cuối → server.
+
+### Bảng quyết định
+| Triệu chứng | Nguyên nhân thường | Lệnh đầu |
+|---|---|---|
+| Không IP / 169.254 | DHCP fail | ip a, journalctl NetworkManager |
+| IP OK, ping gateway fail | link/switch/gateway | ip link, ethtool, ping gw |
+| Ping IP OK, tên miền fail | DNS | nslookup, dig @8.8.8.8 |
+| Ping/ DNS OK, HTTP fail | firewall/proxy/TLS | curl -v, nft list |
+| Một hop giữa đường timeout | routing/ISP | traceroute |
+
+### Lỗi hay gặp
+1. Chỉ ping google.com rồi kết luận "mạng OK" — ping dùng ICMP, firewall có thể chặn ICMP nhưng HTTP OK, hoặc ngược lại.
+2. Quên kiểm tra proxy env — curl fail nhưng browser OK vì browser dùng proxy khác.
+3. Không hỏi người dùng — mất thời gian kiểm tra máy khi vấn đề là server.
+4. Sửa DNS khi vấn đề là link — không hiệu quả.
+5. Không kiểm tra VLAN/port switch — máy cắm sai VLAN.
+
+### Ví dụ đời thực
+Triệu chứng: nhân viên HƯ CẤU báo "không vào được intranet" từ sáng. Hỏi: chỉ anh ấy, từ 8h, sau khi cắm lại cáp. Điều tra: ip a thấy IP 169.254.x.x; journalctl NetworkManager báo "DHCPDISCOVER ... no DHCPOFFERS"; ethtool link detected yes. Cáp OK nhưng switch port thuộc VLAN guest (không có DHCP server cho VLAN đó). Xử lý: chuyển port về VLAN employee, renew DHCP (nmcli con down/up), kiểm tra ip a có IP đúng, ping gateway, nslookup intranet, curl -v intranet. Kết quả: truy cập khôi phục trong 8 phút; sau đó thêm labeling port và checklist khi cắm lại cáp.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi bắt đầu bằng hỏi người dùng để xác định phạm vi: một người hay nhiều, site nào, từ khi nào, có thay đổi gì. Sau đó loại trừ từ gần đến xa: link (ip link, ethtool), IP/DHCP (ip a, lease, journal), gateway (ip r, ping), DNS (nslookup, dig, resolv.conf), firewall (nft/iptables, ss), proxy (env, curl -v), và traceroute để xác định hop fail. Mỗi bước có lệnh cụ thể; tôi không đoán trước khi có bằng chứng. Tôi cũng kiểm tra VLAN/port switch khi DHCP fail. Với nhiều người bị cùng lúc, tôi tập trung vào hạ tầng (switch, DHCP, DNS) thay vì client.
+
+> Senior tip: "Không vào được mạng" là triệu chứng, không phải nguyên nhân. Hãy có checklist từ L1 đến L7 và hỏi người dùng trước; 5 phút hỏi đúng câu có thể tiết kiệm 1 giờ debug sai hướng.
+`,
+  follow: [
+    'Bạn phân biệt vấn đề client với vấn đề mạng doanh nghiệp như thế nào?',
+    'Khi nào dùng traceroute thay vì ping, và limitation của traceroute?',
+    'Bạn xử lý thế nào khi DHCP server ở VLAN khác và relay fail?'
+  ],
+  tags: ['network', 'troubleshooting', 'DHCP', 'DNS', 'firewall', 'proxy']
+},
+{
+  id: 'sysadmin-010',
+  topic: 'sysadmin',
+  level: 'mid',
+  q: 'DHCP: giải thích quá trình DORA, scope, lease time, reservation, DHCP relay (ip helper-address) khi khác VLAN, hết IP trong scope, rogue DHCP và DHCP snooping.',
+  a: `**Tóm tắt:** DHCP cấp IP tự động qua 4 bước DORA (Discover, Offer, Request, Acknowledge). Scope là dải IP được cấp; lease time là thời hạn thuê; reservation là IP cố định cho MAC. Khi client và DHCP server khác VLAN, cần DHCP relay (ip helper-address) forward broadcast. Hết IP trong scope → client nhận 169.254 (APIPA) hoặc fail. Rogue DHCP (server giả) cấp IP sai → dùng DHCP snooping để chỉ tin server hợp lệ.
+
+### Hiểu nhanh
+Hãy tưởng tượng DHCP là "quầy cấp số thứ tự" trong bệnh viện: bệnh nhân (client) hét "ai cấp số?" (Discover, broadcast), quầy trả lời "tôi cấp số 42" (Offer), bệnh nhân nói "tôi nhận 42" (Request), quầy xác nhận "OK, 42 là của bạn 8 tiếng" (Acknowledge). Nếu quầy ở tầng khác (VLAN khác), cần người chuyển lời (relay). Nếu số hết, bệnh nhân không được phục vụ. Nếu có quầy giả cấp số sai, bệnh nhân bị lạc.
+
+### Thuật ngữ (giải thích từ gốc)
+- **DORA**: 4 bước handshake DHCP. Discover (broadcast), Offer (unicast/broadcast), Request (broadcast), Acknowledge (unicast/broadcast).
+- **Scope**: dải IP được cấp cho một subnet/VLAN, ví dụ 10.0.10.100-10.0.10.200.
+- **Lease time**: thời hạn IP được thuê; client renew ở 50% thời gian (T1), rebinding ở 87.5% (T2). Hết lease → mất IP.
+- **Reservation**: IP cố định cho MAC cụ thể, vẫn qua DHCP (khác static IP).
+- **DHCP relay / ip helper-address**: router forward DHCP broadcast từ client đến DHCP server (unicast) và trả reply về client.
+- **APIPA**: 169.254.0.0/16 tự gán khi DHCP fail (Windows/Linux).
+- **Rogue DHCP**: server DHCP không được phép, cấp IP/DNS/gateway sai.
+- **DHCP snooping**: switch feature chỉ cho phép DHCP server trên port trusted; drop DHCP Offer từ untrusted port.
+
+### Quá trình DORA (chi tiết)
+1. **Discover**: client broadcast (255.255.255.255:67) "tôi cần IP", kèm MAC.
+2. **Offer**: DHCP server trả IP đề xuất + subnet mask, gateway, DNS, lease time.
+3. **Request**: client broadcast "tôi chọn IP này" (để các server khác biết).
+4. **Acknowledge**: server xác nhận, client cấu hình IP.
+
+Sau ACK, client có IP. Renewal ở T1 (50% lease) bằng unicast Request đến server; nếu fail, rebinding broadcast ở T2.
+
+### Scope, lease, reservation
+- Scope nên chừa IP cho server tĩnh, gateway, broadcast. Ví dụ /24 (254 IP): scope 100-200 (101 IP), gateway .1, server .10-.50, broadcast .255.
+- Lease time: LAN thường 8-24h; Wi-Fi khách ngắn hơn (1-2h) để xoay IP. Quá ngắn → traffic renew nhiều; quá dài → IP bị giữ khi máy rời.
+- Reservation: cho máy cần IP ổn định (printer, server) nhưng vẫn quản lý qua DHCP (dễ audit, đổi subnet).
+
+### DHCP relay (khác VLAN)
+Client broadcast không qua router. Nếu DHCP server ở VLAN khác, router phải forward:
+~~~text
+interface Vlan10
+ ip helper-address 10.0.0.5
+~~~
+- helper-address trỏ đến DHCP server. Router nhận DHCP Discover broadcast, forward unicast đến server; server reply unicast về router, router broadcast/unicast về client.
+- Cần cả hai chiều: forward request và trả reply. Nếu chỉ forward một chiều, client không nhận ACK.
+- Nhiều helper-address: có thể redundancy (2 DHCP server).
+
+### Hết IP trong scope
+- Client gửi Discover, server không có IP free → không Offer (hoặc Offer với NAK).
+- Client retry rồi tự gán APIPA (169.254.x.x) → "không vào mạng".
+- Kiểm tra: DHCP server log, scope utilization, lease expired nhưng chưa release.
+- Xử lý: mở rộng scope, giảm lease time, dọn lease cũ, thêm server.
+
+### Rogue DHCP và DHCP snooping
+- Rogue: máy lạ chạy dnsmasq/ICS cấp IP sai → client nhận gateway/DNS sai → traffic bị redirect/intercept.
+- DHCP snooping: switch chỉ cho phép DHCP server trên port trusted (uplink tới DHCP server). Port untrusted drop DHCP Offer/ACK.
+~~~text
+ip dhcp snooping
+ip dhcp snooping vlan 10,20
+interface GigabitEthernet0/1
+ ip dhcp snooping trust   ! port tới DHCP server
+~~~
+- Kết hợp với Dynamic ARP Inspection (DAI) và IP Source Guard để chống ARP spoofing/IP spoofing.
+
+### Lỗi hay gặp
+1. Quên helper-address trên router → client khác VLAN không nhận IP.
+2. Scope quá nhỏ cho số máy → hết IP giờ cao điểm.
+3. Lease time quá dài → IP bị giữ, hết IP sớm.
+4. Rogue DHCP từ laptop cắm nhầm → dùng snooping.
+5. Reservation sai MAC (typo) → máy nhận IP khác.
+
+### Ví dụ đời thực
+Triệu chứng: văn phòng HƯ CẤU, sau khi thêm 50 laptop mới, 30 máy không vào mạng, ip a thấy 169.254.x.x. Điều tra: DHCP server scope 10.0.10.100-150 (51 IP), đã cấp hết (lease 24h). Lease utilization 100%. Xử lý: mở rộng scope 100-200, giảm lease xuống 8h cho Wi-Fi, dọn lease máy cũ; sau 10 phút máy mới nhận IP. Sau đó thêm monitoring scope utilization >80% alert. Rogue: một nhân viên cắm router cá nhân cấp DHCP sai → DHCP snooping phát hiện drop Offer từ port untrusted, log cảnh báo.
+
+### Trả lời mẫu khi phỏng vấn
+DHCP cấp IP qua DORA: Discover broadcast, Offer, Request, Acknowledge. Scope là dải IP; lease time thời hạn thuê; reservation IP cố định cho MAC. Khi khác VLAN, router forward broadcast qua ip helper-address (helper-address trỏ DHCP server). Hết IP → client nhận APIPA 169.254, kiểm tra scope utilization và lease. Rogue DHCP cấp IP sai → DHCP snooping chỉ cho phép server trên port trusted. Tôi cũng theo dõi scope utilization, đặt lease phù hợp, và dọn lease cũ.
+
+> Senior tip: DHCP là "điểm vào" của mọi thiết bị; scope utilization và lease time là hai số phải theo dõi. Rogue DHCP khó phát hiện bằng mắt — DHCP snooping + log là cần thiết cho mạng doanh nghiệp.
+`,
+  follow: [
+    'Khác nhau giữa static IP và DHCP reservation là gì?',
+    'DHCP snooping cần những điều kiện gì trên switch?',
+    'Bạn xử lý thế nào khi DHCP relay có redundancy và một server down?'
+  ],
+  tags: ['DHCP', 'DORA', 'VLAN', 'relay', 'snooping', 'IP']
+},
+{
+  id: 'sysadmin-011',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'VLAN và trunk 802.1Q: tách mạng nhân viên/khách/server/camera, inter-VLAN routing (router-on-a-stick vs L3 switch), native VLAN mismatch, VLAN hopping và cách phòng.',
+  a: `**Tóm tắt:** VLAN (Virtual LAN, IEEE 802.1Q) tách broadcast domain bằng tag 4 byte trong frame Ethernet. Trunk mang nhiều VLAN giữa switch/router. Inter-VLAN routing: router-on-a-stick (một router, subinterface per VLAN) hoặc L3 switch (SVI, routing hardware). Native VLAN mismatch gây frame bị drop/tag sai. VLAN hopping (double tagging) khai thác native VLAN; phòng bằng native VLAN không dùng, prune trunk, port security, disable DTP.
+
+### Hiểu nhanh
+Hãy tưởng tượng một tòa nhà có nhiều phòng (VLAN): nhân viên, khách, server, camera. VLAN là "tường ảo" chia mạng thành phòng riêng dù dùng chung switch. Trunk là "hành lang" mang nhiều phòng giữa các switch. Inter-VLAN routing là "cửa nối" giữa phòng (router hoặc L3 switch). Native VLAN mismatch là "sai nhãn cửa"; VLAN hopping là "đi lách qua nhãn sai".
+
+### Thuật ngữ (giải thích từ gốc)
+- **VLAN (802.1Q)**: thêm tag 4 byte (TPID 0x8100 + PCP/DEI + VID 12 bit) vào Ethernet frame để xác định VLAN (1-4094).
+- **Access port**: port thuộc một VLAN, không tag (untagged) — endpoint (PC, camera).
+- **Trunk port**: port mang nhiều VLAN, tag frame (trừ native VLAN).
+- **Native VLAN**: VLAN không tag trên trunk (mặc định VLAN 1). Frame native đi "trần" (untagged).
+- **SVI (Switch Virtual Interface)**: interface L3 trên switch cho mỗi VLAN, dùng để routing inter-VLAN.
+- **Router-on-a-stick**: một router với subinterface per VLAN, trunk từ switch.
+- **DTP (Dynamic Trunking Protocol)**: Cisco tự thương lượng trunk; có thể bị khai thác.
+- **VLAN hopping**: attacker gửi frame double-tagged để bypass VLAN isolation (khai thác native VLAN).
+
+### Tách mạng theo VLAN
+- VLAN 10: Nhân viên (access port untagged)
+- VLAN 20: Khách (guest, internet only)
+- VLAN 30: Server (access port, maybe trunk to hypervisor)
+- VLAN 40: Camera (isolated, no internet)
+- VLAN 99: Management (switch/router mgmt)
+- VLAN 1: không dùng (default, security risk)
+
+### Inter-VLAN routing
+**Router-on-a-stick**: switch trunk đến router; router có subinterface per VLAN với IP gateway.
+~~~text
+interface GigabitEthernet0/0.10
+ encapsulation dot1Q 10
+ ip address 10.0.10.1 255.255.255.0
+~~~
+- Phù hợp: ít VLAN, throughput thấp, router có sẵn.
+- Hạn chế: bottleneck tại router, latency cao, không scale.
+
+**L3 switch (SVI)**: switch tự route giữa VLAN qua SVI.
+~~~text
+interface Vlan10
+ ip address 10.0.10.1 255.255.255.0
+ ip routing
+~~~
+- Phù hợp: nhiều VLAN, throughput cao, latency thấp.
+- Hạn chế: chi phí cao, cần license.
+
+### Native VLAN mismatch
+- Switch A native VLAN 1, Switch B native VLAN 99 → frame untagged từ A được coi là VLAN 99 ở B → traffic sai VLAN, có thể drop hoặc leak.
+- Triệu chứng: inter-VLAN không hoạt động, traffic đi sai VLAN, CDP/LLDP cảnh báo.
+- Cách xử lý: đặt native VLAN giống nhau (khuyến nghị VLAN 99 unused hoặc management), hoặc disable native VLAN (tag all).
+- Best practice: dùng native VLAN không dùng cho data (ví dụ VLAN 999), hoặc "vlan dot1q tag native" để tag mọi frame.
+
+### VLAN hopping (double tagging)
+- Attacker trên VLAN 10 gửi frame với outer tag VLAN 10 (native) và inner tag VLAN 30 (target). Switch đầu tiên strip outer tag (native), forward frame với inner tag VLAN 30 → attacker reach VLAN 30.
+- Điều kiện: attacker ở VLAN = native VLAN của trunk, và trunk cho phép VLAN target.
+- Phòng:
+  1. Native VLAN không dùng cho user data (VLAN 999 unused).
+  2. Prune trunk: chỉ cho phép VLAN cần thiết (allowed VLAN list).
+  3. Disable DTP: port mode trunk, no negotiate.
+  4. Port security: giới hạn MAC per port.
+  5. Private VLAN (PVLAN) cho isolation.
+  6. 802.1X cho port access.
+
+### Lỗi hay gặp
+1. Dùng VLAN 1 cho data → security risk, VLAN hopping.
+2. Native VLAN mismatch → traffic sai VLAN.
+3. Trunk allow all VLANs → blast radius lớn.
+4. DTP enabled → trunk tự thương lượng, attacker có thể trigger.
+5. Quên prune management VLAN khỏi trunk user-facing.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU, sau khi thêm VLAN camera (40) và trunk giữa 2 switch, camera traffic xuất hiện trong VLAN server (30). Điều tra: native VLAN mismatch (Switch A native 1, Switch B native 40) → frame camera untagged bị coi là VLAN 40 ở A nhưng VLAN 1 ở B? Actually mismatch caused leak. Xử lý: đặt native VLAN 999 unused trên cả hai, prune trunk chỉ allow 10,20,30,40,99, disable DTP. Kiểm tra bằng show interfaces trunk. Sau đó camera traffic không còn leak. Thêm monitoring MAC move alert.
+
+### Trả lời mẫu khi phỏng vấn
+VLAN tách broadcast domain bằng 802.1Q tag. Trunk mang nhiều VLAN; inter-VLAN routing qua router-on-a-stick (subinterface) hoặc L3 switch (SVI). Native VLAN mismatch gây frame sai VLAN → đặt native giống nhau hoặc tag all. VLAN hopping khai thác native VLAN bằng double tagging → native VLAN không dùng cho data, prune trunk, disable DTP, port security. Tôi thiết kế VLAN theo role, native VLAN unused, trunk allowed list rõ ràng, và monitoring.
+
+> Senior tip: VLAN không phải tường lửa; nó chỉ tách broadcast. Security thực sự cần firewall/ACL giữa VLAN. Native VLAN và DTP là hai cạm bẫy kinh điển — luôn đặt native VLAN không dùng và disable DTP.
+`,
+  follow: [
+    'Khi nào chọn router-on-a-stick vs L3 switch?',
+    'Private VLAN (PVLAN) giải quyết vấn đề gì?',
+    'Bạn phát hiện VLAN hopping như thế nào?'
+  ],
+  tags: ['VLAN', '802.1Q', 'trunk', 'routing', 'security', 'network']
+},
+{
+  id: 'sysadmin-012',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'DNS nội bộ: zone, bản ghi A/AAAA/CNAME/MX/PTR/SRV, TTL khi migrate server (hạ TTL trước), split-horizon DNS, lỗi sau đổi IP (cache client/resolver), DNS tích hợp AD. Không lặp góc DNS cho app Java.',
+  a: `**Tóm tắt:** DNS nội bộ quản lý tên trong domain công ty (zone). Các bản ghi: A (IPv4), AAAA (IPv6), CNAME (alias), MX (mail), PTR (reverse), SRV (service location). Khi migrate server, hạ TTL trước để client nhanh nhận IP mới; sau migrate tăng lại. Split-horizon DNS: cùng tên trả IP khác cho internal vs external. Lỗi sau đổi IP thường do cache (client OS, browser, resolver). DNS tích hợp AD: zone lưu trong AD, secure dynamic update, SRV records cho DC.
+
+### Hiểu nhanh
+DNS là "danh bạ điện thoại": tên → số (IP). Zone là "danh bạ của một công ty". Mỗi bản ghi là một dòng trong danh bạ. Khi đổi số điện thoại (IP), phải thông báo trước (hạ TTL) để mọi người cập nhật nhanh. Split-horizon là "danh bạ nội bộ vs công khai": trong công ty trả IP nội bộ, ngoài trả IP public.
+
+### Thuật ngữ (giải thích từ gốc)
+- **Zone**: tập bản ghi DNS cho một domain (ví dụ corp.example.com). Có zone file trên DNS server.
+- **A record**: tên → IPv4.
+- **AAAA record**: tên → IPv6.
+- **CNAME**: alias → tên khác (canonical). Không trỏ thẳng IP.
+- **MX**: mail exchange, trỏ đến mail server + priority.
+- **PTR**: reverse DNS, IP → tên (trong in-addr.arpa zone).
+- **SRV**: service location, _service._proto.name → target + port + priority + weight.
+- **TTL**: thời gian cache bản ghi (giây). Client/resolver cache trong TTL.
+- **Split-horizon (view)**: DNS server trả đáp án khác nhau tùy nguồn query (internal vs external).
+- **AD-integrated DNS**: zone lưu trong Active Directory, secure dynamic update, replication theo AD.
+
+### Các bản ghi thường gặp
+~~~text
+www.corp.example.com.   300  IN  A      10.0.10.20
+api.corp.example.com.   300  IN  A      10.0.10.21
+mail.corp.example.com.  3600 IN  MX     10 mail.corp.example.com.
+db.corp.example.com.    300  IN  CNAME  db-primary.corp.example.com.
+20.10.0.10.in-addr.arpa. 3600 IN PTR  www.corp.example.com.
+_ldap._tcp.corp.example.com. 600 IN SRV 0 100 389 dc1.corp.example.com.
+~~~
+
+### TTL khi migrate server (hạ TTL trước)
+- Bình thường TTL cao (3600s) để giảm query.
+- Trước migrate (1-2 ngày): hạ TTL xuống 60-300s. Client cache ngắn → nhanh nhận IP mới.
+- Migrate: đổi A record sang IP mới.
+- Sau migrate (1-2 ngày): tăng TTL lại (3600s).
+- Nếu không hạ TTL trước: client cache IP cũ trong TTL → kết nối fail đến IP cũ.
+- Lưu ý: một số resolver/client không tôn trọng TTL rất thấp (minimum TTL).
+
+### Split-horizon DNS
+- Cùng tên corp.example.com: internal → 10.0.10.5 (server nội bộ), external → 203.0.113.5 (public).
+- Cấu hình: DNS server có view internal/external, hoặc hai server khác nhau.
+- Dùng cho: intranet, mail, VPN endpoint, không lộ IP nội bộ ra internet.
+- Cẩn thận: certificate, monitoring, split-brain nếu view không nhất quán.
+
+### Lỗi sau đổi IP (cache)
+- Client OS cache: Windows DNS cache (ipconfig /flushdns), Linux nscd/systemd-resolved (resolvectl flush-caches), macOS (dscacheutil -flushcache).
+- Browser cache: Chrome DNS cache (chrome://net-internals/#dns), Firefox.
+- Resolver cache: recursive DNS (BIND/Unbound) cache.
+- TTL không được tôn trọng: một số app cache DNS riêng (JVM, HttpClient) → cần restart app hoặc set TTL thấp trong app.
+- Kiểm tra: dig +short name (resolver), dig @authoritative name (authoritative), so sánh.
+
+### DNS tích hợp AD
+- Zone lưu trong AD (application partition), replicate theo AD replication.
+- Dynamic update: client/DC tự đăng ký A/PTR khi join domain.
+- SRV records: _ldap._tcp, _kerberos._tcp, _gc._tcp cho DC discovery.
+- Secure dynamic update: chỉ authenticated client update.
+- Nếu DNS không tích hợp AD: cần manage zone thủ công, dễ drift.
+- DNS server role thường cài cùng DC; nếu tách, cần replication/forwarder.
+
+### Lỗi hay gặp
+1. Hạ TTL sau migrate → client cache IP cũ, downtime kéo dài.
+2. CNAME trỏ đến CNAME (chain) → chậm, một số resolver reject.
+3. PTR không khớp A → reverse lookup fail, một số service (mail, SSH) reject.
+4. Split-horizon không nhất quán → internal user thấy public IP, external thấy internal.
+5. AD DNS dynamic update fail → client không resolve tên mới join.
+6. Cache ở app layer (JVM) không flush → restart app.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU migrate mail server từ 10.0.10.30 sang 10.0.10.50, sau migrate 30 phút một số user vẫn kết nối IP cũ → mail fail. Điều tra: TTL ban đầu 3600s, không hạ trước; client cache IP cũ. Xử lý: hạ TTL xuống 60s, đợi 1 giờ, đổi A record, theo dõi; tăng TTL sau 24h. Sau đó thêm checklist "hạ TTL 48h trước migrate". AD: sau promote DC mới, SRV records không xuất hiện → client không join domain; nguyên nhân DNS dynamic update không được phép; sửa permission trên zone.
+
+### Trả lời mẫu khi phỏng vấn
+DNS nội bộ dùng zone với các bản ghi A/AAAA/CNAME/MX/PTR/SRV. Khi migrate, tôi hạ TTL 1-2 ngày trước, đổi record, theo dõi cache (OS/browser/resolver/app), rồi tăng TTL. Split-horizon trả IP khác cho internal/external. AD-integrated DNS lưu zone trong AD, dynamic update an toàn, SRV cho DC. Lỗi sau đổi IP thường do cache; tôi kiểm tra dig authoritative vs resolver và flush cache. Tôi không lặp góc DNS cho app Java (đó là câu khác).
+
+> Senior tip: TTL là "hợp đồng cache"; hạ TTL trước migrate là nguyên tắc bắt buộc. Đừng quên cache ở app layer (JVM, HttpClient) — đó là nguyên nhân downtime "vô hình" sau migrate.
+`,
+  follow: [
+    'Bạn xử lý thế nào khi TTL đã hạ nhưng client vẫn cache IP cũ?',
+    'Split-horizon DNS khác view-based DNS như thế nào?',
+    'DNS tích hợp AD cần những điều kiện gì để dynamic update hoạt động?'
+  ],
+  tags: ['DNS', 'zone', 'TTL', 'split-horizon', 'Active Directory', 'migration']
+},
+{
+  id: 'sysadmin-013',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Firewall và NAT: stateful vs stateless, thứ tự rule first-match, SNAT/DNAT/port forwarding, default deny, rule bị che (shadowed), quy trình review và dọn rule thừa, ghi log rule.',
+  a: `**Tóm tắt:** Firewall lọc packet theo rule. Stateful theo dõi connection state (NEW/ESTABLISHED/RELATED), cho phép reply tự động; stateless lọc từng packet độc lập. Rule thường first-match: packet khớp rule đầu tiên thì áp dụng, không xét tiếp. SNAT đổi source IP (outbound), DNAT đổi destination IP (inbound/port forwarding). Default deny: từ chối mọi thứ không cho phép. Rule shadowed: rule sau bị rule trước "che" → không bao giờ khớp. Review/dọn rule thừa: audit định kỳ, xóa rule không dùng, ghi log rule để biết rule nào thực sự khớp.
+
+### Hiểu nhanh
+Firewall là "bảo vệ cửa": kiểm tra từng người vào/ra theo danh sách. Stateful là bảo vệ nhớ "người này đã vào rồi, cho ra"; stateless kiểm tra mỗi lần. First-match là "đọc danh sách từ trên xuống, gặp điều kiện phù hợp thì quyết định ngay, không đọc tiếp". NAT là "đổi tên" khi đi qua cửa: SNAT đổi người gửi, DNAT đổi người nhận. Default deny là "không có trong danh sách = từ chối". Rule shadowed là "điều kiện sau bị điều kiện trước che" → không bao giờ áp dụng.
+
+### Thuật ngữ (giải thích từ gốc)
+- **Stateful firewall**: theo dõi connection table (state); cho phép reply packet của connection đã established mà không cần rule riêng.
+- **Stateless firewall**: mỗi packet độc lập; phải cho phép cả hai chiều.
+- **First-match**: rule đầu tiên khớp quyết định; rule sau không được xét.
+- **SNAT (Source NAT)**: đổi source IP của packet đi ra (outbound masquerade).
+- **DNAT (Destination NAT)**: đổi destination IP/port của packet đi vào (port forwarding).
+- **Default deny**: policy mặc định DROP/REJECT cho traffic không khớp rule.
+- **Shadowed rule**: rule bị rule trước "che" vì điều kiện bao hàm/bao trùm.
+- **Connection tracking (conntrack)**: kernel theo dõi state; table có giới hạn.
+
+### Stateful vs stateless
+- Stateful: rule chỉ cần cho NEW; ESTABLISHED/RELATED tự cho phép (qua conntrack). Tiện, ít rule, nhưng conntrack table có thể đầy (DDoS, nhiều connection).
+- Stateless: phải viết rule cả hai chiều; không phụ thuộc conntrack, phù hợp high-throughput/low-latency, nhưng phức tạp và dễ sót.
+- conntrack table đầy → packet bị drop dù rule cho phép → theo dõi {{conntrack -L | wc -l}} và max.
+
+### Thứ tự rule first-match
+- Rule đọc từ trên xuống; packet khớp rule đầu → áp dụng action, dừng.
+- Nên đặt rule cụ thể trước, rule chung sau.
+- Ví dụ: allow SSH từ admin IP trước, deny SSH từ mọi IP sau; nếu đảo → deny trước che allow.
+- Một số firewall (nftables chains) có priority; vẫn first-match trong chain.
+
+### SNAT / DNAT / port forwarding
+- **SNAT/Masquerade**: máy nội bộ IP private đi ra internet → firewall đổi source IP thành public IP. Masquerade tự lấy IP interface (cho DHCP IP thay đổi).
+~~~text
+iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE
+~~~
+- **DNAT/Port forwarding**: traffic từ internet đến public IP:port → firewall forward đến server nội bộ IP:port.
+~~~text
+iptables -t nat -A PREROUTING -p tcp --dport 443 -j DNAT --to-destination 10.0.10.20:443
+~~~
+- Cần cả DNAT (nat table) và filter rule cho phép forward (filter table FORWARD chain).
+- Hairpin NAT: client nội bộ truy cập public IP của chính mình → cần NAT loopback.
+
+### Default deny
+- Policy mặc định DROP (hoặc REJECT). Chỉ cho phép những gì cần.
+- DROP âm thầm (không reply) → attacker không biết port có tồn tại; REJECT trả ICMP port unreachable → client fail nhanh.
+- Default deny cho INPUT, FORWARD, OUTPUT (nếu cần).
+
+### Rule shadowed
+- Rule A: allow tcp 80 from 10.0.0.0/8
+- Rule B: deny tcp 80 from 10.0.10.5
+- Rule B bị shadowed vì A bao hàm B → B không bao giờ khớp.
+- Phát hiện: tool firewall analyzer, hoặc manual review; hoặc log rule hit count.
+- Cách phòng: đặt deny cụ thể trước allow chung.
+
+### Quy trình review và dọn rule thừa
+1. Export rule set (iptables-save, nft list ruleset, firewall-cmd --list-all).
+2. Ghi log rule hit (log prefix) trong 30-90 ngày để biết rule nào thực sự khớp.
+3. Xóa rule không hit trong 90 ngày (sau xác nhận với owner).
+4. Consolidate rule trùng/overlap.
+5. Document mỗi rule: purpose, owner, expiry.
+6. Review định kỳ (quý) với security team.
+7. Test rule change trong staging trước production.
+
+### Ghi log rule
+- iptables: {{-j LOG --log-prefix "FW-DROP: " --log-level 4}} rồi DROP.
+- nftables: {{log prefix "FW-DROP: " drop}}.
+- Log vào journal/syslog; centralize (ELK/SIEM).
+- Cẩn thận: log quá nhiều → disk đầy, performance; chỉ log deny hoặc rule quan trọng.
+
+### Lỗi hay gặp
+1. Rule order sai → allow bị che bởi deny.
+2. Quên filter rule sau DNAT → port forwarding không hoạt động.
+3. conntrack table đầy → drop dù rule cho phép.
+4. Default allow → security hole.
+5. Rule thừa tích lũy → audit fail, performance.
+6. Log mọi packet → disk đầy.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU, firewall có 2000 rule, audit phát hiện 40% không hit trong 6 tháng; một rule "allow all from 0.0.0.0/0 to port 22" che các rule deny sau → SSH brute force từ internet. Điều tra: rule order sai, shadowed. Xử lý: sắp xếp lại (deny cụ thể trước allow chung), xóa rule không hit, thêm log prefix, review định kỳ. Sau 3 tháng rule còn 800, SSH brute force giảm 99%, audit pass.
+
+### Trả lời mẫu khi phỏng vấn
+Firewall stateful theo dõi connection state, stateless lọc từng packet. Rule first-match: đặt cụ thể trước, chung sau. SNAT đổi source (outbound), DNAT đổi destination (inbound/port forwarding). Default deny. Rule shadowed xảy ra khi rule trước bao trùm rule sau → sắp xếp lại. Tôi review rule định kỳ: log hit count, xóa rule không dùng, document owner/purpose, test staging. Ghi log deny để phát hiện scanning. conntrack table phải theo dõi để tránh drop dù rule cho phép.
+
+> Senior tip: Firewall không phải "set once"; rule tích lũy là nợ kỹ thuật. Log hit count + review định kỳ + default deny là ba trụ cột. Shadowed rule là lỗi phổ biến nhất khi firewall lớn — luôn sắp xếp deny cụ thể trước allow chung.
+`,
+  follow: [
+    'conntrack table đầy thì xử lý thế nào?',
+    'Hairpin NAT là gì và khi nào cần?',
+    'Bạn kiểm tra rule shadowed bằng tool nào?'
+  ],
+  tags: ['firewall', 'NAT', 'SNAT', 'DNAT', 'stateful', 'security']
+},
+{
+  id: 'sysadmin-014',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'VPN: site-to-site IPsec (IKEv2, phase 1/phase 2, lỗi không khớp proposal/subnet), remote-access (SSL VPN, WireGuard), split tunneling vs full tunnel, MFA, theo dõi tunnel down.',
+  a: `**Tóm tắt:** VPN tạo tunnel mã hóa giữa các site hoặc user và mạng. Site-to-site IPsec: IKEv2 thương lượng SA (phase 1: IKE SA, phase 2: IPsec SA), lỗi thường do proposal/subnet mismatch. Remote-access: SSL VPN (TLS) hoặc WireGuard. Split tunneling chỉ gửi traffic công ty qua VPN (tiết kiệm băng thông, rủi ro leak); full tunnel gửi mọi traffic qua VPN (an toàn hơn, chậm hơn). MFA cho remote-access. Theo dõi tunnel down bằng monitoring + alert + auto-reconnect.
+
+### Hiểu nhanh
+VPN là "đường hầm bí mật" qua internet công cộng. Site-to-site là hầm giữa hai văn phòng; remote-access là hầm từ laptop cá nhân đến văn phòng. IPsec là giao thức xây hầm với hai giai đoạn thương lượng (phase 1: làm quen, phase 2: thỏa thuận mã hóa). Nếu hai bên không đồng ý proposal (thuật toán) hoặc subnet, hầm không dựng. Split tunneling là "chỉ traffic công ty đi hầm, traffic khác đi đường thường" — nhanh nhưng có rủi ro. Full tunnel là "mọi traffic đi hầm" — an toàn nhưng chậm.
+
+### Thuật ngữ (giải thích từ gốc)
+- **IPsec**: bộ giao thức mã hóa packet (ESP/AH) + key management (IKE).
+- **IKE (Internet Key Exchange)**: thương lượng key và SA. IKEv2 hiện đại, nhanh, hỗ trợ MOBIKE.
+- **Phase 1 (IKE SA)**: xác thực peer (PSK/certificate) và thương lượng encryption/integrity/DH group.
+- **Phase 2 (IPsec SA / Child SA)**: thương lượng encryption cho data, xác định subnet (traffic selectors).
+- **Proposal**: tập thuật toán (encryption: AES-256, integrity: SHA-256, DH group: 14/19/20, lifetime).
+- **Traffic selector**: subnet/IP/port được bảo vệ bởi tunnel.
+- **SSL VPN**: VPN qua TLS (OpenVPN, FortiSSL), chạy trên port 443, dễ đi qua firewall.
+- **WireGuard**: VPN hiện đại, kernel module, key-based, đơn giản, hiệu năng cao.
+- **Split tunneling**: chỉ route subnet công ty qua VPN; internet traffic đi trực tiếp.
+- **Full tunnel**: default route qua VPN; mọi traffic đi qua VPN.
+- **MFA**: xác thực hai yếu tố cho remote-access.
+
+### Site-to-site IPsec (IKEv2)
+1. Phase 1: IKE_SA_INIT (DH exchange, nonce) → IKE_AUTH (xác thực peer, establish IKE SA).
+2. Phase 2: CREATE_CHILD_SA (thương lượng IPsec SA, traffic selectors).
+3. Data: ESP mã hóa packet giữa subnet.
+
+Lỗi thường:
+- **Proposal mismatch**: encryption/integrity/DH group khác nhau → phase 1 fail. Log: "no proposal chosen".
+- **Subnet mismatch**: traffic selectors khác nhau → phase 2 fail. Ví dụ site A bảo vệ 10.0.0.0/24, site B bảo vệ 10.0.1.0/24 → phải khai báo đúng cả hai bên (mirror).
+- **PSK mismatch / certificate expiry** → auth fail.
+- **NAT traversal**: nếu một bên sau NAT, cần NAT-T (UDP 4500).
+- **Lifetime mismatch**: SA lifetime khác → rekey fail (thường auto).
+
+Debug: {{ipsec statusall}}, {{journalctl -u strongswan}}, {{tcpdump esp}}, kiểm tra proposal/subnet mirror.
+
+### Remote-access VPN
+- **SSL VPN**: client TLS đến gateway, gateway bridge vào mạng. Dễ deploy, port 443, nhưng overhead TLS và client proprietary.
+- **WireGuard**: key-based, UDP, kernel-level, đơn giản config, hiệu năng cao. Cần manage key và IP allocation.
+- **OpenVPN**: TLS-based, linh hoạt, mature.
+
+### Split tunneling vs full tunnel
+- **Split tunneling**: chỉ traffic công ty qua VPN. Ưu: tiết kiệm băng thông, latency thấp cho internet. Nhược: rủi ro leak (DNS leak, malicious site bypass VPN), khó enforce security policy.
+- **Full tunnel**: mọi traffic qua VPN. Ưu: security policy đồng nhất, DNS qua VPN. Nhược: băng thông VPN tăng, latency, single point.
+- Compromise: split tunneling cho trusted domain, full tunnel cho sensitive.
+
+### MFA cho remote-access
+- SSL VPN: tích hợp RADIUS/LDAP + MFA (TOTP/push).
+- WireGuard: key-based (không password), MFA khó hơn; dùng short-lived key hoặc portal cấp key sau MFA.
+- MFA nên ở gateway, không ở từng app.
+
+### Theo dõi tunnel down
+- Monitoring: SNMP/agent check tunnel state, IKE SA count, traffic.
+- Alert: tunnel down > X phút → page on-call.
+- Auto-reconnect: IKEv2 MOBIKE, DPD (Dead Peer Detection) để phát hiện peer down.
+- Backup: secondary tunnel (redundant peer), failover.
+- Log: IKE negotiation log, packet drop.
+
+### Lỗi hay gặp
+1. Proposal mismatch → phase 1 fail; kiểm tra cả hai bên.
+2. Subnet mirror sai → phase 2 fail.
+3. NAT-T không bật → tunnel fail qua NAT.
+4. Split tunneling DNS leak → user resolve internal name qua public DNS.
+5. Key/certificate expiry → tunnel down đột ngột.
+6. Không monitoring → tunnel down lâu không biết.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU, site-to-site VPN giữa HQ và branch down sau upgrade firewall. Điều tra: {{ipsec statusall}} cho thấy phase 1 fail; log "no proposal chosen". So sánh config: HQ dùng AES-256/SHA-256/DH14, branch dùng AES-128/SHA-1/DH2 → mismatch. Xử lý: đồng bộ proposal cả hai bên, restart IKE, kiểm tra phase 2 subnet mirror, test ping cross-site. Kết quả: tunnel up trong 5 phút, traffic khôi phục. Sau đó thêm config template để tránh drift, monitoring tunnel state + alert.
+
+### Trả lời mẫu khi phỏng vấn
+VPN site-to-site IPsec: IKEv2 phase 1 thương lượng IKE SA (proposal), phase 2 thương lượng IPsec SA (subnet). Lỗi thường proposal mismatch hoặc subnet không mirror. Remote-access dùng SSL VPN hoặc WireGuard. Split tunneling tiết kiệm băng thông nhưng rủi ro leak; full tunnel an toàn hơn nhưng chậm. MFA ở gateway. Theo dõi tunnel bằng monitoring + DPD + alert; auto-reconnect và redundant peer. Tôi debug bằng ipsec statusall, log, tcpdump.
+
+> Senior tip: IPsec tunnel down thường do config drift giữa hai bên; luôn dùng template và kiểm tra proposal/subnet mirror. Monitoring tunnel state là bắt buộc — tunnel down mà không biết thì downtime kéo dài.
+`,
+  follow: [
+    'DPD (Dead Peer Detection) hoạt động thế nào?',
+    'WireGuard khác IPsec/OpenVPN thế nào về vận hành?',
+    'Bạn xử lý DNS leak trong split tunneling như thế nào?'
+  ],
+  tags: ['VPN', 'IPsec', 'IKEv2', 'WireGuard', 'SSL VPN', 'tunnel']
+},
+{
+  id: 'sysadmin-015',
+  topic: 'sysadmin',
+  level: 'lead',
+  q: 'Thiết kế mạng cho văn phòng 200 người + phòng server nhỏ: core/access switch, VLAN, Wi-Fi doanh nghiệp WPA2/WPA3-Enterprise 802.1X + RADIUS, 2 ISP failover, firewall, sơ đồ ~~~flow, ngân sách và điểm lỗi đơn.',
+  a: `**Tóm tắt:** Thiết kế mạng cho 200 người + phòng server nhỏ: L2 access switch per floor, L3 core switch routing inter-VLAN, VLAN theo role (employee, guest, server, management, voice), Wi-Fi enterprise WPA2/WPA3-Enterprise với 802.1X + RADIUS (AD/NPS), 2 ISP failover qua firewall (active/standby hoặc load-balance), firewall stateful default deny. Sơ đồ flow minh hoạ. Ngân sách: switch L2/L3, firewall, AP, RADIUS (có thể trên AD), ISP. Điểm lỗi đơn: core switch, firewall, ISP, RADIUS → redundancy.
+
+### Hiểu nhanh
+Thiết kế mạng văn phòng như thiết kế tòa nhà: access switch là "ổ cắm điện từng phòng" (L2), core switch là "tủ điện trung tâm" (L3 routing), firewall là "bảo vệ cửa chính", ISP là "đường vào thành phố". VLAN là "phòng ban" tách broadcast. Wi-Fi enterprise là "khóa cửa bằng thẻ nhân viên" (802.1X). 2 ISP là "hai đường vào" để không bị cô lập. Điểm lỗi đơn là "nếu một thiết bị chết, toàn bộ ngừng" → cần redundancy.
+
+### Thuật ngữ (giải thích từ gốc)
+- **Access switch**: switch L2 kết nối endpoint (PC, phone, AP, camera). Port access VLAN.
+- **Core/distribution switch**: switch L3 routing inter-VLAN, aggregation.
+- **VLAN**: tách broadcast domain theo role.
+- **802.1X**: port-based network access control; client phải authenticate trước khi được vào mạng.
+- **RADIUS**: Authentication, Authorization, Accounting server (NPS trên Windows, FreeRADIUS).
+- **WPA2/WPA3-Enterprise**: Wi-Fi dùng 802.1X + RADIUS, mỗi user có credential riêng (không PSK chung).
+- **Failover**: khi ISP chính down, chuyển sang ISP phụ.
+- **Single point of failure (SPOF)**: một thiết bị chết làm toàn bộ ngừng.
+
+### VLAN thiết kế
+- VLAN 10: Employee (PC, laptop) — internet + intranet
+- VLAN 20: Guest Wi-Fi — internet only, isolated
+- VLAN 30: Server (small server room) — intranet, limited internet
+- VLAN 40: Voice (IP phone) — QoS priority
+- VLAN 50: Management (switch/router/firewall mgmt) — restricted
+- VLAN 99: Native/unused — security
+
+### Sơ đồ flow
+~~~flow
+title: Office Network 200 users
+dir: TB
+isp1[ISP1 Primary] --> fw[Firewall HA]
+isp2[ISP2 Backup] --> fw
+fw --> core[Core L3 Switch]
+core --> acc1[Access Switch Floor1]
+core --> acc2[Access Switch Floor2]
+core --> acc3[Access Switch Floor3]
+core --> srv[Server Room Switch]
+acc1 --> ap1[Wi-Fi AP Floor1]
+acc2 --> ap2[Wi-Fi AP Floor2]
+ap1 --> radius[RADIUS on AD]
+ap2 --> radius
+radius --> ad[Active Directory]
+~~~
+
+### Core/access switch
+- Access: L2 switch 24/48 port PoE (cho AP, phone), port security, 802.1X.
+- Core: L3 switch với SVI per VLAN, routing, ACL giữa VLAN (guest → internet only).
+- Redundancy: dual core (stack/VRRP) nếu ngân sách cho phép; nếu không, single core + spare.
+
+### Wi-Fi enterprise (802.1X + RADIUS)
+- AP broadcast SSID "Corp" với WPA2/WPA3-Enterprise.
+- Client join → AP forward EAP to RADIUS (NPS on Windows Server/AD).
+- RADIUS authenticate against AD (user/group), trả VLAN assignment (dynamic VLAN) hoặc fixed VLAN.
+- Guest SSID riêng: captive portal hoặc PSK, isolated VLAN.
+- RADIUS redundancy: 2 NPS server (primary/secondary) hoặc FreeRADIUS cluster.
+
+### 2 ISP failover
+- Firewall có 2 WAN interface: primary (ISP1) và backup (ISP2).
+- Failover: monitor gateway (ping/HTTP) → nếu fail, switch default route to ISP2.
+- Load-balance: per-session hoặc per-destination (cân nhắc stateful).
+- DNS: failover DNS hoặc anycast.
+- SLA: ISP1 99.9%, ISP2 99.5% (backup).
+
+### Firewall
+- Stateful, default deny.
+- Zone: WAN, LAN, DMZ (server), Guest.
+- Rule: LAN → WAN (allow HTTP/HTTPS), Guest → WAN (allow HTTP/HTTPS, deny LAN), WAN → DMZ (allow specific ports), management → all (restricted).
+- NAT: SNAT for outbound, DNAT for inbound services (mail, VPN).
+
+### Ngân sách (ước tính, HƯ CẤU)
+- Core L3 switch: $3,000-8,000
+- Access switch x3: $1,500-3,000 each
+- Firewall HA: $2,000-5,000
+- Wi-Fi AP x6-10: $300-600 each
+- RADIUS: trên AD (đã có) hoặc FreeRADIUS VM
+- ISP: $200-500/tháng x2
+- Tổng: ~$15,000-30,000 hardware + recurring.
+
+### Điểm lỗi đơn (SPOF) và redundancy
+- Core switch → dual core/stack.
+- Firewall → HA pair (active/passive).
+- RADIUS → 2 server.
+- ISP → 2 ISP failover.
+- Power → UPS, dual PSU.
+- Nếu ngân sách hạn chế: single core + spare on shelf, manual failover; document runbook.
+
+### Lỗi hay gặp
+1. Dùng PSK cho Wi-Fi doanh nghiệp → không revoke được khi nhân viên nghỉ; dùng 802.1X.
+2. Guest VLAN không isolated → guest truy cập server.
+3. Native VLAN 1 → security risk.
+4. Không monitoring ISP → failover không trigger.
+5. RADIUS single server → nếu down, Wi-Fi fail.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU văn phòng 200 người, mạng hiện tại flat (một VLAN), Wi-Fi dùng PSK chung, một ISP. Audit yêu cầu tách mạng và bảo mật. Thiết kế: 3 VLAN (employee/guest/server), core L3 switch, firewall HA, Wi-Fi 802.1X + NPS, 2 ISP failover. Triển khai theo phase: VLAN + core trước, sau đó Wi-Fi, cuối cùng ISP failover. Kết quả: guest isolated, nhân viên nghỉ revoke qua AD, ISP failover test pass (30s switchover), audit pass.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế theo lớp: access switch L2 per floor, core L3 switch routing inter-VLAN, VLAN theo role (employee/guest/server/management/voice), Wi-Fi WPA2/WPA3-Enterprise 802.1X + RADIUS (AD/NPS) để revoke theo user, 2 ISP failover qua firewall stateful default deny. Sơ đồ flow minh hoạ traffic. Ngân sách ước tính $15-30k. SPOF: core, firewall, RADIUS, ISP → redundancy theo ngân sách. Tôi triển khai theo phase và test failover.
+
+> Senior tip: Thiết kế mạng bắt đầu từ VLAN và security zone, không từ thiết bị. Redundancy theo ngân sách: nếu không đủ tiền cho HA, hãy có spare + runbook + monitoring để phát hiện sớm.
+`,
+  follow: [
+    'Dynamic VLAN assignment qua RADIUS hoạt động thế nào?',
+    'Bạn test failover ISP như thế nào mà không ảnh hưởng user?',
+    'Khi nào cần L3 switch thay vì router-on-a-stick?'
+  ],
+  tags: ['network design', 'VLAN', '802.1X', 'RADIUS', 'ISP failover', 'firewall']
+},
+{
+  id: 'sysadmin-016',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Cân bằng tải và HA cho dịch vụ nội bộ: L4 vs L7, HAProxy + keepalived (VRRP, virtual IP), health check, sticky session, split-brain và cách tránh.',
+  a: `**Tóm tắt:** Load balancing phân phối traffic giữa nhiều backend. L4 (transport) cân bằng theo IP/port, không hiểu HTTP; L7 (application) cân bằng theo HTTP header/path/host. HAProxy làm L7/L4 LB. keepalived dùng VRRP để cung cấp virtual IP (VIP) cho HAProxy active/standby. Health check phát hiện backend down và loại khỏi pool. Sticky session gắn user đến backend cố định (session affinity). Split-brain: hai node đều active → VIP conflict; tránh bằng quorum, STONITH, hoặc keepalived với unicast + priority.
+
+### Hiểu nhanh
+Load balancer là "người điều phối": nhận request và phân phối đến nhiều server (backend) để không quá tải. L4 là "điều phối theo địa chỉ" (IP/port), không đọc nội dung; L7 là "điều phối theo nội dung" (URL, header). HAProxy là phần mềm điều phối. keepalived + VRRP là "hai điều phối viên cùng một địa chỉ ảo (VIP)"; một người active, một standby; nếu active chết, standby takeover. Health check là "kiểm tra sức khỏe backend"; backend bệnh → loại ra. Sticky session là "khách quen luôn gặp cùng nhân viên". Split-brain là "hai điều phối viên cùng nghĩ mình là chính" → conflict; tránh bằng cơ chế đồng thuận.
+
+### Thuật ngữ (giải thích từ gốc)
+- **L4 load balancing**: cân bằng theo TCP/UDP (IP, port); không parse HTTP. Nhanh, ít overhead, không hiểu application.
+- **L7 load balancing**: cân bằng theo HTTP (host, path, header, cookie). Linh hoạt, có thể route /api → backend A, /static → backend B.
+- **HAProxy**: phần mềm load balancer open-source, hỗ trợ L4/L7, health check, ACL, stats.
+- **keepalived**: daemon cung cấp VRRP (Virtual Router Redundancy Protocol) cho HA.
+- **VRRP**: giao thức election: node có priority cao nhất giữ VIP; nếu fail, node khác takeover.
+- **VIP (Virtual IP)**: IP ảo được advertise bởi active node; client kết nối VIP.
+- **Health check**: probe backend (HTTP GET, TCP connect) để xác định healthy.
+- **Sticky session (session affinity)**: gắn client đến backend cố định (cookie, source IP).
+- **Split-brain**: hai node đều active cùng VIP → conflict, packet loss.
+- **STONITH**: "Shoot The Other Node In The Head" — fencing để kill node không phản hồi.
+
+### L4 vs L7
+| Tiêu chí | L4 | L7 |
+|---|---|---|
+| Hiểu HTTP | Không | Có |
+| Route theo path/host | Không | Có |
+| Hiệu năng | Cao | Thấp hơn (parse) |
+| SSL termination | Có thể | Có (decrypt tại LB) |
+| Use case | TCP/UDP generic, DB, game | Web app, API, microservices |
+
+### HAProxy + keepalived (VRRP)
+- Hai node HAProxy: node1 (priority 101), node2 (priority 100). VIP 10.0.10.100.
+- keepalived advertise VIP trên node active. Client kết nối VIP.
+- Nếu node1 fail (health check fail), node2 takeover VIP (gratuitous ARP).
+- Failover time: VRRP advertisement interval (default 1s) + skew; thực tế 1-3s.
+- Config keepalived:
+~~~text
+vrrp_instance VI_1 {
+    state MASTER
+    interface eth0
+    virtual_router_id 51
+    priority 101
+    advert_int 1
+    authentication { auth_type PASS; auth_pass secret }
+    virtual_ipaddress { 10.0.10.100/24 }
+    track_script { chk_haproxy }
+}
+~~~
+- track_script: kiểm tra HAProxy process; nếu chết, priority giảm → failover.
+
+### Health check
+- HAProxy backend health check: HTTP GET /health, expect 200. Nếu fail N lần → mark DOWN, loại khỏi pool.
+- Active vs passive: active probe định kỳ; passive dựa trên request failure.
+- Health check endpoint nên lightweight (không DB heavy) và phản ánh readiness (DB connected, cache warmed).
+- Graceful: backend drain (stop new connections, finish existing) trước khi remove.
+
+### Sticky session
+- Khi app stateful (session in-memory), cần sticky để user luôn gặp cùng backend.
+- HAProxy: cookie-based ({{cookie SERVERID insert indirect nocache}}) hoặc source IP hash.
+- Nhược: backend fail → session lost; scale kém (user tied to node).
+- Tốt hơn: externalize session (Redis) → không cần sticky, LB round-robin.
+
+### Split-brain và cách tránh
+- Split-brain: hai node đều active VIP → client nhận ARP từ cả hai → packet loss, state inconsistent.
+- Nguyên nhân: network partition, node không detect peer fail correctly.
+- Cách tránh:
+  1. Quorum: cần > N/2 node đồng ý (với 2 node khó; dùng 3 node hoặc witness).
+  2. STONITH/fencing: node không phản hồi → kill nó (IPMI/iLO) để tránh cùng active.
+  3. Unicast VRRP: dùng unicast thay vì multicast (một số cloud không support multicast).
+  4. Monitoring: alert khi cả hai node đều MASTER.
+  5. Keepalived với {{nopreempt}} (standby không tự takeover khi master recover) — tránh flapping.
+- Với 2 node, split-brain risk cao; cân nhắc 3 node hoặc managed LB (cloud).
+
+### Lỗi hay gặp
+1. Health check quá nặng → backend overload; dùng lightweight /health.
+2. Sticky session với cookie không secure → session hijack.
+3. VRRP multicast bị block (cloud) → dùng unicast.
+4. Không fencing → split-brain.
+5. Failover không test → khi cần thì fail.
+6. Graceful drain không implement → request bị drop khi remove backend.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU, dịch vụ internal API behind HAProxy + keepalived; sau network partition, cả hai node đều MASTER → VIP conflict → 50% request fail. Điều tra: multicast VRRP bị block trên một segment, node2 không nhận advert từ node1 → tự promote. Xử lý: chuyển sang unicast VRRP, thêm fencing (IPMI reset node không phản hồi), monitoring alert khi >1 MASTER, test failover quarterly. Sau đó không còn split-brain; failover test pass <3s.
+
+### Trả lời mẫu khi phỏng vấn
+L4 cân bằng theo IP/port, L7 theo HTTP. HAProxy làm LB; keepalived + VRRP cung cấp VIP cho HA. Health check lightweight phát hiện backend down. Sticky session khi app stateful, nhưng tốt hơn externalize session. Split-brain tránh bằng quorum/fencing/unicast/monitoring. Tôi test failover định kỳ và document runbook.
+
+> Senior tip: HA không phải "có 2 node"; split-brain là rủi ro lớn nhất với 2 node. Fencing + monitoring + test failover định kỳ là ba thứ phải có; nếu không, redundancy chỉ là ảo.
+`,
+  follow: [
+    'Khi nào dùng L4 thay vì L7 cho database traffic?',
+    'Bạn thiết kế health check endpoint thế nào cho readiness vs liveness?',
+    'STONITH cần những điều kiện hạ tầng gì?'
+  ],
+  tags: ['load balancing', 'HAProxy', 'keepalived', 'VRRP', 'HA', 'split-brain']
+},
 );

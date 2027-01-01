@@ -1,6 +1,6 @@
 # T4835 — 8 câu sysadmin (mạng) vào q-sysadmin.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-sysadmin.js`
 After: T4834
@@ -34,3 +34,5 @@ Mỗi câu theo AGENTS.md mục 4–6: `q` kiểu phỏng vấn thật (tình hu
 Xong: sửa dòng `Status:` thành `Status: DONE`, Notes ghi id đã thêm + góc đã đổi (nếu có).
 
 ## Notes
+Đã thêm sysadmin-009 → sysadmin-016 (network troubleshooting, DHCP, VLAN, DNS nội bộ, firewall/NAT, VPN, office network design, load balancing/HA). validate OK, check-owned OK.
+Reviewed-by: opencode (T4835R)
