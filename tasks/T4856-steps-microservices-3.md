@@ -1,6 +1,6 @@
 # T4856 — Màn chơi thật: steps đợt 3 cho track microservices (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-microservices.js`
 
@@ -25,3 +25,20 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+### Kết quả: 20 step mới (id 032-051), chỉ thêm vào `js/data/steps-microservices.js`
+
+| Bài | Tổng | order | predict | tapline | blank |
+|---|---:|---:|---:|---:|---:|
+| lesson-microservices-009 | 4 | 1 | 1 | 1 | 1 |
+| lesson-microservices-010 | 3 | 1 | 0 | 1 | 1 |
+| lesson-microservices-011 | 3 | 1 | 0 | 1 | 1 |
+| lesson-microservices-012 | 4 | 1 | 1 | 1 | 1 |
+| lesson-microservices-013 | 3 | 1 | 0 | 1 | 1 |
+| lesson-microservices-014 | 3 | 0 | 1 | 1 | 1 |
+| Cộng | 20 | 4 | 3 | 5 | 5 |
+
+- File sau khi thêm: 51 step (31 step cũ 001-031 + 20 step mới). Bài 009-014 mỗi bài 3-4 step (đúng 2-4). Cả file đủ 4 type; predict 12 và đáp án rải [3,3,3,3] (25% mỗi chỉ số, ≤ 40%).
+- Kiểm tra: `node --check js/data/steps-microservices.js` OK; `node scripts/check-steps.js` → `lỗi: 0`, `check-steps: OK`, không warning mồ côi/field lạ cho 032-051 (các warning còn lại là dữ liệu cũ ở step 001-031 và file khác); `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4856-steps-microservices-3.md` → `check-owned: OK`.
+- Không commit, không tạo branch, không sửa file ngoài owned; chỉ chèn 20 object trước dòng `);` cuối.
+Reviewed-by: verify-only (code/UI task)
