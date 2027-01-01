@@ -1,6 +1,6 @@
 # T4869 — Màn chơi thật: steps đợt 3 cho track api (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-api.js`
 
@@ -25,3 +25,20 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Đã thêm 16 step (`step-api-026` → `step-api-041`) vào `js/data/steps-api.js`, chỉ THÊM, không sửa step cũ.
+
+| Bài | Số step | Theo type |
+|---|---|---|
+| lesson-api-009 (ETag/If-Match, lost update) | 3 | blank 1, predict 1, tapline 1 |
+| lesson-api-010 (Idempotency từ gốc, race condition) | 3 | predict 1, tapline 1, blank 1 |
+| lesson-api-011 (Token bucket từ gốc, công thức/thread-safe) | 3 | predict 1, tapline 1, blank 1 |
+| lesson-api-012 (Idempotency-Key end-to-end) | 2 | predict 1, order 1 |
+| lesson-api-013 (Rate limiting: token bucket tự cài) | 2 | predict 1, tapline 1 |
+| lesson-api-014 (Phân trang cursor/keyset) | 3 | tapline 1, blank 1, predict 1 |
+| **Cả task** | **16** | blank 4, predict 6, tapline 5, order 1 |
+
+Đã gắn step vào các heading `###` không trùng ý với câu `check` của bài (đặc biệt 010: tapline chuyển sang "Production: DB hay Redis?", blank chuyển sang ý bộ nhớ trong "TTL và bộ nhớ" để không trùng C4 về TTL > cửa sổ retry). Predict mới rải đều 0:2, 1:1, 2:2, 3:1.
+
+Kiểm tra: `node --check js/data/steps-api.js` OK; `node scripts/check-steps.js` → 0 lỗi, không warning mồ côi/field lạ cho `steps-api.js`; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4869-steps-api-3.md` → `check-owned: OK`. Không commit, không sửa file ngoài `js/data/steps-api.js`.
+Reviewed-by: verify-only (code/UI task)

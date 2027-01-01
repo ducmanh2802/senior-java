@@ -325,5 +325,200 @@
   code: 'long retryAfterMillis(double missingTokens, double refillPerSecond) {\n    return (long) Math.ceil(missingTokens / ___ * 1000);\n}',
   blanks: [['refillPerSecond']],
   explain: '**Đáp án: refillPerSecond.** Số token còn thiếu chia tốc độ nạp token mỗi giây cho ra số giây phải chờ; nhân 1000 đổi sang mili giây và {{Math.ceil}} làm tròn lên để không hẹn client quay lại sớm khi token chưa kịp nạp. Đây chính là giá trị đưa vào header {{Retry-After}} của response 429.\n\nVới sliding window counter, thời gian chờ chỉ là ước lượng theo phần cửa sổ còn phải chờ; token bucket cho giá trị chính xác hơn vì biết đúng tốc độ nạp. Luôn kiểm tra {{refillPerSecond > 0}} để tránh chia cho 0.'
-}
+},
+{
+  id: 'step-api-026',
+  lesson: 'lesson-api-009',
+  heading: '1) Cơ chế thật: ETag sinh ra và dùng thế nào',
+  type: 'blank',
+  prompt: 'Điền tên header điều kiện mà client gửi khi muốn server trả 304 nếu bản cache của nó vẫn còn đúng.',
+  code: 'if (etag.equals(request.getHeader("___"))) {\n    return ResponseEntity.status(304).build();\n}',
+  blanks: [['If-None-Match', 'if-none-match', 'IF-NONE-MATCH']],
+  explain: '**Đáp án: If-None-Match.** Khi client đã có bản cache, nó gửi kèm GET một header điều kiện {{If-None-Match: "v7"}}. Server đọc {{ETag}} hiện tại của tài nguyên: nếu giá trị khớp (theo so khớp weak theo RFC 9110, tức cùng nội dung về ngữ nghĩa) thì trả **304 Not Modified** — không có body, chỉ vài header như {{ETag}}, {{Cache-Control}} để cache cập nhật metadata; nếu khác thì trả 200 OK kèm body mới và {{ETag}} mới. Đây là cơ chế cache tái sử dụng: client chỉ tải lại khi nội dung thật sự đổi, tiết kiệm băng thông và latency.\n\nVì sao các đáp án khác sai: **If-Match** là điều kiện cho ghi (PUT/PATCH), dùng để chống lost update, không phải cho GET cache; **Transfer-Encoding: chunked** mô tả cách truyền body, không phải điều kiện phiên bản; **Cache-Control** chỉ nói cache được sống bao lâu, không so khớp phiên bản. Tên header không phân biệt hoa thường nên if-none-match cũng đúng, nhưng giá trị ETag vẫn phải so đúng định dạng (thường có nháy kép).\n\nSenior tip: 304 không có body nhưng vẫn phải kèm {{ETag}} và header cache đúng, nếu không cache có thể giữ metadata cũ và vô hiệu hóa lợi ích.'
+},
+{
+  id: 'step-api-027',
+  lesson: 'lesson-api-009',
+  heading: '2) Tên class/cấu hình thật (Java/Spring) và cách chúng hoạt động',
+  type: 'predict',
+  prompt: 'Server trả header ETag: v5 (không có nháy kép) cho client. Theo HTTP/RFC 9110 và cách so khớp If-Match, kết luận nào đúng?',
+  options: [
+    'v5 khớp "v5" vì so khớp bỏ nháy kép',
+    'ETag không có nháy kép không đúng cú pháp; so khớp If-Match theo opaque tag nguyên văn nên không khớp và thường trả 412',
+    'Spring tự bọc nháy kép nên client không bao giờ thấy lỗi này',
+    'Weak ETag được coi là strong khi client dùng If-Match'
+  ],
+  answer: 2,
+  explain: '**Đáp án: ETag không có nháy kép không đúng cú pháp; so khớp If-Match theo opaque tag nguyên văn nên không khớp và thường trả 412.** {{ETag}} (entity tag) là "dấu vân tay" phiên bản tài nguyên, nhưng theo RFC 9110 nó phải là một **opaque tag** nằm trong hai dấu nháy kép, ví dụ {{ETag: "v5"}}. Giá trị trong nháy kép mới là phần opaque mà client/server so sánh; {{If-Match}} dùng **strong comparison** so từng ký tự, nên nháy kép không phải chi tiết thẩm mỹ mà là phần của giá trị.\n\nVì sao các đáp án khác sai: **không bỏ nháy kép khi so** thì v5 và "v5" là hai chuỗi khác nhau; **Spring không thể sửa quy tắc HTTP** — framework có thể bọc nháy kép khi ghi header trong một số trường hợp, nhưng đó là quyết định của code/framework, không phải đảm bảo cho mọi client/proxy; **weak ETag** (W/"v5") chỉ tương đương ngữ nghĩa và If-Match yêu cầu so mạnh, nên weak không được dùng cho If-Match.\n\nVề thực tế: nhiều server vẫn ghi ETag không nháy kép hoặc client so chuỗi sai, và điều này gây 412 oan hoặc 304 sai; cách đúng là sinh ETag có nháy kép (hoặc để framework làm) và so theo RFC, không tự cắt/nối chuỗi. Nếu header vào là không hợp lệ, gateway có thể trả 400 thay vì 412 — điểm cốt lõi vẫn là không có cơ sở để khớp.'
+},
+{
+  id: 'step-api-028',
+  lesson: 'lesson-api-009',
+  heading: '4) Bản mô phỏng đơn giản hoá ở đâu',
+  type: 'tapline',
+  prompt: 'Mock chặn lost update nhưng response 412 không kèm ETag hiện tại, nên client không biết bản nào để GET lại. Chạm dòng gốc rễ (đánh số từ 1).',
+  code: 'Response put(String id, String ifMatch, byte[] body) {\n    Entry cur = store.get(id);\n    if (cur == null) return Response.notFound();\n    if (!cur.version.equals(ifMatch)) return Response.preconditionFailed();\n    cur.version = next(cur.version);\n    cur.body = body;\n    return Response.ok(cur.version);\n}',
+  bad: [4],
+  explain: '**Dòng 4 là gốc rễ.** Khi {{If-Match}} không khớp, server trả 412 nhưng kèm theo {{ETag}} hiện tại (ví dụ {{ETag: "v6"}}) để client biết phiên bản nào đang là bản mới nhất: nó có thể GET lại một lần, merge/giữ thay đổi, rồi PUT lại với {{If-Match: "v6"}}. Nếu không kèm ETag, client buộc phải GET thêm một request chỉ để biết version, và có thể so sánh sai nếu nó chỉ nhớ version cũ.\n\nVì sao dòng khác không phải gốc rễ: dòng 2 đọc bản ghi hiện tại (đúng), dòng 3 trả 404 khi tài nguyên không tồn tại (hành vi của bản mô phỏng; bài chưa mô phỏng trường hợp If-Match trên tài nguyên không tồn tại, nơi RFC có thể ưu tiên 412), dòng 5-6 tăng version và lưu body sau khi đã kiểm tra, dòng 7 trả 200 kèm version mới. Cách sửa: {{return Response.preconditionFailed(cur.version);}} hoặc set header {{ETag}} lên version hiện tại trước khi trả 412; cũng nên trả 428 khi endpoint bắt buộc If-Match nhưng client không gửi.'
+},
+{
+  id: 'step-api-029',
+  lesson: 'lesson-api-010',
+  heading: '1. Mạng chỉ hứa "ít nhất một lần"',
+  type: 'predict',
+  prompt: 'Không có idempotency key: client timeout sau khi server đã commit rồi retry. Điều gì đúng?',
+  options: [
+    'Server đã commit thì DB tự chặn retry, nên không thể trừ tiền hai lần',
+    'Retry luôn an toàn vì timeout chứng tỏ nghiệp vụ thất bại',
+    'Mạng chỉ đảm bảo at-least-once, nên retry có thể tạo giao dịch thứ hai; client không phân biệt được "đã xử lý nhưng mất response" với "chưa tới"',
+    'Exactly-once có sẵn ở tầng HTTP, nên không cần idempotency key'
+  ],
+  answer: 3,
+  explain: '**Đáp án: mạng chỉ đảm bảo at-least-once, nên retry có thể tạo giao dịch thứ hai; client không phân biệt được "đã xử lý nhưng mất response" với "chưa tới".** Một request đi qua nhiều chặng (client → load balancer → gateway → service → DB), mỗi chặng có timeout riêng. Nếu DB commit ở giây 3 nhưng gateway timeout ở giây 2 và đóng kết nối, client nhận lỗi trong khi dữ liệu **đã** được ghi. Client không có cách nào biết, nên retry là hợp lý; mà không có key, mỗi retry là một giao dịch mới. Ví dụ: 4 lần thử × 100.000đ = 400.000đ bị trừ; có key thì chỉ 1 giao dịch, 3 lần còn lại nhận lại kết quả cũ.\n\nVì sao các đáp án khác sai: **DB không tự chặn** trừ khi có unique constraint/upsert trên một khoá nghiệp vụ; code thường chỉ INSERT mới. **Timeout không chứng tỏ thất bại** — nó chỉ chứng tỏ client không biết kết quả. **Exactly-once không có ở tầng mạng** trong hệ thống có lỗi: bên gửi không phân biệt được request đã tới mà response mất với request chưa tới; phải đẩy sang tầng nghiệp vụ với idempotency key (effectively-once), hoặc dùng outbox/đối soát.'
+},
+{
+  id: 'step-api-030',
+  lesson: 'lesson-api-010',
+  heading: '6. Production: DB hay Redis?',
+  type: 'tapline',
+  prompt: 'Hai request cùng key đến song song: code đọc rồi INSERT mà không có unique constraint/ON CONFLICT. Chạm các dòng gốc rễ (đánh số từ 1).',
+  code: 'Optional<KeyRow> existing = repo.findByIdempotencyKey(key);\nif (existing.isEmpty()) {\n    repo.insert(key, charge());\n}',
+  bad: [2, 3],
+  explain: '**Dòng 2 và dòng 3 là gốc rễ.** Đây là kiểu **check-then-act** (kiểm tra rồi ghi) ở tầng DB: dòng 2 SELECT để xem key đã có chưa, dòng 3 INSERT nếu chưa. Hai transaction có thể cùng chạy dòng 2 khi bản ghi chưa tồn tại, rồi cùng tới dòng 3; nếu không có ràng buộc nguyên tử, cả hai INSERT thành công và nghiệp vụ chạy hai lần. Cách đúng: luôn INSERT trước với unique index trên (scope, key) và dùng **INSERT ... ON CONFLICT (scope, key) DO NOTHING** (PostgreSQL) rồi kiểm tra số dòng bị ảnh hưởng — 0 dòng nghĩa là kẻ thua, nó đọc kết quả của kẻ thắng (hoặc trả 409 nếu trạng thái còn IN_PROGRESS); 1 dòng nghĩa là mình thắng và được chạy nghiệp vụ. Hoặc dùng INSERT ... ON CONFLICT DO UPDATE ... RETURNING để lấy dòng về trong một câu.\n\nVì sao dòng khác không phải gốc rễ: dòng 1 và dòng 4 chỉ là khung code; lỗi không nằm ở kiểu trả về mà ở chỗ kiểm tra và ghi là hai thao tác tách rời, không nguyên tử giữa hai transaction. Ngoài ra code đang gọi {{charge()}} bên trong INSERT, thứ tự đúng là claim key trước rồi mới chạy nghiệp vụ và lưu kết quả; nếu chỉ thêm unique constraint mà vẫn giữ SELECT rồi INSERT, INSERT vẫn có thể ném lỗi trùng (500) — phải xử lý conflict, không chỉ thêm constraint.'
+},
+{
+  id: 'step-api-031',
+  lesson: 'lesson-api-010',
+  heading: '5. TTL và bộ nhớ',
+  type: 'blank',
+  prompt: 'Điền con số MB ước tính cho 50.000 entry, mỗi entry giữ khoảng 400 byte.',
+  code: 'long bytes = 50_000L * 400L;\nlong approxMb = bytes / 1000_000;   // ≈ ___ MB',
+  blanks: [['20']],
+  explain: '**Đáp án: 20.** Ước lượng: 50.000 entry × 400 byte = 20.000.000 byte; chia 1.000.000 (byte → MB thập phân) được 20 MB (dùng 1024 × 1024 sẽ là ~19 MB). Mỗi entry gồm key (~40 byte), fingerprint SHA-256 (32 byte), status + body (vài trăm byte) và overhead object/hash bin; 400 byte là con số nhân khẩu cho body nhỏ. Con số này chỉ là ước lượng: body lớn hơn hoặc nhiều entry thì storage tăng tuyến tính.\n\nVì sao phải kiểm soát: nếu không TTL/LRU, map phình vô hạn theo số request đã từng dùng (memory leak), có thể OOM; entry DONE có thể xoá theo expires_at, hoặc dùng Caffeine expireAfterWrite/Redis EX. Entry IN_PROGRESS cũng phải có stale timeout để không treo vô hạn. Cẩn thận: đừng giữ cả body trong memory nếu body lớn — lưu body ở DB/object storage và chỉ giữ metadata trong cache, hoặc giới hạn kích thước body.\n\nSenior tip: khi bàn về TTL, tách hai mốc: DONE dài hơn cửa sổ retry, IN_PROGRESS ngắn (stale) để thu hồi instance chết; và đo memory theo entry thật (kể cả overhead) chứ không chỉ body.'
+},
+{
+  id: 'step-api-032',
+  lesson: 'lesson-api-011',
+  heading: '3. Trạng thái và công thức',
+  type: 'predict',
+  prompt: 'capacity = 10, refillPerSecond = 2, lọ rỗng (0 token) tại t = 0, không có request nào. Tại t = 3 giây, số token là bao nhiêu?',
+  options: [
+    '6',
+    '10',
+    '12',
+    '16'
+  ],
+  answer: 0,
+  explain: '**Đáp án: 6.** Công thức: tokens(t) = min(capacity, tokens(t0) + (t - t0) / 1000.0 × refillPerSecond). Tại t=0 có 0 token; sau 3 giây nạp 3 × 2 = 6 token; min(10, 6) = 6, chưa chạm trần nên không bị clamp.\n\nVì sao các đáp án khác sai: **10** là giá trị nếu lọ đã đầy (hoặc nếu đã có 10 token ban đầu), không phải 0 + 6; **12** là 0 + 6 rồi không lấy min với capacity — đây là lỗi quen thuộc khi bỏ clamp, và 12 vượt capacity 10 thì không thể xảy ra; **16** sai cả phép nhân lẫn clamp (3 × 2 = 6, không phải 16). Lưu ý token có thể là số thực (0.5 token khi thời gian trôi nửa giây), nên dùng double; chỉ khi đủ cost mới cho qua, và nhánh từ chối nên vẫn lưu phần token lẻ để không mất quota.'
+},
+{
+  id: 'step-api-033',
+  lesson: 'lesson-api-011',
+  heading: '4. tryAcquire và Retry-After',
+  type: 'tapline',
+  prompt: 'Bucket có đúng 1 token, cost = 1, request đến đúng lúc đủ token; request vẫn bị 429. Chạm dòng gốc rễ (đánh số từ 1).',
+  code: 'boolean tryAcquire(double now, double cost) {\n    double available = Math.min(capacity, tokens + (now - lastMillis) / 1000.0 * refillPerSecond);\n    if (available > cost) {\n        tokens = available - cost;\n        lastMillis = now;\n        return true;\n    }\n    tokens = available;\n    lastMillis = now;\n    return false;\n}',
+  bad: [3],
+  explain: '**Dòng 3 là gốc rễ.** Điều kiện dùng lớn hơn thay vì lớn hơn hoặc bằng: khi available == cost (đúng 1 token, cost 1), {{1 > 1}} là false nên nhánh từ chối chạy, trả false → 429 dù bucket đã đủ token. Và nhánh từ chối vẫn gán {{tokens = available}} (1) nên không mất token, nhưng client bị từ chối oan và phải chờ đủ 1 token mới lần sau (nếu không có token lẻ thì gần như không ai dùng được token cuối). Sửa thành {{if (available >= cost)}}.\n\nVì sao dòng khác không phải gốc rễ: dòng 2 tính available đúng, đã có {{Math.min(capacity, ...)}} để không phình token vô hạn; dòng 4-6 trừ cost và cập nhật lastMillis khi đủ; dòng 8-9 lưu token lẻ và mốc thời gian khi từ chối, đúng thiết kế để không mất phần lẻ. Lưu ý khi cost > capacity thì sẽ luôn từ chối, và Retry-After nên là giá trị "request quá lớn" thay vì một mốc vô vọng; đó là vấn đề khác, không phải dòng 3.'
+},
+{
+  id: 'step-api-034',
+  lesson: 'lesson-api-011',
+  heading: '7. Đồng hồ: đừng dùng currentTimeMillis',
+  type: 'blank',
+  prompt: 'Điền phương thức giờ nên dùng cho token bucket cục bộ, vì mốc thời gian phải đơn điệu và không bị đồng hồ hệ điều hành nhảy.',
+  code: 'class TokenBucket {\n    long lastMillis;\n\n    long now() {\n        return System.___();\n    }\n}',
+  blanks: [['nanoTime']],
+  explain: '**Đáp án: nanoTime.** {{System.nanoTime()}} trả mốc thời gian **đơn điệu** (monotonic): nó chỉ tăng (trong cùng một JVM/process), phù hợp để đo khoảng thời gian trôi qua cho token bucket. Origin (mốc gốc) không quan trọng, có thể là lúc khởi động JVM, nên không dùng để hiện thời điểm trên hệ thống.\n\nVì sao không dùng currentTimeMillis: đó là **giờ tường** (wall clock), có thể nhảy khi NTP đồng bộ, người dùng chỉnh giờ hoặc chuyển giờ mùa xuân. Nếu giờ nhảy lùi, {{now - lastMillis}} âm và bucket không nạp token (hoặc tính sai); nếu nhảy tới 1 giờ, bucket được nạp một lượng lớn token và burst lọt qua. Ví dụ: lastMillis cũ, giờ nhảy lùi 1 giờ → elapsed âm, tokens không tăng dù thật tế đã trôi; ngược lại nhảy tới → +3600 × refill token.\n\nKhi hệ thống phân tán, mỗi instance có đồng hồ riêng; nên dùng thời gian chung (Redis TIME hoặc gateway) thay vì nanoTime của từng JVM. nanoTime cũng không so sánh được giữa các JVM/restart, nhưng với bucket trong một JVM sống lâu thì phù hợp. Senior tip: test nên truyền {{nowMillis}} vào thay vì gọi đồng hồ, để kết quả deterministic.'
+},
+{
+  id: 'step-api-035',
+  lesson: 'lesson-api-012',
+  heading: 'Hợp đồng',
+  type: 'predict',
+  prompt: 'Cùng Idempotency-Key nhưng body khác (fingerprint khác). Server nên trả gì?',
+  options: [
+    '201 và tạo giao dịch mới, vì key không trùng body',
+    '422 IDEMPOTENCY_KEY_REUSED, không chạy nghiệp vụ',
+    '409 REQUEST_IN_PROGRESS',
+    '404 vì key không tồn tại với body này'
+  ],
+  answer: 1,
+  explain: '**Đáp án: 422 IDEMPOTENCY_KEY_REUSED.** Idempotency key đại diện cho **một thao tác logic**, không phải cho một body. Server lưu fingerprint (thường SHA-256 của raw body) cùng key; khi key đã tồn tại nhưng fingerprint khác, đó là dấu hiệu client tái sử dụng key cho giao dịch khác (bug hoặc tấn công). Server phải từ chối **không chạy nghiệp vụ**, trả 422 (bài dùng mã này; một số API dùng 409/400, nhưng phải nhất quán và tài liệu hóa).\n\nVì sao các đáp án khác sai: **201 + giao dịch mới** là kịch bản trừ tiền hai lần — chính cái idempotency key phải chặn; **409** là cho key **đang chạy** (IN_PROGRESS), không phải body khác; **404** sai vì key đã tồn tại, chỉ là body không khớp. Thứ tự kiểm tra nên là: key chưa có → chạy; key có + body khớp + DONE → replay; key có + body khớp + IN_PROGRESS → 409; key có + body khác → 422. Cần so raw body byte-identical, không so sau khi parse/định dạng lại, vì key phải nhận ra đúng request retry.'
+},
+{
+  id: 'step-api-036',
+  lesson: 'lesson-api-012',
+  heading: 'Chi tiết cơ chế',
+  type: 'order',
+  prompt: 'Sắp xếp luồng server xử lý một Idempotency-Key mới và lần gửi lại cùng key.',
+  lines: [
+    'Client sinh UUID một lần cho một thao tác logic và gửi kèm header Idempotency-Key',
+    'Server INSERT (scope, key) với trạng thái IN_PROGRESS nhờ unique index',
+    'Insert thua: đọc trạng thái key; nếu DONE và body khớp → replay status và body đã lưu',
+    'Insert thắng: chạy nghiệp vụ (gọi gateway bên ngoài) rồi lưu DONE kèm status và body',
+    'Client gửi lại khi đã xong nhận đúng kết quả gốc, không chạy nghiệp vụ lần hai'
+  ],
+  explain: '**Thứ tự đúng:** key phải được **giữ (claim)** trước khi chạy nghiệp vụ, nếu không hai request cùng key đều chạy. INSERT với unique index (scope, key) là thao tác nguyên tử: người thắng insert được IN_PROGRESS, người thua không insert. Người thua đọc trạng thái: nếu DONE và body khớp thì replay status/body đã lưu; nếu body khác thì từ chối không chạy (422). Người thắng chạy nghiệp vụ (gọi gateway ngoài) rồi lưu DONE kèm status và body; nếu crash giữa chừng, job đối soát xử lý key treo (hoặc stale timeout cho phép giành lại).\n\nVì sao thứ tự khác sai: chạy nghiệp vụ **trước** khi claim key thì hai request đều chạy → trùng; replay **mà không so fingerprint** thì key dùng lại cho body khác trả nhầm kết quả; chỉ lưu status nhưng không lưu body thì client không render lại được đúng response gốc; lưu DONE rồi mới claim thì kẻ thua có thể thấy DONE giả. Cùng transaction/outbox hoặc unique index là điều kiện để "claim" và "kết quả" không rơi vào hai khoang không nhất quán.'
+},
+{
+  id: 'step-api-037',
+  lesson: 'lesson-api-013',
+  heading: 'Nhiều client độc lập',
+  type: 'predict',
+  prompt: 'Mọi client dùng chung một bucket (capacity 100, refill 10/s) thay vì bucket riêng theo clientId. Điều gì sai?',
+  options: [
+    'Client A dùng hết token thì client B cũng bị 429, dù quota riêng của B còn nhiều',
+    'Client B luôn được ưu tiên hơn A',
+    'Không có gì sai, vì token bucket vẫn đúng cho từng request',
+    'Bucket chung tự động chia token theo tỉ lệ số request'
+  ],
+  answer: 0,
+  explain: '**Đáp án: client A dùng hết token thì client B cũng bị 429.** Token bucket phải có trạng thái **riêng cho mỗi client** (keyed by clientId/API key/tenant), vì hạn mức là của từng người, không của tổng. Bucket chung biến "quota của A" thành "quota của tất cả": A spam 100 request burst hết token, B request tiếp theo bị 429 dù B chưa dùng gì. Đây là mô hình **noisy neighbour** (hàng xóm ồn ào) — một chiếm hết tài nguyên, người khác mất quyền truy cập.\n\nVì sao các đáp án khác sai: **ưu tiên B** không phải hành vi của bucket chung; bucket không có khái niệm ưu tiên, chỉ đếm token. **Không có gì sai** sai vì hạn mức bị hiểu sai: cái được giới hạn là request, nhưng phải giới hạn theo chủ thể. **Chia token theo tỉ lệ request** không tồn tại trong token bucket; bucket là một con số token, không chia dynamic. Thực tế: ConcurrentHashMap<clientId, Bucket>, mỗi bucket có synchronized/atomic cập nhật; nhớ xoá bucket không dùng (TTL/LRU) để không phình memory, và với nhiều instance phải dùng Redis/gateway vì map trong JVM không chung.'
+},
+{
+  id: 'step-api-038',
+  lesson: 'lesson-api-013',
+  heading: 'Pitfall thực tế',
+  type: 'tapline',
+  prompt: 'Khi bị 429, response không kèm Retry-After (và header quota còn lại); hàng nghìn client retry ngay lập tức tạo retry storm. Chạm dòng gốc rễ (đánh số từ 1).',
+  code: 'ResponseEntity tooMany(long retryAfterSeconds) {\n    return ResponseEntity.status(429).build();\n}',
+  bad: [2],
+  explain: '**Dòng 2 là gốc rễ.** Với 429, client cần biết chờ bao lâu; header {{Retry-After}} có thể là số giây hoặc HTTP-date. Thiếu header này, client thường retry ngay (hoặc đoán backoff), nên hàng nghìn client cùng gửi lại một lúc — **retry storm**: tải backend tăng thay vì giảm, có thể khiến hệ thống sập tiếp. Bài đưa ví dụ: tenant quota 100 req/s burst 200, khi 300 request trong 1 giây thì 200 pass, 100 bị 429 kèm Retry-After: 1; sau 1 giây refill 100 token.\n\nSửa: trả kèm {{Retry-After}} (tính từ token còn thiếu / refillPerSecond, làm tròn lên) và tốt nhất kèm {{X-RateLimit-Limit}}, {{X-RateLimit-Remaining}}, {{X-RateLimit-Reset}} để client tự điều chỉnh. Vì sao dòng khác không phải gốc rễ: dòng 1 khai báo method, dòng 3 build response — lỗi nằm ở chỗ không set header trên response. Ngoài Retry-After, 503 cũng nên kèm header chờ; và server phải có backoff/jitter phía client, không chỉ dựa vào 429.'
+},
+{
+  id: 'step-api-039',
+  lesson: 'lesson-api-014',
+  heading: 'Offset pagination và vấn đề',
+  type: 'tapline',
+  prompt: 'Trang sau lệch khi có nhiều bản ghi cùng createdAt: DB trả ngẫu nhiên các bản ghi đồng hạng giữa các lần query, gây lặp hoặc bỏ sót. Chạm dòng gốc rễ (đánh số từ 1).',
+  code: 'List<Order> page(int offset, int limit) {\n    return repo.query("SELECT * FROM orders ORDER BY created_at DESC LIMIT " + limit + " OFFSET " + offset);\n}',
+  bad: [2],
+  explain: '**Dòng 2 là gốc rễ.** {{ORDER BY created_at DESC}} chưa phải thứ tự **duy nhất**: nhiều đơn có thể có cùng createdAt (insert cùng millisecond). Khi có đồng hạng, DB có thể trả chúng theo thứ tự khác nhau giữa các lần query (ví dụ khác index plan, khác trang, khác thời điểm), nên trang 2 có thể chứa bản ghi đã thấy ở trang 1 hoặc bỏ sót bản ghi cùng mốc. Cách đúng: thêm tie-breaker duy nhất — {{ORDER BY created_at DESC, id DESC}} — và với phân trang thật nên dùng **cursor/keyset**: {{WHERE (created_at, id) < (cursorCreatedAt, cursorId) ORDER BY created_at DESC, id DESC LIMIT pageSize}}, thay vì OFFSET. Nếu vẫn dùng offset, phải đảm bảo sắp xếp đầy đủ duy nhất và chấp nhận chi phí OFFSET lớn ở trang sâu.\n\nVì sao dòng khác không phải gốc rễ: dòng 1 khai báo method, dòng 3 thực hiện query — vấn đề nằm ở phần ORDER BY trong chuỗi SQL, không ở kiểu trả về hay cách gọi repo. Ghi chú: ghép SQL bằng chuỗi là practice kém riêng (dễ lựa chọn tham số/SQL injection); bài này tập trung vào thứ tự sắp xếp, nhưng code production nên dùng tham số bind.'
+},
+{
+  id: 'step-api-040',
+  lesson: 'lesson-api-014',
+  heading: 'Mã hoá cursor',
+  type: 'blank',
+  prompt: 'Điền số phần tử mà cursor dạng "id|createdAt" phải có; sai số phần tử là cursor hỏng hoặc đã sửa → 400.',
+  code: 'String[] parts = new String(Base64.getUrlDecoder().decode(cursor)).split("[|]");\nif (parts.length != ___) return badRequest("cursor");\nlong id = Long.parseLong(parts[0]);\nlong createdAt = Long.parseLong(parts[1]);',
+  blanks: [['2']],
+  explain: '**Đáp án: 2.** Cursor là Base64 URL-safe của chuỗi "id|createdAt" (ví dụ "42|1000"), nên sau decode và split theo "|" phải có đúng 2 phần: id và createdAt. Nếu {{parts.length}} khác 2 — cursor rỗng, bị cắt, thêm dấu "|", hoặc không phải Base64 hợp lệ — thì đó là request hỏng hoặc đã sửa cursor; server trả 400 Bad Request chứ không cố parse tiếp.\n\nVì sao không bỏ check: Base64 decode có thể thành công nhưng ra chuỗi sai định dạng; {{Long.parseLong}} trên phần tử rỗng/không số sẽ ném NumberFormatException → 500 nếu không bắt, làm lộ lỗi internals và có thể bị lạm dụng. Nên validate cả độ dài, độ rộng hợp lý (id, createdAt không âm, không quá lớn) và parse trong try/catch, trả 400. Base64 chỉ là **mã hoá** (encoding), không phải mã hoá bí mật: client vẫn đọc được id/createdAt; nếu cần chống sửa, thêm chữ ký HMAC (bài nói thường không cần cho read-only pagination), và luôn giới hạn range/định dạng trước khi dùng giá trị để query.\n\nSenior tip: cursor là **opaque** với client — đừng cho client dựng lại cursor từ id; và khi đổi format cursor (thêm version/prefix) thì phải biết phiên bản cũ để migrate hoặc trả 400 rõ ràng.'
+},
+{
+  id: 'step-api-041',
+  lesson: 'lesson-api-014',
+  heading: 'Ổn định khi có bản ghi mới',
+  type: 'predict',
+  prompt: 'Đang xem trang 2 (cursor sau bản ghi cuối trang 2). Giữa lúc đó có đơn mới được chèn với createdAt mới nhất, đứng đầu danh sách. Trang 3 lấy từ cursor của trang 2 sẽ thế nào?',
+  options: [
+    'Không chứa đơn mới đó; trang 3 bắt đầu sau cursor và không lặp/bỏ sót bản ghi cũ',
+    'Chứa đơn mới ở đầu trang 3 vì đơn mới hơn cursor',
+    'Trang 3 lặp lại toàn bộ trang 2 vì OFFSET bị lệch',
+    'Hết dữ liệu ngay vì cursor bị ghi đè'
+  ],
+  answer: 2,
+  explain: '**Đáp án: không chứa đơn mới đó; trang 3 bắt đầu sau cursor và không lặp/bỏ sót bản ghi cũ.** Cursor là **giá trị** của bản ghi cuối trang 2 (createdAt, id), không phải vị trí/offset. Danh sách sắp giảm dần: đơn mới có createdAt mới nhất nằm **trước** cursor (điều hướng DESC), nên nó thuộc các trang đã qua, không xuất hiện lại ở trang 3. Trang 3 query các bản ghi có (createdAt, id) nhỏ hơn mốc cursor, nên bản ghi cũ sau cursor vẫn trả đúng, không lặp.\n\nVì sao các đáp án khác sai: **2** sai vì đơn mới đứng trước cursor, không phải sau; **3** là mô hình OFFSET — khi có bản ghi chen trước, OFFSET đếm lại từ đầu và trang bị lệch/lặp; **4** sai vì cursor là giá trị tĩnh, không bị ghi đè bởi insert mới; insert mới chỉ làm danh sách phía trước dài hơn, không ảnh hưởng mốc đã chốt.\n\nCảnh báo: nếu bản ghi **cũ** được cập nhật createdAt của nó cho mới hơn (hoặc sort key thay đổi), nó có thể chuyển sang trang trước và không hiện lại ở trang đang xem — vì vậy sort key nên bất biến với nghiệp vụ (ví dụ dùng createdAt lúc tạo, không phải ngày cập nhật). Xoá bản ghi không làm hỏng cursor vì cursor dựa trên giá trị, không phải vị trí.'
+},
 );
