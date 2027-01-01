@@ -941,11 +941,11 @@ interface GigabitEthernet0/0.10
 - Phù hợp: ít VLAN, throughput thấp, router có sẵn.
 - Hạn chế: bottleneck tại router, latency cao, không scale.
 
-**L3 switch (SVI)**: switch tự route giữa VLAN qua SVI.
+**L3 switch (SVI)**: switch tự route giữa VLAN qua SVI; bật routing ở cấp global trước, rồi tạo SVI cho từng VLAN.
 ~~~text
+ip routing
 interface Vlan10
  ip address 10.0.10.1 255.255.255.0
- ip routing
 ~~~
 - Phù hợp: nhiều VLAN, throughput cao, latency thấp.
 - Hạn chế: chi phí cao, cần license.
@@ -975,7 +975,7 @@ interface Vlan10
 5. Quên prune management VLAN khỏi trunk user-facing.
 
 ### Ví dụ đời thực
-Triệu chứng: HƯ CẤU, sau khi thêm VLAN camera (40) và trunk giữa 2 switch, camera traffic xuất hiện trong VLAN server (30). Điều tra: native VLAN mismatch (Switch A native 1, Switch B native 40) → frame camera untagged bị coi là VLAN 40 ở A nhưng VLAN 1 ở B? Actually mismatch caused leak. Xử lý: đặt native VLAN 999 unused trên cả hai, prune trunk chỉ allow 10,20,30,40,99, disable DTP. Kiểm tra bằng show interfaces trunk. Sau đó camera traffic không còn leak. Thêm monitoring MAC move alert.
+Triệu chứng: HƯ CẤU, sau khi thêm VLAN camera (40) và trunk giữa 2 switch, camera traffic lộ ra ngoài VLAN 40 (xuất hiện ở VLAN 1/native). Điều tra: native VLAN mismatch (Switch A native 1, Switch B native 40) → frame camera (VLAN 40) đi không tag trên trunk giữa hai switch bị hiểu sai thành native: ở A là VLAN 1, ở B là VLAN 40, nên traffic camera rơi vào VLAN 1 ở một phía thay vì giữ trong VLAN 40. Xử lý: đặt native VLAN 999 unused trên cả hai, prune trunk chỉ allow 10,20,30,40,99, disable DTP. Kiểm tra bằng show interfaces trunk. Sau đó camera traffic không còn leak. Thêm monitoring MAC move alert.
 
 ### Trả lời mẫu khi phỏng vấn
 VLAN tách broadcast domain bằng 802.1Q tag. Trunk mang nhiều VLAN; inter-VLAN routing qua router-on-a-stick (subinterface) hoặc L3 switch (SVI). Native VLAN mismatch gây frame sai VLAN → đặt native giống nhau hoặc tag all. VLAN hopping khai thác native VLAN bằng double tagging → native VLAN không dùng cho data, prune trunk, disable DTP, port security. Tôi thiết kế VLAN theo role, native VLAN unused, trunk allowed list rõ ràng, và monitoring.
@@ -1138,7 +1138,7 @@ iptables -t nat -A PREROUTING -p tcp --dport 443 -j DNAT --to-destination 10.0.1
 7. Test rule change trong staging trước production.
 
 ### Ghi log rule
-- iptables: {{-j LOG --log-prefix "FW-DROP: " --log-level 4}} rồi DROP.
+- iptables: {{iptables -t filter -A INPUT -p tcp --dport 443 -j LOG --log-prefix "FW-DROP: " --log-level 4}} rồi {{iptables -t filter -A INPUT -p tcp --dport 443 -j DROP}}.
 - nftables: {{log prefix "FW-DROP: " drop}}.
 - Log vào journal/syslog; centralize (ELK/SIEM).
 - Cẩn thận: log quá nhiều → disk đầy, performance; chỉ log deny hoặc rule quan trọng.
@@ -1627,14 +1627,14 @@ Tôi sẽ hỏi rõ policy cho computer hay user, object nằm OU nào, và GPO 
   topic: 'sysadmin',
   level: 'senior',
   q: 'Một user bị khoá tài khoản lặp lại mỗi sáng, không phải do họ nhập sai. Bạn tìm nguồn khóa (event 4740 trên PDC emulator, 4625), xác định thiết bị/credential cũ (điện thoại, ổ mạng map, service, scheduled task), và thiết kế chính sách lockout hợp lý thay vì chỉ unlock?',
-  a: `**Tóm tắt:** Lockout xảy ra khi số lần đăng nhập sai vượt ngưỡng trong cửa sổ; tài khoản bị khóa và cần reset/unlock, nhưng nếu không tìm nguồn thì sẽ khóa lại. Event 4740 (account locked out) thường ghi trên PDC emulator (nó tổng hợp sự kiện khóa) và có caller computer; 4625 (failed logon) ghi trên máy/một nơi và cho thấy workstation/source, logon type, status/substatus. Trước hết xác nhận tài khoản thật sự khóa và unlock, rồi dò nguồn: điện thoại/Outlook/Teams lưu mật khẩu, ổ mạng map có credential lưu, service chạy bằng user account, scheduled task, RDP session cũ, VPN/email agent, backup/monitoring, máy không patch. Chính sách lockout nên cân bằng an toàn/độ trải nghiệm: ngưỡng 5–10 lần, thời gian khóa 15–30 phút hoặc tới khi admin unlock, reset counter theo cấu hình; dùng gMSA cho service, fine-grained policy nếu cần, giám sát/cảnh báo, tránh ngưỡng quá thấp (tấn công có thể cố khoá tài khoản).
+  a: `**Tóm tắt:** Lockout xảy ra khi số lần đăng nhập sai vượt ngưỡng trong cửa sổ; tài khoản bị khóa và cần reset/unlock, nhưng nếu không tìm nguồn thì sẽ khóa lại. Event 4740 (account locked out) được ghi trên DC xử lý việc khóa và có caller computer; 4625 (failed logon) ghi trên máy/một nơi và cho thấy workstation/source, logon type, status/substatus. Trước hết xác nhận tài khoản thật sự khóa và unlock, rồi dò nguồn: điện thoại/Outlook/Teams lưu mật khẩu, ổ mạng map có credential lưu, service chạy bằng user account, scheduled task, RDP session cũ, VPN/email agent, backup/monitoring, máy không patch. Chính sách lockout nên cân bằng an toàn/độ trải nghiệm: ngưỡng 5–10 lần, thời gian khóa 15–30 phút hoặc tới khi admin unlock, reset counter theo cấu hình; dùng gMSA cho service, fine-grained policy nếu cần, giám sát/cảnh báo, tránh ngưỡng quá thấp (tấn công có thể cố khoá tài khoản).
 
 ### Hiểu nhanh
 Tài khoản như chìa khóa: sai quá nhiều lần thì khoá cửa (lockout) để ngừng thử. Unlock là mở cửa, nhưng nếu kẻ tấn công/điện thoại cũ vẫn đang thử, cửa sẽ khoá lại. Vì vậy phải tìm "ai đang bấm sai" (nguồn) trước. 4740 là "cửa bị khoá, ai gọi/khi nào"; 4625 là "lần thử sai, từ máy nào, loại đăng nhập gì". 4625 có nhiều loại logon: 2 interactive (bàn phím), 3 network (share), 4 batch, 5 service, 7 unlock, 10 RDP. Logon type 5/service và 3/network thường cho thấy ứng dụng/ổ map, không phải người gõ bàn phím. Caller computer trong 4740 hữu ích nhưng có thể không phải nguồn duy nhất (IP/NAT, proxy, dịch vụ chạy trên máy khác).
 
 ### Thuật ngữ (giải thích từ gốc)
 - **Lockout policy**: chính sách trong domain (hoặc fine-grained) đặt ngưỡng (threshold), thời gian khóa (duration) và reset counter; vượt ngưỡng trong cửa sổ thì khóa.
-- **4740**: event "A user account was locked out"; thường có account, domain, caller computer. PDC emulator là nơi nhiều sự kiện khóa được ghi/tổng hợp theo hành vi AD; vẫn nên xem 4625 ở nguồn để biết máy/nguồn.
+- **4740**: event "A user account was locked out"; thường có account, domain, caller computer. 4740 được ghi trên DC xử lý việc khóa (không phải một nơi "tổng hợp"), nên tra tất cả DC hoặc dùng WEF/SIEM; PDC emulator thường chỉ là chỗ tra nhanh. Vẫn nên xem 4625 ở nguồn để biết máy/nguồn.
 - **4625**: "An account failed to log on"; có account, workstation name/source IP, logon type, status/substatus, thời gian. Đây là bằng chứng thử sai; 4740 là bằng chứng khóa.
 - **Logon type**: 2 interactive, 3 network, 4 batch, 5 service, 7 unlock, 10 RDP, 11 cached interactive. Loại 5/3 thường ứng dụng/service, không phải người dùng gõ.
 - **gMSA (Group Managed Service Account)**: service account mật khẩu do AD quản lý, tự rotate, tránh lưu mật khẩu user/service cũ.
@@ -1655,7 +1655,7 @@ Nếu tài khoản bị nghi ngờ bị chiếm/đạo cụ, reset password (kh�
 Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4740} -MaxEvents 200 |
   Where-Object { $_.Message -match '<user>' } | Format-List TimeCreated, Message
 ~~~
-Trên PDC emulator (hoặc collector WEF), tìm 4740 theo user/time; xem caller computer. Rồi 4625 theo tài khoản:
+Trên DC xử lý khóa (thường tra PDC emulator để nhanh) hoặc collector WEF, tìm 4740 theo user/time; xem caller computer. Rồi 4625 theo tài khoản:
 ~~~text
 Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4625} -MaxEvents 500 |
   Where-Object { $_.Message -match '<user>' } |
@@ -1765,7 +1765,7 @@ Thu thập: 4776 (NTLM validation), 4624 (Authentication Package NTLM), 4768/476
 Triệu chứng: HƯ CẤU user báo không mở \\fileserver\share, lỗi "target principal name is incorrect"; một số máy khác OK. Điều tra: {{setspn -X}} tìm duplicate SPN cho cifs/fileserver trên hai account; {{klist}} không có ticket Kerberos; 4624 cho thấy NTLM. Xử lý: gỡ duplicate/đăng ký đúng, restart service, {{klist purge}}, test share; máy hết lỗi. Sau đó phát hiện một VM lệch giờ 12 phút so với DC (hỏng sync), sửa w32tm, kiểm tra lại; Kerberos tăng, NTLM giảm trên host đó. Kết quả: share ổn định, hỗ trợ ticket; thêm check SPN/clock vào change checklist. Nếu không audit trước, tắt NTLM có thể làm hỏng app cũ; vì vậy chỉ giới hạn sau khi biết ai đang dùng.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi sẽ giải thích Kerberos: KDC phát TGT qua AS, client xin service ticket qua TGS cho SPN, service kiểm tra ticket; không gửi mật khẩu. NTLM là challenge-response dựa hash, không ticket, mutual auth yếu hơn, dễ pass-the-hash/relay. Lỗi thường do lệch giờ vượt ngưỡng 5 phút, SPN sai/trùng, hoặc app/client không hỗ trợ Kerberos; tôi kiểm tra w32tm/chrony, setspn -X/-L, klist, event 4768/4769/4776/4624. Lộ trình hạn chế NTLM: audit trước, định vị app/protocol, sửa SPN/giờ, tắt NTLMv1, thử giới hạn theo GPO/registry trên pilot, theo dõi và có rollback; không tắt vội. Tôi cũng nhấn mạnh delegation/relay/signging theo ngữ cảnh.
+Tôi sẽ giải thích Kerberos: KDC phát TGT qua AS, client xin service ticket qua TGS cho SPN, service kiểm tra ticket; không gửi mật khẩu. NTLM là challenge-response dựa hash, không ticket, mutual auth yếu hơn, dễ pass-the-hash/relay. Lỗi thường do lệch giờ vượt ngưỡng 5 phút, SPN sai/trùng, hoặc app/client không hỗ trợ Kerberos; tôi kiểm tra w32tm/chrony, setspn -X/-L, klist, event 4768/4769/4776/4624. Lộ trình hạn chế NTLM: audit trước, định vị app/protocol, sửa SPN/giờ, tắt NTLMv1, thử giới hạn theo GPO/registry trên pilot, theo dõi và có rollback; không tắt vội. Tôi cũng nhấn mạnh delegation/relay/signing theo ngữ cảnh.
 
 > Senior tip: Kerberos chỉ mạnh khi SPN, giờ và account khớp; "target principal name is incorrect" thường là dữ liệu cấu hình, không phải mật khẩu. Audit NTLM trước 2–4 tuần để có danh sách app/owner, sau đó siết theo đợt và giữ rollback.
 `,
@@ -2569,5 +2569,864 @@ Tôi phân biệt HA (restart), vMotion (di chuyển), DRS (cân bằng tự đ�
     'Ballooning có thể gây swap trong guest không?'
   ],
   tags: ['virtualization', 'VMware', 'vSphere', 'HA', 'vMotion', 'DRS', 'Proxmox', 'Hyper-V']
+}
+,
+{
+  id: 'sysadmin-033',
+  topic: 'sysadmin',
+  level: 'mid',
+  q: 'Công ty HƯ CẤU có 80 server Linux/Windows, 20 switch mạng, 5 host VMware và vài ứng dụng Java. Bạn được giao xây dựng giám sát hạ tầng. Cần giám sát những gì (CPU/RAM/disk/mạng, service, chứng chỉ TLS, job backup, phần cứng)? So sánh Zabbix và Prometheus, giải thích SNMP, agent và agentless, dashboard cho từng đối tượng người xem. Trình bày cách triển khai thực tế.',
+  a: `**Tóm tắt:** Giám sát hạ tầng là thu thập số liệu sức khỏe của mọi thành phần (máy chủ, mạng, ảo hoá, dịch vụ, chứng chỉ, backup, phần cứng), lưu thành chuỗi thời gian để vẽ biểu đồ và đặt cảnh báo. Cần đo cả tài nguyên (CPU/RAM/disk/mạng), tình trạng dịch vụ (cổng, health check), thứ dễ bị quên (hạn chứng chỉ, job backup, nhiệt độ/nguồn/RAID), và phần ứng dụng (độ trễ, tỷ lệ lỗi). Zabbix mạnh về agent, SNMP thiết bị mạng, khám phá tự động và Windows; Prometheus mạnh về thu thập dạng pull, PromQL linh hoạt, hệ sinh thái cloud-native. SNMP là giao thức đọc thông số thiết bị mạng; agent là phần mềm cài trên máy đo từ bên trong; agentless là đo từ ngoài qua SSH/WMI/SNMP/API. Dashboard phải tách theo người xem: on-call nhìn 10 chỉ số quyết định, quản trị nhìn xu hướng dung lượng và độ sẵn sàng. Triển khai theo giai đoạn: chọn nền tảng, cài agent/exporter, đặt ngưỡng có thời gian duy trì, rồi mới bật cảnh báo.
+
+### Hiểu nhanh
+Hãy tưởng tượng giám sát hạ tầng như lắp camera và đồng hồ đo trong một tòa nhà. Camera ở phòng máy cho biết máy còn chạy không; đồng hồ điện/nước cho biết mức tiêu thụ; cảm biến báo khói cho biết nguy hiểm sắp tới; và một người trực tổng đài chỉ gọi khi có chuyện thật. Nếu lắp 5.000 cảm biến mà ngày nào cũng báo chuông báo động giả, người trực sẽ tắt chuông và bỏ qua cả vụ cháy thật. Vì vậy có ba lớp: thu thập số liệu, hiển thị cho người xem, và cảnh báo có chọn lọc.
+
+### Thuật ngữ (giải thích từ gốc)
+- **Metric (chỉ số)**: một con số đo tại một thời điểm, ví dụ {{node_cpu_seconds_total}}, gắn kèm nhãn (host, job, device). Tập hợp các điểm metric theo thời gian gọi là **time series** (chuỗi thời gian), như dãy số đo nhiệt độ mỗi 15 giây.
+- **Exporter**: chương trình nhỏ dịch thông số của hệ điều hành/dịch vụ sang định dạng Prometheus đọc được, ví dụ {{node_exporter}} đọc CPU/RAM/disk của Linux và mở trang HTTP nội bộ cổng 9100.
+- **Pull và push**: Prometheus chủ động gọi HTTP tới exporter để lấy số liệu (pull); một số hệ thống khác để agent tự gửi lên server (push). Pull giúp biết ngay khi mục tiêu chết vì lần gọi bị lỗi.
+- **SNMP (Simple Network Management Protocol)**: giao thức để phần mềm giám sát hỏi thông số của switch/router/firewall/ups/máy in. Mỗi thông số nằm ở một địa chỉ số gọi là **OID**; SNMP còn có **trap** là gói tin thiết bị tự gửi khi có sự kiện (cổng up/down). SNMP v3 có xác thực/mã hoá, còn v1/v2c gửi community string dạng rõ nên không dùng ở mạng nhạy cảm.
+- **Agent**: phần mềm cài trên máy chủ (Zabbix agent, Datadog agent…) chạy cùng hệ điều hành, đọc được CPU, RAM, tiến trình, log, ổ đĩa, dịch vụ chi tiết.
+- **Agentless**: không cài gì trên máy đích; máy giám sát gọi vào bằng SNMP, SSH, WinRM/WMI, IPMI/Redfish hoặc HTTPS API. Tiện khi không được cài phần mềm hoặc với thiết bị đóng.
+- **ICMP check**: chỉ ping xem máy có trả lời không, rất hời hợt — app có thể treo trong khi máy vẫn ping được.
+- **Synthetic check**: giả làm người dùng gọi đúng URL/đăng nhập thử để đo trải nghiệm thật từ bên ngoài.
+
+### Giám sát cái gì và vì sao
+| Lớp | Chỉ số chính | Lý do và ví dụ ngưỡng |
+|---|---|---|
+| CPU | mức sử dụng, load average, iowait, steal (VM) | 80% kéo dài 15 phút mới đáng lo; iowait cao báo ổ đĩa chậm; steal cao báo host ảo hoá thiếu CPU |
+| RAM | dung lượng trống thật (available), swap in/out, OOM | Linux dùng RAM trống làm cache nên chỉ nhìn "free" là sai; swap tăng liên tục hoặc available < 10% mới cảnh báo |
+| Disk | % dùng, inode, IOPS, await, %util, SMART/RAID | Đầy ổ là sự cố kinh điển; inode cạn làm ghi file thất bại dù còn dung lượng; await cao báo đĩa nghẽn |
+| Mạng | lưu lượng, lỗi/drop trên interface, độ trễ, mất gói, trạng thái cổng | Cổng switch bị down, CRC error tăng, đường truyền ISP bão hoà |
+| Dịch vụ | systemd unit active, cổng đang nghe, health endpoint, tiến trình | Máy còn sống nhưng Tomcat đã chết; kiểm tra cả tầng ứng dụng chứ không chỉ ping |
+| Ứng dụng | request/giây, tỷ lệ lỗi 5xx, độ trễ p95/p99, hàng đợi | Biết dịch vụ chậm hay lỗi trước khi người dùng gọi |
+| Chứng chỉ TLS | số ngày còn lại, chuỗi tin cậy, tên host khớp | Chứng chỉ hết hạn làm HTTPS đỏ toàn bộ — phải cảnh báo trước 30/14/7 ngày |
+| Backup | lần chạy cuối thành công, thời lượng, kích thước bản sao | Không có cảnh báo thì đến lúc cần khôi phục mới biết backup đã hỏng từ 3 tuần |
+| Phần cứng | nguồn, quạt, nhiệt độ, pin RAID, IPMI/Redfish, ổ SMART | Ổ đã hỏng nhưng RAID còn chạy; quạt chết dẫn tới quá nhiệt |
+| Hạ tầng chung | AD replication, DNS, NTP lệch giờ, HA/VRRP, dung lượng datastore, VMware CPU ready | Lỗi đồng bộ giờ làm hỏng Kerberos; datastore đầy làm VM không ghi được |
+
+### Agent, agentless và SNMP (khi nào dùng cái nào)
+- **Agent** cho server Linux/Windows và ứng dụng: lấy được chỉ số sâu (từng ổ, từng dịch vụ, tiến trình, event log), nhưng phải cài, quản lý phiên bản, mở cổng/port, và mất agent thì mất số liệu (nên có cảnh báo "không có dữ liệu").
+- **Agentless** cho thiết bị mạng, storage, máy in, UPS và hệ thống không cho cài: dùng SNMP (v3 ưu tiên), WMI/WinRM, SSH, API nhà cung cấp, IPMI/Redfish. Hạn chế: chỉ thấy bề mặt thiết bị hỗ trợ, phụ thuộc tài khoản đọc và mạng thông suốt.
+- **SNMP** là lựa chọn gần như bắt buộc để giám sát switch/router: Zabbix có sẵn cơ chế hỏi SNMP và nhận trap; Prometheus dùng {{snmp_exporter}} để chuyển OID sang metric. Luôn đặt SNMP v3 (auth+priv), ACL chỉ cho máy giám sát, đổi community mặc định và tắt SNMP ở thiết bị không dùng.
+
+### Zabbix và Prometheus
+| Tiêu chí | Zabbix 7 | Prometheus |
+|---|---|---|
+| Cách thu thập | Agent (chủ động/bị động), SNMP, IPMI, JMX, web check, trapper (push) | Pull HTTP (exporter) là chính; push qua Pushgateway cho job ngắn; một số agent gửi qua remote write |
+| Ngôn ngữ truy vấn | Item, trigger expression, macro, item mới phải cấu hình | PromQL rất mạnh, tính toán linh hoạt trên metric |
+| Thiết bị mạng/Windows | Rất mạnh: template, discovery, SNMP trap, WMI/agent Windows | Cần exporter hoặc Windows exporter, cấu hình thủ công hơn |
+| Lưu trữ | MySQL/PostgreSQL/TimescaleDB, có sẵn housekeeping | TSDB cục bộ, retention theo thời gian/dung lượng, cần lưu dài hạn thì remote write |
+| Cảnh báo | Trigger + action + escalation/notification ngay trong sản phẩm | Rule ghi vào Alertmanager, phân nhóm/dedupe/im lặng ở Alertmanager |
+| Phù hợp | Doanh nghiệp nhiều thiết bị mạng, ảo hoá truyền thống, cần một hệ thống trọn gói | Môi trường cloud-native, container, Kubernetes, đội quen PromQL/Grafana |
+| Độ phức tạp | Cấu hình nhiều bước nhưng trực quan qua web UI | Cấu hình dạng file/YAML, cần kỹ năng code, tích hợp tốt với IaC |
+
+Thực tế nhiều công ty dùng cả hai: Zabbix cho thiết bị mạng, nhà xưởng, máy in, UPS và server legacy; Prometheus + Grafana cho ứng dụng container/Kubernetes. Điều tối kỵ là không có chủ sở hữu và hai hệ thống cảnh báo trùng nhau. Hãy chọn một hệ thống "nguồn cảnh báo chính" cho từng loại đối tượng.
+
+### Kiến trúc và dashboard theo người xem
+~~~flow
+title: Luong giam sat ha tang co ban
+dir: TB
+agent[Zabbix Agent / node_exporter] --> mon[Zabbix / Prometheus]
+snmp[Switch, UPS, SAN] --> mon
+app[Health endpoint ung dung] --> mon
+mon --> store[(TSDB / DB)]
+store --> dash[Grafana / Zabbix Dashboard]
+mon --> alert[Alerting / Alertmanager]
+alert --> oncall[On-call dien thoai]
+alert --> ticket[He thong ticket]
+~~~
+
+- **Dashboard on-call**: một màn hình duy nhất gồm trạng thái dịch vụ, lỗi 5xx, độ trễ, CPU/RAM/disk các máy chính, cảnh báo đang mở. Mục tiêu là trả lời "cái gì đang hỏng, ảnh hưởng ai" trong 30 giây.
+- **Dashboard đội hạ tầng**: sức khỏe từng server/VM, dung lượng và tốc độ tăng của các phân vùng, trạng thái backup, chứng chỉ sắp hết hạn, cảnh báo phần cứng.
+- **Dashboard mạng**: port up/down, băng thông theo uplink, lỗi CRC, đường ISP chính/phụ.
+- **Dashboard quản trị**: tỷ lệ sẵn sàng theo tháng, số sự cố, xu hướng dung lượng 3–6 tháng, rủi ro sắp tới (chứng chỉ, bảo hành, bản vá). Không đưa quá nhiều chi tiết kỹ thuật vào đây.
+- **Dashboard ứng dụng/Dev**: request/giây, tỷ lệ lỗi, p95/p99, JVM heap, pool kết nối, hàng đợi — phối hợp với Prometheus/Micrometer.
+
+### Triển khai thực tế theo giai đoạn
+1. Làm kiểm kê trước: danh sách server, VM, switch, ứng dụng, chứng chỉ, job backup, người phụ trách. Không có kiểm kê thì sẽ giám sát thiếu và không ai chịu trách nhiệm.
+2. Dựng máy chủ giám sát tách khỏi hệ thống production, có backup cấu hình, thời gian đồng bộ NTP và giám sát chính nó bằng một nguồn ngoài.
+3. Cài agent/exporter có Ansible: ví dụ kiểm tra nhanh exporter Linux:
+~~~bash
+systemctl status node_exporter
+curl -s http://localhost:9100/metrics | head -20
+~~~
+Kiểm tra Zabbix agent từ server giám sát:
+~~~bash
+zabbix_get -s 10.0.10.21 -k agent.ping
+zabbix_get -s 10.0.10.21 -k system.cpu.load[all,avg1]
+~~~
+Kiểm tra SNMP từ máy giám sát:
+~~~bash
+snmpwalk -v3 -l authPriv -u monitor -a SHA -A 'auth-pass' -x AES -X 'priv-pass' 10.0.10.2 1.3.6.1.2.1.1
+~~~
+4. Đặt cảnh báo có thời gian duy trì, phân mức và người nhận ngay từ đầu (xem câu cảnh báo không gây nhiễu). Không bật cảnh báo mức "page" cho mọi thứ.
+5. Làm dashboard, ghi runbook cho từng loại cảnh báo, rà soát lại mỗi tháng: cảnh báo nào bị bỏ qua, cảnh báo nào hết cần.
+
+### Ví dụ đời thực
+HƯ CẤU có 60 server, 18 switch, 4 host VMware. Ban đầu chỉ ping và xem CPU bằng tay. Một sáng thứ Hai, hệ thống bán hàng treo 2 giờ vì ổ {{/var}} trên máy chủ ghi log đầy 100% từ thứ Sáu; không ai biết cho đến khi khách gọi. Sau sự cố, đội triển khai Zabbix cho server + SNMP v3 cho switch, Prometheus + node_exporter cho cụm ứng dụng Java. Bảng điều khiển on-call hiển thị 12 máy chủ, 4 datastore và trạng thái backup. Trong 3 tháng, hệ thống phát hiện trước: 2 phân vùng disk vượt 85% và điền đầy dự kiến trong 6 ngày, 1 nguồn thứ hai của máy chủ bị lỗi qua IPMI, 1 chứng chỉ hết hạn sau 21 ngày. Kết quả đo: số sự cố do đầy ổ/backup hỏng giảm từ 5 lần/quý xuống 0; thời gian phát hiện trung bình từ 90 phút (khách báo) xuống 2 phút (cảnh báo).
+
+### Lỗi hay gặp
+1. **Chỉ giám sát máy, không giám sát dịch vụ**. CPU xanh nhưng app Java đã treo; phải có kiểm tra cổng/health endpoint.
+2. **Chỉ ping ICMP với thiết bị mạng và server**: ping không nói lên ổ đĩa đầy, service chết hay chứng chỉ hết hạn.
+3. **Quên thứ "không phải tài nguyên"**: chứng chỉ, job backup, hạn bảo hành, replica AD, đồng bộ giờ, dung lượng datastore — đây là các nguyên nhân sự cố phổ biến nhất mà dashboard CPU không bao giờ thấy.
+4. **Không giám sát agent/nguồn dữ liệu**: agent chết thì biểu đồ phẳng mà không cảnh báo; phải có luật "không có dữ liệu quá 5 phút" (nodata) và giám sát máy giám sát bằng hệ thống bên ngoài.
+5. **Cấu hình SNMP v2c community mặc định {{public}}** hoặc dùng chung tài khoản quản trị để monitor: rủi ro bảo mật.
+6. **Thu quá nhiều metric không dùng** làm máy chủ giám sát phình, truy vấn chậm, tốn dung lượng; nên chọn chỉ số theo mục đích.
+7. **Dashboard cho "mọi người"**: quá nhiều biểu đồ không ai đọc; hãy làm theo vai trò và mục tiêu hành động.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi bắt đầu bằng kiểm kê tài sản và phân lớp giám sát: tài nguyên máy chủ (CPU, RAM, disk, inode, mạng, IO), tình trạng dịch vụ qua health check, các rủi ro vận hành như hạn chứng chỉ, backup, phần cứng IPMI/RAID, và chỉ số ứng dụng. Về công cụ, tôi dùng Zabbix khi có nhiều thiết bị mạng, Windows, server legacy vì nó có agent, SNMP trap, khám phá tự động và quản lý cảnh báo trọn gói; dùng Prometheus + Grafana khi hệ thống cloud-native hoặc container vì pull model, PromQL và scale tốt. Thiết bị mạng thường đi qua SNMP v3, server cài agent, còn máy không được cài thì dùng agentless qua SSH/API. Tôi mô tả luôn cách triển khai: dựng máy giám sát tách biệt, cài agent bằng Ansible, đặt cảnh báo có thời gian duy trì và phân người nhận, rồi làm dashboard riêng cho on-call, đội hạ tầng và ban quản trị. Tôi cũng chuẩn bị runbook và rà soát cảnh báo hàng tháng để tránh cảnh báo nhiễu.
+
+> Senior tip: Đừng bắt đầu bằng việc cài công cụ, hãy bắt đầu bằng danh sách "thứ gì hỏng sẽ khiến tôi mất ngủ". Với hạ tầng, ba thứ bị bỏ quên nhiều nhất là chứng chỉ, backup và nhiệt độ/nguồn phần cứng — chúng không hiện trên dashboard CPU nhưng lại gây phần lớn sự cố ngoài giờ. Và hãy giám sát hệ thống giám sát bằng một nguồn ngoài; nếu Prometheus hoặc Zabbix chết mà không ai biết thì mọi biểu đồ xanh đều vô nghĩa.
+`,
+  follow: [
+    'Nếu không có tiền mua Zabbix/Prometheus thì bạn giám sát tối thiểu bằng cách nào?',
+    'Làm sao biết máy chủ giám sát (Prometheus/Zabbix server) đang chết?',
+    'Vì sao giám sát disk nên theo dõi cả inode và tốc độ tăng?'
+  ],
+  tags: ['monitoring', 'Zabbix', 'Prometheus', 'SNMP', 'agent', 'agentless', 'dashboard', 'infrastructure']
+},
+{
+  id: 'sysadmin-034',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Hệ giám sát hạ tầng của bạn gửi 150 cảnh báo mỗi tuần, đa số tự hết, trong khi một backup nightly thất bại 3 đêm không ai hay và disk chỉ còn 4 ngày nữa đầy. Bạn thiết kế lại cảnh báo hạ tầng thế nào: ngưỡng kèm thời gian duy trì, dự báo disk đầy theo tốc độ tăng, cảnh báo job backup thất bại/không chạy, heartbeat (dead man\'s switch), phân mức và người nhận?',
+  a: `**Tóm tắt:** Cảnh báo hạ tầng tốt phải trả lời được ba câu: có vấn đề thật không, người nào xử lý, và còn bao lâu trước khi thành sự cố. Thay vì cảnh báo mọi giá trị vượt ngưỡng, dùng ngưỡng kèm thời gian duy trì (ví dụ CPU > 90% trong 15 phút), ngưỡng phục hồi thấp hơn để tránh dao động, dự báo dung lượng (disk còn 4 ngày), kiểm tra kết quả backup theo cả mã lỗi lẫn heartbeat, và dead man's switch (báo khi thiếu tín hiệu thay vì chờ tín hiệu lỗi). Phân mức theo mức ảnh hưởng và thời gian khắc phục: P1 gọi điện ngay, P2 tạo ticket trong giờ làm, P3 chỉ hiện dashboard. Mỗi cảnh báo gắn chủ sở hữu, runbook và kênh nhận; lặng trong maintenance window có kiểm soát.
+
+### Hiểu nhanh
+Hãy hình dung bạn trực phòng server. Nếu chuông báo mỗi lần nhiệt độ phòng nhích lên 0,1 độ thì sau ba ngày bạn sẽ rút dây chuông. Nhưng nếu có một cảm biến báo "cửa kho đã mở 10 phút" hoặc "máy bơm không gửi tín hiệu 15 phút nay", bạn mới biết có chuyện thật. Cảnh báo hạ tầng cũng vậy: bớt số lượng, tăng chất lượng. Một cảnh báo phải dựa trên triệu chứng ảnh hưởng người dùng hoặc nguy cơ chắc chắn sắp xảy ra, không phải mọi biến động bình thường.
+
+### Thuật ngữ (giải thích từ gốc)
+- **Ngưỡng (threshold)**: mức giá trị coi là bất thường, ví dụ disk > 85%.
+- **Thời gian duy trì (for / duration)**: giá trị phải vượt ngưỡng liên tục bao lâu mới báo, ví dụ {{for: 10m}}; lọc spike ngắn như GC, job backup, một lần deploy.
+- **Hysteresis (ngưỡng phục hồi)**: ngưỡng báo khác ngưỡng hết báo, ví dụ báo khi > 90%, hết báo khi < 85%, tránh bật/tắt liên tục khi giá trị lưng chừng.
+- **Dự báo (prediction/forecast)**: dùng độ dốc của chuỗi thời gian để ước thời điểm chạm ngưỡng, ví dụ "còn 4,2 ngày nữa đầy".
+- **Dead man's switch (công tắc người chết)**: cơ chế báo động khi không nhận được tín hiệu "tôi vẫn sống" đúng hạn. Trong giám sát, job/agent gửi heartbeat mỗi X phút, thiếu là báo.
+- **Heartbeat**: tín hiệu định kỳ từ job hoặc agent; khác với báo lỗi chủ động.
+- **Alertmanager**: thành phần của Prometheus nhận cảnh báo, gộp (group), chống trùng (dedupe), im (silence/inhibit) rồi gửi email/Slack/điện thoại.
+- **Inhibition**: luật chặn cảnh báo con khi cảnh báo cha đã bật, ví dụ node mất mạng thì không gửi thêm 50 cảnh báo disk/CPU của node đó.
+- **Maintenance window**: khoảng thời gian đã biết trước (bảo trì, vá lỗi) được im cảnh báo có thời hạn, không phải tắt vĩnh viễn.
+- **P1/P2/P3 (mức độ)**: P1 gây gián đoạn rộng hoặc nguy cơ sắp mất dữ liệu, gọi điện 24/7; P2 ảnh hưởng hẹp hoặc có thể xử lý trong giờ; P3 theo dõi trên dashboard.
+- **Runbook**: tài liệu ngắn ghi cách kiểm tra và xử lý cho từng cảnh báo, gắn link ngay trong nội dung cảnh báo.
+
+### Nguyên tắc thiết kế cảnh báo
+1. **Cảnh báo vì triệu chứng, không vì mọi chỉ số**: ưu tiên "dịch vụ lỗi", "disk sắp đầy", "backup không chạy", "chứng chỉ hết hạn"; giảm cảnh báo kiểu "CPU > 70%" chỉ để trên dashboard nếu không kèm ảnh hưởng.
+2. **Có thời gian duy trì và phục hồi**: đặt duration đủ dài để bỏ qua nhiễu, đủ ngắn để kịp xử lý. Ví dụ CPU > 90% trong 10 phút; memory available < 5% trong 5 phút; load > số vCPU trong 15 phút.
+3. **Có ngưỡng phục hồi**: tránh cảnh báo lật qua lại khi CPU dao động 89–91%.
+4. **Một cảnh báo = một hành động**: nếu người trực không biết phải làm gì thì đó chưa phải cảnh báo, chỉ là chỉ số.
+5. **Mỗi cảnh báo có chủ sở hữu và người nhận cụ thể**: đội Linux, đội mạng, DBA, nhóm ứng dụng; không gửi tất cả vào một hộp thư chung không ai đọc.
+
+### Dự báo disk đầy thay vì báo khi đã đầy
+Báo "disk > 85%" là cần nhưng chưa đủ vì một ổ 10 TB tăng 0,1%/ngày có thể còn 2 tháng, còn ổ 200 GB tăng 2%/đêm chỉ còn 7 ngày. Hãy tính **thời gian còn lại** từ tốc độ tăng trong cửa sổ gần đây (ví dụ 6 giờ hoặc 24 giờ) và cảnh báo theo ngày còn lại. Với Prometheus, dùng {{predict_linear}} trên lượng trống; nếu dự báo âm trong 4 ngày thì báo P2, âm trong 24 giờ thì P1. Với Zabbix 7, dùng hàm dự báo/trend (forecast/timeleft) trên item dung lượng ổ hoặc tính tỷ lệ tăng trong 24h. Quy tắc thực tế:
+- Disk > 80%: hiển thị vàng trên dashboard, ticket P3.
+- Disk > 90% kéo dài 10 phút: P2 trong giờ làm việc.
+- Dự báo đầy trong < 72 giờ hoặc disk > 95%: P1 gọi on-call ngay.
+- Cảnh báo riêng cho **inode** (nhiều file log nhỏ có thể làm cạn inode khi dung lượng còn 40%) và **tốc độ tăng đột biến** (log burst do lỗi ứng dụng: tăng 20 GB/giờ).
+
+Ví dụ rule Prometheus (đặt trong file rule YAML, nạp bởi Prometheus):
+~~~text
+groups:
+  - name: infra-disk
+    rules:
+      - alert: DiskWillFillSoon
+        expr: predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"}[6h], 4*3600) < 0
+        for: 30m
+        labels:
+          severity: page
+        annotations:
+          summary: "Disk {{ $labels.instance }} se day trong 4 gio"
+          runbook: "https://wiki.hu-cau.local/runbooks/disk-full"
+      - alert: DiskSpaceHigh
+        expr: (1 - node_filesystem_avail_bytes / node_filesystem_size_bytes) > 0.90
+        for: 10m
+        labels:
+          severity: ticket
+~~~
+Lưu ý: cảnh báo dự báo nên có thời gian duy trì ({{for: 30m}}) để một đợt ghi log bất thường ngắn không gây báo giả, và luôn hiển thị tên instance/ổ trong nội dung.
+
+### Job backup: xử lý cả "thất bại" lẫn "không chạy"
+Có hai kiểu hỏng khác nhau: job chạy và trả mã lỗi, hoặc job **không chạy luôn** (scheduler chết, cron bị xoá, server backup sập) nên không có cảnh báo nào phát ra. Vì vậy cần cả hai lớp:
+- **Kết quả chạy**: wrapper sau khi backup phải ghi trạng thái và gửi metric: mã thoát, thời lượng, dung lượng bản sao, thời điểm thành công cuối. Ví dụ sau khi chạy script, ghi timestamp vào file trạng thái và đẩy metric cho hệ giám sát; bất kỳ lỗi nào (exit khác 0, kích thước bản sao giảm bất thường > 30%, thời lượng gấp đôi bình thường) đều tạo cảnh báo P2.
+- **Heartbeat/dead man's switch**: sau khi backup thành công, gửi tín hiệu tới một dịch vụ bên ngoài (healthchecks.io, cơ chế Pushgateway + Alertmanager, hoặc một máy giám sát độc lập). Nếu quá 26 giờ không thấy tín hiệu (backup hằng đêm) → cảnh báo P1. Ưu điểm: kể cả server backup chết, cron bị xoá hay mạng của bạn chết, hệ thống ngoài vẫn biết "đã không có tin tốt".
+- **Kiểm tra độ hợp lệ của bản sao**: file/volume có tồn tại, kích thước trong khoảng mong đợi, và định kỳ tuần/tháng test restore thật vào môi trường tạm. Backup không test restore là giả định, không phải sự thật.
+
+Ví dụ luật Prometheus cho backup dùng Pushgateway hoặc textfile collector:
+~~~text
+- alert: BackupNightlyMissed
+  expr: time() - backup_last_success_timestamp_seconds > 26 * 3600
+  for: 15m
+  labels:
+    severity: page
+  annotations:
+    summary: "Backup dem qua chua chay thanh cong (qua 26h)"
+- alert: BackupSizeDrop
+  expr: backup_size_bytes < 0.7 * avg_over_time(backup_size_bytes[14d])
+  for: 5m
+  labels:
+    severity: ticket
+~~~
+Trong Zabbix, có thể dùng item trapper nhận timestamp, cảnh báo {{nodata(26h)}} hoặc so sánh {{now() - last(/host/backup.last.success)}}; luôn đặt cảnh báo "nodata" cho agent và cho job.
+
+### Dead man's switch cho toàn hệ thống giám sát
+Chính máy giám sát cũng có thể chết. Hãy đặt một kênh ngoài (dịch vụ SaaS nhỏ hoặc máy ở site khác) nhận tín hiệu "vẫn sống" mỗi 5 phút từ Alertmanager/Zabbix. Nếu 15 phút không có tín hiệu, kênh ngoài gọi điện cho on-call. Không bao giờ để một hệ thống tự báo "tôi chết" từ bên trong. Tương tự, agent trên từng server phải có cảnh báo không có dữ liệu > 10 phút.
+
+### Phân mức và người nhận
+| Mức | Tiêu chí ví dụ | Kênh | Thời hạn phản hồi |
+|---|---|---|---|
+| P1 (page) | Dịch vụ chính down, disk dự báo đầy < 24h, backup heartbeat mất, chứng chỉ hết hạn < 3 ngày | Gọi điện + SMS tới on-call đúng đội, tự động leo thang sau 10 phút nếu chưa nhận | Ngay lập tức, 24/7 |
+| P2 (ticket) | Disk > 90%, CPU kéo dài, service phụ lỗi, backup thất bại 1 đêm, cert hết hạn < 14 ngày | Ticket + chat đội phụ trách | Trong giờ làm việc |
+| P3 (dashboard) | Disk > 80%, chứng chỉ < 30 ngày, lệch thời gian nhỏ, mức sử dụng tăng chậm | Chỉ hiện trên dashboard/báo cáo tuần | Lập kế hoạch |
+
+Ngoài ra: **grouping** gom cảnh báo cùng nguyên nhân (mất 1 switch → 30 server unreachable thành 1 cảnh báo), **inhibition** chặn cảnh báo con, **silence** có thời hạn và lý do cho maintenance window, **routing** theo nhãn đội phụ trách. Mỗi cảnh báo gắn runbook và chủ sở hữu; chỉnh ngưỡng định kỳ dựa trên dữ liệu tuần trước.
+
+### Ví dụ đời thực
+HƯ CẤU có 150 cảnh báo/tuần: 90% là CPU/RAM vượt ngưỡng tức thời tự hết sau 2 phút. On-call quen tay mute kênh chat. Một cuối tuần, job backup PostgreSQL trên server bị treo vì hết chỗ trong thư mục tạm; cron chạy nhưng script thoát lỗi, không ai đọc log; 3 đêm liền không có bản sao. Cùng lúc ổ {{/data}} tăng 12 GB/ngày và sẽ đầy sau 4 ngày. Cuối tuần sau, đội viết lại cảnh báo: CPU/RAM chỉ còn trên dashboard; thêm luật duration 10–15 phút; thêm dự báo disk theo 6h trượt về 4 ngày tới; thêm heartbeat từ server backup gửi một dịch vụ ngoài mỗi đêm và cảnh báo quá 26 giờ; thêm metacảnh báo từ chính hệ giám sát. Kết quả sau 8 tuần: cảnh báo/tuần giảm 150 → 18; tỉ lệ cảnh báo có hành động thật tăng từ 10% lên 85%; lần backup lỗi tiếp theo được phát hiện sau 26 giờ 15 phút thay vì 3 ngày; 2 lần disk đầy được phát hiện trước 3–5 ngày và mở rộng LVM trong giờ làm việc, không mất downtime.
+
+### Lỗi hay gặp
+1. **Tắt cảnh báo thay vì sửa ngưỡng**: người trực tạo thói quen bỏ qua kênh; khi có sự cố thật cũng không đọc.
+2. **Chỉ cảnh báo theo ngưỡng, không dự báo**: disk 70% tuần này, 71% tuần sau, đến 95% mới báo thì không còn thời gian mở rộng an toàn.
+3. **Chỉ dựa vào job tự báo lỗi, không có heartbeat**: khi job không chạy hoặc server backup chết thì im lặng tuyệt đối.
+4. **Không có inhibition**: mất một switch làm 40 cảnh báo ồ ạt, người trực không thấy cảnh báo gốc.
+5. **Maintenance window bằng cách tắt rule vĩnh viễn** rồi quên bật lại; nên đặt silence có thời hạn và ghi lý do.
+6. **Cảnh báo không có chủ/không có runbook**: nhận được email CPU 92% lúc 2 giờ sáng mà không biết việc cần làm.
+7. **Chu kỳ đánh giá sai**: disk ghi log tăng đều nhưng một đợt deploy bất thường tạo 40 GB trong 1 giờ; cửa sổ dự báo 7 ngày làm dự báo chậm, hãy kết hợp cả tốc độ ngắn hạn và dài hạn.
+8. **Cảnh báo khi giá trị trở lại bình thường không rõ ràng**: luôn gửi thông báo resolved để người trực biết không cần kiểm tra lại.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế lại theo nguyên tắc "ít mà đúng": trước tiên loại các cảnh báo tức thời không có ảnh hưởng khỏi kênh gọi, giữ chúng trên dashboard; sau đó gắn thời gian duy trì (for) và ngưỡng phục hồi cho từng cảnh báo còn lại để lọc nhiễu. Với disk, tôi không chỉ báo phần trăm mà dùng {{predict_linear}} trên lượng trống để cảnh báo khi còn dưới 72 giờ, kèm ngưỡng tuyệt đối 95% và cảnh báo inode. Với backup, tôi làm hai lớp: job gửi trạng thái, mã thoát, kích thước bản sao; và heartbeat gửi dịch vụ bên ngoài, quá 26 giờ không thấy thì cảnh báo P1 — như vậy kể cả cron không chạy hay server chết cũng lộ ra. Tôi phân P1/P2/P3 theo mức ảnh hưởng và thời gian khắc phục, gắn owner, runbook, dùng group/inhibition/silence có thời hạn cho bảo trì. Cuối cùng tôi đặt dead man's switch cho chính hệ giám sát và rà soát cảnh báo mỗi tháng dựa trên tỷ lệ cảnh báo có hành động thật.
+
+> Senior tip: Chỉ số đáng tin nhất không phải số cảnh báo mỗi tuần mà là tỷ lệ cảnh báo dẫn tới hành động thật; hãy đo nó và xem nó là KPI của đội hạ tầng. Hai thứ nên làm đầu tiên khi tiếp nhận hệ thống cũ là đếm xem có heartbeat cho backup không và kiểm tra ổ nào đang tăng nhanh — phần lớn sự cố "không ai biết" nằm ở hai chỗ này.
+`,
+  follow: [
+    'Vì sao ngưỡng phục hồi (hysteresis) giúp giảm số cảnh báo?',
+    'Bạn tính tốc độ tăng disk thế nào để dự báo đáng tin mà không bị nhiễu?',
+    'Nếu Alertmanager hoặc Zabbix server chết, ai phát hiện và bằng cách nào?'
+  ],
+  tags: ['monitoring', 'alerting', 'threshold', 'predict_linear', 'backup', 'heartbeat', 'dead mans switch', 'alert fatigue']
+},
+{
+  id: 'sysadmin-035',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Lúc 9 giờ sáng, 30% giao dịch trên cổng thanh toán nội bộ thất bại và tổng đài nhận cuộc gọi từ đại lý. Là người phụ trách hạ tầng vận hành công ty, bạn xử lý sự cố theo ITIL 4 thế nào? Phân biệt incident, problem, service request; cách tính ưu tiên impact × urgency; giao tiếp với người dùng và lãnh đạo ra sao; postmortem thế nào để không đổ lỗi?',
+  a: `**Tóm tắt:** Theo ITIL 4, **incident** là dịch vụ bị gián đoạn hoặc suy giảm cần khôi phục nhanh; **problem** là nguyên nhân gốc chưa rõ gây ra một hoặc nhiều incident, cần điều tra để ngăn tái diễn; **service request** là yêu cầu chuẩn của người dùng như cấp tài khoản, cài phần mềm, mở quyền — không phải sự cố. Ưu tiên = impact (ảnh hưởng rộng đến đâu) × urgency (gấp đến đâu), cho ra P1–P4; P1 cần kích hoạt major incident, người chỉ huy, và giao tiếp đều đặn với người dùng/lãnh đạo. Trong incident: khôi phục hoặc workaround trước, điều tra gốc sau; ghi timeline; sau đó làm problem nếu cần. Postmortem blameless (không đổ lỗi) mô tả chuỗi sự kiện, yếu tố góp phần, đưa hành động khắc phục có người chịu trách nhiệm và hạn chót; coi lỗi con người là triệu chứng của quy trình yếu, không phải nguyên nhân cuối cùng.
+
+### Hiểu nhanh
+Hãy tưởng tượng một nhà hàng. **Incident** là bếp bốc cháy hoặc phục vụ chậm bất thường — việc đầu tiên là dập chữa cháy hoặc tạm dùng bếp dự phòng để khách có ăn, chưa phải lúc truy xem ai quên tắt lò. **Problem** là sau khi chữa cháy, quản lý điều tra vì sao dây điện bị chập và sửa hệ thống điện để không tái diễn. **Service request** là khách xin thêm ghế trẻ em hay hoá đơn VAT — thủ tục bình thường, không phải sự cố. Ba khái niệm khác mục đích, khác quy trình và khác cả người xử lý.
+
+### Thuật ngữ (giải thích từ gốc)
+- **ITIL 4**: bộ thực hành quản lý dịch vụ IT phổ biến, ITIL 4 gọi các hoạt động là "practice", ví dụ incident management, problem management, service desk, change enablement.
+- **Incident**: sự kiện làm dịch vụ gián đoạn hoặc giảm chất lượng chưa lên kế hoạch. Mục tiêu: khôi phục dịch vụ càng nhanh càng tốt, kể cả bằng workaround tạm.
+- **Major incident**: incident có ảnh hưởng lớn/kéo dài cần quy trình riêng, nhiều đội tham gia, giao tiếp với lãnh đạo và khách hàng. Có người chỉ huy (incident commander) và người phụ trách giao tiếp.
+- **Problem**: nguyên nhân gốc (hoặc nguyên nhân chưa biết) của incident; có thể một problem cho nhiều incident cùng gốc. Đôi khi problem record tồn tại trước incident để phòng ngừa.
+- **Workaround**: cách tạm né lỗi để dịch vụ chạy lại, không nhất thiết sửa gốc (chuyển sang máy chủ phụ, tắt tính năng gây lỗi, xoay khoá).
+- **Service request**: yêu cầu theo danh mục dịch vụ (catalogue) đã biết trước, thường được phê duyệt và thực hiện theo quy trình chuẩn, không phải báo lỗi hệ thống.
+- **Impact**: phạm vi và mức độ ảnh hưởng tới nghiệp vụ/người dùng (số người, doanh thu, độ phủ hệ thống).
+- **Urgency**: mức độ gấp gáp/phụ thuộc thời gian, ví dụ nghiệp vụ không thể chờ được.
+- **Priority**: thứ tự ưu tiên xử lý, thường tính từ impact × urgency; priority quyết định SLA, người huy động, tần suất cập nhật.
+- **Escalation**: chuyển cấp. **Functional escalation** chuyển sang đội có chuyên môn sâu hơn; **hierarchical escalation** báo lên quản lý khi P1 kéo dài hoặc cần quyết định chính sách.
+- **Postmortem / PIR (Post-Implementation Review)**: họp rút kinh nghiệm sau sự cố; bản không đổ lỗi (blameless) tập trung vào hệ thống và quy trình.
+
+### Phân biệt incident, problem và service request
+| Tiêu chí | Incident | Problem | Service request |
+|---|---|---|---|
+| Định nghĩa | Dịch vụ gián đoạn/suy giảm chưa lên kế hoạch | Nguyên nhân gốc của incident | Yêu cầu chuẩn của người dùng |
+| Ví dụ | Cổng thanh toán lỗi 30% giao dịch lúc 9h | Vì sao chứng chỉ trên máy chủ A bị quên gia hạn lặp lại 3 lần? | Cấp tài khoản cho nhân viên mới, mở port tạm cho đối tác |
+| Mục tiêu | Khôi phục dịch vụ nhanh | Tìm gốc và ngăn tái diễn | Thực hiện đúng danh mục, đúng quy trình |
+| Ai xử lý | Service desk + đội vận hành + on-call chuyên môn | Đội chuyên môn kỹ thuật, product/ứng dụng | Service desk hoặc đội thực hiện theo quy trình |
+| Thước đo | MTTR (thời gian khôi phục), số user ảnh hưởng | Số problem đóng, số incident lặp lại giảm | Thời gian xử lý yêu cầu, mức độ hài lòng |
+| Cách đóng | Dịch vụ hồi phục và xác nhận | Gốc được xử lý/giảm thiểu, hành động xong | Yêu cầu được thực hiện và user xác nhận |
+
+Chú ý: một sự kiện có thể tạo cả incident và problem record; đừng lẫn "incident không có gốc rõ" = "problem", vì problem có thể được mở độc lập khi phát hiện rủi ro. Cũng có trường hợp service request hỏng (cấp quyền sai do lỗi tự động hoá) sinh ra incident.
+
+### Ước tính ưu tiên: impact × urgency
+Mỗi chiều chia 3 mức: Impact cao/trung bình/thấp, Urgency cao/trung bình/thấp. Ma trận 3x3 cho ra P1–P4:
+| Impact \\ Urgency | Cao | Trung bình | Thấp |
+|---|---|---|---|
+| **Cao** | P1 | P1 | P2 |
+| **Trung bình** | P1 | P2 | P3 |
+| **Thấp** | P2 | P3 | P4 |
+
+Cách xác định:
+- **Impact cao**: toàn bộ hoặc phần lớn người dùng/nghiệp vụ chính bị ảnh hưởng, rủi ro tài chính/pháp lý/lộ dữ liệu, nhiều chi nhánh/đại lý không giao dịch được. Trong ví dụ 30% giao dịch lỗi trên cổng thanh toán nội bộ, impact bị ảnh hưởng nhiều nhưng có thể đang là doanh thu trực tiếp → đánh giá cao hoặc trung bình tuỳ phạm vi.
+- **Urgency cao**: ảnh hưởng ngay lập tức, không có cách né, ví dụ đang mất giao dịch tiền, sắp hết thời hạn quy định, sự kiện lớn diễn ra trong giờ.
+- Urgency thấp: có workaround, người dùng còn cách khác, hoặc chỉ một bộ phận nhỏ chịu ảnh hưởng.
+
+Điều quan trọng: **priority do tổ chức định nghĩa và ghi rõ trong ma trận**, không để mỗi người tự cảm nhận. Khi thiếu dữ liệu, mặc định nâng cao hơn rồi hạ sau khi rõ, để không bỏ sót sự cố nghiêm trọng. SLA theo P: ví dụ P1 phản hồi 15 phút, khôi phục mục tiêu 2 giờ, cập nhật mỗi 30 phút.
+
+### Quy trình xử lý incident theo từng bước
+1. **Phát hiện và ghi nhận**: từ monitoring, tổng đài, người dùng, đối tác. Tạo ticket incident ngay với thời điểm phát hiện, mô tả triệu chứng, người báo, số user ảnh hưởng. Không tranh luận nguyên nhân ở bước này.
+2. **Phân loại và ưu tiên**: xác định dịch vụ, impact, urgency → P1/P2/P3/P4. Kiểm tra xem có incident tương tự đang mở không (tránh trùng ticket). Nếu P1, kích hoạt quy trình major incident: chỉ định incident commander, người ghi timeline, người giao tiếp.
+3. **Huy động đúng người và kênh**: dựng bridge/call riêng cho đội kỹ thuật, kéo đội sở hữu dịch vụ, mạng, DBA, bảo mật nếu cần. Phân functional escalation theo chuyên môn; hierarchical escalation khi cần quản lý quyết định (cho phép failover sang site phụ hoặc tạm tắt tính năng).
+4. **Chẩn đoán và khoanh vùng**: kiểm tra thay đổi gần nhất (deploy, sửa firewall, gia hạn cert, patch, thay đổi DNS), xem dashboard, log, trạng thái kết nối. Ưu tiên nghi ngờ thay đổi gần đây.
+5. **Khôi phục trước**: nếu có workaround nhanh (rollback bản vừa deploy, chuyển tải sang node khác, restart dịch vụ treo, xoay khoá, mở dung lượng), làm ngay để giảm thiệt hại, đồng thời ghi lại đã làm gì. Không cố "sửa gốc hoàn hảo" trong lúc khách đang mất giao dịch.
+6. **Xác nhận hồi phục**: kiểm tra bằng nghiệp vụ thật (giao dịch thử, đăng nhập thử, số liệu error rate về bình thường), không chỉ nhìn biểu đồ xanh. Thông báo resolved cho người dùng và lãnh đạo.
+7. **Đóng incident**: ghi nguyên nhân tạm thời, timeline, workaround, thời gian khôi phục; liên kết problem record nếu gốc chưa rõ hoặc cần hành động để không tái diễn. Đóng khi dịch vụ ổn định và thông tin đầy đủ.
+
+### Giao tiếp trong sự cố
+Nguyên tắc: nói khi có tin mới, nói đều đặn kể cả khi chưa có tiến triển, thừa nhận điều chưa biết, không hứa ETA nếu chưa chắc. Với P1, cập nhật lần đầu trong 15–30 phút, sau đó mỗi 30 phút hoặc khi có thay đổi lớn; có thể dùng trang status nội bộ, email, kênh chat chung và tin nhắn cho tổng đài.
+
+Mẫu cập nhật ban đầu:
+~~~text
+[TINH TRANG SU CO - 09:25]
+Dich vu: Cong thanh toan noi bo
+Anh huong: khoang 30% giao dich truc tuyen bi loi, tu 09:00
+Hien tai: Doi van hanh dang kiem tra thay doi gan nhat tren may chu thanh toan.
+Da biet: Loi tra ve tu gateway noi bo; mat khong mat ket noi.
+Chua biet: Nguyen nhan goc va thoi diem khoi phuc.
+Bien phap tam: Dang chuan bi chuyen sang may chu du phong.
+Cap nhat tiep theo: 09:55 hoac som hon neu co thay doi.
+~~~
+Mẫu cập nhật tiếp theo:
+~~~text
+[TINH TRANG SU CO - 09:55]
+Tinh hinh: Da chuyen tai sang node du phong, ty le loi giam tu 30% xuong duoi 1%.
+Anh huong con lai: Mot so giao dich dang xu ly co the cham 5-10 phut.
+Buoc tiep theo: Theo doi 30 phut, sau do bat dau phan tich nguyen nhan.
+Cap nhat tiep theo: 10:30.
+~~~
+
+Với lãnh đạo, cần ngắn gọn theo mô hình: chuyện gì, ảnh hưởng nghiệp vụ/khách hàng/tài chính, đang làm gì, cần quyết định gì, khi nào cập nhật lại. Tránh thuật ngữ kỹ thuật sâu và tránh đổ lỗi cá nhân. Với người dùng/tổng đài, cung cấp hướng dẫn tạm (dùng kênh khác, thử lại sau X phút) và mã incident để tra cứu. Luôn có người phụ trách giao tiếp riêng để đội kỹ thuật tập trung sửa.
+
+### Postmortem không đổ lỗi
+Mục tiêu là tìm điều kiện hệ thống/quy trình cho phép lỗi xảy ra và cách làm nó khó xảy ra hơn, không phải tìm người để phạt. Cấu trúc bản postmortem (trong vòng 2–5 ngày làm việc sau P1, tổ chức họp 45–60 phút):
+1. **Tóm tắt**: chuyện gì, ảnh hưởng bao nhiêu người/bao lâu, thời điểm bắt đầu/kết thúc.
+2. **Timeline**: mốc phát hiện, huy động, workaround, khôi phục, thông báo — lấy từ log, giờ chính xác; chỉ ra thời gian phát hiện (detect) và khôi phục (mitigate/recover) tách riêng.
+3. **Nguyên nhân và yếu tố góp phần**: dùng "5 Whys" hoặc phân tích nhân quả nhưng dừng ở điều kiện hệ thống, không dừng ở "nhân viên quên". Ví dụ: "quên gia hạn chứng chỉ" → vì không có kiểm kê tự động → vì chứng chỉ nằm trên thiết bị ngoài CMDB → vì quy trình mua sắm không gắn với vận hành. Các yếu tố thường gặp: quy trình kiểm tra thiếu, công cụ không cảnh báo, quyền quá rộng, tài liệu cũ, căng thẳng ca trực.
+4. **Điều làm tốt / điều cần cải thiện**: ghi nhận cả điểm sáng để học và giữ động lực.
+5. **Hành động**: mỗi hành động có **mô tả cụ thể, người chịu trách nhiệm, hạn chót, ưu tiên**. Chia loại: ngăn chặn (prevent), phát hiện sớm (detect), giảm ảnh hưởng (mitigate), quy trình/tài liệu (process). Ví dụ: "thêm cảnh báo hạn chứng chỉ 30/14/7 ngày — chủ đội hạ tầng — hạn 10/01", "đưa thiết bị cân bằng tải vào CMDB và chuẩn hoá quy trình mua sắm — chủ quản lý hạ tầng — hạn 31/01".
+6. **Theo dõi đến cùng**: đưa hành động vào ticket/backlog có người theo dõi; rà lại ở cuộc họp vận hành tháng. Postmortem không có hành động là buổi kể chuyện.
+
+Lưu ý về problem management: khi nhiều incident có cùng gốc, mở problem record và dùng phương pháp như phân tích xu hướng, RCA, xem xét thay đổi. Đóng problem khi xác định được nguyên nhân và có biện pháp ngăn chặn hoặc chấp nhận rủi ro có văn bản.
+
+### Ví dụ đời thực
+HƯ CẤU vận hành cổng thanh toán nội bộ cho 12 đại lý. 09:02 monitoring báo tỷ lệ lỗi 5xx tăng từ 0,2% lên 31%; tổng đài nhận 40 cuộc gọi. 09:05 sự cố được ghi nhận P1 do impact cao (toàn bộ đại lý bị ảnh hưởng) và urgency cao (đang trong giờ giao dịch). Incident commander lập bridge, giao một người ghi timeline, một người cập nhật tổng đài/lãnh đạo. 09:12 đội kỹ thuật thấy thay đổi firewall lúc 08:50 đã chặn dải IP của đối tác thanh toán; 09:15 rollback thay đổi, tỷ lệ lỗi về 0,3%; 09:20 xác nhận nghiệp vụ bằng 10 giao dịch thử; 09:25 gửi thông báo khôi phục. Sau sự cố, postmortem chỉ ra: thiếu quy trình thay đổi ngoài giờ ban ngày, firewall rule không có kiểm tra ảnh hưởng, không có cảnh báo khi rule chặn lưu lượng hợp lệ. Hành động: bắt buộc change ticket có kế hoạch rollback, thêm mục kiểm tra lưu lượng ứng dụng trước khi áp dụng, bổ sung cảnh báo riêng cho kết nối thanh toán. Ba tháng sau: số incident do thay đổi firewall giảm từ 3 xuống 0; MTTR P1 giảm từ 47 phút xuống 22 phút nhờ timeline/runbook và phân vai rõ.
+
+### Lỗi hay gặp
+1. **Điều tra nguyên nhân gốc trước khi khôi phục dịch vụ**: khách mất giao dịch thêm 30 phút trong lúc đội đọc log. Hãy khôi phục/workaround trước.
+2. **Im lặng cho đến khi xử lý xong**: người dùng và lãnh đạo tự đoán, tổng đài bị dồn cuộc gọi, mất niềm tin; hãy cập nhật đều theo nhịp cam kết.
+3. **Hứa ETA khi chưa biết nguyên nhân**: trượt ETA làm mất uy tín; dùng "cập nhật tiếp theo lúc X" thay vì "xong lúc Y".
+4. **Dùng ticket incident để làm việc khác**: gom nhiều sự cố/yêu cầu vào một ticket, mất thống kê và không có chủ.
+5. **Đóng incident mà không mở problem**: sự cố lặp lại mỗi tháng vì không ai điều tra gốc.
+6. **Postmortem đổ lỗi**: "do bạn A quên" → lần sau người ta giấu lỗi và không ai dám nhận ca; hãy hỏi vì sao quy trình không bắt được.
+7. **Hành động không có chủ và hạn**: postmortem xong để đó, 6 tháng sau vẫn còn nguyên.
+8. **Không phân biệt mức ưu tiên**: P1 hay P4 đều làm giống nhau → nguồn lực bị loãng, sự cố lớn chậm được huy động.
+
+### Trả lời mẫu khi phỏng vấn
+Khi nhận sự cố, tôi phân biệt ngay đó là incident, problem hay service request. Với incident, tôi đánh giá impact và urgency theo ma trận của công ty để ra mức ưu tiên; nếu ảnh hưởng nghiệp vụ chính như cổng thanh toán lỗi 30%, đó là P1 và tôi kích hoạt quy trình major incident: chọn người chỉ huy, người ghi timeline, người giao tiếp. Tôi ưu tiên khôi phục hoặc workaround trước, ví dụ rollback thay đổi gần nhất hoặc chuyển sang node dự phòng, rồi xác nhận bằng nghiệp vụ thật. Trong lúc đó, tôi cập nhật người dùng và lãnh đạo theo nhịp cam kết: chuyện gì, ảnh hưởng bao nhiêu, đang làm gì, khi nào cập nhật tiếp. Khi ổn định, tôi đóng incident, mở problem nếu gốc chưa rõ, và tổ chức postmortem không đổ lỗi tập trung vào timeline, yếu tố góp phần và hành động có chủ, hạn chót; tôi theo dõi hành động đến khi xong và báo cáo xu hướng MTTR, số incident lặp lại.
+
+> Senior tip: Thứ quyết định chất lượng xử lý sự cố không phải kỹ thuật giỏi cỡ nào mà là chuẩn bị trước: ma trận ưu tiên, mẫu thông báo, danh sách người gọi, kênh bridge, quyền truy cập không phụ thuộc một người. Và hãy nhớ: trong sự cố, khôi phục nhanh là thắng; còn gốc rễ chỉ giải quyết sau khi dịch vụ đã trở lại bình thường, nếu không bạn sẽ biến một sự cố 30 phút thành 3 giờ.
+`,
+  follow: [
+    'Khi nào một incident nên nâng thành major incident và ai là người quyết định?',
+    'Bạn giao tiếp gì với lãnh đạo cấp cao trong 30 phút đầu của P1?',
+    'Làm sao đảm bảo hành động từ postmortem không bị quên?'
+  ],
+  tags: ['ITIL 4', 'incident management', 'problem management', 'service request', 'priority', 'postmortem', 'communication', 'operations']
+},
+{
+  id: 'sysadmin-036',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Một đồng nghiệp sửa file cấu hình firewall lúc 17 giờ thứ Sáu để "chữa nhanh" rồi về, gây sự cố email sáng thứ Bảy. Bạn là trưởng nhóm hạ tầng, hãy giải thích change management theo ITIL 4: standard/normal/emergency change, CAB, kế hoạch rollback, maintenance window, sự cố do thay đổi không kiểm soát; và cách cân bằng giữa an toàn và tốc độ.',
+  a: `**Tóm tắt:** Change enablement (ITIL 4 gọi change enablement, nhiều nơi vẫn gọi change management) là quy trình kiểm soát thay đổi để giảm rủi ro làm hỏng dịch vụ mà không biến việc gì cũng phải họp hàng tuần. Có ba loại: **standard change** đã được pre-approve, quy trình lặp lại rủi ro thấp; **normal change** cần đánh giá rủi ro và được người/cơ quan có thẩm quyền phê duyệt (thường qua CAB); **emergency change** thực hiện gấp để khôi phục sự cố, được duyệt nhanh bởi người có thẩm quyền và bổ sung hồ sơ sau. Mọi thay đổi có rủi ro cần: mô tả, kế hoạch triển khai, kế hoạch kiểm thử, **kế hoạch rollback đã thử**, cửa sổ bảo trì và thông báo, kiểm tra sau triển khai, PIR. Cân bằng: tự động hoá và chuẩn hoá việc rủi ro thấp thành standard, CAB chỉ tập trung vào thay đổi rủi ro cao/không rõ, có đường fast-track cho emergency nhưng phải hậu kiểm.
+
+### Hiểu nhanh
+Hãy tưởng tượng một bệnh viện. Tiêm thuốc theo phác đồ thường quy đã được duyệt là việc hằng ngày (standard). Ca mổ phức tạp cần hội chẩn, kế hoạch dự phòng, phòng mổ và ê-kíp sẵn sàng (normal). Cấp cứu người bị sốc cần xử lý ngay, báo bác sĩ lãnh đạo, ghi hồ sơ sau (emergency). Không ai bắt bác sĩ họp hội đồng trước khi sốc điện, nhưng cũng không ai để thực tập sinh tự mổ giữa hành lang mà không ghi chép. Đó chính là change management: kiểm soát theo mức rủi ro, không phải chặn mọi thay đổi.
+
+### Thuật ngữ (giải thích từ gốc)
+- **Change (thay đổi)**: thêm/sửa/xoá thành phần cấu hình (server, mạng, ứng dụng, quyền, dữ liệu, quy trình) có thể ảnh hưởng dịch vụ.
+- **Change enablement**: thực hành giúp thay đổi được thực hiện an toàn, hiệu quả; trong ITIL 4 đổi tên từ "change management" để nhấn mạnh việc tạo điều kiện thay đổi, không chỉ kiểm soát.
+- **Standard change**: loại thay đổi đã biết trước, rủi ro thấp, lặp lại, có quy trình chuẩn và được pre-approve (phê duyệt trước một lần). Ví dụ cấp tài khoản theo mẫu, gia hạn chứng chỉ tự động qua ACME đã kiểm thử, thêm user vào nhóm chuẩn theo ticket, vá bảo mật qua pipeline tự động trên nhóm máy test.
+- **Normal change**: thay đổi không nằm trong catalogue standard, phải đánh giá rủi ro và được phê duyệt bởi change authority (có thể là CAB hoặc người/đội được uỷ quyền tuỳ mức rủi ro).
+- **Emergency change**: thay đổi cần làm ngay để khôi phục dịch vụ, giảm tổn thất bảo mật hoặc sửa sự cố P1; được duyệt nhanh (thường bởi change manager/emergency CAB hoặc người trực có thẩm quyền) và hoàn tất hồ sơ/PIR sau.
+- **CAB (Change Advisory Board)**: hội đồng gồm đại diện các đội (vận hành, ứng dụng, mạng, bảo mật, nghiệp vụ) rà soát thay đổi rủi ro cao/trung bình, sắp lịch tránh xung đột, đánh giá tác động và phương án rollback. ITIL 4 nhấn mạnh CAB/change authority nên tập trung vào quyết định giá trị và rủi ro, tránh biến thành "hội đồng đóng dấu".
+- **Change calendar (lịch thay đổi)**: bảng các thay đổi đã lên lịch theo hệ thống/thời gian, để tránh nhiều thay đổi chồng nhau và tránh giai đoạn nhạy cảm (cuối năm, cao điểm, sự kiện lớn).
+- **Rollback / backout plan**: cách đưa hệ thống về trạng thái trước thay đổi khi có lỗi, gồm lệnh/cấu hình cụ thể, thời gian thực hiện, người thực hiện, điều kiện kích hoạt ("nếu health check lỗi sau 10 phút thì rollback").
+- **Maintenance window**: khoảng thời gian đã thoả thuận trước để bảo trì, có thông báo cho người dùng, người trực sẵn sàng, kết nối theo dõi, và tiêu chí dừng/rollback.
+- **Freeze period**: giai đoạn tạm khoá thay đổi không khẩn cấp (ví dụ Tết, cuối quý tài chính, sự kiện bán hàng lớn) để bảo vệ nghiệp vụ.
+- **PIR (Post-Implementation Review)**: đánh giá sau thay đổi, xác nhận kết quả, ghi nhận lỗi/kinh nghiệm, cập nhật runbook/CMDB.
+
+### Ba loại thay đổi và cách kiểm soát
+| Loại | Khi nào | Phê duyệt | Chuẩn bị tối thiểu | Ví dụ |
+|---|---|---|---|---|
+| Standard | Đã biết trước, rủi ro thấp, lặp lại | Pre-approved, không cần CAB từng lần | Quy trình mẫu, kiểm thử, tự động hoá nếu được | Cấp tài khoản theo mẫu; gia hạn cert tự động; vá bảo mật qua pipeline trên nhóm chuẩn |
+| Normal | Rủi ro trung bình/cao, chưa có tiền lệ hoặc ảnh hưởng nhiều hệ thống | Change authority/CAB duyệt theo mức rủi ro | Change record đầy đủ: mục đích, rủi ro, kế hoạch triển khai, test, rollback, cửa sổ, thông báo | Nâng cấp firmware switch lõi; đổi rule firewall production; nâng version DB |
+| Emergency | Sự cố P1/P2 đang diễn ra, cần sửa ngay hoặc vá lỗ hổng đang bị khai thác | Duyệt nhanh bởi người có thẩm quyền (change manager/EMC/trực ca) | Ghi nhận ngắn: lý do, phạm vi, người làm, rollback; hoàn tất hồ sơ + PIR trong 1–5 ngày | Mở tạm port để khôi phục kết nối; rollback deploy đang gây lỗi; tắt tính năng bị khai thác |
+
+Lưu ý: "emergency" không phải cửa hậu để làm gấp việc đã biết trước. Mỗi emergency change cần lý do rõ ràng và rà soát lại; nếu một loại thay đổi lặp lại nhiều lần dưới dạng emergency thì nên chuẩn hoá nó thành standard hoặc normal có sẵn quy trình.
+
+### Sơ đồ quy trình
+~~~flow
+title: Change enablement
+dir: TB
+req[Nhu cau thay doi] --> risk[Rui ro thap on dinh?]
+risk --> std[Standard pre-approved]: Co
+risk --> norm[Normal change record]: Khong
+norm --> review[Danh gia rui ro, rollback]
+review --> cab[CAB / change authority]
+cab --> sched[Len lich + cua so bao tri]: Duyet
+cab --> back[Tra lai bo sung]: Tu choi
+sched --> impl[Trien khai theo ke hoach]
+impl --> verify[Kiem tra + PIR]
+inc[Su co P1 dang xay ra] --> emer[Emergency change]
+emer --> impl
+~~~
+
+### Hồ sơ thay đổi (change record) tối thiểu
+1. **Mục đích và lợi ích**: vì sao làm, ticket liên quan, ai yêu cầu.
+2. **Phạm vi**: hệ thống, máy chủ, thiết bị, ứng dụng, khách hàng bị ảnh hưởng; có điều kiện tiên quyết nào.
+3. **Rủi ro và tác động**: nếu lỗi thì ai bị ảnh hưởng, mức độ, thời điểm nhạy cảm cần tránh; phụ thuộc ngoài (đối tác, ISP, nhà cung cấp).
+4. **Kế hoạch triển khai chi tiết**: từng bước, lệnh/cấu hình, ai thực hiện, ai kiểm chứng (four-eyes nếu rủi ro cao).
+5. **Kế hoạch kiểm thử trước/sau**: đã thử ở môi trường nào, test case nào, bằng cách nào xác nhận thành công (verification checklist).
+6. **Kế hoạch rollback đã được thử**: cách quay lại, thời gian ước tính, dữ liệu có bị thay đổi không thể đảo ngược không (ví dụ migration dữ liệu cần kế hoạch rollback dữ liệu riêng), ngưỡng abort.
+7. **Cửa sổ và thông báo**: thời gian bắt đầu/kết thúc dự kiến, thông báo cho ai (user, tổng đài, đối tác), kênh liên lạc khi có vấn đề.
+8. **Kết quả và PIR**: thực tế mất bao lâu, có sự cố phát sinh không, bài học và cập nhật tài liệu/CMDB.
+
+### Rollback: chuẩn bị trước, không ứng biến giữa đêm
+Nguyên tắc: nếu không có rollback khả thi và đã thử thì thay đổi rủi ro cao chưa sẵn sàng. Ví dụ:
+- Trước khi sửa firewall: xuất cấu hình hiện tại, lưu bản có timestamp ở nơi an toàn, biết lệnh nạp lại và kiểm tra rule; ghi rõ "nếu sau 10 phút không có kết nối từ đối tác thì rollback".
+- Trước khi nâng cấp firmware thiết bị: kiểm tra model dự phòng/đường lui, có console out-of-band (không phụ thuộc chính mạng đang sửa), ghi lại cấu hình.
+- Với ứng dụng: dùng image tag cố định, giữ bản cũ, rollback bằng deploy bản trước; với schema DB cần thiết kế tương thích lùi (expand-contract) thay vì "rollback DB" mạo hiểm.
+- Rollback không phải lúc nào cũng khả thi: thay đổi dữ liệu đã gửi đi, email đã gửi, chứng từ đã phát hành, hoặc migration đã xoá dữ liệu. Với các thay đổi "point of no return", cần backup/point-in-time trước, giám sát chặt, và quyết định theo từng bước nhỏ (canary) thay vì một lần.
+
+### Maintenance window và thông báo
+Chọn khung giờ ít ảnh hưởng (đêm/thấp điểm), nhưng đừng vì thế mà bỏ kiểm tra: đội ứng dụng/DBA/mạng sẵn sàng, có kênh bridge, kết nối dự phòng ngoài đường đang sửa, và người có quyền quyết định rollback. Trước window: thông báo trước 24–72 giờ với nội dung thời gian, hệ thống ảnh hưởng, mức gián đoạn dự kiến, số hotline. Trong window: checklist bắt đầu, theo dõi dashboard, kiểm tra nghiệp vụ, ghi giờ từng bước. Kết thúc: thông báo hoàn tất, xác nhận hệ thống bình thường, cập nhật ticket/CMDB. Nếu vượt thời gian hoặc gặp lỗi ngoài dự kiến: quyết định theo tiêu chí đã đặt (tiếp tục có kiểm soát hay rollback), không tự ý kéo dài im lặng.
+
+### Cân bằng giữa an toàn và tốc độ
+Không có change management thì hỗn loạn; change management nặng hình thức thì dev bí mật làm tắt. Cách cân bằng:
+- **Phân tầng theo rủi ro**: thay đổi nhỏ, tần suất cao, đã tự động hoá và có rollback nhanh (đổi cấu hình app qua pipeline, gia hạn cert, thêm rule allowlist đã kiểm thử) đi đường standard. CAB chỉ xem thay đổi rủi ro cao/ảnh hưởng nhiều hệ thống.
+- **Tự động hoá kiểm tra và triển khai**: pipeline có test, policy check, approval theo môi trường; change record tự sinh từ merge request, đính kèm diff và lịch sử.
+- **Cửa sổ thay đổi nhỏ và thường xuyên**: nhiều thay đổi nhỏ có rollback dễ hơn một lần đại tu lớn.
+- **Fast-track cho emergency**: rõ ai được duyệt, giới hạn thời gian, bắt buộc PIR sau; theo dõi số emergency change như chỉ số sức khoẻ quy trình.
+- **Đo lường**: tỷ lệ thay đổi thành công, số incident do thay đổi, thời gian thực hiện, số emergency change, lead time. Nếu CAB thành nút cổ chai, giảm phạm vi họp hoặc uỷ quyền theo nhóm.
+- **Văn hoá**: khuyến khích khai báo thay đổi và học từ lỗi; nếu phạt người khai báo trung thực, mọi người sẽ làm chui và rủi ro còn tăng.
+
+### Ví dụ đời thực
+HƯ CẤU có 120 server và một cổng email nội bộ. Tối thứ Sáu 17:10, một kỹ sư sửa rule firewall trên thiết bị biên để "mở tạm cho đối tác test", không tạo change ticket, không lưu cấu hình cũ, không thông báo. Rule mới chặn nhầm dải IP của máy chủ email relay. Sáng thứ Bảy, nhân viên không nhận được email từ bên ngoài; phải đến 09:30 tổng đài mới nhận báo, mất 2,5 giờ tìm ra vì không ai biết có thay đổi gì. Sau sự cố, nhóm hạ tầng triển khai: bắt buộc mọi thay đổi firewall/network phải có change ticket với cấu hình trước/sau và rollback; cửa sổ thay đổi mạng ban ngày phải có người kiểm chứng, ngoài giờ chỉ cho emergency có phê duyệt của trưởng ca; lưu cấu hình tự động trước mỗi thay đổi; thêm cảnh báo kết nối email relay. Họ cũng đưa 6 loại thay đổi lặp lại rủi ro thấp thành standard để giảm tải CAB. Kết quả sau 6 tháng: số incident do thay đổi không kiểm soát giảm từ 4 xuống 0; thời gian CAB trung bình từ 40 phút xuống 15 phút; thay đổi standard chiếm 60% tổng số, thời gian triển khai trung bình giảm 25% nhờ pipeline; số emergency change còn 2/tháng và đều có PIR.
+
+### Lỗi hay gặp
+1. **Lạm dụng "emergency"** cho việc đáng lẽ làm theo kế hoạch; theo dõi tỷ lệ và bắt PIR để chặn lạm dụng.
+2. **CAB duyệt hình thức không đọc kỹ rollback**: cần checklist và câu hỏi bắt buộc ("nếu 10 phút sau test thất bại thì làm gì, ai quyết?").
+3. **Không có rollback hoặc rollback chưa từng thử**: đến lúc lỗi mới phát hiện file backup cấu hình cũng lỗi.
+4. **Thay đổi giờ cao điểm/cuối tuần không có người sẵn sàng**: rủi ro tăng khi người sửa đã về.
+5. **Không thông báo cho người dùng/tổng đài/đối tác**: sự cố xảy ra nhưng thông tin không tới nơi cần biết.
+6. **Làm ngoài quy trình rồi giấu**: cần văn hoá học từ lỗi và công cụ dễ dùng (tạo change ticket mất 2 phút) thay vì chỉ trách phạt.
+7. **Quên cập nhật CMDB/tài liệu**: thay đổi xong nhưng tài liệu cũ, người sau lại làm sai.
+8. **Gộp nhiều thay đổi rủi ro lớn vào một cửa sổ**: nếu lỗi không biết do thay đổi nào; hãy tách nhỏ và có kiểm tra giữa các bước.
+9. **Freeze quá nhiều/quá lâu**: làm đội dev tìm cách lách; hãy freeze có thời hạn và có đường duyệt khẩn cấp.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi hiểu change enablement là kiểm soát thay đổi theo rủi ro, không phải chặn mọi thay đổi. Tôi chia ba loại: standard là việc lặp lại, rủi ro thấp, đã được pre-approve và nên tự động hoá; normal cần change record đầy đủ, đánh giá rủi ro, kế hoạch triển khai, test và rollback, rồi được CAB hoặc change authority phê duyệt; emergency chỉ dùng khi sửa sự cố khẩn cấp, được duyệt nhanh nhưng phải hoàn tất hồ sơ và PIR sau. Mỗi thay đổi rủi ro cao phải có cửa sổ bảo trì, thông báo người dùng, người trực và kết nối dự phòng. Rollback phải khả thi, đã thử và có điều kiện kích hoạt rõ ràng; với thay đổi không thể rollback như migration dữ liệu thì phải backup và chia nhỏ có kiểm soát. Tôi cân bằng bằng cách tự động hoá việc rủi ro thấp, chỉ đưa thay đổi rủi ro cao ra CAB, theo dõi chỉ số như tỷ lệ incident do thay đổi và số emergency change, và xây văn hoá khai báo trung thực thay vì phạt người báo lỗi.
+
+> Senior tip: Chỉ số đáng sợ nhất trong vận hành không phải số thay đổi mà là số thay đổi không ai biết. Hãy làm cho việc khai báo thay đổi dễ hơn việc làm chui: form ngắn, tự sinh từ pull request, rollback mẫu có sẵn; và tuyệt đối không để ai một mình sửa hệ thống rủi ro cao vào chiều thứ Sáu không có người đỡ ca.
+`,
+  follow: [
+    'Những thay đổi nào nên đưa vào danh mục standard change?',
+    'Khi nào một thay đổi dữ liệu/migration không thể rollback và phải xử lý thế nào?',
+    'Làm sao biết CAB đang là nút cổ chai hay làm hình thức?'
+  ],
+  tags: ['ITIL 4', 'change management', 'change enablement', 'CAB', 'rollback', 'maintenance window', 'change schedule', 'PIR']
+},
+{
+  id: 'sysadmin-037',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Chủ nhật vừa rồi cổng API HTTPS nội bộ ngừng hoạt động 2 giờ vì chứng chỉ TLS hết hạn trên một load balancer ít ai nhớ. Bạn được giao quản lý chứng chỉ và PKI nội bộ: làm sao kiểm kê và giám sát ngày hết hạn, tự động gia hạn bằng ACME, dùng CA nội bộ (AD CS) thế nào, và chọn wildcard hay SAN cho phù hợp?',
+  a: `**Tóm tắt:** Chứng chỉ TLS là "chứng minh thư" của máy chủ: trình duyệt/ứng dụng kiểm tra chữ ký của CA tin cậy, tên miền và thời hạn. Chứng chỉ hết hạn là một trong những nguyên nhân downtime phổ biến nhất vì không liên quan CPU/RAM nên giám sát thông thường không thấy. Cách quản lý: **kiểm kê toàn bộ** vị trí chứng chỉ (LB, proxy, ứng dụng, Windows/Linux, thiết bị), **giám sát hạn** từ bên ngoài với cảnh báo 30/14/7 ngày, **tự động gia hạn bằng ACME** (Let's Encrypt/CA nội bộ hỗ trợ ACME) và reload dịch vụ, dùng **AD CS** cho CA nội bộ với auto-enrollment cho máy nội bộ, chọn **SAN** khi cần nhiều tên chính xác và **wildcard** chỉ khi thật cần cho nhiều subdomain một cấp — nhớ wildcard không phủ tên gốc và tên cấp hai. Mục tiêu cuối: không ai phải nhớ gia hạn bằng tay, và có cảnh báo trước nhiều tuần nếu tự động hoá thất bại.
+
+### Hiểu nhanh
+Hãy tưởng tượng mỗi máy chủ có một thẻ nhân viên (chứng chỉ) do phòng nhân sự (CA — Certificate Authority) cấp. Khách đến (trình duyệt) chỉ tin thẻ có ảnh đúng người, còn hạn và do phòng nhân sự tin cậy ký. Chứng chỉ hết hạn thì bảo vệ không cho vào, dù máy chủ vẫn sống khỏe. Có hai kiểu phòng nhân sự: công cộng (CA công cộng như Let's Encrypt, DigiCert) cho website bên ngoài, và **CA nội bộ** cho hệ thống nội bộ; máy trong công ty phải được cấu hình tin CA nội bộ, nếu không sẽ báo lỗi tin cậy. Tự gia hạn (ACME) giống đặt lịch tự động làm lại thẻ trước khi hết hạn, thay vì nhớ bằng tay.
+
+### Thuật ngữ (giải thích từ gốc)
+- **TLS certificate (chứng chỉ)**: tệp chứa tên miền (Subject/SAN), khoá công khai, thời hạn, số seri, chữ ký của CA. Không chứa khoá riêng; khoá riêng đi kèm và phải giữ bí mật.
+- **CA (Certificate Authority)**: đơn vị ký chứng chỉ. **Root CA** là gốc tin cậy nằm trong kho tin cậy của hệ điều hành/trình duyệt; **Intermediate CA** được root ký và ký chứng chỉ lá (leaf) để bảo vệ root. Chuỗi leaf → intermediate → root gọi là **chain**.
+- **PKI (Public Key Infrastructure)**: toàn bộ hệ thống quản lý khoá/chứng chỉ: CA, chính sách, quy trình cấp/thu hồi, kho tin cậy, CRL/OCSP.
+- **CRL / OCSP**: danh sách/thuộc tính kiểm tra chứng chỉ đã bị thu hồi chưa. CRL là file tải định kỳ; OCSP hỏi trực tuyến. Nếu client không tải được CRL/OCSP có thể từ chối chứng chỉ tuỳ cấu hình.
+- **ACME (Automatic Certificate Management Environment)**: giao thức tự động xác minh quyền sở hữu tên miền và cấp/gia hạn chứng chỉ, dùng bởi Let's Encrypt, ZeroSSL, nhiều CA doanh nghiệp và CA nội bộ (ví dụ step-ca).
+- **HTTP-01 / DNS-01 / TLS-ALPN-01**: ba cách ACME chứng minh bạn kiểm soát tên miền. HTTP-01 đặt file thử thách dưới đường dẫn HTTP; DNS-01 tạo bản ghi TXT trong DNS (dùng được cho wildcard); TLS-ALPN-01 trả lời trên cổng 443.
+- **Wildcard certificate**: chứng chỉ cho {{*.example.com}}, phủ mọi tên con **một cấp** (api.example.com, www.example.com) nhưng không phủ example.com và không phủ a.b.example.com.
+- **SAN (Subject Alternative Name)**: trường chứa danh sách tên miền/IP chứng chỉ được phép dùng; ngày nay mọi trình duyệt dùng SAN, không dùng CN cũ nữa. Một chứng chỉ SAN có thể chứa 5, 10, 50 tên.
+- **AD CS (Active Directory Certificate Services)**: CA nội bộ của Microsoft Windows Server, tích hợp AD để tự động cấp/gia hạn chứng chỉ cho máy tính/user/thiết bị qua template và GPO auto-enrollment.
+- **Certificate template**: mẫu định nghĩa chứng chỉ được cấp (loại, thời hạn, SAN, khoá, ai được enroll, có yêu cầu duyệt không).
+- **Auto-enrollment**: cơ chế qua Group Policy/khởi động/định kỳ để máy tự xin và tự gia hạn chứng chỉ trước khi hết hạn.
+
+### Kiểm kê chứng chỉ: bước bị bỏ quên nhất
+Sự cố thường xảy ra với chứng chỉ nằm ở chỗ ít người nhớ: load balancer, reverse proxy, thiết bị VPN, máy chủ email, ứng dụng Java đóng gói keystore, VMware/vCenter, thiết bị ngoài, endpoint API của đối tác. Hãy tạo bản kiểm kê gồm:
+- Tên miền/SAN, vị trí cụ thể (thiết bị + đường dẫn/file/keystore), chủ sở hữu kỹ thuật và người phê duyệt nghiệp vụ.
+- CA cấp, ngày cấp/hết hạn, cách gia hạn (ACME, mua lại, AD CS auto-enroll, thủ công), nơi đặt khoá riêng và quyền truy cập.
+- Phụ thuộc: mấy host/URL dùng cert này, có dùng chung file với service nào không, reload service nào sau khi cập nhật.
+- Cách phát hiện quên: ngoài file Excel, quét định kỳ các cổng TLS trên toàn bộ dải IP (bằng openssl hoặc công cụ quét) và so với kiểm kê để tìm chứng chỉ "mồ côi".
+- Tự động hoá: đưa kiểm kê vào CMDB hoặc IaC để khi tạo mới LB/domain phải khai báo cert.
+
+### Giám sát hạn và kiểm tra từ bên ngoài
+Nguyên tắc: **đo từ nơi bên ngoài dịch vụ**, không phụ thuộc chính máy chủ đang dùng chứng chỉ. Nếu chứng chỉ hết hạn làm dịch vụ chết mà monitor chạy chung cụm cũng chết theo thì vô ích. Có ba cách bổ sung nhau:
+1. **Synthetic probe**: từ một máy/vị trí ngoài kết nối TLS tới từng tên miền/cổng, đọc ngày hết hạn, kiểm tra tên host khớp và chuỗi tin cậy đủ (không thiếu intermediate). Ví dụ kiểm tra nhanh bằng openssl:
+~~~bash
+echo | openssl s_client -connect api.hu-cau.local:443 -servername api.hu-cau.local 2>/dev/null | openssl x509 -noout -subject -issuer -dates -ext subjectAltName
+~~~
+2. **Certificate exporter**: Prometheus {{blackbox_exporter}} (module tcp_connect + probe_tls) hoặc node_exporter textfile/ssl exporter tự đọc cert và xuất số ngày còn lại; Zabbix có item web certificate ({{web.certificate.get}}) hoặc script check chuẩn.
+3. **Cảnh báo nhiều mốc**: 30 ngày (ticket/email), 14 ngày (ticket ưu tiên), 7 ngày (page), 3 ngày (page leo thang). Báo cho đúng chủ sở hữu, không chỉ đội hạ tầng. Thêm cảnh báo cho: lỗi chuỗi (thiếu intermediate), tên host không khớp, chứng chỉ gần hết hạn của CA trung gian/root nội bộ, và **renewal thất bại** (job ACME chạy nhưng lỗi).
+
+Ví dụ rule Prometheus cho ngày hết hạn (metric từ blackbox_exporter):
+~~~text
+- alert: TlsCertExpiringSoon
+  expr: (probe_ssl_earliest_cert_expiry - time()) / 86400 < 30
+  for: 1h
+  labels:
+    severity: ticket
+  annotations:
+    summary: "Chung chi instance het han trong duoi 30 ngay"
+- alert: TlsCertExpiringCritical
+  expr: (probe_ssl_earliest_cert_expiry - time()) / 86400 < 7
+  for: 30m
+  labels:
+    severity: page
+~~~
+Và kiểm tra chuỗi riêng (ở tầng nội bộ) để phát hiện intermediate sắp hết hạn hoặc CRL không truy cập được.
+
+### Tự động gia hạn bằng ACME
+Cách hoạt động: client ACME (certbot, acme.sh, lego, step) tạo khoá riêng và yêu cầu chứng chỉ; CA gửi thử thách (HTTP-01/DNS-01/TLS-ALPN-01); client hoàn thành thử thách để chứng minh kiểm soát tên miền; CA ký chứng chỉ; client cài đặt và reload dịch vụ. Let's Encrypt cấp cert ~90 ngày và khuyến nghị gia hạn khi còn ~30 ngày, có thể chạy cron/systemd timer 2 lần/ngày. Lưu ý khi triển khai:
+- **Chọn thử thách phù hợp**: HTTP-01 cần cổng 80 mở từ Internet tới máy chủ hoặc qua proxy; DNS-01 tạo TXT record qua API DNS (cần token DNS có quyền chỉ định, cẩn thận bảo mật), dùng được cho wildcard và cho domain nội bộ không mở 80. TLS-ALPN-01 cần cổng 443.
+- **Reload dịch vụ sau khi renew**: chứng chỉ đã đổi trên đĩa nhưng Nginx/HAProxy/Tomcat vẫn giữ cert cũ trong RAM cho đến khi reload/restart. Dùng deploy-hook của certbot hoặc hook trong acme.sh để {{systemctl reload nginx}} (reload nhẹ, không cắt kết nối) sau khi kiểm tra hợp lệ.
+- **Quyền file**: khoá riêng chỉ user dịch vụ/certbot đọc được (ví dụ 600), không để trong thư mục web công khai, không commit git, không email.
+- **Kiểm tra trước khi reload**: {{nginx -t}} hoặc kiểm tra cú pháp; nếu lỗi giữ cert cũ và cảnh báo, tránh làm sập dịch vụ.
+- **Giới hạn và lỗi thường gặp**: rate limit của CA công cộng (fail nhiều lần sẽ bị chặn tạm), DNS API token hết hạn, firewall đổi, proxy/CDN che thử thách HTTP-01, đồng hồ hệ thống lệch nhiều, tên miền đổi DNS. Vì vậy luôn có **cảnh báo hạn** làm lớp dự phòng: tự động hoá có thể lỗi, còn hạn chót thì không đổi.
+- **Môi trường nội bộ (không ra Internet)**: dùng CA nội bộ hỗ trợ ACME (ví dụ step-ca) hoặc AD CS; client vẫn tự động gia hạn nhưng tin CA nội bộ. Đừng dùng chứng chỉ tự ký rải rác không có quản lý.
+
+### CA nội bộ với AD CS
+Với công ty dùng Windows/AD, AD CS là lựa chọn phổ biến:
+- **Kiến trúc**: Root CA nội bộ (offline hoặc rất hạn chế, bảo vệ chặt, thời hạn dài) → Issuing/Intermediate CA cấp chứng chỉ cho server/user (được cấp phép, có role chuyên biệt). Root CA được phân phối vào Trusted Root Store của máy/thiết bị qua GPO hoặc quản lý cấu hình; Linux có thể dùng {{update-ca-trust}}/update-ca-certificates để tin root nội bộ; Java có truststore riêng (cacerts của JDK hoặc truststore riêng) cần nạp root/intermediate.
+- **Template và auto-enrollment**: tạo certificate template cho Web Server/Server Authentication với SAN lấy từ tên DNS của máy (hoặc cấp phát bởi đội hạ tầng), cấu hình thời hạn, ai được enroll (group), auto-enroll qua GPO cho computer/user. Máy tự xin cert lúc join domain/khởi động và tự gia hạn trước khi hết hạn; kiểm tra bằng {{certutil -view}} hoặc lệnh PowerShell:
+~~~text
+PowerShell (chay tren Windows Server):
+Get-ChildItem Cert:\\LocalMachine\\My | Select-Object Subject, NotBefore, NotAfter, Thumbprint
+certutil -pulse
+~~~
+- **Thu hồi và CRL/OCSP**: khi máy hết dùng hoặc khoá lộ, thu hồi cert; cấu hình CDP/AIA trong template trỏ tới URL CRL/OCSP nội bộ mà client với được; kiểm tra CRL còn hiệu lực và không bị chặn. Cert hết hạn bị từ chối tự nhiên; thu hồi cần client kiểm tra được.
+- **Bảo vệ**: giới hạn ai có quyền quản trị CA, backup dữ liệu CA và khoá riêng có kiểm soát, không để private key ngoài CA store/HSM; xoay khoá/root hợp lệ cần kế hoạch (không đổi root đột ngột vì thiết bị cũ chưa tin root mới).
+- **Giám sát**: hạn của Issuing CA, root, CRL, cert trên từng server; cảnh báo khi máy không nhận auto-enroll (GPO không áp, một số máy bị đổi tên, ngoài domain).
+
+### Wildcard vs SAN
+| Tiêu chí | Wildcard {{*.example.com}} | SAN (nhiều tên cụ thể) |
+|---|---|---|
+| Phủ tên | Mọi tên con một cấp; không phủ example.com, không phủ a.b.example.com | Đúng các tên liệt kê (kể cả tên gốc nếu đưa vào) |
+| Tiện lợi | Một cert dùng cho nhiều subdomain, không sửa cert khi thêm subdomain mới một cấp | Thêm tên phải cấp lại/cập nhật cert |
+| Rủi ro | Khoá riêng dùng chung nhiều hệ thống; lộ một chỗ là ảnh hưởng tất cả; khó quản lý vòng đời; wildcard không bảo vệ tên cấp hai | Phạm vi hẹp hơn, tách quyền theo dịch vụ; vẫn phải bảo vệ khoá riêng |
+| Tự động ACME | Bắt buộc DNS-01 (HTTP-01 không cấp wildcard) | Dùng được HTTP-01 hoặc DNS-01 |
+| Khuyến nghị | Khi có nhiều subdomain động một cấp, ví dụ {{*.apps.example.com}} cho nội bộ; hạn chế chia sẻ khoá | Ưu tiên cho danh sách tên cố định, tách cert theo dịch vụ; SAN là chuẩn hiện đại |
+
+Lưu ý kỹ thuật: chứng chỉ wildcard chỉ khớp một nhãn; muốn phủ cả example.com hãy thêm nó vào SAN (ví dụ SAN gồm example.com và *.example.com). Trình duyệt không còn dùng Common Name (CN) để khớp tên mà dùng SAN. Với nhiều môi trường (dev/staging), hãy dùng tên khác nhau và cert riêng, tránh dùng chung wildcard production cho dev.
+
+### Ví dụ đời thực
+HƯ CẤU có 14 domain HTTPS: website đối tác, cổng nội bộ, API cho mobile, email gateway, VPN, vCenter. Chứng chỉ API nội bộ hết hạn đêm thứ Bảy vì nó nằm trên một load balancer do nhóm mạng cũ cài từ 2 năm trước, không có trong tài liệu của nhóm ứng dụng. Sáng Chủ nhật, app mobile báo lỗi kết nối; đội mất 2 giờ tìm ra. Sau sự cố, họ quét toàn bộ dải IP và phát hiện 37 chứng chỉ, trong đó 9 chứng chỉ không ai theo dõi, 3 sắp hết hạn trong 20 ngày. Họ làm kiểm kê trên wiki có chủ sở hữu, triển khai blackbox_exporter giám sát từ một VPC khác, cảnh báo 30/14/7 ngày gửi đúng đội, đưa website/API ra Internet sang ACME DNS-01 với certbot + hook reload, các hệ thống nội bộ dùng AD CS với template tự động cấp/gia hạn qua GPO cho 40 server Windows và step-ca ACME cho Linux. Vòng 12 tháng sau: 0 sự cố hết hạn; 31/37 chứng chỉ được gia hạn tự động; 6 chứng chỉ còn lại được đưa vào lịch thủ công có cảnh báo 30 ngày; một lần DNS API token hết hạn làm ACME lỗi nhưng cảnh báo 14 ngày đã phát hiện, xoay token trong ngày, không xảy ra downtime.
+
+### Lỗi hay gặp
+1. **Giám sát cert từ chính máy chủ đang dùng cert**: khi cert hết hạn toàn bộ truy cập vào monitor cũng lỗi; hãy probe từ ngoài và tách khỏi cụm dịch vụ.
+2. **Chỉ giám sát cert công khai**: quên cert nội bộ, cert trên thiết bị mạng, cert trong keystore Java, cert của CA trung gian và CRL.
+3. **Wildcard tưởng phủ tất cả**: không phủ domain gốc và tên cấp hai; nhiều đội dùng chung một wildcard key gây rủi ro lớn.
+4. **Renew xong không reload**: cert mới trên đĩa nhưng dịch vụ vẫn trình cert cũ trong bộ nhớ; cấu hình deploy-hook reload.
+5. **Tự động hoá không có giám sát**: job renew lỗi âm thầm nhiều tuần; luôn giữ cảnh báo hạn như lưới an toàn và cảnh báo khi job renew thất bại.
+6. **Thiếu intermediate trong chuỗi**: cấu hình fullchain đúng thay vì chỉ leaf; một số trình duyệt tự tải intermediate nhưng client nội bộ/Java có thể không.
+7. **Java không tin CA nội bộ**: app báo lỗi PKIX path building failed dù máy tin cert; phải nạp root/intermediate vào truststore Java (cacerts) hoặc truststore riêng.
+8. **Quên quyền file khoá riêng**: để 644 hoặc nằm trong git; hãy 600, user riêng, audit truy cập.
+9. **Đổi root CA nội bộ đột ngột**: thiết bị/app chưa tin root mới sẽ lỗi hàng loạt; có kế hoạch phân phối trước, song song thời gian chuyển đổi.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi bắt đầu bằng kiểm kê: liệt kê mọi chứng chỉ, vị trí, chủ sở hữu, CA, ngày hết hạn, cách gia hạn, và quét định kỳ các cổng TLS để tìm cert mồ côi. Sau đó tôi giám sát từ bên ngoài bằng blackbox_exporter hoặc Zabbix web check, cảnh báo ở 30/14/7 ngày, kèm kiểm tra chuỗi và tên host, vì tự động hoá có thể lỗi. Với cert public, tôi dùng ACME qua certbot/acme.sh, ưu tiên DNS-01 cho wildcard hoặc domain không mở cổng 80, có hook kiểm tra rồi reload Nginx/HAProxy; với hệ thống nội bộ, tôi dùng AD CS với root offline, issuing CA, template Web Server và auto-enrollment qua GPO cho Windows, còn Linux thì dùng step-ca ACME hoặc phân phối root nội bộ và tự động gia hạn; nhớ nạp CA vào truststore Java. Về thiết kế, tôi ưu tiên SAN theo tên cụ thể và tách cert theo dịch vụ; wildcard chỉ dùng khi thực sự cần nhiều subdomain một cấp và phải kiểm soát chặt khoá riêng. Cuối cùng tôi có cảnh báo trước và quy trình xử lý khi renew thất bại để không bao giờ có chuyện hết hạn.
+
+> Senior tip: Chứng chỉ hết hạn gần như luôn là lỗi quy trình chứ không phải lỗi kỹ thuật khó: nó nằm ở chỗ không ai biết nó tồn tại. Hãy giám sát từ ngoài với ngưỡng 30 ngày, biến việc gia hạn thành tự động nhưng luôn giữ cảnh báo hạn làm lưới an toàn, và kiểm kê cả những thiết bị "không ai nhớ" như LB, VPN, vCenter — đó là nơi sự cố Chủ nhật hay ẩn náu.
+`,
+  follow: [
+    'Vì sao self-signed certificate không phù hợp cho dịch vụ production nội bộ?',
+    'ACME DNS-01 cần quyền gì trên DNS và làm sao hạn chế rủi ro token bị lộ?',
+    'Khi nào bạn chọn wildcard thay vì một chứng chỉ SAN cho 10 subdomain?'
+  ],
+  tags: ['TLS', 'PKI', 'certificate', 'ACME', "Let's Encrypt", 'AD CS', 'wildcard', 'SAN', 'monitoring']
+},
+{
+  id: 'sysadmin-038',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Khách hàng và đối tác nhận được email giả mạo gửi từ domain công ty HƯ CẤU, nhiều mail hợp lệ vào spam. Bạn cần triển khai SPF, DKIM, DMARC như thế nào: giải thích cơ chế, đưa bản ghi DNS mẫu, lộ trình p=none → quarantine → reject, cách đọc báo cáo DMARC và xử lý các lỗi thường gặp?',
+  a: `**Tóm tắt:** Email gốc (SMTP) không có cơ chế xác thực người gửi nên kẻ gian dễ giả From thành {{@congty.com}}. Ba lớp bảo vệ: **SPF** liệt kê các máy chủ được phép gửi thay domain (kiểm theo địa chỉ IP trong Envelope From/Return-Path); **DKIM** ký số header/body bằng khoá riêng của domain, máy nhận kiểm bằng khoá công khai trong DNS (selector); **DMARC** nói cho máy nhận biết kết quả SPF/DKIM có **khớp tên miền trong header From** không, và yêu cầu xử lý khi không khớp (p=none/quarantine/reject) kèm địa chỉ nhận báo cáo. Lộ trình an toàn: kiểm kê mọi nguồn gửi, cấu hình SPF + DKIM, bật DMARC p=none có rua để đọc báo cáo 2–4 tuần, sửa nguồn gửi thiếu, rồi nâng quarantine (pct tăng dần) và cuối cùng reject; thêm sp=reject cho subdomain nếu cần.
+
+### Hiểu nhanh
+Gửi thư truyền thống giống một phong bì giấy tự viết tên người gửi: bưu tá không có cách nào biết bạn có thật là công ty trong lá thư hay không. SPF là "danh sách bưu tá được công ty uỷ quyền"; DKIM là "con dấu niêm phong có mã, ai sửa thư sẽ bị phát hiện"; DMARC là "thông báo dán cửa: nếu thư ghi tên công ty mà không có danh sách hoặc con dấu hợp lệ thì đừng cho qua, và báo cho phòng an toàn của công ty biết". Cần nhớ: DMARC yêu cầu **khớp với tên miền trong From mà người dùng thấy**, không chỉ máy chủ gửi thực tế.
+
+### Thuật ngữ (giải thích từ gốc)
+- **Envelope From / Return-Path (MAIL FROM)**: địa chỉ kỹ thuật dùng trong phiên SMTP và nhận thư trả lại; SPF kiểm cái này. Khác với **Header From** là địa chỉ người dùng thấy trong trình đọc thư.
+- **SPF (Sender Policy Framework, RFC 7208)**: bản ghi TXT ở apex domain, ví dụ {{v=spf1 ... -all}}; máy nhận lấy IP kết nối tới tra danh sách để hỏi "IP này có được phép gửi cho domain này không". Có giới hạn **tối đa 10 lần DNS lookup** cho include/redirect/mx/a/ptr và **không** được phép dùng ở subdomain sau khi DMARC bật (domain alignment vẫn cần).
+- **DKIM (DomainKeys Identified Mail, RFC 6376)**: thư được ký số bằng khoá riêng; bản ghi DNS {{selector._domainkey.domain}} chứa khoá công khai; máy nhận kiểm chữ ký trên các header được liệt kê và body hash. Ký thành công chứng minh thư không bị sửa và domain có khoá riêng. Có thể xoay selector (selector1, selector2).
+- **DMARC (Domain-based Message Authentication, Reporting and Conformance, RFC 7489)**: bản ghi TXT {{_dmarc.domain}} với chính sách p=none/quarantine/reject, xác định **alignment** (khớp domain) giữa SPF/DKIM với From: relaxed (ADKIM=r / ASPF=r, mặc định — cho phép subdomain của domain khoá) hoặc strict (ADKIM=s / ASPF=s), tỷ lệ áp dụng pct, địa chỉ báo cáo tổng hợp rua (aggregate) và báo cáo chi tiết ruf (forensic, ít hỗ trợ).
+- **Alignment**: điều kiện "domain trong SPF/Return-Path hoặc domain ký DKIM phải khớp (relaxed) hoặc đúng bằng (strict) domain trong Header From". Ví dụ From {{@example.com}} nhưng Return-Path @sendgrid.net: SPF pass nhưng **không aligned**; nếu DKIM ký với d=example.com thì DKIM aligned pass → DMARC pass. Nhờ vậy DMARC bảo vệ đúng tên người dùng thấy.
+- **ARC**: một số dịch vụ chuyển tiếp/mailing list có thể phá SPF/DKIM; ARC ghi lại kết quả xác thực gốc giúp xử lý; nhiều mailing list hiện giữ được DMARC bằng cách ký lại hoặc không đổi phong bì.
+- **Báo cáo aggregate (rua)**: file XML được dịch vụ nhận thư tổng hợp theo ngày: IP nguồn, số thư, SPF/DKIM/DMARC pass/fail, alignment, disposition; không có nội dung thư nên tương đối an toàn.
+- **Smarthost/relay**: máy chủ trung chuyển thư của công ty hoặc dịch vụ SaaS; mọi ứng dụng nội bộ nên gửi qua relay thay vì tự nói chuyện trực tiếp với MX bên ngoài.
+
+### Ba bản ghi DNS mẫu
+Giả sử domain là example.com, nơi gửi thư gồm Microsoft 365 (include spf.protection.outlook.com), một ứng dụng Java gửi qua relay nội bộ IP 203.0.113.10, và dịch vụ marketing dùng SendGrid.
+~~~text
+; SPF o apex (chi 1 ban ghi TXT v=spf1)
+example.com.        IN TXT "v=spf1 ip4:203.0.113.10 include:spf.protection.outlook.com include:sendgrid.net -all"
+
+; DKIM: may chu nhan kiem selector._domainkey.example.com
+selector1._domainkey.example.com. IN TXT "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A...PUBLIC_KEY_BASE64..."
+selector2._domainkey.example.com. IN TXT "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A...PUBLIC_KEY_BASE64..."
+
+; DMARC: bat dau o none de thu thap
+_dmarc.example.com. IN TXT "v=DMARC1; p=none; rua=mailto:dmarc-reports@example.com; adkim=r; aspf=r; pct=100"
+
+; Sau khi on dinh, nang len reject va ap cho subdomain
+_dmarc.example.com. IN TXT "v=DMARC1; p=reject; sp=reject; rua=mailto:dmarc-reports@example.com; adkim=s; aspf=s; pct=100"
+~~~
+Với Microsoft 365, tên miền thường dùng include {{spf.protection.outlook.com}} trong SPF và hai CNAME DKIM {{selector1._domainkey}}/{{selector2._domainkey}} trỏ tới tenant onmicrosoft; với Google Workspace dùng include {{_spf.google.com}} và khoá DKIM do Google sinh. Không chép máy móc khoá public key của ví dụ này; dùng đúng khoá do nhà cung cấp/dịch vụ sinh ra.
+
+Ví dụ kiểm tra bản ghi bằng dig:
+~~~bash
+dig +short TXT example.com
+dig +short TXT selector1._domainkey.example.com
+dig +short TXT _dmarc.example.com
+~~~
+Kết quả cần chú ý: chỉ **một** bản ghi SPF ở apex (nếu có hai bản v=spf1 sẽ gây permerror), tránh hơn 10 lần lookup DNS (include lồng nhau nhanh chóng vượt giới hạn, gây {{SPF permerror}}), cẩn thận bản ghi TXT khác; bản ghi DMARC phải bắt đầu bằng v=DMARC1.
+
+### Lộ trình triển khai từng bước
+1. **Kiểm kê mọi nguồn gửi thư**: đội sales gửi qua SaaS, hệ thống ERP gửi hoá đơn tự động, app Java gửi OTP qua SMTP công ty hay trực tiếp, scanner/máy in gửi mail, alert từ Zabbix/Prometheus, email marketing, đối tác gửi thay. Ghi IP, hostname, nhà cung cấp. Đây là bước quyết định thành công; nếu bỏ sót nguồn gửi, đưa p=reject sớm sẽ làm mất thư hợp lệ.
+2. **Cấu hình SPF**: tổng hợp các nguồn hợp lệ vào một bản ghi duy nhất, dùng {{-all}} (hard fail) thay vì {{~all}} (softfail) khi danh sách đã đầy đủ; nếu chưa chắc chắn thời gian đầu có thể dùng {{~all}} nhưng mục tiêu cuối là {{-all}}. Kiểm tra số lookup bằng công cụ SPF (một số nguồn include có thể đếm đến 10); tránh dùng A/MX cho nhiều domain nếu làm tăng lookup.
+3. **Cấu hình DKIM**: bật ký trên mail server/relay và SaaS; tạo bản ghi public key; xác nhận thư gửi thật có header {{DKIM-Signature}} với d=example.com và chữ ký verify pass (gửi thử tới Gmail, xem Show original hoặc báo cáo dmarc). Khoá 2048-bit, xoay định kỳ (giữ selector cũ một thời gian trước khi xoá).
+4. **DMARC p=none + rua**: đặt {{p=none}} với {{rua=mailto:...}} (có thể thuê dịch vụ phân tích DMARC để dễ đọc). Lưu ý báo cáo gửi về hộp thư đó sẽ tăng dung lượng; dùng alias chuyên dụng. Thêm policy cho các subdomain nếu chúng gửi thư riêng hoặc dùng {{sp=...}} để thừa kế chính sách; nâng dần từ relaxed lên strict khi chắc chắn.
+5. **Đọc và xử lý báo cáo 2–4 tuần**: xem nguồn IP nào gửi thư với domain của bạn, kết quả SPF/DKIM/alignment, số thư; tìm nguồn lạ (có thể là đối tác hợp lệ chưa khai báo) và nguồn giả mạo; sửa nguồn hợp lệ chưa aligned (ví dụ app gửi From @example.com nhưng Return-Path @isp: bật DKIM đúng domain hoặc dùng relay).
+6. **Nâng quarantine rồi reject**: ví dụ p=quarantine với pct=25 → 50 → 100 trong vài tuần, theo dõi báo cáo và hộp thư bị chặn; khi ổn định chuyển p=reject (nên đặt sp=reject cho subdomain), tiếp tục theo dõi báo cáo để phát hiện nguồn mới bị chặn oan.
+7. **Giám sát và bảo trì**: theo dõi báo cáo DMARC định kỳ, kiểm tra SPF lookup, hạn chứng chỉ/dịch vụ gửi, thêm nguồn mới vào SPF/DKIM trước khi bật, bảo vệ DNS (DNSSEC, khoá quyền sửa zone, 2FA cho registrar).
+
+### Đọc báo cáo DMARC
+File XML aggregate thường có các phần: bản ghi metadata (domain, địa chỉ nhận rua, thời gian); và danh sách record cho từng IP nguồn: {{source_ip}}, {{count}}, {{disposition}} (none/quarantine/reject), {{dkim}} (domain, result), {{spf}} (domain, scope, result), {{header_from}}. Cách đọc thực tế:
+- Lọc theo kết quả của **DMARC pass hay fail** và alignment; xem source_ip nào gửi nhiều thư fail.
+- Phân loại nguồn: IP của nhà cung cấp đã biết (Microsoft, Google, SendGrid, IP công ty), hay IP lạ. IP lạ nhiều thư fail From example.com = có người đang giả mạo; p=reject sẽ xử lý.
+- Kiểm tra nguồn hợp lệ bị fail: thường do thiếu include SPF, DKIM ký domain khác không aligned, hoặc dịch vụ chuyển tiếp làm hỏng. Sửa bằng cấu hình, không tắt DMARC.
+- Theo dõi tỷ lệ pass qua thời gian; báo cáo của chính mình có thể dùng để phát hiện ai đang giả mạo domain (IP nguồn lạ, số lượng lớn) và báo nhà cung cấp/ISP nếu cần.
+- Nhiều đơn vị thuê dịch vụ DMARC để tổng hợp biểu đồ, nhưng bạn vẫn cần hiểu XML để đối chiếu.
+
+### Ví dụ đời thực
+HƯ CẤU bị đối tác báo nhận email "Cập nhật hoá đơn" gửi từ {{billing@hu-cau.vn}} nhưng link trỏ tới domain lạ. Kiểm tra DNS thấy chưa có SPF, chưa DKIM, chưa DMARC. Đội triển khai phát hiện ngoài Microsoft 365 còn 2 hệ thống gửi thư: app ERP gửi qua IP 203.0.113.10 và dịch vụ marketing gửi qua SendGrid. Thêm SPF gồm 3 nguồn, bật DKIM cho M365 và SendGrid, đặt DMARC p=none rua về dmarc@hu-cau.vn. Sau 2 tuần đọc báo cáo: 85% pass; ngoài các nguồn đã biết còn một IP của nhà cung cấp SMS/email cũ của phòng kế toán gửi hoá đơn 400 thư/ngày nhưng chưa khai báo; và hàng nghìn thư từ IP lạ fail SPF/DKIM ghi From hu-cau.vn. Họ bổ sung nguồn kế toán vào SPF hoặc chuyển sang relay công ty, thêm DKIM; một tuần sau chuyển p=quarantine pct=50 rồi 100, rồi p=reject và sp=reject. Kết quả sau 2 tháng: báo cáo DMARC cho thấy 99,9% thư domain công ty đi qua nguồn hợp lệ được xác thực; nhà cung cấp email đối tác ghi nhận thư giả mạo bị từ chối/quarantine tăng mạnh; số ticket "không nhận được mail" của khách giảm từ 18/tháng xuống 3/tháng.
+
+### Lỗi hay gặp
+1. **Bật p=reject khi chưa kiểm kê nguồn gửi**: mất thư hoá đơn, mail ứng dụng, mail scanner; luôn bắt đầu p=none và đọc báo cáo.
+2. **SPF vượt 10 lần DNS lookup**: include nhiều dịch vụ hoặc include lồng nhau gây permerror; gộp nguồn, bỏ nguồn không dùng, xem xét đưa về đúng nhà cung cấp.
+3. **Có hai bản ghi SPF ở cùng domain**: gây permerror; chỉ một bản duy nhất.
+4. **Dùng ~all rồi quên nâng -all**: kẻ giả mạo được gắn nhãn softfail và nhiều máy nhận vẫn cho qua; sau kiểm kê nên dùng -all.
+5. **SPF pass nhưng không aligned**: From @example.com, Return-Path @sendgrid.net; DMARC vẫn fail nếu DKIM không ký d=example.com. Phải bật DKIM cho domain hoặc cấu hình gửi đúng.
+6. **Bật DMARC mà không có rua**: không có dữ liệu để biết ai gửi thay; luôn thêm rua (và kiểm tra hộp thư nhận báo cáo).
+7. **Quên subdomain**: kẻ giả mạo {{@mail.example.com}} nếu subdomain không có SPF/DMARC; đặt sp=reject hoặc bản ghi DMARC cho subdomain.
+8. **Quên DKIM khi chuyển nhà cung cấp thư**: mail mới không có chữ ký; mỗi lần đổi nhà cung cấp phải cập nhật SPF/DKIM và theo dõi báo cáo.
+9. **Tưởng DMARC chống được mọi email lừa**: nó không chống được display name giả mạo (tên hiển thị "Ngân hàng A" với địa chỉ khác) hay domain trông gần giống; cần kết hợp đào tạo người dùng, lọc spam, và đăng ký bảo vệ tên miền tương tự.
+10. **Quên bảo vệ DNS zone**: kẻ tấn công sửa được DNS thì mọi lớp bảo vệ mất tác dụng; dùng MFA, khoá registrar, DNSSEC nếu được, kiểm tra bản ghi định kỳ.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi triển khai theo thứ tự SPF, DKIM, rồi DMARC và không nhảy thẳng lên reject. Đầu tiên tôi kiểm kê mọi hệ thống đang gửi thư dưới domain: mail server, Microsoft 365/Google, ERP, marketing, ứng dụng Java gửi OTP, scanner, giám sát, đối tác. Sau đó tôi gộp các nguồn vào một bản ghi SPF với -all, bật ký DKIM và đăng khoá công khai theo selector, kiểm tra thư thật có chữ ký pass. Tiếp theo tôi bật DMARC ở p=none kèm rua để nhận báo cáo tổng hợp trong 2–4 tuần; đọc báo cáo để biết IP nào gửi thay domain, nguồn nào hợp lệ bị fail do chưa aligned, nguồn nào giả mạo. Tôi sửa các nguồn hợp lệ rồi nâng dần p=quarantine pct 25/50/100, sau đó p=reject và sp=reject cho subdomain, vẫn theo dõi báo cáo định kỳ. Tôi cũng nhớ các cạm bẫy: SPF quá 10 lookup hoặc có hai bản ghi, quên DKIM khi đổi nhà cung cấp, DMARC không có rua là mù thông tin, và DMARC không chống được display name giả mạo hay domain giống tên miền.
+
+> Senior tip: Thứ tự đúng là hiểu dữ liệu trước khi siết chính sách: p=none và đọc báo cáo là bước rẻ nhất nhưng nhiều người bỏ qua rồi vội đặt reject làm mất thư hoá đơn. Và hãy nhớ DMARC bảo vệ tên miền của bạn, không bảo vệ khách hàng khỏi display name hoặc tên miền trông giống — luôn kết hợp với lọc spam và truyền thông cho người dùng.
+`,
+  follow: [
+    'Vì sao SPF pass vẫn có thể DMARC fail? Cho ví dụ.',
+    'Bạn làm gì khi báo cáo DMARC cho thấy một IP lạ gửi rất nhiều thư với domain của mình?',
+    'Vì sao mailing list hoặc chuyển tiếp thư có thể làm hỏng DMARC và ARC giúp gì?'
+  ],
+  tags: ['email security', 'SPF', 'DKIM', 'DMARC', 'DNS', 'anti-spoofing', 'DMARC reports']
+},
+{
+  id: 'sysadmin-039',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Bạn tiếp nhận hệ thống 120 server Linux và 40 Windows của HƯ CẤU. CISO yêu cầu hardening theo CIS, quét lỗ hổng định kỳ, ưu tiên vá lỗ hổng thế nào (CVSS, CISA KEV), và gom log tập trung/SIEM cơ bản để phát hiện tấn công. Bạn triển khai và vận hành thế nào để không làm sập ứng dụng?',
+  a: `**Tóm tắt:** Hardening là giảm bề mặt tấn công và cấu hình an toàn theo chuẩn có kiểm chứng; **CIS Benchmarks** là danh sách khuyến nghị cho từng hệ điều hành/phần mềm, được kiểm bằng công cụ như OpenSCAP/Lynis/CIS-CAT và sửa tự động bằng Ansible sau khi thử ở staging. Quét lỗ hổng (Nessus/OpenVAS) cần **scan có xác thực** (đăng nhập SSH/SMB) để thấy gói thực sự cài, chạy định kỳ và sau khi vá; không chỉ nhìn CVSS mà ưu tiên theo **khả năng bị khai thác thực tế** (CISA KEV, có exploit công khai), mức phơi bày (Internet-facing), tài sản quan trọng và dữ liệu, rồi đặt SLA vá theo mức. Log tập trung (rsyslog/Filebeat/Winlogbeat về SIEM) với NTP thống nhất và vài use case cơ bản (đăng nhập lỗi, tạo quyền admin, xoá log, brute force, lệnh khả nghi) giúp phát hiện tấn công; luôn có người theo dõi, tinh chỉnh để bớt nhiễu và hạn chế quyền truy cập log.
+
+### Hiểu nhanh
+Hãy tưởng tượng một ngôi nhà. Hardening là khoá cửa, sửa ổ khoá hỏng, cất đồ nguy hiểm, tắt đèn thừa — làm ngôi nhà khó đột nhập hơn mà vẫn đủ tiện dụng. Quét lỗ hổng là thuê người kiểm tra xem cửa nào còn hở, khoá nào đã cũ; nhưng nếu chỉ sửa mọi thứ trong danh sách mà không xét cái nào nằm ngay mặt tiền đường lớn và đang bị kẻ trộm dùng phổ biến thì có thể làm mệt người mà vẫn bị vào nhà. Log tập trung/SIEM là camera gom về một phòng trực: chỉ có tác dụng nếu có người xem và biết tín hiệu nào đáng báo.
+
+### Thuật ngữ (giải thích từ gốc)
+- **Hardening (thắt chặt cấu hình)**: giảm những gì hệ thống cho phép thừa thãi: dịch vụ không dùng, cổng mở, tài khoản/thừa quyền, cấu hình yếu, cập nhật thiếu.
+- **CIS Benchmarks**: bộ khuyến nghị cấu hình an toàn của Center for Internet Security cho RHEL/Ubuntu/Windows/Office/DB/cloud, chia Level 1 (cơ bản, ít ảnh hưởng) và Level 2 (chặt hơn); kèm điểm số và justify/exceptions.
+- **OpenSCAP / SCAP**: công cụ/khuôn mẫu kiểm tra chuẩn bảo mật; CIS cung cấp nội dung SCAP hoặc dùng công cụ CIS-CAT; **Lynis** kiểm tra Linux theo nhiều chuẩn.
+- **Vulnerability (lỗ hổng) / CVE**: một yếu điểm kỹ thuật có mã CVE; **CVSS** là điểm số 0–10 mô tả mức nghiêm trọng chung; **CISA KEV** là danh sách lỗ hổng đã bị khai thác thực tế ngoài đời; **EPSS** là điểm dự đoán xác suất bị khai thác.
+- **Authenticated scan và unauthenticated scan**: scan có xác thực đăng nhập vào máy để đọc gói/CVE và cấu hình chính xác; scan không xác thực chỉ thấy bề mặt từ mạng, thiếu nhiều lỗ hổng trong gói.
+- **SIEM (Security Information and Event Management)**: hệ thống gom log/event từ nhiều nguồn, chuẩn hoá, tương quan (correlation) theo luật và tạo cảnh báo cho đội bảo mật.
+- **WEF/Winlogbeat/Filebeat/Fluent Bit/rsyslog**: các cách chuyển log từ Windows/Linux về kho trung tâm (Windows Event Forwarding, agent, syslog).
+- **False positive/false negative**: báo giả (cảnh báo không phải tấn công) và bỏ sót (tấn công không báo); tinh chỉnh để cân bằng.
+- **Patch management**: quy trình kiểm kê bản vá, thử nghiệm, triển khai theo nhóm, khởi động lại nếu cần, xác nhận và ngoại lệ có thời hạn.
+- **SLSA/SBOM** không thuộc phạm vi câu này nhưng với server thì cần **inventory** gói/phần mềm để biết máy nào có phiên bản nào.
+
+### Hardening theo CIS một cách thực dụng
+1. **Lập baseline trước khi sửa**: chụp cấu hình hiện tại (image VM, file cấu hình, danh sách gói, firewall rule, tài khoản), chạy công cụ đánh giá (OpenSCAP/Lynis/CIS-CAT) để có điểm và danh sách fail. Không bao giờ sửa mù.
+2. **Chọn mức phù hợp**: áp Level 1 trước cho toàn bộ; Level 2 cho nhóm nhạy cảm (DMZ, DB, jump host) hoặc khi ứng dụng cho phép. Mỗi mục fail phải có quyết định: sửa, hoặc ghi ngoại lệ có lý do, người duyệt, ngày hết hạn.
+3. **Thứ tự ưu tiên thực tế**: tắt dịch vụ/gói không dùng (telnet, FTP, rsh, SMBv1, web server nội bộ không cần); tối thiểu tài khoản đặc quyền, khoá tài khoản không dùng, đổi mật khẩu mặc định, SSH key-only tắt root login; bật firewall default deny chỉ mở cổng cần; bật SELinux/AppArmor enforcing (trừ khi có lý do và phải thử); cấu hình logging/auditd, NTP, thời hạn mật khẩu/phiên; vá bảo mật; trên Windows: GPO/LAPS, hạn chế NTLM, SMB signing, Defender, firewall, giải phóng quyền admin cục bộ.
+4. **Tự động hoá và kiểm chứng**: viết Ansible role theo baseline, chạy check mode/diff ở staging, áp lên nhóm pilot, đo lại điểm và quan sát ứng dụng (health check, test nghiệp vụ); chỉ sau đó mới mở rộng. Không dùng một script áp tất cả cho 120 máy production trong một đêm.
+5. **Rủi ro hay gặp khi hardening quá tay**: tắt dịch vụ mà app phụ thuộc, thay đổi chính sách SSH làm mất truy cập, siết quyền file làm app không ghi được, SELinux chặn cổng/thư mục lạ, password policy làm tài khoản dịch vụ hết hạn, auditd làm đầy đĩa. Luôn có đường lui (console/IPMI, break-glass, snapshot) và monitor tài nguyên log.
+6. **Duy trì**: baseline là cấu hình sống, phải kiểm tra lại định kỳ (drift), cập nhật image/container base, và đưa các yêu cầu hardening vào pipeline tạo máy mới thay vì sửa tay từng máy.
+
+### Quét lỗ hổng và ưu tiên vá
+- **Công cụ**: Nessus/Tenable (thương mại), OpenVAS/Greenbone (mã nguồn mở), Qualys… Quét từ máy scanner tách biệt; cấu hình credential (SSH user đọc, SMB read-only) để scan xác thực; chỉ cho scanner tới các cổng cần thiết và ghi nhận nguồn quét trong IDS/SIEM để không bị nhầm là tấn công.
+- **Lịch và phạm vi**: quét nội bộ hằng tuần cho server, quét bề mặt ngoài Internet hằng tháng hoặc sau thay đổi lớn, quét ngay sau khi có CVE khẩn cấp liên quan (ví dụ web/exchange/vpn), và quét lại để xác nhận đã vá. Luôn có inventory đầy đủ; máy không ai biết (shadow IT) là lỗ hổng lớn nhất.
+- **Phân tích kết quả**: xác nhận thật/giả (plugin lỗi thời, gói đã nâng nhưng scan cũ), gộp theo CVE/host, kiểm tra dịch vụ có thực sự lắng nghe/có bị phơi ra Internet không, ứng dụng có dùng thư viện đó không. Không chỉ đếm "200 lỗ hổng".
+- **Ưu tiên theo rủi ro thực tế, không chỉ CVSS**: thứ tự gợi ý:
+  1. CVE có trong **CISA KEV** hoặc có exploit công khai đang bị dùng, đặc biệt ở dịch vụ hướng Internet → vá khẩn (24–72 giờ).
+  2. Critical/High CVSS (≥ 9/7–8.9) trên Internet-facing hoặc dịch vụ trọng yếu (VPN, web, mail, DB) → vá sớm (3–7 ngày cho critical, 2 tuần cho high).
+  3. High nội bộ, Medium có thể khai thác → theo lịch (2–4 tuần cho high nội bộ, 30–60 ngày cho medium).
+  4. Low hoặc không phơi bày, cần tương tác nhiều/khó khai thác → theo lịch quý hoặc chấp nhận rủi ro có hồ sơ.
+  Yếu tố bổ sung: tài sản chứa dữ liệu nhạy cảm/PII/PCI, tầng bảo mật (tier 0/1), có biện pháp bù đắp (WAF, network segment, tắt dịch vụ), EPSS, và quy định tuân thủ. Với chuỗi phụ thuộc, lưu ý bản vá có thể ảnh hưởng ứng dụng — thử ở staging trước.
+- **Vòng đời vá**: đánh giá → phê duyệt (có thể theo change standard cho bản vá thường lệ) → triển khai theo nhóm (pilot 5–10%, rồi phần còn lại) → khởi động lại nếu cần → kiểm tra phiên bản/scan lại → ghi nhận ngoại lệ. Với kernel có thể dùng livepatch/kpatch cho thời gian ngắn nhưng vẫn cần cửa sổ reboot. Windows dùng WSUS/Intune hoặc công cụ patch; Linux dùng dnf/unattended-upgrades cho security, kiểm soát phiên bản và kho nội bộ.
+- **Ngoại lệ**: nếu ứng dụng không thể vá (vendor chậm, phần mềm legacy), ghi rõ rủi ro, biện pháp bù (cô lập mạng, WAF, tắt tính năng), người duyệt và ngày xem xét lại. Không để ngoại lệ vô thời hạn.
+
+### Log tập trung và SIEM ở mức cơ bản
+Mục tiêu tối thiểu: mọi server gửi log/event quan trọng về kho trung tâm, giờ chính xác (NTP), có luật phát hiện vài tình huống tấn công phổ biến, có người nhận và quy trình xử lý.
+- **Nguồn và cách gom**: Linux dùng rsyslog/journald đẩy syslog + auditd (execve, sudo) + log ứng dụng; Windows dùng Windows Event Forwarding hoặc agent (Winlogbeat/Filebeat/Splunk agent) cho Security/System/Application, đặc biệt event ID 4625 (logon fail), 4624 (logon success, type 10 remote), 4720/4728 (tạo user/thêm group), 4672 (đặc quyền), 1102 (log bị xoá); thiết bị mạng gửi syslog/flow; ứng dụng web gửi access/error log và audit log. Có thể dùng hệ thống trung gian như Elasticsearch/Loki/Filebeat, hoặc SIEM như Wazuh (miễn phí/mở), Splunk, Microsoft Sentinel, QRadar tuỳ ngân sách.
+- **Chuẩn hoá và thời gian**: thống nhất timestamp UTC có múi giờ rõ, đảm bảo NTP; gắn hostname/IP/asset; xử lý log đa dòng (stack trace) đúng cách; che dữ liệu nhạy cảm (không ghi mật khẩu, token). Log phải được bảo vệ: kho log tách quyền, chỉ ghi/đọc hạn chế, không cho admin bị tấn công xoá dễ dàng; retention theo yêu cầu (ví dụ 90 ngày hot + 1 năm archive tuỳ quy định).
+- **Vài use case cơ bản nên bật ngay**: brute force SSH/RDP/Web (nhiều login fail từ một IP/user trong thời gian ngắn), đăng nhập thành công từ vị trí/IP bất thường hoặc ngoài giờ (đối với admin), tạo tài khoản đặc quyền/local admin mới, thay đổi/nhóm sudoers hay GPO, xoá/clear log, dịch vụ mới nghe cổng lạ, chạy lệnh khả nghi (PowerShell encoded, wget/curl từ shell của web server), tăng đột biến lưu lượng tới IP lạ, cảnh báo từ antivirus/EDR, thay đổi cấu hình firewall. Với mỗi luật cần ngưỡng, thời gian, loại trừ, mức cảnh báo và playbook (kiểm tra gì, cách ly máy thế nào, liên hệ ai).
+- **Vận hành để không thành "đám mây log chết"**: bắt đầu 20–30 use case chất lượng thay vì 500 luật nhiễu; có người/đội trực có chuyên môn bảo mật (SOC hoặc kiêm nhiệm có quy trình) xem alert mỗi ngày; tinh chỉnh false positive mỗi tuần; đặt cảnh báo đủ nghiêm trọng để gọi ngay; lưu bằng chứng và kết nối với incident response. Đo lường: số alert, tỷ lệ true positive, thời gian phát hiện/ứng phó. Nếu chỉ gom log mà không ai đọc thì vừa tốn tiền vừa tạo cảm giác an toàn giả.
+
+### Ví dụ đời thực
+HƯ CẤU có 120 Linux, 40 Windows. Ba tháng đầu đội hạ tầng chạy CIS Level 1 trên toàn bộ: điểm trung bình 62/100, nhiều máy còn telnet/SMBv1, SSH cho root login, 30% máy không bật firewall host, 12 máy Windows có local admin dùng chung. Họ sửa theo đợt: nhóm pilot 10 máy, phát hiện 2 ứng dụng nội bộ phụ thuộc SMBv1 và một script dùng telnet → đưa vào ngoại lệ có thời hạn và thay thế; 4 tuần sau điểm CIS trung bình 88/100, không có sự cố do hardening nhờ staging và pilot. Song song, Nessus scan xác thực hằng tuần phát hiện 1 máy web trong DMZ chạy phiên bản Apache có CVE trong CISA KEV; họ vá trong 24 giờ, scan lại xác nhận. Với log, họ gom syslog/auditd Linux và Windows Security event về Wazuh, bật 25 luật; trong tháng đầu có 1 cảnh báo brute force RDP từ Internet vào một máy Windows (chưa có VPN bắt buộc) — họ chặn RDP từ Internet, bật MFA VPN và phát hiện thêm 3 máy cấu hình sai. Sau 6 tháng: CIS trung bình 91%; thời gian vá Critical KEV trung bình 1,5 ngày; 92% cảnh báo SIEM có xử lý/loại trừ, số alert giảm từ 400/ngày xử lý ban đầu xuống 25/ngày sau 6 tuần tinh chỉnh.
+
+### Lỗi hay gặp
+1. **Áp CIS ào ạt trên production**: tắt dịch vụ, siết SSH/SELinux làm app chết; luôn pilot, staging, đường lui và ngoại lệ.
+2. **Scan không credential**: thấy ít lỗ hổng hơn thực tế; tưởng sạch trong khi gói cũ còn nguyên.
+3. **Chỉ nhìn CVSS**: vá điểm 9 không bị khai thác trên máy nội bộ nhưng bỏ qua CVE điểm 7.5 đang bị khai thác hàng loạt ở dịch vụ public.
+4. **Không có inventory**: quét không hết máy, thiết bị mới không vào danh sách; shadow IT và VM bị bỏ quên.
+5. **Vá xong không kiểm chứng**: gói chưa lên trên tất cả máy hoặc cần restart, scanner vẫn báo CVE nên bị tâm lý "báo giả" — hãy kiểm tra phiên bản và scan lại.
+6. **Gom log nhưng không ai đọc**: SIEM không phải giải pháp thay cho con người và quy trình; phải có owner, use case có playbook, rà soát alert.
+7. **Không đồng bộ thời gian**: log lệch giờ, không ghép được sự kiện giữa các máy, điều tra sai trình tự.
+8. **Ghi log dữ liệu nhạy cảm**: mật khẩu, token, PII vào log; phải lọc/che ngay từ nguồn hoặc pipeline.
+9. **Ngoại lệ vô hạn**: "app này không vá được" từ 3 năm trước vẫn còn; đặt ngày hết hạn và buộc rà soát.
+10. **Quên hardening phần không phải server**: thiết bị mạng, hypervisor, storage, workstation và tài khoản dịch vụ cũng là bề mặt tấn công.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi bắt đầu bằng inventory và baseline: chạy công cụ đánh giá CIS trên cả Linux và Windows để biết điểm và mục nào fail, ưu tiên Level 1 toàn bộ và Level 2 cho tài sản nhạy cảm. Tôi tự động hoá sửa bằng Ansible, thử staging và pilot trước, ghi ngoại lệ có người duyệt và ngày hết hạn; trên Linux tắt dịch vụ thừa, SSH key-only, firewall default deny, SELinux enforcing, auditd; trên Windows dùng GPO, LAPS, hạn chế NTLM/SMBv1, Defender. Với quét lỗ hổng, tôi dùng Nessus/OpenVAS scan xác thực hằng tuần và scan lại sau khi vá; phân loại thật/giả rồi ưu tiên theo CISA KEV và exploit công khai, mức phơi bày Internet, tài sản trọng yếu và dữ liệu; gắn SLA vá theo mức và có quy trình pilot rồi mở rộng. Cuối cùng tôi gom log Linux/Windows về kho trung tâm hoặc SIEM với NTP thống nhất, bật 20–30 use case như brute force, tạo admin, xoá log, PowerShell đáng ngờ, mỗi luật có playbook và có người xem hằng ngày; tôi đo tỷ lệ true positive và tinh chỉnh để không bị ngập cảnh báo.
+
+> Senior tip: Hai câu hỏi luôn hiệu quả khi làm bảo mật vận hành là "máy này có bị với tới từ Internet không?" và "lỗ hổng này đã có người khai thác thật chưa?" — trả lời được hai câu đó sẽ ưu tiên đúng 80% việc vá. Và đừng bán ảo giác an toàn bằng cách mua SIEM rồi không có ai đọc: một handful use case có người trực và playbook còn hơn hàng trăm cảnh báo bị mute.
+`,
+  follow: [
+    'CIS Level 1 và Level 2 khác nhau gì và vì sao không nên áp Level 2 cho mọi máy?',
+    'Bạn ưu tiên vá CVE CVSS 9.8 trên máy nội bộ hay CVSS 7.5 đang trong CISA KEV ở server public? Vì sao?',
+    'Làm sao chứng minh SIEM hoạt động hiệu quả thay vì chỉ gom log cho có?'
+  ],
+  tags: ['hardening', 'CIS Benchmark', 'vulnerability', 'Nessus', 'OpenVAS', 'CVSS', 'CISA KEV', 'patch management', 'SIEM', 'logging']
+},
+{
+  id: 'sysadmin-040',
+  topic: 'sysadmin',
+  level: 'lead',
+  q: 'HƯ CẤU là công ty tài chính tầm trung với 12 hệ thống trọng yếu (core, cổng thanh toán, email, file share, ERP, Active Directory...). Ban lãnh đạo yêu cầu lập kế hoạch DR/BCP. Bạn phân loại hệ thống theo mức quan trọng, chọn site dự phòng hot/warm/cold hoặc DR lên cloud, viết runbook, tổ chức diễn tập định kỳ và đo RTO thực tế như thế nào?',
+  a: `**Tóm tắt:** **BCP (Business Continuity Plan)** là kế hoạch giúp cả doanh nghiệp tiếp tục hoạt động khi có sự cố (con người, quy trình, nhà cửa, nhà cung cấp, liên lạc); **DR (Disaster Recovery)** là phần kỹ thuật khôi phục hệ thống IT. Làm DR/BCP bắt đầu bằng **BIA (Business Impact Analysis)**: hỏi từng bộ phận quy trình nào quan trọng, chịu được gián đoạn bao lâu (MTPD), từ đó đặt **RTO** (khôi phục trong bao lâu) và **RPO** (mất tối đa bao nhiêu dữ liệu theo thời gian), rồi phân hạng hệ thống (tier 0/1/2/3). Chọn chiến lược theo hạng và ngân sách: backup/restore, pilot light, warm standby, hot standby active-passive, hoặc DR lên cloud; càng RTO/RPO nhỏ càng đắt. Viết **runbook** theo thứ tự phụ thuộc (mạng → định danh/DNS → dữ liệu → ứng dụng → kênh ngoài) với lệnh cụ thể, người quyết định và tiêu chí thành công; diễn tập định kỳ theo mức (tabletop, restore test, failover thành phần, failover toàn bộ), **đo RTO/RPO thực tế** bằng đồng hồ và nghiệp vụ thật, ghi lại khoảng trống và cải tiến. RTO trên giấy không có giá trị nếu chưa từng đo.
+
+### Hiểu nhanh
+Hãy tưởng tượng một ngân hàng nhỏ có cửa hàng chính và một kho dự phòng. BCP là toàn bộ kịch bản khi cửa hàng chính cháy: nhân viên làm ở đâu, ai gọi ai, khách được thông báo thế nào, nhà cung cấp thiết bị có giao được không. DR là phần cụ thể hơn: máy chủ, dữ liệu, mạng, sao lưu được dựng lại thế nào, mất bao lâu. Nếu chỉ có bản sao backup đặt cùng tòa nhà thì cháy nhà là mất cả hai; nếu kho dự phòng có đủ máy nhưng không ai biết thứ tự bật và mật khẩu nằm trong máy chủ đã cháy thì kế hoạch cũng vô dụng. Vì vậy DR/BCP là bài toán phụ thuộc, quy trình và diễn tập, không chỉ là mua thêm máy.
+
+### Thuật ngữ (giải thích từ gốc)
+- **BCP / DRP**: kế hoạch liên tục kinh doanh / kế hoạch khôi phục sau thảm hoạ. BCP rộng hơn, DR là tập con kỹ thuật.
+- **BIA (Business Impact Analysis)**: phỏng vấn nghiệp vụ để xác định quy trình quan trọng, tác động tài chính/pháp lý/uy tín khi gián đoạn theo thời gian (1 giờ, 4 giờ, 1 ngày), phụ thuộc hệ thống/nhà cung cấp.
+- **MTPD (Maximum Tolerable Period of Disruption)**: thời gian tối đa nghiệp vụ chịu được trước khi tổn thất không thể chấp nhận; RTO thường phải ngắn hơn MTPD.
+- **RTO (Recovery Time Objective)**: mục tiêu thời gian từ khi sự cố xảy ra/tuyên bố DR đến khi dịch vụ hoạt động lại ở mức chấp nhận được.
+- **RPO (Recovery Point Objective)**: mục tiêu mất dữ liệu tối đa tính theo thời gian; ví dụ RPO 5 phút nghĩa là bản dữ liệu dự phòng mới nhất không cũ quá 5 phút.
+- **MTTR**: thời gian trung bình để khắc phục; trong DR dùng để đo thực tế so với RTO.
+- **Hot / warm / cold site**: site dự phòng chạy đầy đủ và sẵn sàng tiếp nhận ngay (hot), có hạ tầng và dữ liệu đồng bộ nhưng ứng dụng chưa chạy hoặc chạy quy mô nhỏ (warm), hoặc chỉ có chỗ đặt/máy để dựng lại từ backup (cold).
+- **Pilot light**: dữ liệu được sao chép liên tục sang môi trường dự phòng nhưng chỉ một phần nhỏ hạ tầng/ứng dụng chạy ở mức tối thiểu, khi sự cố thì mở rộng (scale up) lên toàn bộ.
+- **Active-passive / active-active**: vùng chính phục vụ, vùng phụ dự phòng (thường ở chế độ standby) hoặc cả hai vùng cùng phục vụ.
+- **Failover / failback**: chuyển sang site dự phòng / chuyển ngược lại site chính sau khi đã ổn định và đồng bộ lại.
+- **Runbook / playbook**: tài liệu step-by-step ghi lệnh, người thực hiện, thời gian ước tính, tiêu chí kiểm tra thành công và điều kiện dừng; có thể đọc khi hệ thống chính đã chết.
+- **DR exercise**: diễn tập DR gồm tabletop (họp bàn trên giấy), restore test, component failover, full failover; phải có biên bản và đo lường.
+- **Single point of failure (SPOF)**: thành phần duy nhất mà nếu hỏng thì cả hệ thống dừng: một đường điện, một đường mạng, một DNS, một tài khoản quản trị, một người biết mật khẩu.
+- **Immutable/air-gapped backup**: bản sao không sửa/xoá được hoặc cô lập, bảo vệ khỏi ransomware lây lan; DR không thay thế backup vì lỗi logic/dữ liệu hỏng cũng có thể được nhân bản sang DR.
+
+### Phân loại hệ thống theo mức quan trọng
+Làm BIA với các bộ phận (tài chính, vận hành, chăm sóc khách hàng, pháp chế) để thống nhất hạng và chỉ tiêu:
+| Hạng | Ví dụ hệ thống | Tác động gián đoạn | RTO mục tiêu | RPO mục tiêu | Chiến lược thường dùng |
+|---|---|---|---|---|---|
+| Tier 0 (sống còn) | Core bank/payment gateway, xác thực/AD-DNS, kênh giao dịch khách hàng | Mất giao dịch ngay, vi phạm quy định, tổn thất tài chính lớn | 15–60 phút | 0–5 phút | Hot standby/active-passive hoặc active-active 2 site; replication đồng bộ/gần đồng bộ; test failover thường xuyên |
+| Tier 1 (quan trọng) | Cổng thanh toán/đối soát, email doanh nghiệp, ERP kế toán | Gián đoạn giao dịch, ảnh hưởng trong ngày | 1–4 giờ | 5–30 phút | Warm standby hoặc pilot light, replication bất đồng bộ, tự động hoá dựng lại |
+| Tier 2 (hỗ trợ) | File share nội bộ, báo cáo, HR, wiki | Giảm năng suất, có workaround | 8–24 giờ | 1–24 giờ | Backup/restore từ bản sao ở nơi khác, cold site hoặc DR lên cloud cho phần cần thiết |
+| Tier 3 (thấp) | Máy test, hệ thống nội bộ ít dùng, lab | Hầu như không ảnh hưởng ngay | 2–5 ngày hoặc bỏ | >24 giờ | Chỉ backup định kỳ, khôi phục khi cần |
+
+Nguyên tắc: mọi hệ thống trong cùng một chuỗi nghiệp vụ phải khớp hạng với nhau. Ví dụ cổng thanh toán Tier 0 nhưng dịch vụ ký số hoặc xác thực OTP là Tier 2 thì cả chuỗi chỉ đạt Tier 2; phải gán lại và đầu tư cho mắt xích yếu. Cũng đừng quên các thành phần dùng chung: Active Directory/DNS, DHCP, NTP, VPN, đường truyền, máy ảo quản lý (vCenter), kho chứng chỉ, hệ thống log và chính đội ngũ. Chúng thường là SPOF nguy hiểm hơn máy chủ ứng dụng.
+
+### Chọn chiến lược: hot/warm/cold hoặc DR lên cloud
+| Chiến lược | Cách hoạt động | Chi phí | RTO điển hình | Phù hợp |
+|---|---|---|---|---|
+| Backup & restore | Sao lưu định kỳ, xa; khi sự cố thì thuê/dựng máy và restore | Thấp nhất | Giờ đến ngày | Tier 2/3 |
+| Cold site | Có chỗ đặt máy, điện, mạng nhưng không có server chạy sẵn | Thấp | Ngày | Hệ thống ít quan trọng, số lượng lớn |
+| Pilot light | Dữ liệu được replicate liên tục; hạ tầng tối thiểu sẵn sàng, ứng dụng tắt | Trung bình | Giờ | Tier 1, muốn tiết kiệm nhưng dữ liệu đã ở xa |
+| Warm standby | Bản sao hạ tầng + ứng dụng chạy quy mô nhỏ, có thể scale lên | Trung bình-cao | 15–60 phút | Tier 1/0 vừa phải |
+| Hot standby (active-passive) | Site phụ có đủ hạ tầng + dữ liệu replicate, ứng dụng dừng hoặc chạy chờ; failover bằng thao tác/ tự động | Cao | Phút (5–30) | Tier 0 |
+| Active-active | Hai site cùng phục vụ; cần xử lý dữ liệu đồng bộ, split-brain, xung đột | Rất cao, phức tạp | Gần 0 | Tier 0 nếu ngân sách và năng lực cho phép |
+| DR lên cloud | Dùng region/cloud khác làm site DR: replica DB/backup/object storage, IaC dựng lại app, DNS chuyển hướng | Biến phí theo mức sẵn sàng | Phút-giờ | Nhiều doanh nghiệp chọn cho Tier 1/2; Tier 0 cần thiết kế kỹ |
+
+Với công ty tầm trung, mô hình thực dụng thường là: Tier 0 và 1 chạy chính ở phòng máy chính (hoặc DC thuê), DR sang một site thứ hai cách xa hoặc lên cloud region khác; Tier 2/3 chỉ backup offsite và dựng lại khi cần. Nếu chọn DR lên cloud, cần: đường kết nối (VPN/Direct Connect), replication dữ liệu (DB, file, image), hạ tầng định nghĩa bằng IaC (Terraform/CloudFormation) để dựng lại nhanh và nhất quán, DNS failover có TTL hợp lý, bản quyền/license, và người biết vận hành cloud. Tránh "cloud DR" chỉ là copy file lên object storage mà không có kế hoạch dựng lại.
+
+Địa điểm DR cũng cần chọn có lý: cách xa về địa lý và khác đường điện/đường mạng, không nằm trong cùng vùng ngập/lũ; nhưng không quá xa nếu cần di chuyển nhân sự hoặc có yêu cầu dữ liệu lưu trong nước (data residency) của ngành tài chính. Kiểm tra ràng buộc pháp lý và hợp đồng với nhà cung cấp.
+
+### Runbook và thứ tự khôi phục
+Runbook phải viết sao cho người trực ca đêm có thể làm theo, không phụ thuộc người viết. Mỗi runbook gồm: mục đích, phạm vi, vai trò và người quyết định tuyên bố DR, điều kiện kích hoạt (ví dụ sự cố kéo dài > 1 giờ, mất site, không có dấu hiệu phục hồi theo SLA), các bước đánh số có lệnh cụ thể, thời gian ước tính, điểm kiểm tra thành công, kênh liên lạc, và phần rollback/failback. Thứ tự phụ thuộc thường là:
+1. **An toàn con người và đánh giá hiện trường** (nếu sự cố vật lý).
+2. **Mạng và kết nối**: đường truyền, router/firewall, VPN, DNS; nếu không có DNS/định tuyến thì không cái gì hoạt động.
+3. **Dịch vụ nền**: AD/DNS/DHCP, NTP, chứng chỉ/PKI, xác thực, license server.
+4. **Dữ liệu**: khôi phục database từ replica/backup và xác nhận tính nhất quán (kiểm tra số bản ghi, log replay, checksum).
+5. **Ứng dụng**: khởi động theo thứ tự phụ thuộc, kiểm tra health check, kết nối DB/queue, cấu hình endpoint.
+6. **Kênh ngoài và tích hợp**: cổng thanh toán, SMS/email, đối tác ngân hàng, chứng thư số — nhiều công ty quên bước này vì phải thông báo/đổi IP với đối tác.
+7. **Kiểm tra nghiệp vụ thật** (đăng nhập, giao dịch thử, xuất báo cáo) và thông báo cho người dùng/khách hàng/lãnh đạo.
+8. **Giám sát ổn định** trước khi kết thúc và ghi biên bản; sau đó lên kế hoạch failback khi site chính được sửa xong.
+
+Ví dụ các bước và lệnh có thể viết dạng tài liệu (placeholder cho tên máy của công ty):
+~~~text
+RUNBOOK: Khoi phuc Core Payment (Tier 0) - Site DR
+1. Tuyen bo DR: DR Coordinator + CTO (theo danh sach goi OFF-LINE)
+2. Kiem tra ket noi DR: ping/ping TCP toi DR gateway, xac nhan VPN Site-to-Site UP
+3. Bat AD/DNS/DHCP tai site DR (2 DC), kiem tra dns query va Kerberos
+4. Promote DB replica tai DR: chay script co san /opt/dr/promote_pg.sh
+   - Kiem tra co replica lag truoc khi promote (< 5 phut la dat RPO)
+   - Kiem tra role = primary va ket noi ung dung duoc
+5. Kiem tra NTP dong bo, chung chi TLS con han, DNS record tro ve DR
+6. Khoi dong core payment (systemd/VM) theo thu tu: db-proxy -> api -> worker -> gateway
+7. Kiem tra health: curl -s https://core-dr.internal/actuator/health
+8. Chay 5 giao dich thu (test account) va doi soat ket qua voi he thong
+9. Thong bao den don vi van hanh va ngan hang doi tac neu IP/thong tin thay doi
+10. Theo doi 60 phut, ghi lai thoi diem dat RTO thuc te
+~~~
+Lưu ý: runbook phải lưu ở nơi truy cập được khi site chính đã chết (bản in giấy trong két, wiki đồng bộ offline, USB/điện thoại), kèm danh bạ liên lạc không nằm trong email/AD của site chính (vì AD có thể chết), và danh sách tài khoản break-glass có mật khẩu trong két niêm phong. Đừng để tài liệu DR chỉ nằm trên SharePoint của công ty rồi site chính chết là không ai đọc được.
+
+### Diễn tập DR và đo RTO thực tế
+Kế hoạch không diễn tập là giả thuyết. Một chương trình thực tế:
+- **Hằng tháng**: test restore backup ngẫu nhiên một hệ thống vào môi trường tách biệt, kiểm tra file/dữ liệu đọc được (không chỉ báo "backup completed").
+- **Hằng quý**: tabletop cho đội vận hành + nghiệp vụ (đi qua tình huống giả định, kiểm tra ai gọi ai, quyết định gì), và failover thử một hệ thống Tier 1/2 nhỏ. Ghi lại thời gian và điểm tắc.
+- **Hằng năm (hoặc theo yêu cầu ngân hàng/tuân thủ)**: full DR exercise cho Tier 0 với sự tham gia của nghiệp vụ, thông báo trước/kiểm soát, có thể chuyển tạm production sang DR trong cửa sổ rồi failback. Với ngân hàng, diễn tập có thể yêu cầu bởi cơ quan quản lý và lưu biên bản chứng minh.
+- **Cách đo**: bắt đầu đồng hồ từ thời điểm quyết định/tuyên bố DR (hoặc từ sự cố mô phỏng), ghi mốc từng bước, kết thúc khi **nghiệp vụ** thực hiện được giao dịch thật (không phải khi máy lên). Đo tách hai phần: phát hiện/quyết định (detect/decide) và khôi phục kỹ thuật (recover); tính RTO = hiệu thời gian. Đo RPO = thời điểm dữ liệu mới nhất bị mất so với sự cố. Dùng log/đồng hồ chung, ghi biên bản có người ký.
+- **Hậu diễn tập**: họp trong 48 giờ, ghi khoảng trống (thiếu quyền truy cập, mật khẩu hết hạn, DNS TTL cao, AD/DHCP chưa đồng bộ, chứng chỉ không có ở DR, chưa cập nhật IP đối tác, người không biết gọi ai), phân loại và tạo hành động có chủ + hạn chót; cập nhật runbook và kế hoạch. Lặp lại theo vòng PDCA.
+- **Chỉ tiêu đo**: RTO thực tế so với RTO mục tiêu, RPO thực tế, tỷ lệ hệ thống khôi phục đúng thứ tự, số lỗi phát hiện, thời gian ra quyết định; báo cáo ban lãnh đạo định kỳ và dùng để điều chỉnh ngân sách.
+
+### Ví dụ đời thực
+HƯ CẤU có site chính 40 km ngoài trung tâm và site DR 30 km ở phía khác, kết nối băng thông nhỏ. RTO trên hợp đồng cho Core Payment là 30 phút, RPO 5 phút, lần đầu chưa từng diễn tập. Tổ chức diễn tập failover: lúc 02:00 tuyên bố DR, phát hiện: (1) DNS internal chưa có bản ghi service ở DR, mất 55 phút để dựng DNS; (2) chứng chỉ TLS trên gateway DR hết hạn và không có trong quy trình renew; (3) AD/DHCP site DR không có backup replication; (4) đối tác thanh toán chỉ chấp nhận đổi IP theo khung 30 phút và cần form gửi trước 2 giờ; (5) runbook nằm trên SharePoint site chính không truy cập được. Tổng RTO đo được 4 giờ 10 phút, RPO đo được 9 phút do replication lag. Sau diễn tập, họ sửa: nhân bản DNS/AD/DC sang DR, đưa chứng chỉ vào quy trình và cảnh báo, sửa replication theo dõi lag/alert & đặt RPO thực hiện, ký quy trình đổi IP với đối tác, lưu runbook bản giấy + offline, huấn luyện và phân vai. 6 tháng sau diễn tập lần 2: RTO 24 phút (đạt mục tiêu 30), RPO 3 phút, không lỗi nghiệp vụ; diễn tập lần 3 có việc tách một thành phần nhỏ hơn để chạy quý. Chi phí đầu tư thêm: nâng cấp đường DR và một DC phụ, nhưng tránh được rủi ro ước tính hàng tỷ đồng/phút gián đoạn giao dịch và đáp ứng yêu cầu kiểm toán.
+
+### Lỗi hay gặp
+1. **Chỉ có backup, gọi đó là DR**: chưa có kế hoạch dựng lại hệ thống, thời gian restore chưa đo, dữ liệu backup lỗi không ai biết. DR không thay thế backup và ngược lại.
+2. **RTO cam kết trên giấy nhưng chưa đo**: rất nhiều kế hoạch ghi RTO 30 phút nhưng diễn tập mất nhiều giờ vì DNS, AD, chứng chỉ, thứ tự khởi động và quy trình đổi IP đối tác.
+3. **Quên phụ thuộc dùng chung**: AD/DNS/NTP/PKI/license/VPN, nhà cung cấp điện, ISP, hoặc chính người nắm mật khẩu là SPOF.
+4. **Runbook không truy cập được khi site chính chết** hoặc chứa thông tin nhạy cảm không kiểm soát; cần bản offline, liên lạc ngoài AD/email, break-glass được niêm phong và kiểm kê.
+5. **Chỉ IT biết kế hoạch, nghiệp vụ không tham gia**: khi sự cố, không ai quyết định được có nên chuyển DR vì ảnh hưởng tài chính/khách hàng và mức độ chấp nhận rủi ro; cần vai trò nghiệp vụ và người quyết định rõ.
+6. **DR bị nhiễm lây từ site chính**: ransomware hoặc lỗi logic nhân bản sang DR; phải có bản backup immutable/offline tách khỏi tài khoản domain và kiểm thử restore độc lập.
+7. **Chọn site DR quá gần hoặc cùng hạ tầng/đường điện/ISP**: một sự cố diện rộng ảnh hưởng cả hai; đánh giá rủi ro địa lý và nhà cung cấp.
+8. **Failover xong không có kế hoạch failback**: dữ liệu phát sinh ở DR bị mất khi quay lại, hoặc chạy DR mãi với chi phí cao; phải thiết kế đồng bộ ngược, kiểm tra, chuyển đổi có kiểm soát.
+9. **Không đo/không cập nhật sau thay đổi**: hệ thống thay đổi (thêm service, đổi công nghệ, đổi nhà cung cấp) nhưng kế hoạch DR cũ; lập lịch rà soát mỗi quý/năm và sau mọi thay đổi lớn.
+10. **Bỏ qua yếu tố pháp lý/ngành**: tài chính có yêu cầu lưu trữ dữ liệu, kiểm toán, thông báo sự cố cho cơ quan quản lý; đưa pháp chế và tuân thủ vào kế hoạch và kịch bản giao tiếp.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi bắt đầu bằng BIA với các bộ phận nghiệp vụ để xác định quy trình sống còn, thời gian chịu đựng tối đa MTPD, từ đó chốt RTO/RPO và phân hạng hệ thống Tier 0 đến Tier 3, nhớ cả thành phần dùng chung như AD, DNS, NTP, VPN, chứng chỉ và đường truyền. Với Tier 0–1 tôi chọn warm/hot standby hoặc DR lên cloud region khác tuỳ ngân sách, dùng replication theo RPO, hạ tầng định nghĩa bằng IaC để dựng lại nhanh, DNS failover; Tier 2–3 dùng backup offsite và restore. Tôi viết runbook theo thứ tự phụ thuộc mạng, định danh, dữ liệu, ứng dụng, kênh đối tác, có lệnh và tiêu chí kiểm tra, lưu bản offline và danh bạ liên lạc ngoài hệ thống có thể chết. Tôi tổ chức DR exercise theo tầng: test restore hằng tháng, tabletop và failover thành phần hằng quý, full failover Tier 0 hằng năm, đo RTO/RPO thực tế từ lúc tuyên bố DR đến khi giao dịch nghiệp vụ chạy được, ghi khoảng trống và hành động có chủ/hạn; mỗi lần cải tiến runbook và báo cáo lãnh đạo.
+
+> Senior tip: Kế hoạch DR chỉ đáng tin bằng lần diễn tập gần nhất. Hai câu hỏi hay lộ điểm yếu nhất khi diễn tập là "ai có mật khẩu break-glass khi AD chết?" và "đối tác thanh toán mất bao lâu để đổi IP sang site DR?" — giải quyết được hai câu đó thường giảm RTO nhiều giờ. Và đừng quên DR không thay thế backup immutable: ransomware hoặc lỗi xoá dữ liệu sẽ nhân bản sang cả site dự phòng nếu bạn chỉ replicate.
+`,
+  follow: [
+    'Làm sao thuyết phục ban lãnh đạo chi tiền cho DR mà không bị coi là lãng phí?',
+    'Vì sao active-active khó hơn nhiều so với active-passive và cần gì ở tầng dữ liệu?',
+    'Bạn đo RTO thực tế thế nào để con số đáng tin và phản ánh đúng trải nghiệm nghiệp vụ?'
+  ],
+  tags: ['DR', 'BCP', 'RTO', 'RPO', 'BIA', 'disaster recovery', 'failover', 'runbook', 'DR exercise', 'business continuity']
 }
 );

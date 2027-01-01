@@ -1,6 +1,6 @@
 # T4838 — 8 câu sysadmin (giám sát, sự cố, bảo mật vận hành) vào q-sysadmin.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-sysadmin.js`
 After: T4837
@@ -34,3 +34,8 @@ Mỗi câu theo AGENTS.md mục 4–6: `q` kiểu phỏng vấn thật (tình hu
 Xong: sửa dòng `Status:` thành `Status: DONE`, Notes ghi id đã thêm + góc đã đổi (nếu có).
 
 ## Notes
+- Đã thêm `sysadmin-033` → `sysadmin-040` vào `js/data/q-sysadmin.js` (trước đó có tới `032`), tổng topic `sysadmin` = 40 câu.
+- 033 monitoring (Zabbix/Prometheus, SNMP, agent/agentless, dashboard), 034 alerting không nhiễu (ngưỡng+duration, dự báo disk, dead man's switch, phân mức), 035 ITIL 4 incident/problem/request, 036 change management (standard/normal/emergency, CAB, rollback), 037 TLS/PKI (kiểm kê cert, ACME, AD CS, SAN/wildcard), 038 SPF/DKIM/DMARC + DNS mẫu + báo cáo, 039 hardening CIS/vuln scan/CVSS+CISA KEV/SIEM, 040 DR/BCP (BIA, RTO/RPO, hot/warm/cold/cloud, runbook, diễn tập đo RTO). Có ~~~flow ở 033/034/035/036, ~~~text cấu hình/lệnh ở các câu còn lại; không thêm `refs` để tránh link chưa kiểm.
+- Góc vận hành hạ tầng, tránh lặp TLS handshake (q-osnet), alert fatigue chung (q-devops) và runbook chung (q-devops).
+- Đã chạy `node --check js/data/q-sysadmin.js`, `node scripts/build-light-index.js`, `node scripts/validate.js` → `OK — không có lỗi.`, `node scripts/check-owned.js tasks/T4838-sys-q-monitor-secops.md` → `check-owned: OK`.
+Reviewed-by: opencode (T4838R)
