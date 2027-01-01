@@ -1,6 +1,6 @@
 # T4839 — 8 câu sysadmin (sự nghiệp, hành vi, chuyển hướng) vào q-sysadmin.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-sysadmin.js`
 After: T4838
@@ -34,3 +34,10 @@ Mỗi câu theo AGENTS.md mục 4–6: `q` kiểu phỏng vấn thật (tình hu
 Xong: sửa dòng `Status:` thành `Status: DONE`, Notes ghi id đã thêm + góc đã đổi (nếu có).
 
 ## Notes
+- `q-sysadmin.js` đã có `sysadmin-041 → sysadmin-045` từ lần chạy trước (đủ mục 1–5: STAR sự cố, ISP/vendor, CMDB/vault, lộ trình 12 tháng/chứng chỉ, chọn hướng đi); giữ nguyên, không sửa mục đã có. Đã nối tiếp thêm **046–048** cho mục 6–8, id liền mạch 045 → 046 → 047 → 048, không trùng.
+- **046 (senior) — tự động hoá việc lặp lại:** PowerShell/bash/Ansible cho tạo user hàng loạt, kiểm tra backup (không chỉ "có file": tuổi file/kích thước/log/restore mẫu), báo cáo đĩa; có quy trình 5 bước an toàn, bảng chọn công cụ, đo baseline/sau (giờ/tuần, lỗi, bảo trì) và cách trình bày với quản lý. Góc khác `devops-073` (Ansible vs Terraform khái niệm) và `sysadmin-008` (chuẩn hoá 200 server bằng Ansible role).
+- **047 (lead) — on-prem lên cloud:** phân loại rehost/lift-and-shift vs replatform/refactor/retire-retain, đánh giá phụ thuộc/danh mục ứng dụng, hybrid VPN + Direct Connect/ExpressRoute (HA, egress, DNS, private endpoint), TCO 3 năm minh hoạ (các điểm tổng 100 mỗi bên, ghi rõ là giả định không phải báo giá), rủi ro và kế hoạch cắt chuyển theo đợt với pilot/parallel run/rollback/hypercare. Góc khác `aws-030` (chiến lược/DMS/cutover cho 12 service + Oracle trên AWS), `aws-034` (VPN vs Direct Connect/ExpressRoute), `devops-079` (40 ứng dụng, khung 7R/wave planning).
+- **048 (lead) — quản lý đội IT 3–5 người:** service catalog, ma trận ưu tiên tác động × cấp bách, ca/on-call công bằng có bù và ngưỡng page, vòng đời ticket, chỉ số MTTA/MTTR/SLA/backlog-aging/reopen/tải ca (phân vị/điểm quá hạn thay vì chỉ trung bình), và trình ban giám đốc ngân sách như quản lý rủi ro (chi phí hiện tại, kịch bản gián đoạn, 3 lựa chọn, TCO 3 năm/avoided loss, điều kiện phê duyệt). Góc khác `devops-056` (8 team platform on-call/alert fatigue/SLO).
+- Kiểm tra: `node --check` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.` (chỉ cảnh báo có sẵn ngoài file này: steps answer distribution, path.js/assess, related/search index stale); `node scripts/check-links.mjs q-sysadmin.js` → 10 link, 0 hỏng. Ref ExpressRoute của 047 bị 404 nên đã bỏ, còn NIST SP 800-145.
+- Độ dài đáp án theo style case của file (041–045 8k–16k ký tự) để giữ chi tiết dạy người mới; 046 9.5k, 047 15.6k, 048 13.2k. Không commit, không sửa file khác (chỉ `js/data/q-sysadmin.js` và index-light.js sinh ra bởi build-light-index).
+Reviewed-by: opencode (T4839R)
