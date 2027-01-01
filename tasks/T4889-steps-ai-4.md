@@ -1,6 +1,6 @@
 # T4889 — Màn chơi thật: steps đợt 4 cho track ai (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-ai.js`
 After: T4865
@@ -26,3 +26,19 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Bài → số step theo type (49–60):
+
+| Bài | predict | order | tapline | blank | Tổng |
+|---|---|---|---|---|---|
+| lesson-ai-015 | 1 | 0 | 0 | 1 | 2 |
+| lesson-ai-016 | 0 | 1 | 1 | 0 | 2 |
+| lesson-ai-017 | 1 | 0 | 0 | 1 | 2 |
+| lesson-ai-018 | 1 | 1 | 0 | 0 | 2 |
+| lesson-ai-019 | 0 | 0 | 1 | 1 | 2 |
+| lesson-ai-020 | 1 | 1 | 0 | 0 | 2 |
+
+Đã thêm step-ai-049 → step-ai-060 (12 step, 4 type). `check-steps`: 0 lỗi không cảnh báo step-ai; `check-owned: OK`; `validate.js`: OK.
+
+Status: DONE
+Reviewed-by: verify-only (code/UI task)

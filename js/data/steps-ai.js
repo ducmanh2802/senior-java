@@ -612,4 +612,157 @@
   bad: [2],
   explain: 'Chunk lớn chứa nhiều nội dung khác nhau nên vector đại diện kém đặc thù, dễ match rộng và đưa nhiễu vào context; không đảm bảo recall@1 tăng. Vector store vẫn lưu được chunk lớn, và LLM đọc được đoạn dài nhưng chi phí token tăng.'
 }
+,
+{
+  id: 'step-ai-049',
+  lesson: 'lesson-ai-015',
+  heading: '2. Gọi LLM API từ Spring Boot: timeout, retry, giới hạn token',
+  type: 'predict',
+  prompt: 'Nếu không đặt read timeout khi gọi LLM, điều gì có thể xảy ra?',
+  options: [
+    'Cuộc gọi luôn trả về 200 nhanh hơn',
+    'Một cuộc gọi treo có thể chiếm luồng Tomcat và làm service không trả lời được API khác',
+    'Chi phí token giảm xuống 0',
+    'Retry tự động thành công'
+  ],
+  answer: 1,
+  explain: 'LLM gọi mạng chậm; không timeout thì luồng bị chiếm. Các đáp án khác sai: không có timeout không làm nhanh hơn, không giảm chi phí, và không retry tự động.'
+},
+{
+  id: 'step-ai-050',
+  lesson: 'lesson-ai-015',
+  heading: '3. Cau hinh bang {{@ConfigurationProperties}}',
+  type: 'blank',
+  prompt: 'Điền tên annotation cấu hình tập trung cho thuộc tính rag.llm.',
+  code: '___(prefix = "rag.llm")\npublic class RagLlmProperties { }',
+  blanks: [['ConfigurationProperties']],
+  explain: 'Spring Boot dùng @ConfigurationProperties để bind application.yml vào POJO cấu hình.'
+},
+{
+  id: 'step-ai-051',
+  lesson: 'lesson-ai-016',
+  heading: '1. Chunking: kích thước, overlap, giữ tiêu đề',
+  type: 'order',
+  prompt: 'Sắp xếp các bước chunking hợp lý.',
+  lines: [
+    'Chọn kích thước chunk (200-500 token)',
+    'Thêm overlap 10-20% giữa chunk kế tiếp',
+    'Giữ tiêu đề/headingChain trong metadata',
+    'Lưu chunk kèm docId và trang'
+  ],
+  explain: 'Chunk phải có kích thước hợp lý, overlap để không mất ý ở ranh giới, metadata tiêu đề để truy xuất nguồn, rồi lưu.'
+},
+{
+  id: 'step-ai-052',
+  lesson: 'lesson-ai-016',
+  heading: '3. Schema bảng pgvector và index HNSW',
+  type: 'tapline',
+  prompt: 'Chạm vào dòng sai: HNSW lưu văn bản gốc của chunk.',
+  code: 'CREATE INDEX ON rag_chunk USING hnsw (embedding vector_cosine_ops);\n// HNSW lưu văn bản gốc của chunk\n// HNSW tìm hàng xóm gần đúng',
+  bad: [2],
+  explain: 'HNSW là cấu trúc đồ thị tìm hàng xóm gần đúng, không lưu văn bản gốc. Dòng 2 sai, dòng 3 đúng.'
+},
+{
+  id: 'step-ai-053',
+  lesson: 'lesson-ai-017',
+  heading: '1. Cosine similarity — "gần nghĩa" được đo thế nào?',
+  type: 'predict',
+  prompt: 'Cosine similarity = 1 nghĩa là gì?',
+  options: [
+    'Hai vector vuông góc',
+    'Hai vector ngược hướng',
+    'Không liên quan',
+    'Hai vector cùng hướng (gần nghĩa nhất)'
+  ],
+  answer: 3,
+  explain: 'Cosine = 1 là cùng hướng, gần nghĩa nhất; 0 là không liên quan; -1 là ngược hướng.'
+},
+{
+  id: 'step-ai-054',
+  lesson: 'lesson-ai-017',
+  heading: '4. Ghép prompt có trích nguồn',
+  type: 'blank',
+  prompt: 'Điền tên khái niệm: top-k chunk được ghi vào prompt kèm nhãn số.',
+  code: 'Ghép top-k chunk kèm nhãn [1]...[k] vào ___.',
+  blanks: [['prompt']],
+  explain: 'Top-k chunk được ghép vào prompt kèm nhãn [1]...[k] để LLM trích nguồn.'
+},
+{
+  id: 'step-ai-055',
+  lesson: 'lesson-ai-018',
+  heading: '2. Recall@k và precision@k',
+  type: 'predict',
+  prompt: 'Precision@k được tính bằng gì?',
+  options: [
+    'Số chunk đúng trong top-k chia cho tổng số chunk đúng trong corpus',
+    'k chia cho số chunk đúng',
+    'Số chunk đúng trong top-k chia cho k',
+    '1 trừ recall@k'
+  ],
+  answer: 2,
+  explain: 'Precision@k = số chunk đúng trong top-k / k. Recall@k = số chunk đúng trong top-k / tổng số chunk đúng.'
+},
+{
+  id: 'step-ai-056',
+  lesson: 'lesson-ai-018',
+  heading: '4. Log chi phí và giám sát',
+  type: 'order',
+  prompt: 'Sắp xếp các bước giám sát chi phí RAG.',
+  lines: [
+    'Log requestId, model, token, latency',
+    'Tính chi phí theo token',
+    'So sánh với ngân sách',
+    'Cảnh báo khi vượt ngưỡng'
+  ],
+  explain: 'Giám sát chi phí bắt đầu từ log, tính chi phí, so sánh ngân sách và cảnh báo vượt ngưỡng.'
+},
+{
+  id: 'step-ai-057',
+  lesson: 'lesson-ai-019',
+  heading: '4. RRF gộp BM25 + vector',
+  type: 'blank',
+  prompt: 'Điền tên kỹ thuật gộp kết quả BM25 và vector search.',
+  code: 'Gộp hai danh sách xếp hạng bằng ___.',
+  blanks: [['RRF', 'Reciprocal Rank Fusion']],
+  explain: 'RRF (Reciprocal Rank Fusion) gộp nhiều danh sách xếp hạng thành một.'
+},
+{
+  id: 'step-ai-058',
+  lesson: 'lesson-ai-019',
+  heading: '1. Vì sao vector search bở sót mã?',
+  type: 'tapline',
+  prompt: 'Chạm vào dòng sai: vector search luôn tìm được mã số chính xác.',
+  code: 'Vector search tìm theo nghĩa.\n// Vector search luôn tìm được mã số chính xác\n// BM25 phù hợp cho mã và từ khóa chính xác',
+  bad: [2],
+  explain: 'Vector search theo nghĩa nên có thể bỏ sót mã số chính xác; BM25 phù hợp cho từ khóa/mã chính xác.'
+},
+{
+  id: 'step-ai-059',
+  lesson: 'lesson-ai-020',
+  heading: '2. Công thức MMR',
+  type: 'predict',
+  prompt: 'MMR dùng để làm gì?',
+  options: [
+    'Cân bằng relevance và diversity trong top-k',
+    'Tăng chi phí embedding',
+    'Xóa duplicate chunk',
+    'Giảm kích thước chunk'
+  ],
+  answer: 0,
+  explain: 'MMR (Maximal Marginal Relevance) cân bằng mức liên quan và đa dạng, tránh top-k toàn đoạn giống nhau.'
+},
+{
+  id: 'step-ai-060',
+  lesson: 'lesson-ai-020',
+  heading: '4. Khi nào dùng MMR',
+  type: 'order',
+  prompt: 'Sắp xếp ý nghĩa triển khai MMR.',
+  lines: [
+    'Tính relevance của mỗi candidate',
+    'Trừ penalty cho candidate quá giống đã chọn',
+    'Chọn candidate có điểm MMR cao nhất',
+    'Lặp đến đủ k'
+  ],
+  explain: 'MMR chọn từng candidate dựa trên relevance trừ penalty đa dạng, lặp đến đủ k.'
+}
 );
