@@ -5167,4 +5167,173 @@ Nhớ giới hạn của mẫu này: nếu bước biến đổi phải đổi t
     { type: 'doc', title: 'Spring Framework API: JdbcTemplate', url: 'https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/jdbc/core/JdbcTemplate.html', note: 'khung vòng đời JDBC cố định kết hợp callback RowMapper/ResultSetExtractor' },
   ],
 },
+{
+  id: 'lesson-patterns-020',
+  track: 'patterns',
+  order: 20,
+  title: 'Builder: dựng object nhiều tham số tuỳ chọn mà vẫn bất biến và hợp lệ (telescoping constructor → Builder)',
+  level: 'mid',
+  minutes: 25,
+  goals: [
+    'Nhận ra smell telescoping constructor và biết cách thay bằng Builder',
+    'Cài đặt được Builder bất biến với kiểm tra ràng buộc trong build()',
+    'So sánh Builder với static factory và compact constructor của record (Java 16+)',
+  ],
+  body: `**Tóm tắt:** Builder (người dựng) là mẫu thiết kế khởi tạo (creational pattern) dùng để tạo object có nhiều tham số tuỳ chọn mà vẫn giữ được tính bất biến (immutable: object sau khi tạo không đổi được) và hợp lệ. Thay vì constructor telescoping (chuỗi constructor dài dần thêm tham số), ta tách riêng một lớp Builder có các method trả về chính nó (fluent API), rồi {{build()}} kiểm tra ràng buộc và trả về object hoàn chỉnh.
+
+Ví dụ đời thường: đặt một chiếc bánh pizza. Bạn không bị bắt phải nhớ thứ tự topping khi gọi constructor; bạn chọn từng topping qua menu, rồi bấm "xong" để bếp kiểm tra và nướng. Nếu thiếu phần đế bắt buộc, bếp từ chối.
+
+### Vấn đề: telescoping constructor
+
+~~~java
+class Transfer {
+    Transfer(String from, String to, long amount) { ... }
+    Transfer(String from, String to, long amount, String note) { ... }
+    Transfer(String from, String to, long amount, String note, boolean urgent) { ... }
+}
+~~~
+Thêm tham số mới phải thêm constructor mới; gọi nhầm thứ tự (amount và note đều là String/long) thì compiler không bắt.
+
+### Builder cổ điển
+
+~~~java
+class Transfer {
+    private final String from;
+    private final String to;
+    private final long amount;
+    private final String note;
+    private Transfer(Builder b) {
+        this.from = b.from; this.to = b.to; this.amount = b.amount; this.note = b.note;
+    }
+    public static class Builder {
+        private String from, to, note = "";
+        private long amount;
+        public Builder from(String f) { this.from = f; return this; }
+        public Builder to(String t) { this.to = t; return this; }
+        public Builder amount(long a) { this.amount = a; return this; }
+        public Builder note(String n) { this.note = n; return this; }
+        public Transfer build() {
+            if (from == null || to == null) throw new IllegalStateException("from/to required");
+            if (amount <= 0) throw new IllegalStateException("amount > 0");
+            return new Transfer(this);
+        }
+    }
+}
+~~~
+
+### Bất biến: danh sách bên trong là bản sao
+
+Nếu object chứa List, trả về bản sao (List.copyOf) để caller không sửa được.
+
+### Lombok @Builder
+
+Lombok tự sinh Builder; nguyên lý giống hệt. Bài tập không dùng thư viện, chỉ JDK chuẩn.
+
+### Pitfall
+
+- Builder dùng lại giữa các lần build: reset state hoặc tạo mới mỗi lần.
+- Thiếu kiểm tra trường bắt buộc trong build().
+
+### So sánh với static factory và record
+
+Static factory phù hợp object ít tham số; record + compact constructor (Java 16+) phù hợp object bất biến với validation ngắn.
+
+### Liên hệ phỏng vấn
+
+Builder xuất hiện ở StringBuilder, Stream.Builder, HttpRequest.Builder (Java 11+).`,
+  exercises: [
+    {
+      title: 'Builder cho lệnh chuyển tiền',
+      prompt: `Cài đặt Transfer với Builder bất biến. build() ném IllegalStateException nếu thiếu from/to hoặc amount <= 0. Object chứa list tags phải bất biến (bản sao).`,
+      starter: `class Main {\n    public static void main(String[] args) {\n        System.out.println("use Transfer.Builder");\n    }\n}\n\nclass Transfer {\n    // TODO\n    public static class Builder {\n        public Builder from(String f) { throw new UnsupportedOperationException("TODO"); }\n        public Builder to(String t) { throw new UnsupportedOperationException("TODO"); }\n        public Builder amount(long a) { throw new UnsupportedOperationException("TODO"); }\n        public Builder note(String n) { throw new UnsupportedOperationException("TODO"); }\n        public Builder tag(String t) { throw new UnsupportedOperationException("TODO"); }\n        public Transfer build() { throw new UnsupportedOperationException("TODO"); }\n    }\n}\n`,
+      tests: `public class Main {\n    public static void main(String[] args) {\n        int passed = 0, total = 0;\n        // build ok\n        total++; try {\n            Transfer t = new Transfer.Builder().from("A").to("B").amount(100).tag("urgent").build();\n            if (t.from().equals("A") && t.amount() == 100 && t.tags().size() == 1) { System.out.println("PASS build-ok"); passed++; }\n            else System.out.println("FAIL build-ok");\n        } catch (Exception e) { System.out.println("FAIL build-ok: " + e); }\n        // missing from\n        total++; try {\n            new Transfer.Builder().to("B").amount(100).build();\n            System.out.println("FAIL missing-from");\n        } catch (IllegalStateException e) { System.out.println("PASS missing-from"); passed++; }\n        catch (Exception e) { System.out.println("FAIL missing-from: " + e); }\n        // amount invalid\n        total++; try {\n            new Transfer.Builder().from("A").to("B").amount(0).build();\n            System.out.println("FAIL amount-invalid");\n        } catch (IllegalStateException e) { System.out.println("PASS amount-invalid"); passed++; }\n        catch (Exception e) { System.out.println("FAIL amount-invalid: " + e); }\n        // immutability of tags\n        total++; try {\n            Transfer t = new Transfer.Builder().from("A").to("B").amount(1).tag("x").build();\n            try { t.tags().add("y"); System.out.println("FAIL immut"); }\n            catch (UnsupportedOperationException e) { System.out.println("PASS immut"); passed++; }\n        } catch (Exception e) { System.out.println("FAIL immut: " + e); }\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}\n`,
+      reference: `class Transfer {\n    private final String from;\n    private final String to;\n    private final long amount;\n    private final String note;\n    private final java.util.List<String> tags;\n    private Transfer(Builder b) {\n        this.from = b.from; this.to = b.to; this.amount = b.amount; this.note = b.note;\n        this.tags = java.util.List.copyOf(b.tags);\n    }\n    public String from() { return from; }\n    public String to() { return to; }\n    public long amount() { return amount; }\n    public String note() { return note; }\n    public java.util.List<String> tags() { return tags; }\n    public static class Builder {\n        private String from, to, note = "";\n        private long amount;\n        private java.util.List<String> tags = new java.util.ArrayList<>();\n        public Builder from(String f) { this.from = f; return this; }\n        public Builder to(String t) { this.to = t; return this; }\n        public Builder amount(long a) { this.amount = a; return this; }\n        public Builder note(String n) { this.note = n; return this; }\n        public Builder tag(String t) { this.tags.add(t); return this; }\n        public Transfer build() {\n            if (from == null || to == null) throw new IllegalStateException("from/to required");\n            if (amount <= 0) throw new IllegalStateException("amount > 0");\n            return new Transfer(this);\n        }\n    }\n}\n`,
+      hints: ['Constructor private nhận Builder; build() kiểm tra trước khi tạo.'],
+      explain: 'Builder tách việc thu thập tham số khỏi việc tạo object. build() là điểm kiểm tra duy nhất, nên object tạo ra luôn hợp lệ. List.copyOf đảm bảo bất biến.',
+    },
+  ],
+  check: [
+    { q: 'Builder phù hợp nhất khi nào?', options: ['Object có 1-2 tham số bắt buộc', 'Object có nhiều tham số tuỳ chọn và cần bất biến', 'Object cần thay đổi sau khi tạo', 'Object chỉ có default constructor'], answer: 1, explain: 'Nhiều tham số tuỳ chọn + bất biến là use case kinh điển của Builder.' },
+    { q: 'Tại sao constructor của Product nên private?', options: ['Để ép dùng Builder', 'Để tiết kiệm bộ nhớ', 'Vì Java không cho public constructor', 'Để tăng tốc độ'], answer: 0, explain: 'Private constructor buộc caller đi qua Builder, đảm bảo validation.' },
+  ],
+  related: ['patterns-001'],
+  tags: ['builder', 'creational', 'immutable', 'validation'],
+  refs: [
+    { type: 'doc', title: 'Builder Pattern', url: 'https://refactoring.guru/design-patterns/builder', note: 'cấu trúc GoF và ví dụ' },
+  ],
+},
+{
+  id: 'lesson-patterns-021',
+  track: 'patterns',
+  order: 21,
+  title: 'Visitor: thêm thao tác mới trên cây đối tượng cố định mà không sửa từng class (double dispatch)',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Hiểu double dispatch và cách Visitor thêm operation mà không sửa node',
+    'Cài đặt được Visitor cổ điển cho cây biểu thức',
+    'So sánh Visitor với sealed interface + switch pattern matching của Java 21',
+  ],
+  body: `**Tóm tắt:** Visitor (khách viếng thăm) là mẫu thiết kế hành vi cho phép thêm thao tác mới trên một cây đối tượng cố định (object structure) mà không sửa các class node. Mỗi node có method {{accept(Visitor v)}} gọi {{v.visit(this)}} — gọi là double dispatch (hai lần điều phối): lần đầu theo kiểu runtime của node, lần hai theo kiểu visitor. Nhờ vậy thêm visitor mới không cần sửa node.
+
+Ví dụ đời thường: một toà nhà có nhiều phòng (phòng khách, bếp, phòng ngủ). Thay vì mỗi phòng tự biết cách "kiểm tra an toàn", "tính tiền điện", ta mời chuyên gia (visitor) đi qua từng phòng; chuyên gia mới chỉ cần thêm một class mới, không sửa phòng.
+
+### Vấn đề: thêm operation phải sửa mọi node
+
+Cây biểu thức: Num, Add, Mul, Discount. Muốn thêm "tính giá" và "in chuỗi", phải thêm method vào mỗi node → vi phạm Open/Closed.
+
+### Visitor cổ điển (Java 17)
+
+~~~java
+interface ExprVisitor<R> { R visitNum(Num n); R visitAdd(Add a); R visitMul(Mul m); R visitDiscount(Discount d); }
+interface Expr { <R> R accept(ExprVisitor<R> v); }
+class Num implements Expr { final double value; ... public <R> R accept(ExprVisitor<R> v){ return v.visitNum(this);} }
+~~~
+
+### Thêm visitor mới không sửa node
+
+class EvalVisitor implements ExprVisitor<Double> { ... }
+class PrintVisitor implements ExprVisitor<String> { ... }
+
+### Java 21: sealed + pattern matching switch
+
+Với sealed interface và switch pattern matching (Java 21), có thể viết switch trên kiểu node; nhưng bài tập dùng Visitor cổ điển để biên dịch được với Java 17. Chỉ dạy trong body/explain.
+
+### So sánh Visitor và sealed + switch (Java 21)
+
+Với sealed interface và switch pattern matching (Java 21), có thể viết switch trên kiểu node trực tiếp trong một method; compiler kiểm tra exhaustiveness. Đây là cách hiện đại hơn cho cây nhỏ. Nhưng Visitor vẫn hữu ích khi operation rất nhiều và muốn tách file, hoặc khi dùng Java 17.
+
+### Ví dụ đời thực: AST của compiler
+
+Trình biên dịch Java parse source thành AST (cây cú pháp trừu tượng). Mỗi node (IfStmt, ForStmt, MethodCall) accept visitor. Các pass khác nhau (type checking, code generation, pretty print) là các visitor riêng. Thêm pass mới không sửa AST. Điều này cho phép nhiều team làm việc song song trên cùng một cây.
+
+### Pitfall
+
+- Thêm node mới phải sửa tất cả visitor → Visitor phù hợp khi cấu trúc ổn định, operation thay đổi.
+- accept generic R phức tạp với người mới.
+
+### Liên hệ phỏng vấn
+
+Visitor dùng trong compiler AST, DOM traversal, file system tree. Spring không dùng nhiều; thường gặp trong bài toán expression tree.`,
+  exercises: [
+    {
+      title: 'Cây biểu thức giá với 2 visitor',
+      prompt: `Cài đặt cây biểu thức: Num, Add, Mul, Discount(percent). Hai visitor: EvalVisitor tính giá trị double, PrintVisitor in chuỗi. Thêm visitor mới không sửa node.`,
+      starter: `class Main {\n    public static void main(String[] args) {\n        System.out.println("expr tree");\n    }\n}\n\ninterface ExprVisitor<R> { R visitNum(Num n); R visitAdd(Add a); R visitMul(Mul m); R visitDiscount(Discount d); }\ninterface Expr { <R> R accept(ExprVisitor<R> v); }\n\nclass Num implements Expr { public final double value; public Num(double v){value=v;} public <R> R accept(ExprVisitor<R> v){ throw new UnsupportedOperationException("TODO"); } }\nclass Add implements Expr { public final Expr left,right; public Add(Expr l,Expr r){left=l;right=r;} public <R> R accept(ExprVisitor<R> v){ throw new UnsupportedOperationException("TODO"); } }\nclass Mul implements Expr { public final Expr left,right; public Mul(Expr l,Expr r){left=l;right=r;} public <R> R accept(ExprVisitor<R> v){ throw new UnsupportedOperationException("TODO"); } }\nclass Discount implements Expr { public final Expr base; public final double percent; public Discount(Expr b,double p){base=b;percent=p;} public <R> R accept(ExprVisitor<R> v){ throw new UnsupportedOperationException("TODO"); } }\n\nclass EvalVisitor implements ExprVisitor<Double> {\n    public Double visitNum(Num n){ throw new UnsupportedOperationException("TODO"); }\n    public Double visitAdd(Add a){ throw new UnsupportedOperationException("TODO"); }\n    public Double visitMul(Mul m){ throw new UnsupportedOperationException("TODO"); }\n    public Double visitDiscount(Discount d){ throw new UnsupportedOperationException("TODO"); }\n}\n\nclass PrintVisitor implements ExprVisitor<String> {\n    public String visitNum(Num n){ throw new UnsupportedOperationException("TODO"); }\n    public String visitAdd(Add a){ throw new UnsupportedOperationException("TODO"); }\n    public String visitMul(Mul m){ throw new UnsupportedOperationException("TODO"); }\n    public String visitDiscount(Discount d){ throw new UnsupportedOperationException("TODO"); }\n}\n`,
+      tests: `public class Main {\n    public static void main(String[] args) {\n        int passed = 0, total = 0;\n        // eval: (10 + 2) * 1.1? simple: (2+3)*4 = 20\n        total++; try {\n            Expr e = new Mul(new Add(new Num(2), new Num(3)), new Num(4));\n            double r = e.accept(new EvalVisitor());\n            if (Math.abs(r - 20.0) < 1e-9) { System.out.println("PASS eval-addmul"); passed++; }\n            else System.out.println("FAIL eval-addmul: " + r);\n        } catch (Exception ex) { System.out.println("FAIL eval-addmul: " + ex); }\n        // discount 10% on 100 = 90\n        total++; try {\n            Expr e = new Discount(new Num(100), 10.0);\n            double r = e.accept(new EvalVisitor());\n            if (Math.abs(r - 90.0) < 1e-9) { System.out.println("PASS eval-discount"); passed++; }\n            else System.out.println("FAIL eval-discount: " + r);\n        } catch (Exception ex) { System.out.println("FAIL eval-discount: " + ex); }\n        // print\n        total++; try {\n            Expr e = new Add(new Num(1), new Num(2));\n            String s = e.accept(new PrintVisitor());\n            if (s != null && s.contains("1") && s.contains("2")) { System.out.println("PASS print"); passed++; }\n            else System.out.println("FAIL print: " + s);\n        } catch (Exception ex) { System.out.println("FAIL print: " + ex); }\n        // nested discount+mul\n        total++; try {\n            Expr e = new Discount(new Mul(new Num(10), new Num(5)), 20.0); // 50 -20% =40\n            double r = e.accept(new EvalVisitor());\n            if (Math.abs(r - 40.0) < 1e-9) { System.out.println("PASS nested"); passed++; }\n            else System.out.println("FAIL nested: " + r);\n        } catch (Exception ex) { System.out.println("FAIL nested: " + ex); }\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}\n`,
+      reference: `interface ExprVisitor<R> { R visitNum(Num n); R visitAdd(Add a); R visitMul(Mul m); R visitDiscount(Discount d); }\ninterface Expr { <R> R accept(ExprVisitor<R> v); }\n\nclass Num implements Expr { public final double value; public Num(double v){value=v;} public <R> R accept(ExprVisitor<R> v){ return v.visitNum(this); } }\nclass Add implements Expr { public final Expr left,right; public Add(Expr l,Expr r){left=l;right=r;} public <R> R accept(ExprVisitor<R> v){ return v.visitAdd(this); } }\nclass Mul implements Expr { public final Expr left,right; public Mul(Expr l,Expr r){left=l;right=r;} public <R> R accept(ExprVisitor<R> v){ return v.visitMul(this); } }\nclass Discount implements Expr { public final Expr base; public final double percent; public Discount(Expr b,double p){base=b;percent=p;} public <R> R accept(ExprVisitor<R> v){ return v.visitDiscount(this); } }\n\nclass EvalVisitor implements ExprVisitor<Double> {\n    public Double visitNum(Num n){ return n.value; }\n    public Double visitAdd(Add a){ return a.left.accept(this)+a.right.accept(this); }\n    public Double visitMul(Mul m){ return m.left.accept(this)*m.right.accept(this); }\n    public Double visitDiscount(Discount d){ return d.base.accept(this)*(1-d.percent/100.0); }\n}\n\nclass PrintVisitor implements ExprVisitor<String> {\n    public String visitNum(Num n){ return String.valueOf(n.value); }\n    public String visitAdd(Add a){ return "("+a.left.accept(this)+"+"+a.right.accept(this)+")"; }\n    public String visitMul(Mul m){ return "("+m.left.accept(this)+"*"+m.right.accept(this)+")"; }\n    public String visitDiscount(Discount d){ return d.base.accept(this)+"*"+(100-d.percent)+"%"; }\n}\n`,
+      hints: ['accept gọi visitor.visitXxx(this); visitor đệ quy qua accept.'],
+      explain: 'Double dispatch: accept theo kiểu node, visit theo kiểu visitor. Thêm visitor mới chỉ thêm class, không sửa node. Thêm node mới mới phải sửa visitor.',
+    },
+  ],
+  check: [
+    { q: 'Visitor dùng double dispatch để làm gì?', options: ['Gọi hai method liên tiếp', 'Chọn method theo kiểu runtime của cả node và visitor', 'Tăng tốc độ thực thi', 'Giảm bộ nhớ'], answer: 1, explain: 'Double dispatch chọn implementation theo kiểu runtime của cả hai đối tượng.' },
+    { q: 'Khi nào Visitor không phù hợp?', options: ['Cấu trúc object ổn định, operation thay đổi', 'Cấu trúc object thường xuyên thêm node mới', 'Cần tách operation ra class riêng', 'Cần duyệt cây'], answer: 1, explain: 'Thêm node mới bắt buộc sửa mọi visitor, nên Visitor kém khi cấu trúc hay đổi.' },
+  ],
+  related: ['patterns-005'],
+  tags: ['visitor', 'behavioral', 'double-dispatch', 'ast'],
+  refs: [
+    { type: 'doc', title: 'Visitor Pattern', url: 'https://refactoring.guru/design-patterns/visitor', note: 'cấu trúc GoF và ví dụ AST' },
+  ],
+},
 );
