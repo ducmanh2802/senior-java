@@ -1,6 +1,7 @@
 # T4872 — Màn chơi thật: steps đợt 3 cho track aws (6 bài)
 
-Status: TODO
+Status: DONE
+Notes: lesson-aws-001: 4 (predict 2, blank 2); lesson-aws-002: 4 (predict 2, tapline 1, blank 1); lesson-aws-003: 4 (predict 1, blank 2, tapline 1); lesson-aws-004: 3 (predict 2, order 1); lesson-aws-005: 3 (order 1, predict 1, blank 1); lesson-aws-006: 3 (blank 1, predict 2). Tổng 21 step, 4 type đầy đủ, predict rải đều 2/3/3/2. check-owned: OK.
 Agent: kilo
 Owns: `js/data/steps-aws.js`
 
@@ -25,3 +26,4 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)
