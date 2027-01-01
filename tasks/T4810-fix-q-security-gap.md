@@ -1,0 +1,20 @@
+# T4810 — security: 1 câu secret rotation + sửa nhận định spraying/stuffing
+
+Status: DONE
+Agent: kilo
+Owns: `js/data/q-security.js`
+After: T4747
+
+Bối cảnh: T4747 hứa 3 câu nhưng sau review chỉ giữ `security-172` (security-173 bị bỏ vì trùng security-140). Ghi chú cũ "security-171 đã có" là sai: không có id security-171.
+
+1. **Thêm 1 câu mới** (id tiếp theo sau id lớn nhất, xem `node scripts/qtool.js list js/data/q-security.js`): xoay vòng mật khẩu DB **không downtime** cho Spring Boot 3.x trên Kubernetes/AWS (AWS Secrets Manager rotation kiểu alternating users hoặc single user, HikariCP giữ connection cũ tới `maxLifetime`, refresh DataSource, cửa sổ hai mật khẩu cùng hợp lệ, lỗi production khi rotation chạy giữa giờ cao điểm). Trước khi viết, grep `Secrets Manager`, `rotation`, `xoay vòng` trong file; nếu đã có câu cùng góc thì chọn lỗi production khác và ghi rõ vào Notes. Level senior hoặc lead. Đúng chuẩn AGENTS.md §6.
+2. **Sửa câu có dòng** `- **Correlation**: cùng username bị thử từ nhiều IP → password spraying; cùng IP thử nhiều username → credential stuffing.` (khoảng dòng 6489, mục "### 5. Phát hiện tấn công phân tán"). Nhận định này sai/ngược: password spraying = **ít mật khẩu phổ biến thử trên rất nhiều username** (mỗi tài khoản chỉ vài lần để né lockout); credential stuffing = **cặp username/password lộ từ vụ khác**, thử mỗi cặp ~1 lần, thường phân tán qua nhiều IP (botnet, proxy dân dụng). Cùng username bị nhiều IP thử là brute force phân tán vào một tài khoản. Viết lại dòng đó cho đúng (dấu hiệu nhận biết của từng loại), không đổi phần khác.
+
+Nghiệm thu: `node scripts/qtool.js check js/data/q-security.js <id mới>`; `node scripts/build-light-index.js`; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4810-fix-q-security-gap.md` → `check-owned: OK`.
+
+## Notes
+
+- 2027-01-01 kilo: Đã grep `Secrets Manager|rotation|xoay vòng` trong `js/data/q-security.js`. Góc xoay vòng mật khẩu DB không downtime **đã có sẵn** ở security-129 (pool swap/rotation Lambda fail giữa chừng), security-138 (stale secret 3 tầng/HikariCP/maxLifetime), security-147, security-159 (CSI driver + reload pool), security-162 (ESO/dual user). Vì vậy không viết lại câu cùng góc; **security-173** chọn lỗi production khác: pod mount Secret bằng `subPath`, kubelet không cập nhật file bind-mount khi Secret đổi, nên app giữ mật khẩu cũ dù Secret K8s đã mới; đáp án điều tra (so hash Secret/file trong pod, xem volumeMounts/subPath, thời điểm lỗi theo maxLifetime), sửa khẩn (rolling restart/đôi khi rollback credential), sửa gốc (bỏ subPath, mount thư mục, poll + swap Hikari pool atomic, graceful close), cửa sổ two-role (PostgreSQL mỗi role 1 mật khẩu), giờ cao điểm (overlap > maxLifetime + p99 request + queue, jitter, canary/PDB, alert phiên bản), ví dụ 40 pod/12.000 req/phút, trả lời mẫu ~190 từ, Senior tip. Đáp án cũng ghi 4 bước Lambda createSecret→setSecret→testSecret→finishSecret và nhãn AWSPENDING/AWSCURRENT/AWSPREVIOUS, kẹt giữa setSecret/finishSecret thì DB đổi nhưng AWSCURRENT vẫn bản cũ. Level senior, id `security-173` (sau id lớn nhất 172), follow 3, tags 8.
+- Sửa dòng Correlation ở `security-080` (mục "### 5. Phát hiện tấn công phân tán"): nay phân biệt đúng 3 kiểu — brute force phân tán vào một tài khoản, credential stuffing (cặp lộ từ vụ khác, ~1 lần/cặp, nhiều IP/proxy), password spraying (vài mật khẩu phổ biến trên rất nhiều username, mỗi tài khoản vài lần để né lockout). Không đổi phần khác trong câu.
+- Chạy: `node scripts/qtool.js check js/data/q-security.js security-173` → OK; `node scripts/build-light-index.js` → ghi `js/data/index-light.js`; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4810-fix-q-security-gap.md` → `check-owned: OK (js/data/q-security.js)`.
+- Lưu ý: validate vẫn có cảnh báo có sẵn không thuộc file này (path.js thiếu PATH, phân bố đáp án predict trong steps-*, related-index/search-index cũ). Không sửa các file đó vì không thuộc quyền sở hữu của task; không git commit/push, không tạo branch.
