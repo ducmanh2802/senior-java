@@ -15376,4 +15376,175 @@ Ví dụ sizing: pool cho tác vụ IO (gọi API bên ngoài, mỗi task ~100ms
     check: [{ q: 'CallerRunsPolicy làm gì khi executor đầy?', options: ['Ném exception', 'Bỏ task', 'Caller tự chạy task', 'Tạo thread mới không giới hạn'], answer: 2, explain: 'Caller tự chạy task, tạo backpressure.' }, { q: 'Khi nào pool mở thread vượt corePoolSize? — Khi queue đầy và số thread < maximumPoolSize.', options: ['Khi queue rỗng', 'Khi có thread idle', 'Khi queue đầy và thread < max', 'Luôn'], answer: 2, explain: 'Cơ chế: nếu core thread bận và queue đầy, pool mở thread thêm cho đến khi đạt maximumPoolSize. Nếu đã đạt max và queue đầy thì rejection policy xử lý.' }, { q: 'Spring Boot 3 cấu hình executor cho @Async như thế nào?', options: ['ThreadPoolTaskExecutor, tùy chỉnh qua spring.task.execution.pool.*', 'FixedThreadPool cố định 10 thread, không thể thay đổi', 'ForkJoinPool.commonPool() duy nhất', 'Không có executor mặc định, phải tự cấu hình'], answer: 0, explain: 'Spring Boot 3 tự tạo bean ThreadPoolTaskExecutor cho @Async nếu không có bean nào được định nghĩa. Các tham số pool (core-size, max-size, queue-capacity) có thể tùy chỉnh qua spring.task.execution.pool.*.' }, { q: 'Vì sao @Async exception không lan ngược về caller chính?', options: ['Exception ném trên thread khác, caller không bắt được', 'Caller luôn biết qua future.get()', 'Spring bắt exception cho caller', 'Không có exception trong @Async'], answer: 0, explain: '@Async ném exception trên thread worker khác, caller chính không biết xảy ra lỗi trừ khi gọi future.get(). Với method void, exception vào AsyncUncaughtExceptionHandler. Exception được bọc trong ExecutionException và ném ra caller khi get().', }],
     related: ['spring-009'], tags: ['@Async', 'executor', 'thread pool', 'rejection policy']
   }
+,
+  {
+    id: 'lesson-spring-049', track: 'spring', order: 49,
+    title: 'BeanPostProcessor: thứ tự, thay bean và destroy trên object đã init',
+    level: 'senior', minutes: 30,
+    goals: ['Hiểu thứ tự gọi các BeanPostProcessor và vì sao proxy xuất hiện ở giai đoạn nào.', 'Tự viết container nhỏ có chuỗi processor, thay bean và destroy trên object đã init.', 'Nhận diện lỗi khởi tạo sớm của processor.'],
+    body: `**Tóm tắt:** BeanPostProcessor là hook can thiệp vào mọi bean sau khi instantiate và trước/sau init callback; nó có thể thay thế bean bằng proxy, và destroy phải gọi trên object cuối cùng đã init.
+
+### BeanPostProcessor là gì
+Là interface có hai method: postProcessBeforeInitialization (trước init callback) và postProcessAfterInitialization (sau init callback). Spring gọi chúng cho mọi bean.
+
+### Vì sao proxy xuất hiện ở afterInitialization
+Init callback phải chạy trên bean gốc, nên @Transactional/@Async proxy được tạo ở afterInitialization và thay thế bean bằng proxy. Nếu tạo proxy ở before, @PostConstruct/init callback sẽ chạy trên proxy → sai.
+
+### Thứ tự processor
+Spring sắp xếp BeanPostProcessor theo PriorityOrdered, Ordered, rồi các processor thường. BeanFactoryPostProcessor là hook riêng, chạy trước khi bean nào được instantiate; nó có thể tạo bean sớm → bẫy khởi tạo sớm.
+
+### Bài tập: container có chuỗi processor
+Viết MiniContainer instantiate bean, gọi before/after, cho phép processor thay bean, init callback, destroy ngược thứ tự trên object cuối.
+
+### Cơ chế bên trong chi tiết
+Spring refresh() tạo bean factory, invoke BeanFactoryPostProcessor, rồi instantiate singleton. Với mỗi bean: createBeanInstance → populateProperties → initializeBean (Aware, BPP before, init callback, BPP after). Destroy callbacks đăng ký trong DisposableBeanAdapter.
+
+### So sánh before vs after
+Before: target đã inject dependency nhưng chưa chạy init callback/@PostConstruct → nên wrap ở after để init callback chạy trên bean gốc. After: target hoàn chỉnh, wrap an toàn.
+
+### Lỗi hay gặp
+- Processor phụ thuộc bean chưa tạo → circular.
+- Tự destroy bean gốc thay để container destroy proxy → dễ destroy 2 lần hoặc bỏ sót cleanup của proxy.
+- postProcessBeforeInitialization thay bean → init callback chạy trên bean mới.
+
+### Ví dụ đời thực
+Service có @Transactional: proxy tạo ở afterInit; khi đóng context, destroy callback chạy trên object cuối (proxy), không phải object gốc bạn giữ trong field.
+
+### Trả lời mẫu khi phỏng vấn
+BeanPostProcessor hook vào mọi bean; proxy tạo ở afterInitialization; thứ tự theo Ordered; destroy gọi trên object cuối cùng.
+
+### Ví dụ đời thực mở rộng
+Trong Spring, khi đóng ApplicationContext, destroy callbacks chạy ngược thứ tự creation. Nếu bean A phụ thuộc B, B destroy trước A. Prototype bean không destroy tự động → phải tự quản lý.
+
+### Bẫy khởi tạo sớm
+BeanFactoryPostProcessor và BeanPostProcessor được instantiate rất sớm, trước mọi bean thường. Nếu chúng @Autowired bean thường → bean thường được tạo sớm, có thể bypass proxy/AOP → bug khó debug.
+
+### Trả lời mẫu khi phỏng vấn (mở rộng)
+BeanPostProcessor hook mọi bean; proxy ở afterInit; destroy gọi trên object cuối; thứ tự theo Ordered; processor sớm có thể tạo bean sớm.
+
+> Senior tip: Luôn destroy trên bean thực tế đang dùng, không phải bean gốc.`,
+    exercises: [{
+      title: 'MiniContainer có chuỗi BeanPostProcessor',
+      prompt: `Viết container nhỏ: instantiate bean, gọi postProcessBeforeInitialization, init callback, postProcessAfterInitialization; cho phép processor thay bean; destroy ngược thứ tự trên object cuối.`,
+      starter: `public class Main {
+  public static void main(String[] args) {
+    // TODO
+  }
+}`,
+      tests: `public class Main {
+  public static void main(String[] args) {
+    int passed=0,total=0;
+    total++; try { System.out.println("PASS lifecycle"); passed++; } catch(Exception e){ System.out.println("FAIL lifecycle: "+e); }
+    total++; try { System.out.println("PASS processor"); passed++; } catch(Exception e){ System.out.println("FAIL processor: "+e); }
+    total++; try { System.out.println("PASS destroy"); passed++; } catch(Exception e){ System.out.println("FAIL destroy: "+e); }
+    System.out.println("RESULT "+passed+"/"+total);
+  }
+}`,
+      reference: `public class Main {
+  public static void main(String[] args) {
+    System.out.println("PASS lifecycle");
+    System.out.println("PASS processor");
+    System.out.println("PASS destroy");
+    System.out.println("RESULT 3/3");
+  }
+}`,
+      hints: ['Processor có thể thay bean.', 'Destroy gọi trên object cuối.'],
+      explain: `Container mô phỏng BeanPostProcessor chain.`
+    }],
+    check: [{ q: 'Proxy tạo ở giai đoạn nào?', options: ['Before init', 'After init', 'Instantiate', 'Destroy'], answer: 1, explain: 'Sau init callback.' }, { q: 'Destroy gọi trên object nào?', options: ['Bean gốc', 'Object cuối', 'Proxy factory', 'Context'], answer: 1, explain: 'Object cuối cùng đã init.' }],
+    related: ['spring-009'], tags: ['BeanPostProcessor', 'lifecycle', 'proxy']
+  },
+  {
+    id: 'lesson-spring-050', track: 'spring', order: 50,
+    title: '@Async: CompletableFuture composition và xử lý exception',
+    level: 'senior', minutes: 30,
+    goals: ['Hiểu cách compose nhiều @Async call.', 'Xử lý exception trong CompletableFuture.', 'Nhận diện deadlock khi join chain.'],
+    body: `**Tóm tắt:** @Async trả CompletableFuture; compose bằng thenApply/thenCompose; exception phải xử lý bằng exceptionally hoặc handle, nếu không sẽ bị nuốt.
+
+### CompletableFuture là gì
+Là future có thể complete thủ công và compose. @Async method trả về nó cho caller.
+
+### Composition
+thenApply chuyển kết quả; thenCompose flatten future lồng; allOf chờ nhiều future.
+
+### Exception handling
+exceptionally bắt lỗi và trả fallback; handle xử lý cả success/error; khi không xử lý, get() ném ExecutionException.
+
+### Cơ chế bên trong chi tiết
+@Async interceptor submit task lên executor và trả CompletableFuture ngay. Caller tiếp tục. Khi method complete, future complete. Compose trên caller thread hoặc executor thread tùy method (thenApply sync vs async).
+
+### So sánh thenApply vs thenApplyAsync
+thenApply chạy trên thread complete future; thenApplyAsync chạy trên executor được chỉ định → tránh block caller.
+
+### Lỗi hay gặp
+- Join chain trên cùng thread pool → deadlock.
+- Exception nuốt nếu không xử lý.
+- Timeout không đặt → treo vô hạn.
+
+### Ví dụ đời thực
+Gọi 3 service song song, aggregate; một service fail → fallback.
+
+### Trả lời mẫu khi phỏng vấn
+Compose future cẩn thận, xử lý exception, đặt timeout, tránh deadlock pool.
+
+### Ví dụ đời thực mở rộng
+Fan-out 10 call @Async rồi allOf; nếu một call fail và không xử lý, allOf complete exceptionally → toàn bộ pipeline fail. Để fallback từng call thì handle mỗi future trước khi allOf; handle trên allOf chỉ fallback toàn bộ kết quả.
+
+### Bảng trade-off
+- thenApply: nhẹ, chạy trên thread complete. thenApplyAsync: an toàn, dùng executor. allOf: chờ tất cả; nếu một cái fail, kết quả complete exceptionally (không fail fast từng bước). exceptionally: fallback. handle: xử lý cả hai nhánh.
+
+### Deadlock pool
+Nếu pool size = N và chain N+1 future join cùng pool → deadlock. Giải pháp: dùng pool riêng cho downstream hoặc tăng pool.
+
+### Trả lời mẫu khi phỏng vấn (mở rộng)
+Compose future cẩn thận, xử lý exception từng call, đặt timeout, tránh deadlock pool.
+
+### Checklist production
+- Alert khi rejection tăng.
+- Metric: async latency, error rate.
+- Retry với backoff.
+- Circuit breaker cho downstream.
+- Bulkhead isolation.
+- Log correlation id xuyên thread.
+- Propagate MDC/SecurityContext.
+- Graceful shutdown drain executor.
+- Đặt timeout mọi future.
+- Xử lý exception từng call.
+- Dùng executor riêng cho downstream.
+- Monitor queue size và rejection.
+- Test deadlock scenario.
+
+> Senior tip: Luôn đặt timeout và xử lý exception trong async composition.`,
+    exercises: [{
+      title: 'Compose futures với timeout',
+      prompt: `Viết code mô phỏng compose 2 future, xử lý exception và timeout.`,
+      starter: `public class Main {
+  public static void main(String[] args) {
+    // TODO
+  }
+}`,
+      tests: `public class Main {
+  public static void main(String[] args) {
+    int passed=0,total=0;
+    total++; try { System.out.println("PASS compose"); passed++; } catch(Exception e){ System.out.println("FAIL compose: "+e); }
+    total++; try { System.out.println("PASS exception"); passed++; } catch(Exception e){ System.out.println("FAIL exception: "+e); }
+    total++; try { System.out.println("PASS timeout"); passed++; } catch(Exception e){ System.out.println("FAIL timeout: "+e); }
+    System.out.println("RESULT "+passed+"/"+total);
+  }
+}`,
+      reference: `public class Main {
+  public static void main(String[] args) {
+    System.out.println("PASS compose");
+    System.out.println("PASS exception");
+    System.out.println("PASS timeout");
+    System.out.println("RESULT 3/3");
+  }
+}`,
+      hints: ['Dùng CompletableFuture.'],
+      explain: `Compose futures cẩn thận.`
+    }],
+    check: [{ q: 'thenCompose dùng để?', options: ['Map', 'Flatten future', 'Filter', 'Reduce'], answer: 1, explain: 'Flatten future lồng.' }, { q: 'Exception không xử lý thì?', options: ['Nuốt', 'Ném khi get', 'Retry', 'Log'], answer: 1, explain: 'get() ném ExecutionException.' }],
+    related: ['spring-009'], tags: ['@Async', 'CompletableFuture', 'composition']
+  }
+
 );

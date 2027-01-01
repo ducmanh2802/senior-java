@@ -4615,6 +4615,8 @@ window.DATA_INDEX = {
     {"id":"lesson-spring-046","track":"spring","order":46,"title":"@Async executor sizing và rejection","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-spring-047","track":"spring","order":47,"title":"Vòng đời bean và BeanPostProcessor","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-spring-048","track":"spring","order":48,"title":"@Async và thread pool","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-spring-049","track":"spring","order":49,"title":"BeanPostProcessor: thứ tự, thay bean và destroy trên object đã init","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-spring-050","track":"spring","order":50,"title":"@Async: CompletableFuture composition và xử lý exception","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-jpa-001","track":"jpa","order":1,"title":"Persistence context và dirty checking","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-jpa-002","track":"jpa","order":2,"title":"N+1 query và tải association theo batch","level":"senior","minutes":25,"ex":1},
     {"id":"lesson-jpa-003","track":"jpa","order":3,"title":"Optimistic locking với @Version","level":"senior","minutes":25,"ex":1},
