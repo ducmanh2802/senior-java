@@ -8,14 +8,16 @@
  * part 0 = not started, 1-3 = in part N, 4 = done; another day starts fresh. The dashboard "Hôm nay" card reads its
  * {day, part}. XP, level, streak, goal and the next lesson come from App.game (js/core/game.js) only.
  * Parts: 1 Ôn nhanh (runReview; a lesson graded 0 right can be relearned there with part 2's cards, "Học lại theo
- * thẻ"), 2 Màn mới theo thẻ (runLesson: the lesson cut into cards, each with a recall action,
+ * thẻ"), 2 Màn mới theo thẻ (runLesson: the lesson cut into cards, each with a recall action, the track's hands-on
+ * steps (window.LESSON_STEPS, spec 5.5: predict / order / tapline / blank) played after their card,
  * hearts + combo), 3 Boss phỏng vấn (runBoss: one interview question of the lesson, self-graded); then the run's
  * summary (renderEnd: XP, level, streak, new badges).
  * A part plugs in as PARTS[i].run(ctx), ctx = {el, ses, n, alive(), save(), next(), keys, act, stop}; keys(e) gets the
  * shortcuts, act(name, el) the clicks on its other [data-act] buttons, stop() (optional) runs when the part leaves
  * the screen. A part without run shows a
  * placeholder that lets the player skip it. Route data: the light index; pathdata after the first render (next
- * lesson); a track's lesson file when a part needs it (loadTrack). Pure helpers for scripts/test-play.js: App.play.
+ * lesson); a track's lesson file when a part needs it (loadTrack), part 2 its steps file (loadSteps). Pure helpers
+ * for scripts/test-play.js: App.play.
  */
 (function () {
   'use strict';
@@ -73,6 +75,17 @@
       'play.ls.code': 'Màn code của bài này đang chờ bạn trên máy tính',
       'play.ls.kbdFront': '<kbd>Space</kbd> lật · <kbd>Esc</kbd> về màn chính',
       'play.ls.kbdBack': '<kbd>Enter</kbd> nắm rồi · <kbd>R</kbd> đọc lại · <kbd>Esc</kbd> về màn chính',
+      'play.ls.try': 'Thử tay', 'play.ls.st': 'Thử tay · {h}', 'play.ls.stTail': 'Thử tay thêm',
+      'play.ls.type.predict': 'Đoán kết quả', 'play.ls.type.order': 'Sắp xếp', 'play.ls.type.tapline': 'Tìm dòng lỗi',
+      'play.ls.type.blank': 'Điền chỗ trống', 'play.ls.stCheck': 'Kiểm tra', 'play.ls.stReset': 'Làm lại',
+      'play.ls.orderYours': 'Thứ tự của bạn', 'play.ls.orderEmpty': 'Chạm các dòng bên dưới theo đúng thứ tự.',
+      'play.ls.orderPool': 'Các dòng còn lại', 'play.ls.orderBack': 'Bỏ dòng: {line}', 'play.ls.orderRight': 'Thứ tự đúng:',
+      'play.ls.tapN': 'Chạm {n} dòng lỗi · đã chọn {k}/{n}', 'play.ls.codeLines': 'Các dòng code',
+      'play.ls.hole': 'Ô trống {n}', 'play.ls.holeFix': 'Đáp án đúng:', 'play.ls.lineN': 'Dòng {n}',
+      'play.ls.mkRight': 'đúng', 'play.ls.mkWrong': 'sai', 'play.ls.mkBad': 'dòng lỗi',
+      'play.ls.kbdOrder': '<kbd>1</kbd>–<kbd>8</kbd> chọn dòng · <kbd>Backspace</kbd> bỏ dòng cuối · <kbd>Enter</kbd> kiểm tra · <kbd>Esc</kbd> về màn chính',
+      'play.ls.kbdTap': '<kbd>1</kbd>–<kbd>9</kbd> chọn dòng · <kbd>Enter</kbd> kiểm tra · <kbd>Esc</kbd> về màn chính',
+      'play.ls.kbdBlank': 'Trong ô trống: <kbd>Enter</kbd> sang ô tiếp theo, đủ ô thì kiểm tra',
       'play.bs.loading': 'Đang chuẩn bị boss…', 'play.bs.none': 'Hôm nay chưa có bài học nào để đánh boss.',
       'play.bs.meta': 'Boss phỏng vấn · {topic}', 'play.bs.explain': 'Giải thích bằng lời: {title}',
       'play.bs.fbNote': 'Không tải được câu hỏi phỏng vấn, dùng mục “Liên hệ phỏng vấn” của bài.',
@@ -161,6 +174,17 @@
       'play.ls.code': "This lesson's code level is waiting for you on a computer",
       'play.ls.kbdFront': '<kbd>Space</kbd> flip · <kbd>Esc</kbd> back to the run',
       'play.ls.kbdBack': '<kbd>Enter</kbd> got it · <kbd>R</kbd> read again · <kbd>Esc</kbd> back to the run',
+      'play.ls.try': 'Try it', 'play.ls.st': 'Try it · {h}', 'play.ls.stTail': 'More to try',
+      'play.ls.type.predict': 'Predict the output', 'play.ls.type.order': 'Put in order', 'play.ls.type.tapline': 'Find the bad line',
+      'play.ls.type.blank': 'Fill in the blanks', 'play.ls.stCheck': 'Check', 'play.ls.stReset': 'Start over',
+      'play.ls.orderYours': 'Your order', 'play.ls.orderEmpty': 'Tap the lines below in the right order.',
+      'play.ls.orderPool': 'Lines left', 'play.ls.orderBack': 'Remove: {line}', 'play.ls.orderRight': 'Right order:',
+      'play.ls.tapN': 'Tap the {n} bad line(s) · {k}/{n} selected', 'play.ls.codeLines': 'Code lines',
+      'play.ls.hole': 'Blank {n}', 'play.ls.holeFix': 'Right answer:', 'play.ls.lineN': 'Line {n}',
+      'play.ls.mkRight': 'right', 'play.ls.mkWrong': 'wrong', 'play.ls.mkBad': 'bad line',
+      'play.ls.kbdOrder': '<kbd>1</kbd>–<kbd>8</kbd> pick a line · <kbd>Backspace</kbd> undo the last one · <kbd>Enter</kbd> check · <kbd>Esc</kbd> back to the run',
+      'play.ls.kbdTap': '<kbd>1</kbd>–<kbd>9</kbd> pick a line · <kbd>Enter</kbd> check · <kbd>Esc</kbd> back to the run',
+      'play.ls.kbdBlank': 'In a blank: <kbd>Enter</kbd> goes to the next one, or checks once all are filled',
       'play.bs.loading': 'Getting the boss ready…', 'play.bs.none': 'No lesson to fight a boss on today.',
       'play.bs.meta': 'Interview boss · {topic}', 'play.bs.explain': 'Explain in your own words: {title}',
       'play.bs.fbNote': 'The interview question did not load, so the lesson’s “Liên hệ phỏng vấn” section is used instead.',
@@ -331,15 +355,94 @@
     });
     return { byCard, tail: Q.map((q, i) => i).filter(i => !used.has(i)) };
   }
-  /** Part 2 play order: each card ({c}) then its question ({q}), the cards sent back by "Đọc lại" ({c, again}), the
-   *  tail questions, the extra card last. Rebuilt from the same input on reload, so a saved position stays valid. */
-  function deck(cards, as, again) {
-    const C = Array.isArray(cards) ? cards : [], by = (as && as.byCard) || {}, out = [];
-    C.forEach((c, i) => { if (!c.extra) { out.push({ c: i }); (by[i] || []).forEach(q => out.push({ q })); } });
+  /** Part 2 play order: each card ({c}) then its hands-on steps ({s: stepId}, sp = attachSteps(…)) then its question
+   *  ({q}), the cards sent back by "Đọc lại" ({c, again}), the orphan steps (sp.tail), the tail questions, the extra
+   *  card last. Rebuilt from the same input on reload, so a saved position stays valid. */
+  function deck(cards, as, again, sp) {
+    const C = Array.isArray(cards) ? cards : [], by = (as && as.byCard) || {}, sb = (sp && sp.byCard) || {}, out = [];
+    C.forEach((c, i) => {
+      if (!c.extra) { out.push({ c: i }); (sb[i] || []).forEach(s => out.push({ s })); (by[i] || []).forEach(q => out.push({ q })); }
+    });
     (again || []).forEach(i => out.push({ c: i, again: true }));
+    ((sp && sp.tail) || []).forEach(s => out.push({ s }));
     ((as && as.tail) || []).forEach(q => out.push({ q }));
     C.forEach((c, i) => { if (c.extra) out.push({ c: i }); });
     return out;
+  }
+  // ---------- hands-on steps (spec 5.5, AGENTS.md section 19: window.LESSON_STEPS from js/data/steps-<track>.js) ----------
+  const isStr = v => typeof v === 'string';
+  const fullStr = v => isStr(v) && v.trim() !== '';
+  const int = v => typeof v === 'number' && Number.isInteger(v);
+  /** Runtime schema guard of a step (a broken one is never shown): id, prompt, and per type predict {code?,
+   *  options[4] non-empty, answer 0..3}, order {lines[3..8] non-empty}, tapline {code, bad: 1..2 distinct line numbers
+   *  within the code}, blank {code, one blanks entry (a non-empty list of strings) per '___'}. */
+  function stepOk(s) {
+    if (!obj(s) || !fullStr(s.id) || !isStr(s.prompt)) return false;
+    if (s.type === 'predict') {
+      return (s.code === undefined || isStr(s.code)) && Array.isArray(s.options) && s.options.length === 4 && s.options.every(fullStr) &&
+        int(s.answer) && s.answer >= 0 && s.answer <= 3;
+    }
+    if (s.type === 'order') return Array.isArray(s.lines) && s.lines.length >= 3 && s.lines.length <= 8 && s.lines.every(fullStr);
+    if (s.type === 'tapline') {
+      if (!isStr(s.code) || !Array.isArray(s.bad) || s.bad.length < 1 || s.bad.length > 2) return false;
+      const n = s.code.split('\n').length;
+      return s.bad.every(b => int(b) && b >= 1 && b <= n) && new Set(s.bad).size === s.bad.length;
+    }
+    if (s.type === 'blank') {
+      return isStr(s.code) && Array.isArray(s.blanks) && s.blanks.length >= 1 && s.code.split('___').length - 1 === s.blanks.length &&
+        s.blanks.every(b => Array.isArray(b) && b.length > 0 && b.every(isStr));
+    }
+    return false;
+  }
+  /** A lesson's steps (list, file order) to its cards: each valid step (stepOk) to the FIRST non-extra card whose heading
+   *  is exactly step.heading ('' = the intro card), else to the tail (orphan: played after the last card). Authored order
+   *  kept; a repeated id counts once. → {byCard: {cardIdx: [stepId…]}, tail: [stepId…]}. */
+  function attachSteps(cards, list) {
+    const C = Array.isArray(cards) ? cards : [], byCard = {}, tail = [], seen = new Set();
+    (Array.isArray(list) ? list : []).forEach(s => {
+      if (!stepOk(s) || seen.has(s.id)) return;
+      seen.add(s.id);
+      const ci = C.findIndex(c => c && !c.extra && c.heading === s.heading);
+      if (ci < 0) tail.push(s.id); else (byCard[ci] || (byCard[ci] = [])).push(s.id);
+    });
+    return { byCard, tail };
+  }
+  /** Blank matching: spaces dropped, case ignored. */
+  const normBlank = s => String(s == null ? '' : s).replace(/\s+/g, '').toLowerCase();
+  /** Per hole: the typed value (values[k]) matches one accepted answer of step.blanks[k]; an empty hole is wrong. */
+  function blankRight(step, values) {
+    const B = step && Array.isArray(step.blanks) ? step.blanks : [], V = Array.isArray(values) ? values : [];
+    return B.map((acc, k) => {
+      const v = normBlank(V[k]);
+      return v !== '' && (Array.isArray(acc) ? acc : []).some(a => normBlank(a) === v);
+    });
+  }
+  /** The order the lines of an "order" step are shown in: a permutation of 0..n-1 (shown position → original index),
+   *  the same for the same seed (the step id: FNV-1a hash + mulberry32, no Math.random), never the identity for n >= 2. */
+  function orderShuffle(n, seed) {
+    const N = Math.max(0, Math.floor(+n) || 0), p = Array.from({ length: N }, (x, i) => i), str = String(seed == null ? '' : seed);
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    let a = h >>> 0;
+    const rnd = () => {
+      a = (a + 0x6D2B79F5) | 0;
+      let x = Math.imul(a ^ (a >>> 15), 1 | a);
+      x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+      return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+    };
+    for (let i = N - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)), v = p[i]; p[i] = p[j]; p[j] = v; }
+    if (N >= 2 && p.every((v, i) => v === i)) p.push(p.shift());   // the identity would give the answer away: rotate by 1
+    return p;
+  }
+  /** The player's order (original line indexes, in the order picked) is the authored one: exactly [0..n-1] (n: the
+   *  line count, when given). */
+  function orderRight(picked, n) {
+    return Array.isArray(picked) && picked.length > 0 && (n == null || picked.length === n) && picked.every((v, i) => v === i);
+  }
+  /** The selected 1-based line numbers are exactly step.bad (as sets: order and repeats do not matter). */
+  function taplineRight(step, sel) {
+    const B = new Set(step && Array.isArray(step.bad) ? step.bad : []), S = new Set(Array.isArray(sel) ? sel.map(Number) : []);
+    return S.size === B.size && Array.from(B).every(b => S.has(b));
   }
   /** XP multiplier for n right answers in a row: ×1, ×1.5 from 3, ×2 from 5. */
   const comboMult = n => (n >= 5 ? 2 : n >= 3 ? 1.5 : 1);
@@ -483,7 +586,8 @@
     return new Set(Object.keys(count).filter(b => count[b] > 5));
   }
   App.play = { sessionFrom, quizItem, ics, pickReview, gradeReview, pickChecks, splitCards, assignChecks, deck, comboMult, levelEnd,
-    relearnGain, bossPick, selfGrade, brief, interviewPart, weekNights, chapters, chapterState, pickBoss, hubs, cutLessons };
+    relearnGain, bossPick, selfGrade, brief, interviewPart, weekNights, chapters, chapterState, pickBoss, hubs, cutLessons,
+    stepOk, attachSteps, normBlank, blankRight, orderShuffle, orderRight, taplineRight };
 
   // ---------- session + prefs ----------
   const session = () => sessionFrom(lsGet(KEY), App.dayKey(Date.now()));
@@ -498,6 +602,14 @@
     if (has()) return Promise.resolve(true);
     if (!M || !M.groups || !M.groups[g]) return Promise.resolve(false);
     return App.need([g]).then(has, () => false);
+  }
+  /** Load a track's hands-on steps file (st:steps-<track>.js) when the manifest has one; true once it is in (App.need
+   *  resolves on a failed file too, hence App.hasData). Never rejects: without it the cards keep their default recall
+   *  action. */
+  function loadSteps(track) {
+    const g = 'st:steps-' + track + '.js', M = window.DATA_MANIFEST;
+    if (!M || !M.groups || !M.groups[g]) return Promise.resolve(false);
+    try { return App.need([g]).then(() => App.hasData([g]), () => false); } catch (e) { return Promise.resolve(false); }
   }
   /** Lesson tracks in the light index order: [[id, label]]. */
   function tracks() {
@@ -835,14 +947,33 @@
   // again = cards sent back once by "Đọc lại", ans = {checkIdx: right?} (each asked once), hearts, combo, xp = this
   // part's XP, done = 1 once finished (status + bonus paid), bonus = {n, h} paid then. Saved before every XP award: a
   // reload resumes at the same step and never pays twice. The deck is rebuilt from the body, so pos stays valid.
+  // Hands-on steps (spec 5.5): sp = attachSteps() of the level, fixed once when it starts (a level already under way
+  // then gets none; with its steps file missing, e.g. offline, not fixed until it loads at the first card or the level
+  // moves on) and saved, so a reload rebuilds the same deck whatever the steps file gives later; sa = {stepId:
+  // right?} (each answered once, paid like a check question). A step gone from window.LESSON_STEPS is skipped.
   const inl = s => App.md(String(s)).replace(/^<p>|<\/p>$/g, '');
+  const sids = a => (Array.isArray(a) ? a.filter(isStr) : []);
+  // a saved sp as the deck needs it: card indexes → lists of step ids, tail = a list of step ids (anything else dropped)
+  function cleanSp(sp) {
+    const byCard = {};
+    if (obj(sp) && obj(sp.byCard)) Object.keys(sp.byCard).forEach(k => { if (/^\d+$/.test(k) && Array.isArray(sp.byCard[k])) byCard[k] = sids(sp.byCard[k]); });
+    return { byCard, tail: obj(sp) ? sids(sp.tail) : [] };
+  }
+  // code as App.md renders a ~~~java block (built here: a step's code may hold a line starting with ~~~)
+  const codeHtml = (code, cls) => '<div class="md pl-st-code"><pre class="code' + (cls ? ' ' + cls : '') + '" data-lang="java"><code>' +
+    App.highlight(String(code), 'java') + '</code></pre></div>';
+  // a right/wrong mark that does not rely on colour alone (label: the i18n key read by screen readers)
+  const markHtml = (ok, label) => '<span class="pl-st-mk" aria-hidden="true">' + (ok ? '✓' : '✗') + '</span><span class="pl-sr">' +
+    esc(t(label || (ok ? 'ls.mkRight' : 'ls.mkWrong'))) + '</span>';
   const headHtml = h => App.md('### ' + h).replace(/^<h4>|<\/h4>$/g, '');   // inline, as the heading renders in the body
   const plain = s => String(s).replace(/\{\{|\}\}|\*\*/g, '');
   // ctx.rl (part 1's "Học lại theo thẻ"): {L (the state, in ses.review.rl), asked, reviewX, back}: the same cards for a
   // lesson already learned: no bonus (levelEnd relearn), card reads pay nothing, answers pay relearnGain; ends on back().
   function runLesson(ctx) {
     const RL = ctx.rl || null, L = RL ? RL.L : ctx.ses.lesson, G = App.game;
-    let l = null, cards = [], as = { byCard: {}, tail: [] }, steps = [], now = null;   // now: the step on screen
+    // now: the deck item on screen; steps: the deck items (NOT window.LESSON_STEPS, the hands-on steps: stepOf)
+    // sp: the steps attached to the cards (L.sp once fixed; not fixed while the steps file is missing at the first card)
+    let l = null, cards = [], as = { byCard: {}, tail: [] }, sp = { byCard: {}, tail: [] }, steps = [], now = null;
 
     ctx.act = (act, el) => {
       if (act === 'opt') pick(+el.dataset.opt);
@@ -851,8 +982,19 @@
       else if (act === 'ls-again') go(true);
       else if (act === 'ls-retry') runLesson(ctx);
       else if ((act === 'ls-back' || act === 'ls-quit') && RL) RL.back();   // ls-quit: leave a relearn midway (resumable)
+      else if (act === 'st-pick') orderPick(+el.dataset.i);
+      else if (act === 'st-unpick') orderUnpick(+el.dataset.k);
+      else if (act === 'st-reset') orderReset();
+      else if (act === 'st-line') toggleLine(+el.dataset.n);
+      else if (act === 'st-check') check();
     };
     ctx.keys = e => {
+      const w = now && now.st && !now.res ? now : null;   // a hands-on step waiting for its answer
+      if (w && w.st.type === 'order') {
+        if (e.key === 'Backspace') { if (w.pick.length) { e.preventDefault(); orderUnpick(w.pick.length - 1, true); } return; }
+        if (/^[1-9]$/.test(e.key)) { const i = pool(w)[+e.key - 1]; if (i != null) { e.preventDefault(); orderPick(i, true); } return; }
+      }
+      if (w && w.st.type === 'tapline' && /^[1-9]$/.test(e.key)) { e.preventDefault(); toggleLine(+e.key, true); return; }
       if (/^[1-9]$/.test(e.key) && now && now.it && now.picked < 0) { e.preventDefault(); pick(+e.key - 1); return; }
       if (e.key === 'r' || e.key === 'R') {
         const b = ctx.el.querySelector('[data-act="ls-again"]');
@@ -860,7 +1002,7 @@
         return;
       }
       if ((e.key !== 'Enter' && e.key !== ' ') || (e.target && e.target.closest && e.target.closest('button, a, summary'))) return;
-      const b = ctx.el.querySelector('[data-act="ls-flip"], [data-act="ls-go"], [data-act="next"], [data-act="ls-back"]');
+      const b = ctx.el.querySelector('[data-act="ls-flip"], [data-act="ls-go"], [data-act="st-check"]:not([disabled]), [data-act="next"], [data-act="ls-back"]');
       if (b) { e.preventDefault(); b.click(); }
     };
 
@@ -876,7 +1018,7 @@
       }
       norm();
       ctx.save();
-      const track = L.track || trackOfId(L.id);
+      const track = L.track || trackOfId(L.id), stepsIn = loadSteps(track);   // both files at once: one round trip less
       loadTrack(track).then(ok => {
         if (!ctx.alive()) return;
         l = ok ? App.lessons().find(x => x.id === L.id) : null;   // App.lessons(): body with its refs section
@@ -884,14 +1026,27 @@
         if (!RL && fastNet()) { const b = bossOf(l); if (b.topic) App.needTopics([b.topic]); }   // part 3's question file, early on a good network
         cards = splitCards(l.body);
         as = assignChecks(cards, l.check || []);
-        steps = deck(cards, as, L.again);
-        show();
+        // the track's hands-on steps (optional file): attached to the cards once per level, then saved. A level already
+        // under way gets none (its saved pos counts a deck without them); at the first card with the file missing
+        // (offline) nothing is fixed, so a reload there can still get them.
+        stepsIn.then(got => {
+          if (!ctx.alive()) return;
+          if (obj(L.sp)) sp = L.sp;
+          else if (L.pos > 0 || L.done) { sp = L.sp = { byCard: {}, tail: [] }; ctx.save(); }
+          else {
+            sp = attachSteps(cards, (window.LESSON_STEPS || []).filter(s => s && s.lesson === L.id));
+            if (got) { L.sp = sp; ctx.save(); }
+          }
+          steps = deck(cards, as, L.again, sp);
+          show();
+        });
       });
     });
 
     function norm() {
       ['read', 'again'].forEach(k => { if (!Array.isArray(L[k])) L[k] = []; });
-      if (!obj(L.ans)) L.ans = {};
+      ['ans', 'sa'].forEach(k => { if (!obj(L[k])) L[k] = {}; });
+      if (L.sp !== undefined) L.sp = cleanSp(L.sp);   // undefined: not fixed yet (the first show does it)
       const h = Math.floor(+L.hearts);
       L.hearts = h >= 0 && h <= HEARTS ? h : HEARTS;
       ['pos', 'combo', 'xp'].forEach(k => { L[k] = Math.max(0, Math.floor(+L[k]) || 0); });
@@ -912,6 +1067,10 @@
     }
     const head = ci => cards[ci].heading || l.title;   // the intro card is named after the lesson
     const cardOf = qi => { for (const k in as.byCard) if (as.byCard[k].indexOf(qi) >= 0) return +k; return -1; };
+    // a hands-on step of this lesson, still in window.LESSON_STEPS and valid (the steps file can change between visits)
+    const stepOf = id => (window.LESSON_STEPS || []).find(x => x && x.id === id && x.lesson === L.id && stepOk(x)) || null;
+    const stepCard = id => { for (const k in sp.byCard) if (sp.byCard[k].indexOf(id) >= 0) return +k; return -1; };
+    const pool = w => w.perm.filter(i => w.pick.indexOf(i) < 0);   // an order step's lines not placed yet, as shown
     function heartsHtml() {
       return '<span class="pl-hearts" role="img" aria-label="' + esc(t('ls.hearts', { n: L.hearts })) + '">' +
         Array.from({ length: HEARTS }, (x, k) => '<i class="' + (k < L.hearts ? 'on' : 'off') + '">♥</i>').join('') + '</span>';
@@ -925,30 +1084,53 @@
         '<div class="progress pl-ls-bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + n + '" aria-valuenow="' + i +
           '" aria-label="' + esc(t('ls.progress', { i, n })) + '"><i class="accent" style="width:' + (n ? Math.round(i / n * 100) : 100) + '%"></i></div>';
     }
+    const optsHtml = it => '<div class="pl-opts">' + it.options.map((o, j) => '<button type="button" class="btn pl-opt" data-act="opt" data-opt="' + j + '"><b>' +
+      String.fromCharCode(65 + j) + '.</b> <span>' + inl(o) + '</span></button>').join('') + '</div>';
+    // after an answer (check question or step): right / wrong, the XP it paid, its explanation, the way on
+    const verdictHtml = (r, explain) => '<p class="pl-rv-res"><b>' + esc(t(r.ok ? 'rv.right' : 'rv.wrong')) + '</b>' +
+        (r.gain ? ' <span class="badge accent">' + esc(t('rv.xp', { n: r.gain })) + '</span>' : '') + '</p>' +
+      (explain ? '<div class="md">' + App.md(explain) + '</div>' : '') +
+      (r.lost && !L.hearts ? '<p class="pl-note pl-warn" role="status">' + esc(t('ls.noHearts')) + '</p>' : '') +
+      '<div class="row"><button type="button" class="btn primary" data-act="ls-go">' + esc(t('rv.next')) + ' <kbd>Enter</kbd></button></div>';
+    const checkBtn = ready => '<button type="button" class="btn primary" data-act="st-check"' + (ready ? '' : ' disabled') + '>' +
+      esc(t('ls.stCheck')) + ' <kbd>Enter</kbd></button>';
     function skip() { L.pos++; ctx.save(); show(); }   // a step the content no longer has, or answered before a reload
     function show() {
       if (L.done || L.pos >= steps.length) { finish(); return; }
       const s = steps[L.pos];
       if (!now || now.pos !== L.pos) now = { pos: L.pos, flip: false, it: null, picked: -1 };
+      if (s.s != null) {   // a hands-on step (spec 5.5)
+        const st = stepOf(s.s);
+        if (!st || L.sa[s.s] != null) { skip(); return; }
+        if (!now.st) {
+          Object.assign(now, { st, pick: [], sel: [], vals: [], right: [], res: null,
+            perm: st.type === 'order' ? orderShuffle(st.lines.length, st.id) : [] });
+          if (st.type === 'predict') now.it = quizItem({ q: st.prompt, options: st.options, answer: st.answer, explain: st.explain });
+        }
+        renderStep();
+        focusFirst();
+        return;
+      }
       if (s.q != null) {
         const c = (l.check || [])[s.q];
         if (!c || L.ans[s.q] != null) { skip(); return; }
         const it = now.it || (now.it = quizItem(c)), ci = cardOf(s.q);
         ctx.el.innerHTML = '<div class="pl-ls-top">' + hud() + '</div>' +
           '<p class="pl-ls-qh">' + esc(ci < 0 ? t('ls.qTail') : t('ls.q', { h: plain(head(ci)) })) + '</p>' +
-          '<div class="md pl-q">' + App.md(it.q) + '</div>' +
-          '<div class="pl-opts">' + it.options.map((o, j) => '<button type="button" class="btn pl-opt" data-act="opt" data-opt="' + j + '"><b>' +
-            String.fromCharCode(65 + j) + '.</b> <span>' + inl(o) + '</span></button>').join('') + '</div>' +
+          '<div class="md pl-q">' + App.md(it.q) + '</div>' + optsHtml(it) +
           '<div class="pl-explain"></div>' +
           '<p class="muted small pl-kbd">' + t('rv.kbd') + '</p>' + quitHtml();
         return;
       }
       const ci = s.c, card = cards[ci];
       if (!card) { skip(); return; }
-      // the recall action: a card with its own check question is read, then asked; any other card shows its heading
-      // first, the player recalls, flips, then "Nắm rồi" / "Đọc lại" (once). The extra (refs) card has none.
-      const hasQ = !s.again && (as.byCard[ci] || []).length > 0, open = card.extra || hasQ || now.flip;
-      const canAgain = !card.extra && !hasQ && !s.again && L.again.indexOf(ci) < 0;
+      // the recall action: a card with its own hands-on steps or check question is read, then played / asked; any
+      // other card shows its heading first, the player recalls, flips, then "Nắm rồi" / "Đọc lại" (once). The extra
+      // (refs) card has none.
+      const hasQ = !s.again && (as.byCard[ci] || []).length > 0;
+      const hasS = !s.again && (sp.byCard[ci] || []).some(id => L.sa[id] == null && stepOf(id));
+      const open = card.extra || hasQ || hasS || now.flip;
+      const canAgain = !card.extra && !hasQ && !hasS && !s.again && L.again.indexOf(ci) < 0;
       const h = head(ci);
       ctx.el.innerHTML = '<div class="pl-ls-top">' + hud() + '</div>' +
         '<article class="pl-card' + (card.extra ? ' is-extra' : '') + '">' +
@@ -958,51 +1140,238 @@
             : '<p class="pl-recall">' + esc(t('ls.recall')) + '</p>') +
         '</article>' +
         '<div class="row pl-ls-act">' + (open
-          ? '<button type="button" class="btn primary" data-act="ls-go">' + esc(t(hasQ ? 'ls.check' : card.extra ? 'rv.next' : 'ls.got')) + ' <kbd>Enter</kbd></button>' +
+          ? '<button type="button" class="btn primary" data-act="ls-go">' + esc(t(hasS ? 'ls.try' : hasQ ? 'ls.check' : card.extra ? 'rv.next' : 'ls.got')) + ' <kbd>Enter</kbd></button>' +
             (canAgain ? '<button type="button" class="btn" data-act="ls-again">' + esc(t('ls.again')) + ' <kbd>R</kbd></button>' : '')
           : '<button type="button" class="btn primary" data-act="ls-flip">' + esc(t('ls.flip')) + ' <kbd>Space</kbd></button>') + '</div>' +
         '<p class="muted small pl-kbd">' + (open ? t(canAgain ? 'ls.kbdBack' : 'partKbd') : t('ls.kbdFront')) + '</p>' + quitHtml();
       const b = ctx.el.querySelector('[data-act="ls-go"], [data-act="ls-flip"]');
       if (b) b.focus({ preventScroll: true });
     }
-    // XP.cardQ × combo for a right answer (relearn: relearnGain); a wrong one costs a heart (none left: the player still goes on)
-    function pick(j) {
-      const s = steps[L.pos], q = now;
-      if (!s || s.q == null || !q || !q.it || q.picked >= 0 || L.ans[s.q] != null || !(j >= 0 && j < q.it.options.length)) return;
-      q.picked = j;
-      const ok = j === q.it.answer, lost = !ok && L.hearts > 0;
+
+    // ---------- hands-on steps: predict (options, as a check question) / order / tapline / blank ----------
+    // now = {st (the step), it (predict: its quizItem), picked, perm (order: shown position → line), pick (order: the
+    // lines placed, in the player's order), sel (tapline: the lines selected), vals / right (blank: the typed values and
+    // each hole's grade), res (once answered: {ok, gain, lost})}. Answered = L.sa[id] set: a reload skips the step.
+    function renderStep() {
+      const w = now, st = w.st, res = w.res, ci = stepCard(st.id);
+      let body, kbd = t('partKbd');
+      if (st.type === 'predict') { body = (st.code ? codeHtml(st.code) : '') + optsHtml(w.it); if (!res) kbd = t('rv.kbd'); }
+      else if (st.type === 'order') { body = orderHtml(w); if (!res) kbd = t('ls.kbdOrder'); }
+      else if (st.type === 'tapline') { body = taplineHtml(w); if (!res) kbd = t('ls.kbdTap'); }
+      else { body = blankHtml(w); if (!res) kbd = t('ls.kbdBlank'); }
+      ctx.el.innerHTML = '<div class="pl-ls-top">' + hud() + '</div>' +
+        '<div class="pl-st" data-step="' + esc(st.id) + '" tabindex="-1">' +
+          '<p class="pl-ls-qh">' + esc(ci < 0 ? t('ls.stTail') : t('ls.st', { h: plain(head(ci)) })) +
+            ' <span class="badge pl-st-type">' + esc(t('ls.type.' + st.type)) + '</span></p>' +
+          '<div class="md pl-q">' + App.md(st.prompt) + '</div>' + body +
+          '<div class="pl-explain">' + (res && st.type !== 'predict' ? verdictHtml(res, st.explain) : '') + '</div>' +
+        '</div>' +
+        '<p class="muted small pl-kbd">' + kbd + '</p>' + quitHtml();
+      if (st.type === 'blank' && !res) wireHoles(w);
+    }
+    function focusOn(sel) { const b = ctx.el.querySelector(sel); if (b) b.focus({ preventScroll: true }); }
+    // a step on screen: the step itself (answered: the way on). Never an answer control: the Enter that opened the step
+    // (held, or pressed twice as on a recall card) would then answer it (predict: option A, a heart), pick or toggle a
+    // line; and a focused hole would open the phone keyboard over the prompt.
+    function focusFirst() { focusOn(now && now.res ? '[data-act="ls-go"]' : '.pl-st'); }
+    // order: the player's list (tap an entry to send it back), the lines left (tap to place), "Kiểm tra" once all are
+    // placed; answered: each place marked right/wrong, and the right order when it was wrong
+    function orderHtml(w) {
+      const st = w.st, res = w.res, left = pool(w);
+      const h = '<p class="pl-st-lbl" id="pl-st-a">' + esc(t('ls.orderYours')) + '</p>' + (w.pick.length
+        ? '<ol class="pl-st-ans" aria-labelledby="pl-st-a">' + w.pick.map((oi, k) => '<li><button type="button" class="btn pl-st-line' +
+            (res ? (oi === k ? ' ok' : ' bad') + '" disabled>' + markHtml(oi === k)
+              : '" data-act="st-unpick" data-k="' + k + '" aria-label="' + esc(t('ls.orderBack', { line: plain(st.lines[oi]) })) + '">') +
+            '<span>' + inl(st.lines[oi]) + '</span></button></li>').join('') + '</ol>'
+        : '<p class="pl-st-empty">' + esc(t('ls.orderEmpty')) + '</p>');
+      if (res) {
+        return h + (res.ok ? '' : '<p class="pl-st-lbl">' + esc(t('ls.orderRight')) + '</p><ol class="pl-st-sol">' +
+          st.lines.map(x => '<li>' + inl(x) + '</li>').join('') + '</ol>');
+      }
+      return h + (left.length ? '<p class="pl-st-lbl" id="pl-st-p">' + esc(t('ls.orderPool')) + '</p>' +
+          '<div class="pl-st-pool" role="group" aria-labelledby="pl-st-p">' + left.map((oi, k) => '<button type="button" class="btn pl-st-line" ' +
+            'data-act="st-pick" data-i="' + oi + '"><b class="pl-st-no">' + (k + 1) + '</b><span>' + inl(st.lines[oi]) + '</span></button>').join('') + '</div>' : '') +
+        '<div class="row pl-ls-act">' + checkBtn(!left.length) +
+          (w.pick.length ? '<button type="button" class="btn" data-act="st-reset">' + esc(t('ls.stReset')) + '</button>' : '') + '</div>';
+    }
+    // tapline: every code line a toggle; "Kiểm tra" with exactly bad.length lines selected; answered: the bad lines
+    // marked right, the wrong picks marked wrong
+    function taplineHtml(w) {
+      const st = w.st, res = w.res, n = st.bad.length;
+      return (res ? '' : '<p class="muted small pl-st-hint">' + esc(t('ls.tapN', { n, k: w.sel.length })) + '</p>') +
+        '<div class="pl-st-lines" role="group" aria-label="' + esc(t('ls.codeLines')) + '">' + st.code.split('\n').map((ln, i) => {
+          const k = i + 1, on = w.sel.indexOf(k) >= 0, bad = st.bad.indexOf(k) >= 0;
+          return '<button type="button" class="btn pl-st-tl' + (res ? (bad ? ' ok' : on ? ' bad' : '') : '') + '" data-act="st-line" data-n="' + k +
+            '" aria-pressed="' + on + '"' + (res ? ' disabled' : '') + '><span class="pl-st-no">' + k + '</span>' +
+            (res && (bad || on) ? markHtml(bad, bad ? 'ls.mkBad' : 'ls.mkWrong') : '') + '<code>' + App.highlight(ln, 'java') + '</code></button>';
+        }).join('') + '</div>' +
+        (res ? '' : '<div class="row pl-ls-act">' + checkBtn(w.sel.length === n) + '</div>');
+    }
+    // blank: the code with an input per ___; "Kiểm tra" once every hole is filled; answered: each hole marked, the
+    // first accepted answer beside a wrong one
+    function blankHtml(w) {
+      const st = w.st, res = w.res, parts = st.code.split('___');
+      const code = parts.map((p, k) => {
+        if (k === parts.length - 1) return App.highlight(p, 'java');
+        const acc = st.blanks[k], ok = !!(res && w.right[k]);
+        const size = Math.min(24, Math.max(3, ...acc.map(a => a.length)) + 1);   // the longest answer, capped for 360px
+        return App.highlight(p, 'java') + '<input type="text" class="input pl-st-hole' + (res ? (ok ? ' ok' : ' bad') : '') + '" data-hole="' + k +
+          '" size="' + size + '" value="' + esc(w.vals[k] || '') + '" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"' +
+          ' aria-label="' + esc(t('ls.hole', { n: k + 1 })) + '"' + (res ? ' disabled' : '') + '>' +
+          (res ? markHtml(ok) + (ok ? '' : '<span class="pl-st-fix">' + esc(acc[0]) + '</span>') : '');
+      }).join('');
+      // answered with a wrong hole: its right answer also under the box (beside the hole it can sit past the right edge)
+      const fix = res && !res.ok ? st.blanks.map((b, k) => (w.right[k] ? '' : '<li>' + esc(t('ls.hole', { n: k + 1 })) + ': <code>' + esc(b[0]) +
+        '</code></li>')).join('') : '';
+      return '<div class="md pl-st-code"><pre class="code pl-st-blank" data-lang="java"><code>' + code + '</code></pre></div>' +
+        (fix ? '<p class="pl-st-lbl">' + esc(t('ls.holeFix')) + '</p><ul class="pl-st-sol">' + fix + '</ul>' : '') +
+        (res ? '' : '<div class="row pl-ls-act">' + checkBtn(st.blanks.every((b, k) => normBlank(w.vals[k]) !== '')) + '</div>');
+    }
+    // App.onKey ignores keys typed in an input: the holes get their own listeners (Enter: the next empty hole, or check)
+    function wireHoles(w) {
+      const holes = Array.from(ctx.el.querySelectorAll('[data-hole]'));
+      const empty = h => normBlank(h.value) === '';
+      holes.forEach((h, k) => {
+        if (!h.addEventListener) return;
+        h.addEventListener('input', () => {
+          if (now !== w || w.res) return;
+          w.vals[k] = h.value;
+          const b = ctx.el.querySelector('[data-act="st-check"]');
+          if (b) b.disabled = holes.some(empty);
+        });
+        h.addEventListener('keydown', e => {
+          if (e.key !== 'Enter' || e.isComposing || now !== w || w.res) return;
+          e.preventDefault();
+          const nx = holes.slice(k + 1).concat(holes.slice(0, k)).find(empty);
+          if (nx) nx.focus(); else if (!empty(h)) check();
+        });
+      });
+    }
+    // byKey (a digit / Backspace shortcut): focus stays off the line buttons, so the Enter the hint promises checks
+    // instead of natively clicking the line in focus (placing, removing or toggling one more)
+    function orderPick(i, byKey) {
+      const w = now, st = w && w.st;
+      if (!st || st.type !== 'order' || w.res || !(i >= 0 && i < st.lines.length) || w.pick.indexOf(i) >= 0) return;
+      const k = pool(w).indexOf(i);
+      w.pick.push(i);
+      renderStep();
+      // all placed: "Kiểm tra"; else the line now at the same place of the pool, else the last one
+      const left = ctx.el.querySelectorAll('[data-act="st-pick"]'), b = !left.length ? ctx.el.querySelector('[data-act="st-check"]')
+        : byKey ? ctx.el.querySelector('.pl-st') : left[Math.min(k, left.length - 1)];
+      if (b) b.focus({ preventScroll: true });
+    }
+    function orderUnpick(k, byKey) {
+      const w = now, st = w && w.st;
+      if (!st || st.type !== 'order' || w.res || !(k >= 0 && k < w.pick.length)) return;
+      w.pick.splice(k, 1);
+      renderStep();
+      const back = ctx.el.querySelectorAll('[data-act="st-unpick"]');
+      const b = byKey ? ctx.el.querySelector('.pl-st') : back[Math.min(k, back.length - 1)] || ctx.el.querySelector('[data-act="st-pick"]');
+      if (b) b.focus({ preventScroll: true });
+    }
+    function orderReset() {
+      const w = now;
+      if (!w || !w.st || w.st.type !== 'order' || w.res || !w.pick.length) return;
+      w.pick = [];
+      renderStep();
+      focusFirst();
+    }
+    function toggleLine(n, byKey) {
+      const w = now, st = w && w.st;
+      if (!st || st.type !== 'tapline' || w.res || !(n >= 1 && n <= st.code.split('\n').length)) return;
+      const i = w.sel.indexOf(n);
+      if (i >= 0) w.sel.splice(i, 1); else w.sel.push(n);
+      renderStep();
+      // as many lines as bad ones: "Kiểm tra" (Enter checks); else the line toggled (by key: the step)
+      focusOn(w.sel.length === st.bad.length ? '[data-act="st-check"]' : byKey ? '.pl-st' : '[data-act="st-line"][data-n="' + n + '"]');
+    }
+    // "Kiểm tra" of an order / tapline / blank step (predict answers through pick)
+    function check() {
+      const s = steps[L.pos], w = now, st = w && w.st;
+      if (!s || s.s == null || !st || st.id !== s.s || w.res || L.sa[s.s] != null) return;
+      let ok;
+      if (st.type === 'order') {
+        if (w.pick.length !== st.lines.length) return;
+        ok = orderRight(w.pick, st.lines.length);
+      } else if (st.type === 'tapline') {
+        if (w.sel.length !== st.bad.length) return;
+        ok = taplineRight(st, w.sel);
+      } else if (st.type === 'blank') {
+        const holes = Array.from(ctx.el.querySelectorAll('[data-hole]')), v = holes.length ? holes.map(h => String(h.value)) : w.vals;
+        if (st.blanks.some((b, k) => normBlank(v[k]) === '')) return;
+        w.vals = v.slice(0, st.blanks.length);
+        w.right = blankRight(st, w.vals);
+        ok = w.right.every(Boolean);
+      } else return;
+      w.res = settle(ok, () => { L.sa[st.id] = ok; });
+      renderStep();
+      const b = ctx.el.querySelector('[data-act="ls-go"]');
+      if (b) b.focus();
+    }
+    // grade an answer (check question or step), as spec 5.2: right → combo + XP.cardQ × combo (relearn: relearnGain),
+    // wrong → combo 0 and a heart (none left: the player still goes on). record() writes the answer; saved BEFORE the
+    // award, so a reload never pays twice.
+    function settle(ok, record) {
+      const lost = !ok && L.hearts > 0;
       let gain = 0;
-      L.ans[s.q] = ok;
+      record();
       if (ok) { L.combo++; gain = Math.round(G.XP.cardQ * comboMult(L.combo)); } else { L.combo = 0; if (lost) L.hearts--; }
       if (RL) gain = relearnGain({ gain, paid: L.xp, asked: RL.asked, reviewX: RL.reviewX, status: App.store.getStatus(L.id), due: App.store.isDue(L.id) }, G.XP);
       L.xp += gain; ctx.ses.xp += gain;
       ctx.save();
       if (gain) G.award(gain);
+      return { ok, gain, lost };
+    }
+    // an option of a check question or of a predict step (click or keys 1-4)
+    function pick(j) {
+      const s = steps[L.pos], q = now;
+      if (!s || !q || !q.it || q.picked >= 0 || !(j >= 0 && j < q.it.options.length)) return;
+      if (s.q != null ? L.ans[s.q] != null : !(s.s != null && q.st && L.sa[s.s] == null)) return;
+      q.picked = j;
+      const ok = j === q.it.answer, r = settle(ok, () => { if (s.q != null) L.ans[s.q] = ok; else L.sa[s.s] = ok; });
+      if (s.s != null) q.res = r;
       ctx.el.querySelector('.pl-ls-top').innerHTML = hud();
       ctx.el.querySelectorAll('[data-opt]').forEach((b, k) => {
         b.disabled = true; b.classList.toggle('ok', k === q.it.answer); b.classList.toggle('bad', k === j && !ok);
       });
-      ctx.el.querySelector('.pl-explain').innerHTML = '<p class="pl-rv-res"><b>' + esc(t(ok ? 'rv.right' : 'rv.wrong')) + '</b>' +
-          (gain ? ' <span class="badge accent">' + esc(t('rv.xp', { n: gain })) + '</span>' : '') + '</p>' +
-        (q.it.explain ? '<div class="md">' + App.md(q.it.explain) + '</div>' : '') +
-        (lost && !L.hearts ? '<p class="pl-note pl-warn" role="status">' + esc(t('ls.noHearts')) + '</p>' : '') +
-        '<div class="row"><button type="button" class="btn primary" data-act="ls-go">' + esc(t('rv.next')) + ' <kbd>Enter</kbd></button></div>';
+      ctx.el.querySelector('.pl-explain').innerHTML = verdictHtml(r, q.it.explain);
       ctx.el.querySelector('[data-act="ls-go"]').focus();
     }
-    // leave the step on screen: a card read for the first time pays XP.card; "Đọc lại" sends it to the back once
+    // leave the item on screen: a card read for the first time pays XP.card; "Đọc lại" sends it to the back once; a
+    // question or step only once answered
     function go(again) {
       const s = steps[L.pos];
-      if (!s || (s.q != null && L.ans[s.q] == null)) return;
+      if (!s || (s.q != null && L.ans[s.q] == null) || (s.s != null && L.sa[s.s] == null)) return;
       let paid = 0;
-      if (s.q == null && cards[s.c] && !cards[s.c].extra) {
+      if (s.c != null && cards[s.c] && !cards[s.c].extra) {
         if (L.read.indexOf(s.c) < 0) { L.read.push(s.c); paid = RL ? 0 : G.XP.card; L.xp += paid; ctx.ses.xp += paid; }
-        if (again && !s.again && L.again.indexOf(s.c) < 0) { L.again.push(s.c); steps = deck(cards, as, L.again); }   // inserted after pos
+        if (again && !s.again && L.again.indexOf(s.c) < 0) { L.again.push(s.c); steps = deck(cards, as, L.again, sp); }   // inserted after pos
       }
       L.pos++;
       ctx.save();
       if (paid) G.award(paid);
       show();
       if (ctx.el.getBoundingClientRect().top < 0) ctx.el.scrollIntoView({ block: 'start' });
+    }
+    // a missed check question / step in the level summary, with its right answer
+    const checkWrongHtml = c => '<li><div class="md">' + App.md(c.q) + '</div><p><b>' + esc(t('ls.answer')) + '</b> ' + inl((c.options || [])[c.answer]) + '</p>' +
+      (c.explain ? '<div class="md">' + App.md(c.explain) + '</div>' : '') + '</li>';
+    function stepWrongHtml(st) {
+      const A = '<b>' + esc(t('ls.answer')) + '</b>';
+      let ans;
+      if (st.type === 'predict') ans = (st.code ? codeHtml(st.code) : '') + '<p>' + A + ' ' + inl(st.options[st.answer]) + '</p>';
+      else if (st.type === 'order') ans = '<p>' + A + '</p><ol class="pl-st-sol">' + st.lines.map(x => '<li>' + inl(x) + '</li>').join('') + '</ol>';
+      else if (st.type === 'tapline') {
+        const lines = st.code.split('\n');
+        ans = '<p>' + A + '</p><ul class="pl-st-sol">' + st.bad.slice().sort((a, b) => a - b).map(n =>
+          '<li>' + esc(t('ls.lineN', { n })) + ': <code>' + esc(lines[n - 1].trim()) + '</code></li>').join('') + '</ul>';
+      } else {
+        const parts = st.code.split('___');
+        ans = '<p>' + A + '</p><div class="md pl-st-code"><pre class="code" data-lang="java"><code>' + parts.map((p, k) => App.highlight(p, 'java') +
+          (k < parts.length - 1 ? '<mark class="pl-st-fill">' + esc(st.blanks[k][0]) + '</mark>' : '')).join('') + '</code></pre></div>';
+      }
+      return '<li><p class="pl-st-wt"><span class="badge">' + esc(t('ls.type.' + st.type)) + '</span></p><div class="md">' + App.md(st.prompt) + '</div>' +
+        ans + (st.explain ? '<div class="md">' + App.md(st.explain) + '</div>' : '') + '</li>';
     }
     // end of the level: the lesson is learned (SRS schedules its review), +XP.newLesson the first time, +XP.noHeart
     // (relearn: known again, no bonus)
@@ -1018,20 +1387,20 @@
         if (e.known) G.setStatus(L.id, 'known');
         if (b) G.award(b);
       }
-      const B = obj(L.bonus) ? L.bonus : {}, qs = steps.filter(s => s.q != null && l.check[s.q]).map(s => s.q);
-      const wrong = qs.filter(qi => L.ans[qi] === false), right = qs.filter(qi => L.ans[qi] === true).length;
+      // the answers, in play order: check questions, and the steps answered that are still in window.LESSON_STEPS
+      const B = obj(L.bonus) ? L.bonus : {}, res = s => (s.q != null ? L.ans[s.q] : L.sa[s.s]);
+      const asked = steps.filter(s => (s.q != null ? !!l.check[s.q] : s.s != null && L.sa[s.s] != null && !!stepOf(s.s)));
+      const wrong = asked.filter(s => res(s) === false), right = asked.filter(s => res(s) === true).length;
       ctx.el.innerHTML = '<h2 class="pl-rv-h">✅ ' + esc(t(RL ? 'rv.relearnDone' : 'ls.done', { title: l.title })) + '</h2>' +
         '<p class="pl-rv-res"><span class="badge">' + esc(t('ls.cards', { n: cards.filter(c => !c.extra).length })) + '</span>' +
-          (qs.length ? '<span class="badge ' + (wrong.length ? 'warn' : 'ok') + '">' + esc(t('ls.right', { r: right, n: qs.length })) + '</span>' : '') +
+          (asked.length ? '<span class="badge ' + (wrong.length ? 'warn' : 'ok') + '">' + esc(t('ls.right', { r: right, n: asked.length })) + '</span>' : '') +
           heartsHtml() + '</p>' +
         '<p class="pl-rv-xp">' + (B.n ? '<span class="badge ok">' + esc(t('ls.bonusNew', { n: B.n })) + '</span>' : '') +
           (B.h ? '<span class="badge ok">' + esc(t('ls.bonusHeart', { n: B.h })) + '</span>' : '') +
           '<span class="badge accent">' + esc(t('ls.xp', { n: L.xp })) + '</span></p>' +
-        (wrong.length ? '<h3 class="pl-ls-wh">' + esc(t('ls.wrongTitle')) + '</h3><ol class="pl-ls-wrong">' + wrong.map(qi => {
-          const c = l.check[qi];
-          return '<li><div class="md">' + App.md(c.q) + '</div><p><b>' + esc(t('ls.answer')) + '</b> ' + inl((c.options || [])[c.answer]) + '</p>' +
-            (c.explain ? '<div class="md">' + App.md(c.explain) + '</div>' : '') + '</li>';
-        }).join('') + '</ol>' : qs.length ? '<p class="pl-rv-clean">' + esc(t('ls.allRight')) + '</p>' : '') +
+        (wrong.length ? '<h3 class="pl-ls-wh">' + esc(t('ls.wrongTitle')) + '</h3><ol class="pl-ls-wrong">' +
+            wrong.map(s => (s.q != null ? checkWrongHtml(l.check[s.q]) : stepWrongHtml(stepOf(s.s)))).join('') + '</ol>'
+          : asked.length ? '<p class="pl-rv-clean">' + esc(t('ls.allRight')) + '</p>' : '') +
         ((l.exercises || []).length ? '<p class="pl-rv-code"><span aria-hidden="true">💻</span> <a href="#/learn/' + esc(encodeURIComponent(l.id)) + '">' +
           esc(t('ls.code')) + '</a></p>' : '') +
         '<div class="row">' + endBtn() + '</div>' +
@@ -1271,10 +1640,11 @@
     G.markSeen(fresh);
     prefetchTomorrow();
   }
-  // when the browser is idle: tomorrow's lesson file, so the service worker has it cached (never on Save-Data)
+  // when the browser is idle: tomorrow's lesson file and its steps file, so the service worker has them cached (never
+  // on Save-Data)
   function prefetchTomorrow() {
     if (conn().saveData) return;
-    const g = gen, run = () => { const r = g === gen && App.game.nextLesson(); if (r) loadTrack(r.lesson.track); };
+    const g = gen, run = () => { const r = g === gen && App.game.nextLesson(); if (r) { loadTrack(r.lesson.track); loadSteps(r.lesson.track); } };
     if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 10000 }); else setTimeout(run, 3000);
   }
 

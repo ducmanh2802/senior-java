@@ -418,5 +418,15 @@ Mỗi bài mô phỏng một **bug nghiêm trọng trên production** của mộ
 ## 19. Màn chơi thật: `window.LESSON_STEPS` (`js/data/steps-*.js`)
 
 Schema (spec 5.5): `{id, lesson, heading, type, prompt, explain}` + theo type:
-`predict {code?, options[4], answer}`, `order {lines[3..8]}`, `tapline {code, bad[1..2]}`, `blank {code, blanks[][]}`.
-Validator `scripts/check-steps.js` (gọi từ validate.js) kiểm tra schema, lesson tồn tại, heading có trong body (cảnh báo), không backtick/`${`, đáp án predict rải đều (cảnh báo >40% cùng chỉ số), id tăng dần. Manifest group `st:steps-<track>.js` sinh tự động như `l:`.
+`predict {code?, options[4], answer 0..3}`, `order {lines[3..8]}` (đúng thứ tự, app tự trộn), `tapline {code, bad[1..2]}` (số dòng 1-based theo `code.split('\n')`), `blank {code, blanks[][]}` (mỗi ô `___` một mảng đáp án chấp nhận). Không thêm field nào khác, kể cả field của type khác.
+
+Luật khi chơi (`js/views/play.js`, `#/play` phần 2):
+- Step gắn vào thẻ **đầu tiên** có tiêu đề **trùng nguyên văn** `heading` (dòng `### ` bỏ `### `, `''` = đoạn mở đầu trước `###` đầu tiên). Không khớp → step "mồ côi", chơi sau thẻ cuối.
+- Step sai schema bị bỏ qua lúc chơi (không hiện).
+- `blank`: ô đúng khi đáp án gõ vào khớp một đáp án chấp nhận sau khi bỏ mọi khoảng trắng và không phân biệt hoa thường.
+
+Validator `scripts/check-steps.js` (gọi từ validate.js; test `node scripts/test-steps.js`):
+- **Lỗi:** field lạ, type lạ, id không dạng `step-<track>-NNN` / trùng / không tăng dần **trong file** / track ≠ file `steps-<track>.js`, `lesson` không tồn tại hoặc thuộc track khác file, `heading` không phải string, `prompt`/`explain` rỗng, backtick hoặc `${` trong prompt/explain/code/options/lines/blanks, sai ràng buộc từng type (4 options không rỗng, không trùng; `answer` nguyên 0..3; 3–8 lines không rỗng, không có hai dòng giống nhau vì app chấm theo vị trí; `bad` 1–2 số khác nhau trong phạm vi dòng, không trỏ vào dòng trống (kể cả dòng rỗng sau `\n` cuối); số `___` = `blanks.length`, không có ≥ 4 dấu `_` liền nhau, đáp án không rỗng).
+- **Cảnh báo:** step mồ côi (heading không khớp thẻ nào, gồm `'📚 Tìm hiểu sâu hơn'`), file có ≥ 5 predict mà một chỉ số đáp án chiếm > 40%, field của type khác (tạm là cảnh báo vì dữ liệu cũ, xem `DOWNGRADED` trong check-steps.js).
+
+Manifest group `st:steps-<track>.js` sinh tự động như `l:`.

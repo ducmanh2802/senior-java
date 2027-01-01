@@ -51,6 +51,9 @@ jobs:
       - name: Trận tối view helpers (session, quiz items, .ics reminder, quick review queue/grade/rotating checks)
         run: node scripts/test-play.js
 
+      - name: Lesson steps validator (schema, ids per file, heading anchors, predict spread)
+        run: node scripts/test-steps.js
+
       - name: Supabase RLS attack tests (PGlite)
         run: node scripts/test-rls.mjs
 

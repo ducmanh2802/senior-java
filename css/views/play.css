@@ -155,6 +155,63 @@
 .view-play .pl-ls-wrong li { min-width: 0; overflow-wrap: anywhere; }
 .view-play .pl-ls-wrong p { margin: 6px 0; }
 
+/* ---------- part 2: hands-on steps (predict / order / tapline / blank); code scrolls inside its box at 360px ---------- */
+.view-play .pl-st { min-width: 0; }
+.view-play .pl-st:focus { outline: none; }   /* focused by script when a step opens (tabindex=-1), never a Tab stop */
+.view-play .pl-st-type { margin-left: 4px; vertical-align: middle; }
+.view-play .pl-st-code { min-width: 0; margin-top: 10px; }
+.view-play .pl-st-code pre { max-width: 100%; margin: 0; }
+.view-play .pl-st-lbl { margin: 12px 0 6px; color: var(--muted); font-size: var(--fs-sm); font-weight: 600; }
+.view-play .pl-st-empty {
+  margin: 0; padding: 12px; border: 1px dashed var(--border); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--muted);
+}
+.view-play .pl-st-ans, .view-play .pl-st-sol { margin: 0; padding-left: 1.6em; display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.view-play .pl-st-pool { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.view-play .pl-st-line {
+  width: 100%; min-width: 0; min-height: 44px; justify-content: flex-start; align-items: baseline; gap: 8px;
+  text-align: left; white-space: normal; overflow-wrap: anywhere;
+}
+.view-play .pl-st-line code, .view-play .pl-st-sol code {
+  font-family: var(--mono); font-size: .88em; background: var(--surface-2); border: 1px solid var(--border); padding: 0 4px; border-radius: 4px;
+}
+.view-play .pl-st-no { flex: none; min-width: 2ch; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+.view-play .pl-st-line.ok { border-color: var(--ok); background: var(--ok-soft); }
+.view-play .pl-st-line.bad { border-color: var(--bad); background: var(--bad-soft); }
+.view-play .pl-st-line:disabled, .view-play .pl-st-tl:disabled { cursor: default; opacity: 1; }
+.view-play .pl-st-mk { flex: none; font-weight: 700; }
+.view-play .ok > .pl-st-mk { color: var(--ok); }
+.view-play .bad > .pl-st-mk { color: var(--bad); }
+.view-play .pl-st-blank .pl-st-mk { margin: 0 2px; color: var(--code-text); }
+.view-play .pl-st-hint { margin: 10px 0 6px; }
+/* tapline: one toggle per code line, on the (always dark) code background; long lines scroll sideways in the box */
+.view-play .pl-st-lines {
+  min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; padding: 6px; border-radius: var(--radius-sm);
+  background: var(--code-bg); color: var(--code-text);
+}
+.view-play .pl-st-tl {
+  display: flex; width: max-content; min-width: 100%; min-height: 36px; justify-content: flex-start; gap: 10px; padding: 2px 8px;
+  border-color: transparent; background: transparent; color: inherit; font: 13px/1.5 var(--mono); text-align: left;
+}
+.view-play .pl-st-tl + .pl-st-tl { margin-top: 2px; }
+.view-play .pl-st-tl:hover { background: color-mix(in srgb, var(--accent) 18%, var(--code-bg)); border-color: transparent; }
+.view-play .pl-st-tl[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 30%, var(--code-bg)); }
+.view-play .pl-st-tl.ok { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 28%, var(--code-bg)); color: inherit; }
+.view-play .pl-st-tl.bad { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 28%, var(--code-bg)); color: inherit; }
+.view-play .pl-st-tl > .pl-st-mk { color: inherit; }
+.view-play .pl-st-tl .pl-st-no { color: inherit; opacity: .6; }
+.view-play .pl-st-tl code { white-space: pre; background: none; border: 0; padding: 0; font: inherit; color: inherit; }
+/* blank: an input per hole inside the code line (the line grows to the 40px input) */
+.view-play .pl-st-hole { display: inline-block; width: auto; height: 30px; margin: 1px 2px; padding: 0 6px; font-family: var(--mono); vertical-align: middle; }
+.view-play .pl-st-hole.ok { border-color: var(--ok); }
+.view-play .pl-st-hole.bad { border-color: var(--bad); text-decoration: line-through; }
+.view-play .pl-st-hole:disabled { opacity: 1; }
+/* inside the (always dark) code box: the right answer on an ok tint */
+.view-play .pl-st-fix, .view-play .pl-st-fill {
+  padding: 0 4px; border-radius: 4px; background: color-mix(in srgb, var(--ok) 40%, var(--code-bg)); color: var(--code-text); font-weight: 700;
+}
+.view-play .pl-st-fix { margin-left: 4px; }
+.view-play .pl-st-wt { margin: 0 0 4px; }
+
 /* ---------- part 3: interview boss ---------- */
 .view-play .pl-bs-q { font-weight: 600; }
 .view-play .pl-bs-l { display: block; margin: 12px 0 6px; font-weight: 600; }

@@ -4,9 +4,12 @@
  * localStorage, game quiz items (shuffle + answer remap, quizKeepOrder), the .ics reminder, part 1 (Ôn nhanh): the
  * review queue, the grade of a lesson and its 2 rotating check questions; part 2 (Màn mới theo thẻ): lesson body →
  * cards, check questions → cards, the play order, the combo multiplier; part 3 (Boss): the question, the self-grade,
- * the "Tóm tắt:" reference and the "Liên hệ phỏng vấn" fallback; "Học lại theo thẻ" XP, nights this week. Last, the
- * view itself on a minimal fake DOM with real lessons: home (week line, badges), part 1's relearn (XP, reload, leave
- * midway, session untouched), the track map. No browser, no network.
+ * the "Tóm tắt:" reference and the "Liên hệ phỏng vấn" fallback; "Học lại theo thẻ" XP, nights this week; the hands-on
+ * steps (spec 5.5): schema guard, steps to cards, the deck with steps, blank / order / tapline grading. Last, the view
+ * itself on a minimal fake DOM with real lessons: home (week line, badges), part 1's relearn (XP, reload, leave midway,
+ * session untouched), part 2's steps on a made-up lesson (pay, hearts, reload, saved sp, no steps file, relearn, focus
+ * and Enter after keys, wrong answers and their summary, skipped saved steps, escaping), the track map. No browser, no
+ * network.
  *   node scripts/test-play.js
  */
 'use strict';
@@ -308,6 +311,120 @@ test('relearnGain (T4811): failing a review then relearning never beats a clean 
   }
 });
 
+// ---------- hands-on steps (spec 5.5, AGENTS.md section 19): schema guard, cards, deck, grading ----------
+const ST = {
+  predict: { id: 'step-t-001', lesson: 'lesson-t-001', heading: 'A', type: 'predict', prompt: 'In ra gì?', code: 'System.out.println(1 + 1);',
+    options: ['2', '11', 'lỗi biên dịch', '1'], answer: 0, explain: 'x' },
+  order: { id: 'step-t-002', lesson: 'lesson-t-001', heading: 'B', type: 'order', prompt: 'Sắp xếp', lines: ['a', 'b', 'c'], explain: 'x' },
+  tapline: { id: 'step-t-003', lesson: 'lesson-t-001', heading: '', type: 'tapline', prompt: 'Dòng lỗi?', code: 'a\nb\nc\nd', bad: [2, 4], explain: 'x' },
+  blank: { id: 'step-t-004', lesson: 'lesson-t-001', heading: 'A', type: 'blank', prompt: 'Điền', code: 'map.___(k, v); map.___(k);',
+    blanks: [['put', 'PUT'], ['get', 'getOrDefault']], explain: 'x' },
+};
+const mod = (s, o) => Object.assign({}, s, o);
+
+test('stepOk: a valid step of each type (predict with or without code)', () => {
+  Object.keys(ST).forEach(k => assert.ok(P.stepOk(ST[k]), k));
+  const noCode = mod(ST.predict, {});
+  delete noCode.code;
+  assert.ok(P.stepOk(noCode), 'predict code is optional');
+  assert.ok(P.stepOk(mod(ST.order, { lines: ['1', '2', '3', '4', '5', '6', '7', '8'] })), '8 lines');
+  assert.ok(P.stepOk(mod(ST.tapline, { bad: [4] })), 'bad = the last line');
+});
+
+test('stepOk: broken steps are rejected (never shown)', () => {
+  const bad = {
+    'not an object': null, 'no id': mod(ST.order, { id: '' }), 'no prompt': mod(ST.order, { prompt: undefined }), 'unknown type': mod(ST.order, { type: 'quiz' }),
+    'predict 3 options': mod(ST.predict, { options: ['a', 'b', 'c'] }), 'predict empty option': mod(ST.predict, { options: ['a', ' ', 'c', 'd'] }),
+    'predict answer 4': mod(ST.predict, { answer: 4 }), 'predict answer 1.5': mod(ST.predict, { answer: 1.5 }),
+    'predict answer "1"': mod(ST.predict, { answer: '1' }), 'predict code not a string': mod(ST.predict, { code: 5 }),
+    'order 2 lines': mod(ST.order, { lines: ['a', 'b'] }), 'order 9 lines': mod(ST.order, { lines: '123456789'.split('') }),
+    'order empty line': mod(ST.order, { lines: ['a', '', 'c'] }), 'order no lines': mod(ST.order, { lines: 'a\nb\nc' }),
+    'tapline bad 0': mod(ST.tapline, { bad: [0] }), 'tapline bad past the code': mod(ST.tapline, { bad: [5] }),
+    'tapline bad twice the same': mod(ST.tapline, { bad: [2, 2] }), 'tapline no bad': mod(ST.tapline, { bad: [] }),
+    'tapline 3 bad': mod(ST.tapline, { bad: [1, 2, 3] }), 'tapline bad "2"': mod(ST.tapline, { bad: ['2'] }), 'tapline no code': mod(ST.tapline, { code: null }),
+    'blank 2 holes, 1 entry': mod(ST.blank, { blanks: [['put']] }), 'blank no hole': mod(ST.blank, { code: 'map.put(k, v);', blanks: [] }),
+    'blank empty entry': mod(ST.blank, { blanks: [['put'], []] }), 'blank entry not strings': mod(ST.blank, { blanks: [['put'], ['get', 3]] }),
+    'blank no code': mod(ST.blank, { code: undefined }),
+  };
+  Object.keys(bad).forEach(k => assert.strictEqual(P.stepOk(bad[k]), false, k));
+});
+
+const SCARDS = [{ heading: '', md: 'mở đầu' }, { heading: 'A', md: 'x' }, { heading: 'B', md: 'y' }, { heading: 'A', md: 'lặp tiêu đề' },
+  { heading: '📚 Tìm hiểu sâu hơn', md: '- link', extra: true }];
+const sAt = (id, heading, o) => mod(ST.order, Object.assign({ id, heading }, o));
+
+test('attachSteps: exact heading to the first such card, "" = intro, orphans and the refs card → tail, file order kept', () => {
+  const list = [sAt('s1', 'A'), sAt('s2', ''), sAt('s3', 'C'), sAt('s4', '📚 Tìm hiểu sâu hơn'), sAt('s5', 'B', { lines: ['x'] }),
+    sAt('s6', 'A'), sAt('s7', 'B '), sAt('s1', 'B'), sAt('s8', 'b')];
+  assert.deepStrictEqual(P.attachSteps(SCARDS, list), { byCard: { 0: ['s2'], 1: ['s1', 's6'] }, tail: ['s3', 's4', 's7', 's8'] });
+  // no intro card: a '' step is an orphan; nothing in → nothing out
+  assert.deepStrictEqual(P.attachSteps(SCARDS.slice(1), [sAt('s2', ''), sAt('s9', 'B')]), { byCard: { 1: ['s9'] }, tail: ['s2'] });
+  assert.deepStrictEqual(P.attachSteps(SCARDS, []), { byCard: {}, tail: [] });
+  assert.deepStrictEqual(P.attachSteps(null, null), { byCard: {}, tail: [] });
+});
+
+test('deck with steps: card, its steps, its question; re-read cards; orphan steps; tail questions; refs card last', () => {
+  const cards = P.splitCards('Mở đầu.\n\n' + SECTIONS + MORE);
+  const as = { byCard: { 1: [0], 3: [2] }, tail: [1] }, sp = { byCard: { 1: ['s-a', 's-b'], 2: ['s-c'], 4: ['s-x'] }, tail: ['s-t'] };
+  assert.deepStrictEqual(P.deck(cards, as, [2], sp), [{ c: 0 }, { c: 1 }, { s: 's-a' }, { s: 's-b' }, { q: 0 }, { c: 2 }, { s: 's-c' }, { c: 3 }, { q: 2 },
+    { c: 2, again: true }, { s: 's-t' }, { q: 1 }, { c: 4 }], 'a step on the refs card (4) is never played');
+  // without steps (or none attached): exactly the deck of today
+  assert.deepStrictEqual(P.deck(cards, as, [2], undefined), P.deck(cards, as, [2]));
+  assert.deepStrictEqual(P.deck(cards, as, [2], { byCard: {}, tail: [] }), P.deck(cards, as, [2]));
+  assert.deepStrictEqual(P.deck(cards, as, null, null), [{ c: 0 }, { c: 1 }, { q: 0 }, { c: 2 }, { c: 3 }, { q: 2 }, { q: 1 }, { c: 4 }]);
+});
+
+test('normBlank / blankRight: spaces and case ignored, any accepted answer, an empty hole is wrong', () => {
+  assert.strictEqual(P.normBlank(' Map . of ( ) '), 'map.of()');
+  assert.strictEqual(P.normBlank('\tPUT\n'), 'put');
+  assert.strictEqual(P.normBlank(null), '');
+  assert.strictEqual(P.normBlank(undefined), '');
+  assert.deepStrictEqual(P.blankRight(ST.blank, [' P u T', 'getordefault']), [true, true]);
+  assert.deepStrictEqual(P.blankRight(ST.blank, ['put', 'post']), [true, false]);
+  assert.deepStrictEqual(P.blankRight(ST.blank, ['', 'get']), [false, true]);
+  assert.deepStrictEqual(P.blankRight(ST.blank, ['post']), [false, false], 'a missing value is wrong');
+  assert.deepStrictEqual(P.blankRight(mod(ST.blank, { blanks: [[''], ['get']] }), ['  ', 'get']), [false, true], 'an empty accepted answer never matches');
+  assert.deepStrictEqual(P.blankRight(null, ['x']), []);
+});
+
+test('orderShuffle: a permutation, the same for the same seed, never the identity (n = 2..8, 250 seeds each)', () => {
+  for (let n = 2; n <= 8; n++) {
+    const seen = new Set();
+    for (let i = 0; i < 250; i++) {
+      const seed = 'step-core-' + String(i).padStart(3, '0'), p = P.orderShuffle(n, seed);
+      assert.deepStrictEqual(p.slice().sort((a, b) => a - b), Array.from({ length: n }, (x, k) => k), 'permutation ' + n + ' ' + seed);
+      assert.ok(p.some((v, k) => v !== k), 'identity for n=' + n + ' ' + seed);
+      assert.deepStrictEqual(P.orderShuffle(n, seed), p, 'deterministic');
+      seen.add(p.join());
+    }
+    if (n >= 4) assert.ok(seen.size >= 20, 'n=' + n + ': only ' + seen.size + ' different orders');
+  }
+  assert.deepStrictEqual(P.orderShuffle(2, 'x'), [1, 0]);
+  assert.deepStrictEqual(P.orderShuffle(1, 'x'), [0]);
+  assert.deepStrictEqual(P.orderShuffle(0, 'x'), []);
+  assert.deepStrictEqual(P.orderShuffle(3, undefined), P.orderShuffle(3, ''));
+});
+
+test('orderRight / taplineRight', () => {
+  assert.strictEqual(P.orderRight([0, 1, 2]), true);
+  assert.strictEqual(P.orderRight([0, 1, 2], 3), true);
+  assert.strictEqual(P.orderRight([0, 1], 3), false, 'not every line placed');
+  assert.strictEqual(P.orderRight([0, 2, 1]), false);
+  assert.strictEqual(P.orderRight([1, 0, 2]), false);
+  assert.strictEqual(P.orderRight([]), false);
+  assert.strictEqual(P.orderRight(null), false);
+  assert.strictEqual(P.taplineRight(ST.tapline, [4, 2]), true, 'order does not matter');
+  assert.strictEqual(P.taplineRight(ST.tapline, [2, 4, 2]), true, 'repeats do not matter');
+  assert.strictEqual(P.taplineRight(ST.tapline, ['2', '4']), true);
+  assert.strictEqual(P.taplineRight(ST.tapline, [2]), false);
+  assert.strictEqual(P.taplineRight(ST.tapline, [2, 4, 1]), false);
+  assert.strictEqual(P.taplineRight(ST.tapline, [1, 3]), false);
+  assert.strictEqual(P.taplineRight(ST.tapline, [2, 3]), false, 'as many lines, one of them right');
+  assert.strictEqual(P.taplineRight(ST.tapline, [1, 4]), false);
+  assert.strictEqual(P.taplineRight(ST.tapline, null), false);
+  assert.strictEqual(P.taplineRight(mod(ST.tapline, { bad: [3] }), [3]), true);
+});
+
 // weekNights (T4817): days Monday..today with daily[day].play > 0
 const played = keys => Object.fromEntries(keys.map(k => [k, { play: 1, xp: 30 }]));
 
@@ -514,31 +631,56 @@ test('chapterState: current khi id khớp cur, ready nếu không', () => {
 });
 
 // ---------- the view on a minimal fake DOM (real lessons-collections.js, identity shuffle) ----------
-// stage.querySelector('[data-act="a"], [data-act="b"]') gives the first match in document order, as a browser does
+// stage.querySelector('[data-act="a"], [data-act="b"]') gives the first match in document order, as a browser does:
+// each part is [attr] / [attr="v"] / .class conditions on one tag, :not([disabled]) skips disabled tags; the element
+// has the tag's data-* as dataset, click() clicks it, focus() makes it D.focus (lost when the stage is rewritten).
+// querySelectorAll('[data-hole]') gives D.holes (the blanks' inputs, as the test filled them). D.enter() is a browser's
+// Enter: the view's key handler first, then (not prevented, focus on a button) the native click of that button.
 function fakeDom() {
-  const D = { root: '', stage: '', click: null, key: null };
+  const D = { root: '', stage: '', click: null, key: null, holes: [], focus: null };
   const el = extra => Object.assign({ dataset: {}, classList: { add() {}, remove() {}, toggle() {} }, focus() {}, scrollIntoView() {},
     getBoundingClientRect: () => ({ top: 0 }), querySelector: () => null, querySelectorAll: () => [] }, extra);
-  const act = (a, data) => D.click({ target: { closest: () => ({ dataset: Object.assign({ act: a }, data) }) } });
+  const act = (a, data) => D.click({ target: { closest: () => ({ dataset: Object.assign({}, data, { act: a }) }) } });
+  const matches = (tag, part) => {
+    if (part.includes(':not([disabled])') && /\sdisabled[\s>]/.test(tag)) return false;
+    const p = part.replace(':not([disabled])', '');
+    return [...p.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)].every(m => tag.includes(' ' + m[1] + (m[2] == null ? '' : '="' + m[2] + '"'))) &&
+      [...p.matchAll(/\.([\w-]+)/g)].every(m => new RegExp('class="(?:[^"]*\\s)?' + m[1] + '(?:\\s[^"]*)?"').test(tag));
+  };
+  // every tag matching one part of sel, in document order, as elements
+  const all = sel => {
+    const parts = sel.split(',').map(x => x.trim()), out = [], re = /<[a-z][^<>]*>/g;
+    for (let m; (m = re.exec(D.stage));) {
+      if (!parts.some(part => matches(m[0], part))) continue;
+      const tag = m[0], dataset = {};
+      for (const d of tag.matchAll(/\sdata-([\w-]+)="([^"]*)"/g)) dataset[d[1]] = d[2];
+      out.push(el({ dataset, click: () => act(dataset.act, dataset),
+        focus: () => { D.focus = { act: dataset.act || (dataset.opt != null ? 'opt' : null), data: dataset, sel }; } }));
+    }
+    return out;
+  };
   const stage = el({
+    querySelectorAll: sel => (sel === '[data-hole]' ? D.holes : all(sel)),
     querySelector(sel) {
       if (sel === '.pl-explain') return { set innerHTML(v) { D.stage += v; } };
       if (sel === '.pl-ls-top') return { set innerHTML(v) { /* HUD */ } };
-      let at = -1, a = null;
-      for (const m of sel.matchAll(/data-act="([^"]+)"/g)) { const i = D.stage.indexOf('data-act="' + m[1] + '"'); if (i >= 0 && (at < 0 || i < at)) { at = i; a = m[1]; } }
-      if (!a) return null;
-      const id = (new RegExp('data-act="' + a + '" data-id="([^"]+)"').exec(D.stage) || [])[1];
-      return el({ click: () => act(a, id ? { id } : {}) });
+      return all(sel)[0] || null;
     },
   });
-  Object.defineProperty(stage, 'innerHTML', { get: () => D.stage, set: v => { D.stage = v; } });
+  Object.defineProperty(stage, 'innerHTML', { get: () => D.stage, set: v => { D.stage = v; D.focus = null; } });
   const root = el({ querySelector: sel => (sel === '.pl-stage' ? stage : null), contains: () => true,
     addEventListener: (t, f) => { if (t === 'click') D.click = f; }, removeEventListener() {} });
-  Object.defineProperty(root, 'innerHTML', { get: () => D.root, set: v => { D.root = v; D.stage = ''; } });
+  Object.defineProperty(root, 'innerHTML', { get: () => D.root, set: v => { D.root = v; D.stage = ''; D.focus = null; } });
   D.el = root;
   D.act = act;
   D.has = a => D.stage.includes('data-act="' + a + '"');
   D.press = k => D.key({ key: k, target: null, preventDefault() {} });
+  D.enter = () => {
+    const f = D.focus, btn = !!(f && f.act);
+    let stop = false;
+    D.key({ key: 'Enter', target: btn ? { closest: () => ({}) } : null, preventDefault() { stop = true; } });
+    if (btn && !stop) act(f.act, f.data);
+  };
   return D;
 }
 const tick = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)); };
@@ -549,13 +691,38 @@ async function viewTests() {
   const xpLog = () => +(S.data.daily[today] || {}).xp || 0;   // XP the game awarded today (not the derived outside XP)
   const lesson = id => App.lessons().find(x => x.id === id);
   const onScreen = id => lesson(id).check.find(c => D.stage.includes(App.md(c.q)));
-  // part 2's cards until the end screen: flip / got it, every question right (or wrong), Enter where a player would
-  async function playCards(id, right) {
-    for (let guard = 0; !D.has('ls-back') && guard < 300; guard++) {
-      if (D.has('opt') && !D.has('ls-go')) { const c = onScreen(id); D.act('opt', { opt: String(right ? c.answer : (c.answer + 1) % c.options.length) }); }
-      else D.press('Enter');
+  // the hands-on step on screen (window.LESSON_STEPS), null on a card or check question
+  const stepOn = () => { const m = /data-step="([^"]+)"/.exec(D.stage); return m ? window.LESSON_STEPS.find(s => App.esc(s.id) === m[1]) : null; };
+  // answer a step as a player would, right or wrong (identity shuffle: predict options keep their order)
+  function answerStep(st, right) {
+    if (st.type === 'predict') D.act('opt', { opt: String(right ? st.answer : (st.answer + 1) % 4) });
+    else if (st.type === 'order') {
+      const idx = st.lines.map((x, i) => i);
+      (right ? idx : [1, 0].concat(idx.slice(2))).forEach(i => D.act('st-pick', { i: String(i) }));
+      D.act('st-check');
+    } else if (st.type === 'tapline') {
+      const all = st.code.split('\n').map((x, i) => i + 1);
+      (right ? st.bad : all.filter(n => st.bad.indexOf(n) < 0).slice(0, st.bad.length)).forEach(n => D.act('st-line', { n: String(n) }));
+      D.act('st-check');
+    } else {
+      D.holes = st.blanks.map(b => ({ value: right ? b[0] : 'zzz', addEventListener() {} }));
+      D.act('st-check');
     }
-    assert.ok(D.has('ls-back'), 'the relearn ends on its summary: ' + D.stage.slice(0, 200));
+  }
+  // the question or step on screen, right or wrong
+  function answerOne(id, right) {
+    const st = stepOn();
+    if (st) { answerStep(st, right); return; }
+    const c = onScreen(id);
+    D.act('opt', { opt: String(right ? c.answer : (c.answer + 1) % c.options.length) });
+  }
+  const asking = () => (D.has('opt') || !!stepOn()) && !D.has('ls-go');   // a question or step waits for its answer
+  // part 2's cards until the end screen: flip / got it, every question and step right (or wrong), Enter where a player would
+  async function playCards(id, right, end) {
+    for (let guard = 0; !D.has(end || 'ls-back') && guard < 300; guard++) {
+      if (asking()) answerOne(id, right); else D.press('Enter');
+    }
+    assert.ok(D.has(end || 'ls-back'), 'the level ends on its summary: ' + D.stage.slice(0, 200));
   }
   function failReview(id) {
     for (let k = 0; k < 2; k++) {
@@ -566,7 +733,8 @@ async function viewTests() {
   }
   App.shuffle = a => a.slice();
   App.onKey = fn => { D.key = fn; return () => { D.key = null; }; };
-  let off = null, marked = 0;
+  let off = null, marked = 0, cleanZ = () => {};
+  const need = App.need, hasData = App.hasData;
   const markSeen = G.markSeen;
   G.markSeen = ids => { marked++; return markSeen(ids); };
   try {
@@ -598,9 +766,9 @@ async function viewTests() {
       assert.strictEqual(ses().part, 1, 'still part 1');
       assert.deepStrictEqual(ses().lesson, {}, 'part 2 state untouched');
       assert.ok(D.has('ls-quit'), 'a way back midway');
-      for (let guard = 0; !(D.has('opt') && !D.has('ls-go')) && guard < 50; guard++) D.press('Enter');   // cards read: 0 XP
+      for (let guard = 0; !asking() && guard < 50; guard++) D.press('Enter');   // cards read: 0 XP
       assert.strictEqual(xpLog(), x0, 'card reads pay nothing in a relearn');
-      D.act('opt', { opt: String(onScreen(A).answer) });
+      answerOne(A, true);   // the first question or hands-on step (lesson-collections-001 has steps in steps-collections.js)
       const paid = ses().review.rl[A].xp;
       assert.strictEqual(paid, G.XP.cardQ);
       off(); off = playView.render(D.el, []);   // reload
@@ -642,6 +810,364 @@ async function viewTests() {
       assert.strictEqual(ses().xp, G.XP.reviewQ * 2, 'the session counts the relearn XP');
     });
 
+    // ---------- part 2 with hands-on steps (T4802): a made-up lesson of track 'zz' and its steps file (a fake group) ----------
+    const Z = 'lesson-zz-001', M = window.DATA_MANIFEST, XP = G.XP, ZG = 'st:steps-zz.js';
+    const ZL = { id: Z, track: 'zz', order: 1, title: 'Bài thử steps', level: 'mid', minutes: 10, goals: ['a', 'b'], exercises: [], check: [],
+      body: 'Mở đầu về HashMap.\n\n### Bucket và hash\nhashCode chọn bucket.\n\n### Resize\nBảng gấp đôi khi vượt load factor.\n\n### Liên hệ phỏng vấn\nKể về resize.' };
+    const ZS = [
+      { id: 'step-zz-001', lesson: Z, heading: 'Bucket và hash', type: 'predict', prompt: 'Đoán kết quả **in ra**.',
+        code: 'Map<String, Integer> m = new HashMap<>();\nm.put("a", 1);\nSystem.out.println(m.get("b"));',
+        options: ['1', '0', 'null', 'NullPointerException'], answer: 2, explain: 'Khóa không có: {{get}} trả null.' },
+      { id: 'step-zz-002', lesson: Z, heading: 'Resize', type: 'order', prompt: 'Sắp xếp các bước resize.',
+        lines: ['size vượt threshold', 'cấp mảng gấp đôi', 'chia lại các entry', 'threshold mới = capacity × load factor'], explain: 'x' },
+      { id: 'step-zz-003', lesson: Z, heading: '', type: 'tapline', prompt: 'Chạm 2 dòng lỗi.',
+        code: 'Map<Key, String> m = new HashMap<>();\nk.id = 7;\nm.get(k);\nk.hash = 0;', bad: [2, 4], explain: 'x' },
+      { id: 'step-zz-004', lesson: Z, heading: 'Không có mục này', type: 'blank', prompt: 'Điền method.',
+        code: 'm.___("a", 1);\nm.___("a");', blanks: [['put'], ['get', 'getOrDefault']], explain: 'x' },
+      { id: 'step-zz-005', lesson: Z, heading: 'Resize', type: 'predict', prompt: 'hỏng: 3 options', options: ['a', 'b', 'c'], answer: 0, explain: 'x' },
+    ];
+    // stepsFile: what loading st:steps-zz.js does ('ok': its steps arrive, 'miss': resolves without them, as App.need does
+    // on a failed file, 'fail': rejected); zIn: App.hasData of that group
+    let stepsFile = 'ok', zIn = false, x0z = 0, spz = null;
+    const dropZ = () => { window.LESSON_STEPS = (window.LESSON_STEPS || []).filter(s => s.lesson !== Z); zIn = false; };
+    App.need = groups => {
+      if (groups.length === 1 && groups[0] === ZG) {
+        if (stepsFile === 'fail') return Promise.reject(new Error('offline'));
+        if (stepsFile === 'miss') return Promise.resolve();
+        if (!window.LESSON_STEPS.some(s => s.lesson === Z)) window.LESSON_STEPS.push(...ZS);
+        zIn = true;
+        return Promise.resolve();
+      }
+      return need(groups);
+    };
+    App.hasData = groups => (groups.length === 1 && groups[0] === ZG ? zIn : hasData(groups));
+    M.groups[ZG] = ['steps-zz.js'];
+    window.LESSONS.push(ZL);
+    cleanZ = () => { delete M.groups[ZG]; window.LESSONS = window.LESSONS.filter(l => l !== ZL); dropZ(); delete S.data.progress[Z]; };
+    S.data.daily[today].goal = 1;   // today's goal counts as reached: no goal bonus inside the XP counts below
+    const L2 = () => ses().lesson;
+    const count = a => (D.stage.match(new RegExp('data-act="' + a + '"', 'g')) || []).length;
+    async function startLevel(state) {
+      delete S.data.progress[Z];
+      localStorage.setItem('sjp.play.session', JSON.stringify({ day: today, part: 2, review: {}, boss: {}, xp: 0,
+        lesson: Object.assign({ id: Z, track: 'zz', fresh: 1 }, state) }));
+      if (off) off();
+      off = playView.render(D.el, []);
+      D.act('start');
+      await tick();
+    }
+
+    await atest('view steps (T4802): after their card (open, "Thử tay"); right pays XP.cardQ × combo, wrong costs a heart, 0 XP', async () => {
+      await startLevel({ combo: 2 });
+      x0z = xpLog();
+      spz = L2().sp;
+      assert.deepStrictEqual(spz, { byCard: { 0: ['step-zz-003'], 1: ['step-zz-001'], 2: ['step-zz-002'] }, tail: ['step-zz-004'] },
+        'attached once and saved, the broken step dropped');
+      assert.ok(D.has('ls-go') && !D.has('ls-flip') && !D.has('ls-again') && D.stage.includes(App.esc(App.t('play.ls.try'))), 'a card with steps is open');
+      D.press('Enter');
+      assert.strictEqual((stepOn() || {}).id, 'step-zz-003', 'the intro card\'s step next');
+      assert.ok(D.stage.includes(App.esc(App.t('play.ls.type.tapline'))) && D.stage.includes('data-act="st-check" disabled'), 'tapline, Kiểm tra off');
+      D.press('2');
+      assert.ok(D.stage.includes('data-n="2" aria-pressed="true"'), 'key 2 toggles line 2');
+      D.press('Enter');
+      assert.strictEqual(L2().sa['step-zz-003'], undefined, 'Enter never clicks a disabled Kiểm tra');
+      D.act('st-line', { n: '4' });
+      D.press('Enter');   // exactly 2 lines selected: Kiểm tra on
+      const g1 = Math.round(XP.cardQ * P.comboMult(3));
+      assert.strictEqual(L2().sa['step-zz-003'], true);
+      assert.strictEqual(L2().combo, 3);
+      assert.strictEqual(L2().xp, XP.card + g1, 'card read + XP.cardQ × combo (×1.5 at 3 in a row)');
+      assert.strictEqual(xpLog() - x0z, L2().xp, 'awarded');
+      assert.ok(D.stage.includes(App.esc(App.t('play.rv.right'))) && D.stage.includes(App.esc(App.t('play.rv.xp', { n: g1 }))) && D.has('ls-go'));
+      assert.ok(!D.has('st-check') && D.stage.includes('data-n="4" aria-pressed="true" disabled'), 'lines locked after the check');
+      D.press('Enter');
+      assert.ok(D.stage.includes('Bucket và hash') && D.has('ls-go') && !D.has('ls-again'), 'card 1, open');
+      D.press('Enter');
+      assert.strictEqual((stepOn() || {}).id, 'step-zz-001');
+      assert.ok(D.stage.includes('<pre class="code" data-lang="java">') && count('opt') === 4, 'predict: code + 4 options');
+      D.press('1');   // wrong: the answer is C
+      assert.strictEqual(L2().sa['step-zz-001'], false);
+      assert.strictEqual(L2().hearts, 2, 'a wrong answer costs a heart');
+      assert.strictEqual(L2().combo, 0);
+      assert.strictEqual(L2().xp, 2 * XP.card + g1, 'and pays nothing');
+      assert.ok(D.stage.includes(App.esc(App.t('play.rv.wrong'))) && D.stage.includes(App.md('Khóa không có: {{get}} trả null.')), 'verdict + explain');
+      D.press('2');
+      assert.strictEqual(L2().hearts, 2, 'answered once');
+    });
+
+    await atest('view steps (T4802): a reload skips answered steps, never pays twice, keeps the saved sp; order, recall, blank, summary', async () => {
+      const xp = L2().xp;
+      window.LESSON_STEPS.push({ id: 'step-zz-006', lesson: Z, heading: 'Resize', type: 'order', prompt: 'mới', lines: ['a', 'b', 'c'], explain: 'x' });
+      off(); off = playView.render(D.el, []);   // reload: the steps file now has one more step for the lesson
+      D.act('start');
+      await tick();
+      assert.deepStrictEqual(L2().sp, spz, 'the saved sp, not a new attach');
+      assert.strictEqual(L2().xp, xp, 'no second pay');
+      assert.ok(D.stage.includes('<h2 class="pl-card-h">Resize</h2>') && D.has('ls-go'), 'the answered predict step is skipped: card 2');
+      D.press('Enter');
+      assert.strictEqual((stepOn() || {}).id, 'step-zz-002', 'its step, not the new one');
+      const perm = P.orderShuffle(4, 'step-zz-002'), left = placed => perm.filter(i => placed.indexOf(i) < 0);
+      assert.ok(D.stage.indexOf('data-i="' + perm[0] + '"') < D.stage.indexOf('data-i="' + perm[1] + '"'), 'the pool in orderShuffle order');
+      D.press(String(left([]).indexOf(0) + 1));
+      D.press(String(left([0]).indexOf(1) + 1));
+      assert.strictEqual(count('st-unpick'), 2, 'keys place lines');
+      D.press('Backspace');
+      assert.strictEqual(count('st-unpick'), 1, 'Backspace takes the last one back');
+      D.act('st-unpick', { k: '0' });
+      assert.strictEqual(count('st-unpick'), 0, 'tapping a placed line sends it back');
+      D.act('st-pick', { i: '2' });
+      D.act('st-reset');
+      assert.ok(!D.has('st-unpick') && D.stage.includes(App.esc(App.t('play.ls.orderEmpty'))) && D.stage.includes('data-act="st-check" disabled'));
+      [0, 1, 2, 3].forEach(i => D.act('st-pick', { i: String(i) }));
+      D.press('Enter');
+      assert.strictEqual(L2().sa['step-zz-002'], true);
+      assert.strictEqual(L2().xp, xp + XP.card + XP.cardQ, 'card 2 read + XP.cardQ × 1');
+      D.press('Enter');
+      assert.ok(D.has('ls-flip'), 'card 3 has no step: the recall action as before');
+      D.press('Enter'); D.press('Enter');
+      assert.ok(D.stage.includes(App.esc(App.t('play.ls.stTail'))) && (stepOn() || {}).id === 'step-zz-004', 'the orphan step after the last card');
+      assert.ok(D.stage.includes('data-hole="1"') && D.stage.includes('aria-label="' + App.esc(App.t('play.ls.hole', { n: 2 })) + '"'));
+      D.holes = [{ value: 'put' }, { value: '' }];
+      D.act('st-check');
+      assert.strictEqual(L2().sa['step-zz-004'], undefined, 'not with an empty hole');
+      D.holes = [{ value: ' P u t ' }, { value: 'GETORDEFAULT' }];
+      D.act('st-check');
+      assert.strictEqual(L2().sa['step-zz-004'], true, 'spaces and case ignored, any accepted answer');
+      D.press('Enter');
+      assert.ok(D.has('next') && !D.stage.includes('step-zz-006'), 'level summary; the new step never played');
+      assert.ok(D.stage.includes(App.esc(App.t('play.ls.right', { r: 3, n: 4 }))), 'steps counted in right/total');
+      assert.ok(D.stage.includes(App.md('Đoán kết quả **in ra**.')) && D.stage.includes('<b>' + App.esc(App.t('play.ls.answer')) + '</b> null</p>'),
+        'the missed step with its right answer');
+      const total = 4 * XP.card + Math.round(XP.cardQ * 1.5) + 2 * XP.cardQ + XP.newLesson;
+      assert.strictEqual(L2().xp, total, 'cards + steps + new lesson (a heart lost: no noHeart)');
+      assert.strictEqual(xpLog() - x0z, total);
+      assert.strictEqual(S.getStatus(Z), 'known');
+      window.LESSON_STEPS = window.LESSON_STEPS.filter(s => s.id !== 'step-zz-006');
+    });
+
+    await atest('view steps (T4802): a level saved mid-way without sp gets none; a bad saved sp is cleaned; no steps file still plays', async () => {
+      await startLevel({ pos: 1, read: [0], xp: XP.card });
+      assert.deepStrictEqual(L2().sp, { byCard: {}, tail: [] });
+      assert.ok(D.stage.includes('Bucket và hash') && D.has('ls-flip'), 'card 1 with its recall, no steps');
+      await playCards(Z, true, 'next');
+      assert.deepStrictEqual(L2().sa, {}, 'no step played');
+      await startLevel({ sp: { byCard: { 0: ['step-zz-003', 5], x: ['y'], 1: 'z' }, tail: 'no' } });
+      assert.deepStrictEqual(L2().sp, { byCard: { 0: ['step-zz-003'] }, tail: [] });
+      assert.ok(D.has('ls-go') && !D.has('ls-flip'), 'its step still attached to the intro card');
+      for (const mode of ['fail', 'miss']) {   // the steps file did not arrive (rejected, or resolved without it as App.need does)
+        stepsFile = mode;
+        dropZ();
+        await startLevel({});
+        assert.strictEqual(L2().sp, undefined, mode + ': at the first card nothing is fixed');
+        assert.ok(D.has('ls-flip'), mode + ': the intro card keeps its recall');
+        stepsFile = 'ok';
+        off(); off = playView.render(D.el, []);   // reload at the first card, the file loads now
+        D.act('start');
+        await tick();
+        assert.deepStrictEqual(L2().sp, spz, mode + ': the steps attach once the file is in');
+        assert.ok(D.has('ls-go') && !D.has('ls-flip'), mode + ': the intro card has its step');
+        stepsFile = mode;
+        dropZ();
+        await startLevel({});
+        D.press('Enter');   // flip
+        D.press('Enter');   // got it: the level moves on without steps
+        assert.strictEqual(L2().pos, 1);
+        stepsFile = 'ok';
+        off(); off = playView.render(D.el, []);   // reload past the first card: the deck it counted in had no steps
+        D.act('start');
+        await tick();
+        assert.deepStrictEqual(L2().sp, { byCard: {}, tail: [] }, mode + ': under way, no steps');
+        assert.ok(D.stage.includes('Bucket và hash') && D.has('ls-flip'), mode + ': same position, card 1 with its recall');
+        stepsFile = mode;
+        dropZ();
+        await startLevel({});
+        await playCards(Z, true, 'next');
+        assert.strictEqual(L2().done, 1, mode + ': the level ends as before');
+        assert.deepStrictEqual(L2().sa, {}, mode + ': no step played');
+      }
+      delete M.groups[ZG];
+      await startLevel({});
+      assert.ok(D.has('ls-flip'), 'no steps file in the manifest: the lesson plays');
+      M.groups[ZG] = ['steps-zz.js'];
+      stepsFile = 'ok';
+    });
+
+    await atest('view steps (T4802): a relearn plays the steps and pays through relearnGain (capped)', async () => {
+      S.data.progress[Z] = { s: 'unknown', n: 1, iv: 1, ef: 2.5, t: now, due: now + 3 * App.DAY };
+      localStorage.setItem('sjp.play.session', JSON.stringify({ day: today, part: 1, lesson: {}, boss: {}, xp: 0,
+        review: { ids: [Z], q: { [Z]: [0, 1] }, res: { [Z]: [false, false] }, g: { [Z]: 'unknown' }, x: {}, rl: { [Z]: {} }, on: Z } }));
+      off(); off = playView.render(D.el, []);
+      D.act('start');
+      await tick();
+      assert.ok(D.has('ls-quit'), 'in the relearn');
+      const x1 = xpLog();
+      await playCards(Z, true);
+      const R = ses().review.rl[Z];
+      assert.deepStrictEqual(Object.keys(R.sa).sort(), ['step-zz-001', 'step-zz-002', 'step-zz-003', 'step-zz-004']);
+      assert.ok(Object.keys(R.sa).every(k => R.sa[k] === true));
+      assert.strictEqual(R.xp, XP.reviewQ * 2, 'relearnGain: never more than a clean review of its 2 questions');
+      assert.strictEqual(xpLog() - x1, XP.reviewQ * 2);
+      assert.deepStrictEqual(R.bonus, { n: 0, h: 0 });
+      assert.deepStrictEqual(ses().lesson, {}, 'part 2 state untouched');
+    });
+
+    await atest('view steps (review): focus never on an answer control, so a second / held Enter answers nothing; key shortcuts then Enter checks', async () => {
+      await startLevel({});
+      const pressed = () => (D.stage.match(/aria-pressed="true"/g) || []).length;
+      assert.strictEqual(D.focus && D.focus.act, 'ls-go', 'card 0 open, its button in focus');
+      D.enter();   // "Thử tay" (native click of the focused button)
+      assert.strictEqual((stepOn() || {}).id, 'step-zz-003');
+      assert.strictEqual(D.focus && D.focus.sel, '.pl-st', 'the step in focus, not its first line');
+      D.enter();   // Enter again (held, or twice as on a recall card)
+      assert.strictEqual(pressed(), 0, 'no line toggled by the second Enter');
+      D.press('2');
+      D.enter();   // 1 of 2 lines: Kiểm tra off, and the line the key toggled is not in focus
+      assert.ok(D.stage.includes('data-n="2" aria-pressed="true"') && pressed() === 1, 'Enter after key 2 leaves line 2 selected');
+      D.press('4');
+      assert.strictEqual(D.focus && D.focus.act, 'st-check', 'as many lines as bad ones: Kiểm tra in focus');
+      D.enter();
+      assert.strictEqual(L2().sa['step-zz-003'], true, 'the hint\'s "Enter kiểm tra" checks');
+      D.act('st-line', { n: '1' });
+      assert.strictEqual(pressed(), 2, 'lines locked once checked');
+      D.enter(); D.enter();   // next: card 1, then its predict step
+      assert.strictEqual((stepOn() || {}).id, 'step-zz-001');
+      assert.strictEqual(D.focus && D.focus.sel, '.pl-st');
+      D.enter();
+      assert.strictEqual(L2().sa['step-zz-001'], undefined, 'a second Enter picks no option');
+      assert.strictEqual(L2().hearts, 3, 'and costs no heart');
+      D.press('3');
+      assert.strictEqual(L2().sa['step-zz-001'], true);
+      D.enter(); D.enter();   // card 2, its order step
+      assert.strictEqual((stepOn() || {}).id, 'step-zz-002');
+      D.enter();
+      assert.strictEqual(count('st-unpick'), 0, 'no line placed by the second Enter');
+      const perm = P.orderShuffle(4, 'step-zz-002'), left = placed => perm.filter(i => placed.indexOf(i) < 0);
+      D.press(String(left([]).indexOf(0) + 1));
+      D.enter();
+      assert.strictEqual(count('st-unpick'), 1, 'Enter after a digit places nothing more');
+      D.press('Backspace');
+      D.enter();
+      assert.strictEqual(count('st-unpick'), 0, 'Enter after Backspace places nothing');
+      [0, 1, 2, 3].forEach(i => D.press(String(left([0, 1, 2, 3].slice(0, i)).indexOf(i) + 1)));
+      assert.strictEqual(D.focus && D.focus.act, 'st-check', 'all placed: Kiểm tra in focus');
+      D.enter();
+      assert.strictEqual(L2().sa['step-zz-002'], true, 'placed by keys, checked by Enter');
+      const shown = D.stage;
+      D.act('st-unpick', { k: '0' }); D.act('st-reset'); D.press('Backspace'); D.act('st-check');
+      assert.strictEqual(D.stage, shown, 'an answered order is locked');
+    });
+
+    await atest('view steps (review): wrong order / tapline / blank cost a heart each and list their right answer; gone, foreign and broken saved steps are skipped; predict remapped; holes', async () => {
+      const YY = { id: 'step-yy-001', lesson: 'lesson-yy-001', heading: 'Bucket và hash', type: 'order', prompt: 'khác bài', lines: ['a', 'b', 'c'], explain: 'x' };
+      window.LESSON_STEPS.push(YY);
+      // the blanks' inputs: listeners kept, so the test can type and press Enter in them as a player would
+      const hole = () => ({ value: '', on: {}, addEventListener(type, fn) { this.on[type] = fn; }, focus() { D.holeFocus = D.holes.indexOf(this); } });
+      const keyIn = (h, key) => h.on.keydown({ key, isComposing: false, preventDefault() {} });
+      D.holes = [hole(), hole()];
+      await startLevel({ sp: { byCard: { 0: ['step-zz-404', 'step-zz-003'], 1: ['step-yy-001', 'step-zz-005', 'step-zz-001'], 2: ['step-zz-002'] }, tail: ['step-zz-004'] } });
+      assert.ok(D.has('ls-go') && !D.has('ls-flip'), 'card 0 open: it still has a step');
+      D.press('Enter');
+      assert.strictEqual((stepOn() || {}).id, 'step-zz-003', 'a saved step gone from the data is skipped');
+      assert.strictEqual(L2().pos, 2, 'and counted as passed (the deck keeps its place)');
+      D.act('ls-go');
+      assert.strictEqual(L2().pos, 2, 'a step is never left unanswered');
+      D.act('st-line', { n: '1' });
+      assert.ok(D.stage.includes('data-act="st-check" disabled'), 'Kiểm tra off with fewer lines than bad ones');
+      D.act('st-check');
+      assert.strictEqual(L2().sa['step-zz-003'], undefined, 'not with fewer lines than bad ones');
+      D.act('st-line', { n: '2' });
+      D.act('st-check');
+      assert.strictEqual(L2().sa['step-zz-003'], false, 'lines 1 + 2 for bad 2 + 4: wrong');
+      assert.strictEqual(L2().hearts, 2);
+      assert.strictEqual(L2().xp, XP.card, 'a wrong step pays nothing');
+      assert.ok(D.stage.includes('pl-st-tl ok" data-act="st-line" data-n="2"') && D.stage.includes('pl-st-tl ok" data-act="st-line" data-n="4"') &&
+        D.stage.includes('pl-st-tl bad" data-act="st-line" data-n="1"'), 'bad lines marked, the wrong pick marked wrong');
+      D.press('Enter');
+      assert.ok(D.stage.includes('Bucket và hash') && D.has('ls-go'), 'card 1');
+      App.shuffle = a => a.slice().reverse();   // predict options shown D C B A: the answer (C, "null") is shown second
+      D.press('Enter');
+      App.shuffle = a => a.slice();
+      assert.strictEqual((stepOn() || {}).id, 'step-zz-001', 'a step of another lesson and a broken step are skipped');
+      assert.strictEqual(L2().pos, 6);
+      assert.ok(D.stage.indexOf('NullPointerException') < D.stage.indexOf('>null<'), 'options shuffled');
+      D.press('2');
+      assert.strictEqual(L2().sa['step-zz-001'], true, 'the answer index follows the shuffle');
+      const xp = L2().xp;
+      D.act('opt', { opt: '0' });
+      assert.ok(L2().sa['step-zz-001'] === true && L2().xp === xp && L2().hearts === 2, 'a second click answers nothing');
+      D.press('Enter'); D.press('Enter');   // card 2, its order step
+      assert.strictEqual((stepOn() || {}).id, 'step-zz-002');
+      D.act('st-pick', { i: '1' });
+      D.act('st-pick', { i: '1' });
+      assert.strictEqual(count('st-unpick'), 1, 'a line is placed once');
+      D.act('st-check');
+      assert.strictEqual(L2().sa['step-zz-002'], undefined, 'not before every line is placed');
+      [0, 2, 3].forEach(i => D.act('st-pick', { i: String(i) }));
+      D.act('st-check');
+      assert.strictEqual(L2().sa['step-zz-002'], false, 'lines 2 1 3 4: wrong');
+      assert.strictEqual(L2().hearts, 1);
+      assert.ok((D.stage.match(/pl-st-line bad" disabled/g) || []).length === 2 && (D.stage.match(/pl-st-line ok" disabled/g) || []).length === 2,
+        'two places wrong, two right');
+      assert.ok(D.stage.includes(App.esc(App.t('play.ls.orderRight'))), 'the right order shown');
+      D.press('Enter');
+      assert.ok(D.has('ls-flip'), 'card 3, no step');
+      D.press('Enter'); D.press('Enter');
+      assert.strictEqual((stepOn() || {}).id, 'step-zz-004', 'the orphan blank');
+      assert.ok(D.stage.includes('data-act="st-check" disabled'), 'Kiểm tra off while a hole is empty');
+      D.holes[0].value = 'PUT';
+      D.holes[0].on.input();
+      keyIn(D.holes[0], 'Enter');
+      assert.strictEqual(D.holeFocus, 1, 'Enter in a hole: the next empty one');
+      assert.strictEqual(L2().sa['step-zz-004'], undefined);
+      D.holes[1].value = 'post';
+      D.holes[1].on.input();
+      keyIn(D.holes[1], 'Enter');
+      assert.strictEqual(L2().sa['step-zz-004'], false, 'every hole filled: Enter checks; hole 2 wrong');
+      assert.strictEqual(L2().hearts, 0);
+      assert.ok(D.stage.includes('pl-st-hole ok" data-hole="0"') && D.stage.includes('pl-st-hole bad" data-hole="1"') &&
+        D.stage.includes('<span class="pl-st-fix">get</span>'), 'holes marked, the first accepted answer beside the wrong one');
+      assert.ok(D.stage.includes(App.esc(App.t('play.ls.noHearts'))), 'out of hearts: the player goes on');
+      D.press('Enter');
+      assert.ok(D.has('next'), 'level summary');
+      assert.ok(D.stage.includes(App.esc(App.t('play.ls.right', { r: 1, n: 4 }))), '1 right of the 4 steps played');
+      assert.strictEqual((D.stage.match(/<li><p class="pl-st-wt">/g) || []).length, 3, 'the 3 missed steps listed');
+      assert.ok(D.stage.includes(App.esc(App.t('play.ls.lineN', { n: 2 }))) && D.stage.includes('<mark class="pl-st-fill">get</mark>'),
+        'with their right answers');
+      assert.strictEqual(L2().xp, 4 * XP.card + XP.cardQ + XP.newLesson, 'cards + the predict + new lesson, no noHeart');
+      window.LESSON_STEPS = window.LESSON_STEPS.filter(x => x !== YY);
+    });
+
+    await atest('view steps (review): step text is data: ids, code, lines, options, answers and typed values are escaped', async () => {
+      const evil = '"><img src=x onerror=alert(1)>';
+      dropZ();
+      window.LESSON_STEPS.push(
+        { id: 'step-zz-"<x>', lesson: Z, heading: '', type: 'tapline', prompt: 'p', code: 'if (a < b && c > "d") {' + evil + '\n  x();\n}', bad: [1], explain: 'x' },
+        { id: 'step-zz-011', lesson: Z, heading: 'Bucket và hash', type: 'predict', prompt: 'p' + evil, code: 'String s = "<img>";',
+          options: ['<img src=x>', '<b>2</b>', '"3"', '4 & 5'], answer: 0, explain: evil },
+        { id: 'step-zz-012', lesson: Z, heading: 'Resize', type: 'order', prompt: 'p', lines: ['<img src=x>', '"b" ' + evil, 'c & d'], explain: 'x' },
+        { id: 'step-zz-013', lesson: Z, heading: 'Resize', type: 'blank', prompt: 'p', code: 'List<___> xs = "' + evil + '";', blanks: [['<T>' + evil]], explain: 'x' });
+      const raw = () => /<(img|x)\b/i.test(D.stage);
+      D.holes = [{ value: evil }];
+      await startLevel({});
+      for (let guard = 0; !D.has('next') && guard < 40; guard++) {
+        assert.ok(!raw(), 'no raw tag on screen: ' + D.stage.slice(0, 160));
+        const st = stepOn();
+        if (st && !D.has('ls-go')) {
+          if (st.type === 'predict') D.press('2');
+          else if (st.type === 'order') {
+            [1, 0, 2].forEach(i => { D.act('st-pick', { i: String(i) }); assert.ok(!raw(), 'placed lines (their aria-label) escaped'); });
+            D.act('st-check');
+          }
+          else if (st.type === 'tapline') { D.act('st-line', { n: '2' }); D.act('st-check'); }
+          else D.act('st-check');
+        } else D.press('Enter');
+      }
+      assert.ok(D.has('next') && !raw(), 'summary, no raw tag');
+      assert.strictEqual(Object.keys(L2().sa).length, 4, 'all 4 played, all wrong');
+      assert.ok(D.stage.includes(App.esc('<T>' + evil)) && D.stage.includes(App.esc('if (a < b && c > "d") {' + evil)), 'answers shown escaped');
+      dropZ();
+    });
+
     await atest('view map: chapters ready for their boss render (boss title of a bug)', async () => {
       off(); off = null;
       lite.forEach(l => { S.data.progress[l.id] = S.data.progress[l.id] || { s: 'known', n: 1, iv: 3, ef: 2.5, t: now, due: now + 3 * App.DAY }; });
@@ -650,7 +1176,8 @@ async function viewTests() {
     });
   } finally {
     if (off) off();
-    App.shuffle = shuffle; App.onKey = onKey; G.markSeen = markSeen;
+    App.shuffle = shuffle; App.onKey = onKey; G.markSeen = markSeen; App.need = need; App.hasData = hasData;
+    cleanZ();
   }
 }
 async function atest(name, fn) {
