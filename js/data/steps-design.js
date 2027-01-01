@@ -255,4 +255,235 @@
   answer: 3,
   explain: 'Unique constraint và claim trước side effect biến hai request đồng thời thành một thực thi: request sau đọc trạng thái, nếu COMPLETED thì trả lại response cũ, nếu PROCESSING thì trả 202/chờ có giới hạn, nếu payload khác thì 409. Đáp án 0 và 2 sai vì không được charge hai lần; 1 sai vì cùng key cùng payload không nên luôn 409. Đây là lý do unique constraint và canonical fingerprint quan trọng.'
 }
+,
+{
+  id: 'step-design-021',
+  lesson: 'lesson-design-007',
+  heading: 'Hash-based',
+  type: 'predict',
+  prompt: 'Shard key theo created_at theo ngày. Điều gì xảy ra?',
+  options: [
+    'Phân phối đều theo ngày',
+    'Shard "hôm nay" ăn 100% ghi',
+    'Query ranges nhanh hơn',
+    'Không ảnh hưởng dung lượng'
+  ],
+  answer: 1,
+  explain: 'Shard theo ngày phá tiêu chí không tạo điểm nóng theo thời gian: shard "hôm nay" ăn 100% thao tác ghi. Đáp án 0 sai vì không đều; 2 sai vì range query có thể tốt nhưng ghi dồn một shard; 3 sai vì dung lượng vẫn lệch.'
+},
+{
+  id: 'step-design-022',
+  lesson: 'lesson-design-007',
+  heading: 'Hash-based',
+  type: 'blank',
+  prompt: 'Điền tên hàm tính shard an toàn với số âm.',
+  code: 'int shard = ___(orderId.hashCode(), SHARDS);',
+  blanks: [['Math.floorMod']],
+  explain: 'Math.floorMod xử lý đúng số âm, tránh Integer.MIN_VALUE overflow của Math.abs. Đáp án chấp nhận Math.floorMod.'
+},
+{
+  id: 'step-design-023',
+  lesson: 'lesson-design-007',
+  heading: 'Hot partition và cách đo',
+  type: 'order',
+  prompt: 'Sắp xếp thứ tự xử lý hot partition theo chi phí tăng dần.',
+  lines: [
+    'Tách tenant lớn sang shard dành riêng',
+    'Muối key (salt) thành tenantId + n % 16',
+    'Thêm read replica cho phía đọc',
+    'Đổi shard key sang mức entity và giữ bảng tra'
+  ],
+  explain: 'Thứ tự chi phí tăng dần: dedicated shard trước, sau đó salt, read replica, rồi đổi shard key. Đây là thứ tự bài nêu.'
+},
+{
+  id: 'step-design-024',
+  lesson: 'lesson-design-008',
+  heading: 'Thuật ngữ cơ bản',
+  type: 'predict',
+  prompt: 'Trong quorum, R + W > N đảm bảo điều gì?',
+  options: [
+    'Không có ghi nào mất',
+    'Mọi đọc và ghi giao nhau ít nhất một node',
+    'Latency luôn thấp',
+    'Không cần repair'
+  ],
+  answer: 1,
+  explain: 'R + W > N đảm bảo mọi đọc và ghi giao nhau ít nhất một node, nên đọc thấy ghi mới nhất. Đáp án 0 sai vì giao nhau không nghĩa không mất ghi; 2 sai vì latency phụ thuộc W; 3 sai vì vẫn cần repair.'
+},
+{
+  id: 'step-design-025',
+  lesson: 'lesson-design-008',
+  heading: 'Trade-off khi chọn R, W',
+  type: 'tapline',
+  prompt: 'Tìm dòng sai trong cấu hình quorum.',
+  code: 'N = 3\nR = 1\nW = 1\nR + W = 2',
+  bad: [4],
+  explain: 'Dòng 4 sai: R + W phải > N (2 > 3 sai). Cần tăng R hoặc W để tổng vượt N.'
+},
+{
+  id: 'step-design-026',
+  lesson: 'lesson-design-008',
+  heading: 'Liên hệ phỏng vấn',
+  type: 'blank',
+  prompt: 'Điền khái niệm quorum cơ bản.',
+  code: 'R + W > ___',
+  blanks: [['N']],
+  explain: 'Quorum cơ bản: R + W > N. Đáp án chấp nhận N.'
+},
+{
+  id: 'step-design-027',
+  lesson: 'lesson-design-009',
+  heading: 'Vấn đề: chuỗi if-else tính phí theo kênh',
+  type: 'predict',
+  prompt: 'Chuỗi if-else tính phí theo kênh có nhược điểm chính là gì?',
+  options: [
+    'Chậm do if-else',
+    'Vi phạm Open/Closed, khó mở rộng',
+    'Không dùng được Spring',
+    'Không có test'
+  ],
+  answer: 1,
+  explain: 'Chuỗi if-else vi phạm Open/Closed: thêm kênh phải sửa code cũ. Đáp án 0 sai vì hiệu năng không phải vấn đề chính; 2 sai vì Spring vẫn dùng được; 3 sai vì vẫn test được nhưng khó.'
+},
+{
+  id: 'step-design-028',
+  lesson: 'lesson-design-009',
+  heading: 'Factory Pattern: tra cứu O(1) thay vì duyệt danh sách',
+  type: 'blank',
+  prompt: 'Điền cấu trúc tra cứu O(1) trong Factory.',
+  code: 'Map<String, ___> strategies',
+  blanks: [['FeeStrategy','Strategy']],
+  explain: 'Factory dùng Map<String, Strategy> để tra cứu O(1). Đáp án chấp nhận FeeStrategy hoặc Strategy.'
+},
+{
+  id: 'step-design-029',
+  lesson: 'lesson-design-009',
+  heading: 'Spring inject {{Map<String, Strategy>}} trực tiếp',
+  type: 'order',
+  prompt: 'Sắp xếp các bước Spring inject Map strategies.',
+  lines: [
+    'Định nghĩa interface Strategy',
+    'Implement các strategy',
+    'Spring inject Map<String, Strategy>',
+    'Gọi strategy theo key'
+  ],
+  explain: 'Thứ tự: interface → implement → inject Map → gọi theo key. Đây là luồng bài mô tả.'
+},
+{
+  id: 'step-design-030',
+  lesson: 'lesson-design-010',
+  heading: 'Vấn đề: Dual-write problem (vấn đề ghi đôi)',
+  type: 'predict',
+  prompt: 'Dual-write problem xảy ra khi nào?',
+  options: [
+    'Ghi hai DB cùng lúc',
+    'Đọc từ cache',
+    'Ghi DB và publish event không cùng transaction',
+    'Dùng transaction'
+  ],
+  answer: 2,
+  explain: 'Dual-write problem xảy ra khi ghi DB và publish event không cùng transaction, có thể mất event. Đáp án 1 sai vì không phải hai DB; 2 sai vì đọc cache không liên quan; 3 sai vì transaction giúp tránh.'
+},
+{
+  id: 'step-design-031',
+  lesson: 'lesson-design-010',
+  heading: 'Outbox Pattern: cơ chế từng bước',
+  type: 'order',
+  prompt: 'Sắp xếp cơ chế Outbox.',
+  lines: [
+    'Ghi business data và outbox row cùng transaction',
+    'Relay đọc outbox',
+    'Publish event',
+    'Đánh dấu published'
+  ],
+  explain: 'Outbox: ghi cùng transaction → relay đọc → publish → đánh dấu published. Đây là thứ tự bài nêu.'
+},
+{
+  id: 'step-design-032',
+  lesson: 'lesson-design-010',
+  heading: 'Xử lý trùng lặp và exactly-once semantics',
+  type: 'blank',
+  prompt: 'Điền khái niệm xử lý trùng lặp.',
+  code: 'Idempotency key / ___',
+  blanks: [['dedup','dedupe']],
+  explain: 'Xử lý trùng lặp dùng idempotency key hoặc dedup. Đáp án chấp nhận dedup/dedupe.'
+},
+{
+  id: 'step-design-033',
+  lesson: 'lesson-design-011',
+  heading: 'Vấn đề: định giá phức tạp không chỉ là một công thức',
+  type: 'predict',
+  prompt: 'Pricing phức tạp không chỉ một công thức vì sao?',
+  options: [
+    'Cần nhiều bước và rule',
+    'Chỉ cần if-else',
+    'Không cần test',
+    'Luôn dùng fixed price'
+  ],
+  answer: 0,
+  explain: 'Pricing phức tạp cần nhiều bước và rule, nên dùng pipeline. Đáp án 1 sai vì if-else khó mở rộng; 2 sai vì cần test; 3 sai vì fixed price không đủ.'
+},
+{
+  id: 'step-design-034',
+  lesson: 'lesson-design-011',
+  heading: 'Giải pháp: Composite Pricing Pipeline',
+  type: 'order',
+  prompt: 'Sắp xếp các bước pricing pipeline.',
+  lines: [
+    'Áp dụng base price',
+    'Áp dụng discount',
+    'Áp dụng tax',
+    'Trả về final price'
+  ],
+  explain: 'Pipeline thường: base price → discount → tax → final price. Đây là thứ tự hợp lý theo bài.'
+},
+{
+  id: 'step-design-035',
+  lesson: 'lesson-design-011',
+  heading: 'Decorator cho cross-cutting concerns (logging, metrics, cache)',
+  type: 'tapline',
+  prompt: 'Tìm dòng sai trong pipeline decorator.',
+  code: 'step1: logging\nstep2: metrics\nstep3: cache\nstep4: pricing',
+  bad: [3],
+  explain: 'Dòng 3 sai: cache nên trước pricing hoặc theo thứ tự cross-cutting; bài nêu decorator cho logging, metrics, cache. Sửa: đặt cache đúng vị trí.'
+},
+{
+  id: 'step-design-036',
+  lesson: 'lesson-design-012',
+  heading: '1. Ordering Guarantee khi Relay Scale Ngang',
+  type: 'predict',
+  prompt: 'Khi relay scale ngang, ordering guarantee gặp vấn đề gì?',
+  options: [
+    'Event có thể out-of-order',
+    'Event mất',
+    'Event trùng',
+    'Event chậm'
+  ],
+  answer: 0,
+  explain: 'Khi relay scale ngang, event có thể out-of-order nếu không sticky partition. Đáp án 1 sai vì không nhất thiết mất; 2 sai vì không nhất thiết trùng; 3 sai vì chậm không phải vấn đề chính.'
+},
+{
+  id: 'step-design-037',
+  lesson: 'lesson-design-012',
+  heading: '2. Outbox Cleanup & Archival',
+  type: 'blank',
+  prompt: 'Điền khái niệm cleanup outbox.',
+  code: 'Cleanup ___ old rows',
+  blanks: [['delete','archive']],
+  explain: 'Cleanup outbox xóa hoặc archive các row cũ. Đáp án chấp nhận delete hoặc archive.'
+},
+{
+  id: 'step-design-038',
+  lesson: 'lesson-design-012',
+  heading: '3. So sánh chi tiết: Polling Relay vs CDC Debezium',
+  type: 'order',
+  prompt: 'Sắp xếp migration từ Polling sang Debezium.',
+  lines: [
+    'Polling relay hiện tại',
+    'Debezium CDC đọc WAL',
+    'Chuyển traffic',
+    'Tắt polling'
+  ],
+  explain: 'Migration: polling → Debezium CDC → chuyển traffic → tắt polling. Đây là thứ tự hợp lý theo bài.'
+}
 );
