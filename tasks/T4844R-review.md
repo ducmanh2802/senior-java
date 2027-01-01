@@ -20,6 +20,7 @@ Không có lỗi kiến thức. Đã rà toàn bộ 40 câu mới `qz-sysadmin-0
 (`systemctl enable --now`, `resize2fs`/`xfs_growfs`, Entra Connect, DKIM/DMARC, PTR/FCrDNS…); không
 số liệu sai (/26 = 62 host, RAID 10 4×1TB = 2TB, 0755 = rwxr-xr-x); không cơ chế nói ngược; không
 lỗi markup (không backtick/${ lạ, không bảng rác); không chữ Trung/Nhật/Hàn lẫn vào (0 ký tự CJK).
-`node --check` OK, `node scripts/check-owned.js tasks/T4844R-review.md` → OK,
-`node scripts/validate.js` → OK — không có lỗi. `js/data/index-light.js` đã bao gồm 40 câu và
-`--check` OK (không cần rebuild). Không sửa file nào khác.
+`node --check` OK, `node scripts/check-owned.js tasks/T4844R-review.md` → OK, và
+`node scripts/validate.js` không có lỗi nào thuộc file tôi sở hữu. Lưu ý: lúc chạy repo-wide, validate
+báo lỗi cú pháp trong `js/data/lessons-sysadmin.js` (không phải file tôi sở hữu, đang được agent khác
+ghi dở) khiến validate tổng không đạt OK; `js/data/index-light.js` cũng tạm cũ vì lesson mới đó.
