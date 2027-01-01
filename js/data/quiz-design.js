@@ -62,9 +62,9 @@
   q: 'Cụm cache 10 node đang chia key bằng cách băm. Thêm node thứ 11 lúc cao điểm, cache hit rate rơi từ 95% xuống gần 10% và DB quá tải. Giải thích nào đúng?',
   options: [
     'Node mới chưa warm-up nên chỉ khoảng 1/11 key bị miss; hit rate rơi mạnh chủ yếu do cấu hình TTL cache không phù hợp hoặc miss warm-up',
-    'Modulo hashing chỉ làm đổi node của các key có hash chia hết cho 11, sai vì giá trị hash modulo 10 và 11 khác nhau đối với phần lớn key',
+    'Modulo hashing chỉ đổi node của những key có hash chia hết cho 11, nên phần lớn key vẫn giữ node cũ và cache hit gần như không giảm',
     'Với modulo, khoảng 10/11 (gần 91%) key đổi sang node khác nên gần như toàn bộ cache bị miss; consistent hashing (có virtual node) chỉ dời khoảng 1/11 key',
-    'Consistent hashing cũng dời khoảng 91% key, khác biệt duy nhất là phân bố đều hơn, sai vì consistent hashing chỉ dời 1/(N+1) key'
+    'Consistent hashing cũng dời khoảng 91% key khi thêm node vì ring bị cắt theo số node, khác biệt duy nhất là phân bố đều hơn trên các node'
   ],
   answer: 2,
   explain: `**Đáp án đúng: modulo hashing làm khoảng 91% key đổi node; consistent hashing chỉ dời khoảng 1/11.**
@@ -168,9 +168,9 @@ Token có thể là số tăng dần do lock service cấp (ZooKeeper zxid, etcd
   topic: 'design', level: 'senior',
   q: 'Bạn dùng ID kiểu Snowflake (41 bit timestamp ms, 10 bit worker id, 12 bit sequence). Một worker sinh tối đa bao nhiêu ID mỗi mili giây, và nên làm gì khi NTP chỉnh đồng hồ lùi 5 ms?',
   options: [
-    '1.024 ID/ms: 10 bit worker (2^10) và 12 bit sequence (2^12), sai vì nhầm số bit worker với số bit sequence; 1.024 là số worker không phải ID/ms, 4.096 mới là ID/ms',
+    '1.024 ID/ms: 10 bit worker (2^10) và 12 bit sequence (2^12), nhưng chỉ tính 10 bit worker là số ID mỗi ms nên ra 1.024, trong khi 12 bit sequence vẫn dùng cho lần sinh trong cùng giây',
     '4.096 ID/ms mỗi worker: 12 bit sequence cho 2^12 = 4.096 giá trị cùng 1 mili giây; khi phát hiện thời gian hiện tại nhỏ hơn timestamp lần sinh trước thì chờ hoặc báo lỗi lớn tránh trùng ID',
-    '4.096 ID/ms: sai vì đồng hồ lùi sẽ làm quay lại timestamp đã dùng, có thể sinh trùng ID; worker id chỉ phân biệt máy, trên cùng 1 máy trùng timestamp và sequence vẫn là trùng ID, nên cần chờ hoặc báo lỗi',
+    '4.096 ID/ms: mỗi ms reset sequence về 0 và khi đồng hồ lùi thì tái dùng timestamp cũ, vì worker id được cho là đủ để không trùng ID; cách này sinh lại bộ ba cũ trong 5 ms',
     '1.024 ID/ms: chuyển sang UUID v4 khi đồng hồ lùi sẽ phá vỡ định dạng 64 bit và tính sắp xếp theo thời gian, cột BIGINT không chứa được UUID 128 bit, quá phức tạp'
   ],
   answer: 1,
@@ -316,9 +316,9 @@ CAP chỉ buộc phải chọn **khi có partition**: hoặc từ chối request
 ### Vì sao các phương án khác sai
 - **Synchronous replication cho mọi replica**: mỗi commit phải chờ replica xác nhận, latency ghi tăng; replica chậm hoặc chết có thể làm treo ghi. Dù dùng synchronous_commit = remote_apply thì chi phí này áp lên mọi transaction chỉ để giải quyết vấn đề của một phiên.
 - **sleep 1 giây**: lag không có trần cố định (lúc vacuum hoặc ghi nặng có thể vài giây), còn thread bị giữ vô ích.
-- **Bỏ replica**: giải quyết triệu chứng bằng cách vỘ bỏ khả năng scale đọc.
+- **Bỏ replica**: giải quyết triệu chứng bằng cách vứt bỏ khả năng scale đọc.
 
-> Senior tip: với Spring, có thể dùng AbstractRoutingDataSource chọn primary/replica theo @Transactional(readOnly = true) kết hợp cờ "vừa ghi" trong request context. LuônTheo dõi metric replication lag và cảnh báo khi vượt 1–2 giây.
+> Senior tip: với Spring, có thể dùng AbstractRoutingDataSource chọn primary/replica theo @Transactional(readOnly = true) kết hợp cờ "vừa ghi" trong request context. Luôn theo dõi metric replication lag và cảnh báo khi vượt 1–2 giây.
 `,
 },
 {
@@ -380,7 +380,7 @@ CAP chỉ buộc phải chọn **khi có partition**: hoặc từ chối request
   q: 'Trong một Spring bean, method {{importAll()}} (không có annotation) gọi {{this.saveBatch(batch)}}, còn {{saveBatch}} có {{@Transactional(propagation = REQUIRES_NEW)}}. Khi lỗi xảy ra, dữ liệu của các batch trước không được rollback/commit riêng như mong đợi. Vì sao?',
   options: [
     'REQUIRES_NEW chỉ hoạt động khi method là private: method private không thể bị proxy override nên annotation trên method private không có tác dụng (với proxy mode mặc định)',
-    'Spring chỉ hỗ trợ REQUIRES_NEW với JTA, không hỗ trợ với DataSourceTransactionManager: cả hai TransactionManager đều hỗ trợ REQUIRES_NEW bằng cách suspend transaction hiện tại và lấy connection mới',
+    'Spring chỉ hỗ trợ REQUIRES_NEW với JTA, không hỗ trợ với DataSourceTransactionManager: vì DataSourceTransactionManager không suspend được transaction hiện tại nên annotation bị bỏ qua',
     'Transaction chỉ được tạo khi method được gọi từ controller: transaction tạo ở bất kỳ lời gọi nào đi qua proxy, không liên quan tầng gọi nên giải pháp này sai',
     'Gọi qua {{this}} là self-invocation: lời gọi không đi qua proxy AOP nên annotation trên {{saveBatch}} bị bỏ qua; cần tách sang bean khác hoặc dùng {{TransactionTemplate}}'
   ],
@@ -541,7 +541,7 @@ Các decorator có thể xếp chồng theo thứ tự tuỳ ý, tuân thủ Ope
 - Đóng gói quy tắc nghiệp vụ trong một chỗ, loại bỏ "primitive obsession":
 ~~~java
 record Money(BigDecimal amount, Currency currency) {
-  {
+  Money {
     amount = amount.setScale(currency.getDefaultFractionDigits(), RoundingMode.HALF_EVEN);
   }
   Money plus(Money o) {
@@ -649,7 +649,7 @@ void verifiesModularStructure() {
   q: 'Order service phát event {{OrderUpdated(orderId)}}. 8 service consumer nhận event rồi đều gọi ngược {{GET /orders/:id}} để lấy chi tiết, khiến Order service nhận thêm 10.000 RPS lúc cao điểm. Hướng xử lý hợp lý?',
   options: [
     'Thêm cache Redis trước API của Order service là xong, không cần đổi event, nhưng hiệu quả cache phụ thuộc vào số lượng request và tính thay đổi của dữ liệu, nên cần theo dõi hiệu quả qua metrics',
-    'Chuyển sang gọi REST đồng bộ từ Order tới 8 service thay cho event, nhưng dễ debug và có phản hồi ngay nhưng phù hợp cho trường hợp ít thay đổi và có thể gây latency cao',
+    'Chuyển sang gọi REST đồng bộ từ Order tới 8 service thay cho event: phản hồi ngay và dễ debug, nhưng Order phải biết mọi consumer và một service chậm làm chậm toàn bộ luồng',
     'Chuyển sang event-carried state transfer: event mang đủ dữ liệu consumer cần (trạng thái, tổng tiền, items...) kèm version; consumer lưu bản sao cục bộ và không phải gọi ngược',
     'Giảm số consumer xuống còn 2 service, nhưng cần theo dõi hiệu quả qua metrics và điều chỉnh max.poll.interval.ms, và giảm số consumer theo đúng thời lượng xử lý thực tế'
   ],
@@ -673,7 +673,7 @@ void verifiesModularStructure() {
   topic: 'architecture', level: 'senior',
   q: 'Luồng duyệt khoản vay có 8 bước kiểm tra (KYC, blacklist, điểm tín dụng, hạn mức...). Mỗi bước có thể dừng luồng và trả lý do từ chối; thứ tự và danh sách bước thay đổi theo sản phẩm vay. Pattern nào phù hợp nhất?',
   options: [
-    'Singleton chứa một method dài với 8 khối if, kiểm tra theo thứ tự cố định và trả lý do từ chối sớm nhất, nhưng gây khó bảo trì và test do khối if nhiều nên nên tách method',
+    'Một class chứa một method dài với 8 khối if, kiểm tra theo thứ tự cố định và trả lý do từ chối sớm nhất; gom mọi rule trong một class nên dễ kiểm soát thứ tự',
     'Observer: phát event cho 8 listener chạy song song, nhưng mỗi listener cần xử lý độ ưu tiên và các bước có thể thất bại, cần kết hợp Saga để đảm bảo tính toàn vẹn',
     'Template Method: lớp cha cố định 8 bước, lớp con override từng bước, nhưng cấu trúc tĩnh khiến thay đổi thứ tự phức tạp nên nên dùng Strategy pattern',
     'Chain of Responsibility: mỗi rule là một handler cùng interface, chuỗi được lắp theo cấu hình từng sản phẩm, handler có thể dừng chuỗi và trả lý do'
@@ -762,7 +762,7 @@ class RuleChain {
   topic: 'architecture', level: 'mid',
   q: 'Code review gặp singleton lazy dùng double-checked locking: {{private static Config instance;}} (không có {{volatile}}), kiểm tra null, vào {{synchronized}}, kiểm tra lại rồi {{instance = new Config()}}. Vấn đề là gì và cách sửa gọn nhất?',
   options: [
-    'Không có vấn đề, synchronized đã đảm bảo an toàn hoàn toàn, nhưng chỉ đúng nếu mọi lần đọc đều trong synchronized; lần kiểm tra đầu nằm ngoài nên không được bảo vệ, và luồng đọc ngoài có thể thấy field cũ',
+    'Không có vấn đề: synchronized đảm bảo an toàn cho mọi lần truy cập, kể cả lần kiểm tra đầu, vì cả hai thread đều phải lấy lock trước khi đọc và lần kiểm tra đầu cũng nằm trong synchronized',
     'Thiếu volatile nên thread khác (đọc ở lần kiểm tra đầu, ngoài synchronized) có thể thấy tham chiếu khác null trỏ tới object chưa khởi tạo xong; sửa bằng volatile, hoặc gọn hơn là holder idiom / enum singleton',
     'Vấn đề là synchronized quá chậm; nên bỏ hẳn synchronized và chỉ kiểm tra null một lần, nhưng hai thread cùng thấy null và tạo hai instance, gây bug khó debug, và hiệu năng thật của synchronized chỉ đáng lo khi rất nhiều luồng đụng một đối tượng',
     'Vấn đề là GC có thể thu hồi instance static bất cứ lúc nào, dù nó được tham chiếu bởi field static của class đã load và class loader còn sống, nên nó không bị thu hồi trong khi ứng dụng còn chạy'
@@ -861,9 +861,9 @@ Cách sửa (chọn một hoặc kết hợp):
   q: 'Producer Kafka 3.x giữ cấu hình mặc định. Broker leader chậm trả ACK, producer tự retry gửi lại cùng một batch. Message có bị ghi trùng vào partition không?',
   options: [
     'Không: từ Kafka 3.0 mặc định {{enable.idempotence=true}} và {{acks=all}}, broker dùng producer id + sequence number để loại batch gửi lại; nhưng nếu ứng dụng tự gọi {{send()}} lần nữa (ví dụ sau khi restart) thì vẫn có thể trùng',
-    'Có: Kafka luôn ghi trùng khi retry, cần bật transaction mới tránh được, nhưng transaction dùng cho ghi nguyên tử nhiều partition và consume-transform-produce, trùng do retry nội bộ đã được idempotence xử lý',
-    'Không, vì mặc định acks=0 nên producer không bao giờ retry, nhưng sai: mặc định là acks=all từ 3.0 (trước là 1), acks=0 là cấu hình tường minh để producer không chờ ack mà vẫn có thể retry nội bộ, và idempotent producer không phụ thuộc acks=0',
-    'Có, vì idempotence chỉ được bật khi đặt max.in.flight.requests.per.connection=1, nhưng sai: idempotence giữ thứ tự với tối đa 5 request in-flight mỗi connection bằng sequence number, không cần giảm về 1; đặt 1 chỉ giảm throughput'
+    'Có, Kafka luôn ghi trùng khi retry vì producer không biết batch trước đã được ghi; chỉ bật transaction ở producer mới tránh được, còn idempotence chỉ xử lý retry nội bộ của cùng một producer session',
+    'Không, vì mặc định acks=0 nên producer không bao giờ retry và không bao giờ ghi trùng; acks=0 là cấu hình mặc định để tối ưu throughput và tránh chờ ack, nên không cần bật idempotence',
+    'Có, vì idempotence chỉ bật được khi đặt max.in.flight.requests.per.connection=1; nếu để 5 request in-flight thì broker không nhận sequence number và trùng có thể xảy ra, còn đặt 1 chỉ giảm throughput'
   ],
   answer: 0,
   explain: `**Đáp án đúng: idempotent producer mặc định chặn trùng do retry nội bộ, nhưng không chặn việc app tự gửi lại.**
@@ -968,8 +968,8 @@ Cách sửa (chọn một hoặc kết hợp):
   q: 'Topic {{payments}} có 12 partition, consumer group đang có 12 pod và lag tăng lúc cao điểm. Team scale lên 20 pod nhưng lag không giảm. Vì sao, và nên làm gì?',
   options: [
     'Kafka cần vài giờ để cân bằng lại, cứ chờ lag sẽ giảm: sai, rebalance diễn ra trong vài giây và không giao thêm partition cho pod thừa',
-    'Đổi sang consumer group khác: mỗi group nhận toàn bộ message nên tạo bản trùng chứ không chia tải',
-    'Broker giới hạn tối đa 12 consumer cho mỗi topic: sai, không có giới hạn như vậy; giới hạn đến từ số partition',
+    'Đổi sang consumer group khác để chia tải: sai, mỗi group nhận toàn bộ message nên tạo bản trùng chứ không chia tải',
+    'Broker giới hạn tối đa 12 consumer cho mỗi topic nên pod thừa không làm việc: sai, không có giới hạn như vậy; giới hạn đến từ số partition',
     'Trong một group, mỗi partition chỉ giao cho một consumer nên 8 pod thừa; cần tăng partition hoặc xử lý nhanh hơn mỗi consumer'
   ],
   answer: 3,
@@ -1706,10 +1706,10 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   "topic": "design", "level": "lead",
   "q": "Bạn tích hợp LLM vào API trả lời khách hàng. Yêu cầu sản phẩm: người dùng thấy phản hồi xuất hiện dần (không chờ 8-10 giây mới có toàn bộ), và p95 end-to-end (từ lúc gửi yêu cầu đến khi nhận xong) cần thấp. Kỹ thuật nào giúp cải thiện trải nghiệm độ trễ cảm nhận rõ nhất?",
   "options": [
-    "Chờ LLM sinh xong toàn bộ câu trả lời rồi mới gửi một lần về client",
-    "Dùng streaming (truyền dần từng phần token về client ngay khi có) qua Server-Sent Events hoặc streaming response, để người dùng đọc trong khi model còn sinh",
-    "Tăng kích thước prompt gấp đôi để model hiểu rõ hơn bất kể chi phí thời gian",
-    "Gọi LLM tuần tự nhiều lần mà không song song hoá các bước độc lập"
+ "Chờ LLM sinh xong toàn bộ câu trả lời rồi mới gửi một lần về client, TTFT bằng tổng thời gian sinh và trải nghiệm chờ đợi tệ với câu trả lời dài",
+ "Dùng streaming (truyền dần từng phần token về client ngay khi có) qua Server-Sent Events hoặc streaming response, để người dùng đọc trong khi model còn sinh",
+ "Tăng kích thước prompt gấp đôi để model hiểu rõ hơn bất kể chi phí thời gian, thường làm tăng thời gian prefill và chi phí, không cải thiện độ trễ cảm nhận",
+ "Gọi LLM tuần tự nhiều lần mà không song song hoá các bước độc lập, cộng dồn độ trễ các bước; các bước độc lập nên chạy song song khi có thể"
   ],
   "answer": 1,
   "explain": "**Tóm tắt:** Streaming cho phép gửi từng phần kết quả về client ngay khi LLM sinh ra, giảm time-to-first-token (thời gian tới token đầu tiên) và cải thiện độ trễ cảm nhận.\n\n### Giải thích từng bước\n\n- **Độ trễ trong LLM:** tổng thời gian gồm thời gian xếp hàng, xử lý prompt (prefill) và sinh từng token (decode). Với câu trả lời dài, chờ toàn bộ có thể mất nhiều giây.\n- **Streaming là gì?** Thay vì đợi đủ toàn bộ văn bản, server nhận token/đoạn nhỏ từ LLM và chuyển tiếp ngay cho client (thường qua HTTP streaming hoặc Server-Sent Events - kênh server đẩy sự kiện từng phần về trình duyệt). Người dùng thấy chữ xuất hiện dần.\n- **Time-to-first-token (TTFT):** thời gian đến khi ký tự đầu tiên xuất hiện. TTFT thường thấp hơn nhiều so với thời gian hoàn tất; streaming tối ưu cảm nhận này.\n\n- **Các tối ưu bổ sung:** rút gọn prompt, dùng model phù hợp, song song hoá bước retrieval và các gọi độc lập, cache. Nhưng với yêu cầu \"phản hồi xuất hiện dần\", streaming là kỹ thuật trực tiếp.\n\n### Vì sao các phương án khác sai\n- **Chờ sinh xong rồi gửi một lần**: TTFT bằng tổng thời gian sinh, trải nghiệm chờ đợi tệ với câu trả lời dài.\n- **Tăng prompt gấp đôi**: thường làm tăng thời gian prefill và chi phí, không cải thiện độ trễ cảm nhận.\n- **Gọi tuần tự nhiều lần không song song**: cộng dồn độ trễ các bước; các bước độc lập (ví dụ truy xuất nhiều nguồn) nên chạy song song khi có thể.\n\n### Ví dụ đời thực\n- Triệu chứng: người dùng chờ 9 giây mới thấy câu trả lời, tỷ lệ thoát trang cao.\n- Điều tra: TTFT ~1,2 giây nhưng server chỉ trả response sau khi hoàn tất ~9 giây; UI hiển thị spinner suốt thời gian đó.\n- Xử lý: bật streaming từ API LLM đến backend đến frontend (SSE), hiển thị token dần; đồng thời song song hoá bước retrieval.\n- Kết quả: TTFT giữ ~1,2 giây, người dùng bắt đầu đọc ngay; tỷ lệ thoát giảm 30%.\n\n### Trả lời mẫu khi phỏng vấn\nĐể cải thiện độ trễ cảm nhận, em dùng streaming để trả token dần cho client ngay khi có, giúp giảm TTFT. Em kết hợp với tối ưu pipeline: prompt gọn, model phù hợp, cache và chạy song song các bước độc lập như retrieval. Em vẫn đo cả TTFT và thời gian hoàn tất end-to-end, vì streaming cải thiện cảm nhận nhưng không tự làm model sinh nhanh hơn.\n\n> Senior tip: Khi streaming, cần xử lý lỗi giữa chừng (stream bị ngắt), timeout, và không để lộ dữ liệu nhạy cảm trong từng mẩu. Ở Spring Boot có thể dùng SSE ({{SseEmitter}}) hoặc reactive streams tuỳ kiến trúc."
@@ -1737,10 +1737,10 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   "topic": "design", "level": "lead",
   "q": "Dịch vụ tóm tắt bằng LLM của bạn phụ thuộc vào nhà cung cấp bên ngoài. Giờ cao điểm, nhà cung cấp trả lỗi 429 (quá tải/quá hạn mức) và độ trễ tăng vọt, làm toàn bộ tính năng tóm tắt ngừng hoạt động. Thiết kế nào giúp hệ thống degrade gracefully (giảm chức năng một cách êm, vẫn phục vụ phần còn lại)?",
   "options": [
-    "Retry (thử lại) ngay lập tức không giới hạn và giữ request người dùng chờ vô hạn đến khi nhà cung cấp hồi phục",
-    "Kết hợp timeout, retry có backoff (giãn cách tăng dần) và jitter (ngẫu nhiên nhỏ), circuit breaker, fallback (phương án dự phòng như model khác hoặc trả kết quả rút gọn/queued), cùng hàng đợi để xử lý bất đồng bộ khi phù hợp",
-    "Tắt hoàn toàn mọi cơ chế lỗi để giảm độ phức tạp code",
-    "Gửi cùng một request song song 20 lần tới cùng nhà cung cấp để tăng cơ hội thành công"
+ "Retry (thử lại) ngay lập tức không giới hạn và giữ request người dùng chờ vô hạn đến khi nhà cung cấp hồi phục, làm tệ thêm tình trạng quá tải và giữ thread/connection",
+ "Kết hợp timeout, retry có backoff (giãn cách tăng dần) và jitter (ngẫu nhiên nhỏ), circuit breaker, fallback (phương án dự phòng như model khác hoặc trả kết quả rút gọn/queued), cùng hàng đợi để xử lý bất đồng bộ khi phù hợp",
+ "Tắt hoàn toàn mọi cơ chế lỗi để giảm độ phức tạp code, hệ thống không có khả năng phục hồi và lỗi phụ thuộc lan truyền trực tiếp tới người dùng",
+ "Gửi cùng một request song song 20 lần tới cùng nhà cung cấp để tăng cơ hội thành công, nhân 20 lần lưu lượng lên nhà cung cấp đang quá tải"
   ],
   "answer": 1,
   "explain": "**Tóm tắt:** Khi phụ thuộc LLM bên ngoài không ổn định, cần timeout, retry có kiểm soát, circuit breaker và fallback/hàng đợi để hệ thống vẫn hoạt động ở mức giảm chức năng thay vì sập.\n\n### Giải thích từng bước\n\n- **Vấn đề phụ thuộc ngoài:** bạn không kiểm soát hạ tầng của nhà cung cấp LLM. Lỗi 429 (rate limit/quá tải) và latency spike là tình huống thực tế.\n- **Timeout:** giới hạn thời gian chờ (ví dụ 10-15 giây tuỳ tác vụ) để không giữ tài nguyên vô hạn.\n- **Retry có backoff và jitter:** thử lại sau 1s, 2s, 4s... và thêm jitter để nhiều client không retry cùng lúc. Chỉ retry lỗi tạm thời (429, 5xx), không retry lỗi do input sai (4xx khác 429).\n- **Circuit breaker:** nếu lỗi liên tục, mở mạch để fail fast và chuyển sang fallback trong thời gian chờ, tránh dồn thêm tải.\n- **Fallback:** tuỳ nghiệp vụ có thể dùng model dự phòng (nhà cung cấp khác/model nhỏ hơn), trả tóm tắt trích xuất đơn giản, hoặc xếp vào hàng đợi xử lý sau và thông báo kết quả sẽ có sau.\n\n### Vì sao các phương án khác sai\n- **Retry ngay lập tức không giới hạn, chờ vô hạn**: làm tệ thêm tình trạng quá tải (retry storm), giữ thread/connection và kéo sập cả dịch vụ của bạn.\n- **Tắt mọi cơ chế lỗi**: hệ thống không có khả năng phục hồi, lỗi phụ thuộc sẽ lan truyền trực tiếp tới người dùng.\n- **Gửi song song 20 lần cùng request**: nhân 20 lần lưu lượng lên nhà cung cấp đang quá tải, vi phạm rate limit và tăng chi phí.\n\n### Ví dụ đời thực\n- Triệu chứng: 18:00 nhà cung cấp LLM trả 429 và p99 tăng 12 giây, trang tóm tắt báo lỗi hàng loạt.\n- Điều tra: client retry ngay lập tức 5 lần cho mỗi request, không có circuit breaker; 100% request đồng bộ chờ kết quả.\n- Xử lý: thêm timeout 12 giây, retry tối đa 2 lần với exponential backoff + jitter, circuit breaker mở sau ngưỡng lỗi; fallback chuyển sang model nhỏ dự phòng, nếu vẫn lỗi thì xếp job vào queue và trả trạng thái đang xử lý.\n- Kết quả: khi nhà cung cấp lỗi, 70% request vẫn có tóm tắt nhanh, 30% được xử lý trễ trong 3-5 phút; không còn sập dây chuyền.\n\n### Trả lời mẫu khi phỏng vấn\nEm thiết kế theo hướng chịu lỗi: timeout để giới hạn chờ, retry có backoff/jitter cho lỗi tạm thời, circuit breaker để fail fast khi phụ thuộc xuống, và fallback phù hợp nghiệp vụ (model dự phòng, kết quả rút gọn, hoặc xử lý bất đồng bộ qua queue). Em cũng theo dõi tỷ lệ lỗi, độ trễ và chi phí để điều chỉnh ngưỡng. Mục tiêu là degrade gracefully thay vì để toàn bộ tính năng sập.\n\n> Senior tip: Luôn phân biệt lỗi nào nên retry (429, timeout, 5xx tạm thời) và lỗi nào không (400 do input sai). Với tính năng LLM, thiết kế sản phẩm nên có đường lui (UX fallback) chứ không chỉ dựa vào hạ tầng."
@@ -1778,10 +1778,10 @@ Khi pod bị xoá, hai việc diễn ra **song song**: kubelet gửi SIGTERM cho
   topic: 'design', level: 'senior',
   q: 'API {{GET /orders}} dùng {{OFFSET 100000 LIMIT 20}} trên bảng 200 triệu dòng. Các trang đầu nhanh, nhưng trang sâu (offset lớn) chậm dần và dữ liệu có thể bị lặp hoặc thiếu khi có đơn mới xen vào. Cách sửa tốt nhất?',
   options: [
-    'Keyset (cursor) pagination: dùng {{WHERE (created_at, id) < (:lastCreatedAt, :lastId) ORDER BY created_at DESC, id DESC LIMIT 20}} và trả opaque cursor cho client',
-    'Giữ OFFSET nhưng giảm LIMIT xuống 1 để nhẹ hơn',
-    'Thêm LIMIT 20 và tăng offset theo cấp số nhân để bớt số lần gọi',
-    'Dùng đếm toàn bộ bảng {{SELECT count(*)}} mỗi lần gọi để biết tổng số trang'
+    'Keyset (cursor) pagination: dùng {{WHERE (created_at, id) < (:lastCreatedAt, :lastId) ORDER BY created_at DESC, id DESC LIMIT 20}} và trả opaque cursor cho client, chi phí mỗi trang không đổi',
+    'Giữ OFFSET nhưng giảm LIMIT xuống 1 để nhẹ hơn, offset vẫn lớn nên vẫn phải quét N dòng',
+    'Thêm LIMIT 20 và tăng offset theo cấp số nhân để bớt số lần gọi, không giải quyết bản chất, còn gây nhảy trang',
+    'Dùng đếm toàn bộ bảng {{SELECT count(*)}} mỗi lần gọi để biết tổng số trang, trên 200 triệu dòng là thao tác rất nặng'
   ],
   answer: 0,
   explain: '**Tóm tắt:** OFFSET buộc database phải đọc và bỏ qua N dòng nên càng sâu càng chậm và dễ lệch khi dữ liệu chèn thêm; keyset pagination dùng vị trí cuối trang trước làm mốc nên chi phí không đổi.\n\n### Giải thích từng bước\n\n- **OFFSET làm gì?** Database phải sắp xếp, đếm, nhảy qua N dòng rồi mới lấy 20 dòng. Trang 5.000 (offset 100.000) đọc 100.020 dòng chỉ để trả 20 → chậm gấp hàng nghìn lần trang đầu.\n- **Vì sao dữ liệu bị lặp/thiếu?** Có đơn mới được chèn lên đầu trong lúc client đang lật trang: offset 0-20 giờ là đơn khác, đơn cũ bị đẩy xuống → lặp. Nếu có đơn bị xoá thì đơn bị bỏ qua.\n- **Keyset hoạt động thế nào?** Ghi nhớ (created_at, id) của dòng cuối trang trước; trang sau lọc đúng các dòng nhỏ hơn mốc đó. Có index trên (created_at, id) thì mỗi trang chỉ đọc 20 dòng → thời gian gần như không đổi.\n- **Cursor opaque:** server mã hoá cursor (ví dụ base64 JSON hoặc token ký) để client không tự sửa được.\n\n### Vì sao các phương án khác sai\n- **Giảm LIMIT**: offset vẫn lớn nên vẫn phải quét N dòng.\n- **Tăng offset theo cấp số nhân**: không giải quyết bản chất, còn gây nhảy trang.\n- **{{count(*)}} mỗi request**: trên 200 triệu dòng là thao tác rất nặng, chỉ nên đếm xấp xỉ khi thật cần.\n\n### Ví dụ đời thực\n- Triệu chứng: trang "lịch sử giao dịch" của user có 5.000 đơn, trang 200 mất 4 giây.\n- Điều tra: query dùng OFFSET, EXPLAIN cho thấy đọc 100.000 dòng cho mỗi trang.\n- Xử lý: đổi sang keyset, index {{orders(created_at DESC, id DESC)}}, trả cursor.\n- Kết quả: p95 giảm từ 4,2 s xuống 60 ms, không còn đơn bị lặp.\n\n### Trả lời mẫu khi phỏng vấn\nVới bảng lớn, em không dùng OFFSET mà dùng keyset pagination: lấy cặp (created_at, id) của bản ghi cuối, lọc bằng điều kiện nhỏ hơn, kèm index phủ đúng thứ tự sắp xếp. Ưu điểm là chi phí mỗi trang không đổi và không bị lệch khi có chèn/xoá. Nếu bắt buộc phải nhảy trang tuỳ ý, em giới hạn số trang và dùng snapshot hoặc tìm kiếm theo bộ lọc thay thế.\n\n> Senior tip: Khi dùng keyset, luôn có tie-breaker là id duy nhất. So sánh chỉ trên created_at sẽ nhảy hoặc lặp nếu hai bản ghi cùng timestamp.'
@@ -2530,11 +2530,11 @@ class Invoice {
   id: 'qz-architecture-045',
   topic: 'architecture', level: 'senior',
   q: 'Modular monolith: team chia module theo bounded context. Làm sao để module A dùng service của module B mà không phá vỡ encapsulation?',
-  options: [
+ options: [
     'Module A inject bean public của module B trực tiếp: nếu bean là implementation class (không phải interface), A phụ thuộc concrete class của B, bị vỡ encapsulation khi B đổi nội bộ',
     'Module A gọi REST API của module B qua HTTP nội bộ: thêm latency, serialization, error handling, deployment coupling; modular monolith sinh ra để tránh chi phí này',
     'Module A phụ thuộc vào interface (port) do module B định nghĩa ở package API; Spring wiring inject implementation của B vào A; module B chỉ expose type ở package gốc, internal package bị hidden',
-    'Gộp hai module thành một: mất ranh giới bounded context, không giải quyết encapsulation và làm mất độc lập giữa team'
+    'Gộp hai module thành một để tránh gọi cross-module qua API hoặc event: mất ranh giới bounded context, không giải quyết encapsulation và làm mất độc lập, tự chủ giữa team',
   ],
   answer: 2,
   explain: `**Đáp án đúng: phụ thuộc vào interface (port) ở package API của module B, Spring inject implementation.**
@@ -3240,63 +3240,60 @@ với dev chỉ code/test.`,
 { id: 'qz-microservices-043', topic: 'microservices', level: 'mid', q: 'Resilience4j CircuitBreaker ở trạng thái OPEN thì điều gì xảy ra với các request mới?', options: ['Tất cả request vẫn được gọi downstream, chỉ log warning: phá vỡ mục đích bảo vệ service đang lỗi', 'Request bị fail fast, ném CallNotPermittedException mà không gọi downstream', 'Request được xếp hàng chờ đến khi HALF_OPEN: không có hàng chờ, fail fast ngay khi OPEN', 'CircuitBreaker tự retry với backoff: retry là tính năng của Retry, không phải CircuitBreaker'], answer: 1, explain: `**Tóm tắt:** OPEN = mạch bị ngắt: request mới bị từ chối ngay (fail fast) để bảo vệ service downstream đang lỗi; không gọi downstream.\n\n### Vì sao\n- CLOSED: mọi request đi qua, đếm lỗi theo sliding window.\n- Khi tỉ lệ lỗi ≥ ngưỡng (failureRateThreshold), chuyển OPEN.\n- OPEN trong waitDurationInOpenState: mọi call ném CallNotPermittedException.\n- Hết thời gian → HALF_OPEN: cho phép một số call thăm dò; nếu thành công → CLOSED, nếu lỗi → OPEN lại.\n\n### Vì sao các phương án khác sai\n- Phương án gọi downstream khi đang OPEN phá vỡ mục đích bảo vệ.\n- Phương án xếp hàng chờ: không có hàng chờ, fail fast ngay khi OPEN.\n- Phương án tự retry: retry là tính năng Retry, không phải CircuitBreaker.\n\n> Senior tip: Đặt fallback cho CallNotPermittedException (cache cũ, default) để UX không vỡ.` },
 { id: 'qz-microservices-044', topic: 'microservices', level: 'lead', multi: true, q: 'Khi retry một request không idempotent (Chọn 2)', options: ['Retry tự động luôn an toàn nếu có circuit breaker', 'Cần idempotency key để tránh xử lý trùng', 'Chỉ retry lỗi 5xx, không retry 4xx', 'Retry với exponential backoff + jitter giảm thundering herd', 'Retry vô hạn cho đến khi thành công'], answer: [1, 3], explain: `**Tóm tắt:** Retry chỉ an toàn khi operation idempotent hoặc có idempotency key; kết hợp backoff + jitter để tránh dồn dập.\n\n### Vì sao đúng\n- Idempotency key: server dedupe theo key, retry không tạo duplicate (vd: thanh toán).\n- Exponential backoff + jitter: tránh mọi client retry cùng lúc gây spike.\n\n### Vì sao các phương án khác sai\n- Phương án circuit breaker: circuit breaker không làm operation idempotent.\n- Phương án chỉ retry 5xx: retry 4xx thường vô nghĩa (client error), nhưng statement này không phải điều kiện idempotency được hỏi.\n- Phương án retry vô hạn: dễ gây storm và duplicate.\n\n> Senior tip: Phân biệt retriable (timeout, 503, connection reset) vs non-retriable (400, 404, 422).` },
 { id: 'qz-microservices-045', topic: 'microservices', level: 'mid', q: 'Saga pattern dùng để làm gì trong microservices?', options: ['Đồng bộ schema DB giữa các service: schema sync là migration tooling, không phải Saga', 'Quản lý transaction phân tán qua chuỗi local transaction + compensating action', 'Cache dữ liệu giữa các service: cache là Redis/CDN, không phải Saga', 'Load balance request giữa các instance: load balance là gateway/discovery, không phải Saga'], answer: 1, explain: `**Tóm tắt:** Saga = transaction phân tán = chuỗi transaction cục bộ ở mỗi service; nếu một bước fail, chạy compensating transaction để hoàn tác các bước trước.\n\n### Hai kiểu\n- Choreography: service publish event, service khác lắng nghe.\n- Orchestration: một orchestrator điều phối.\n\n### Vì sao các phương án khác sai\n- Phương án đồng bộ schema: schema sync là migration tooling.\n- Phương án cache dữ liệu: cache là Redis/CDN.\n- Phương án load balance: load balance là gateway/discovery.\n\n> Senior tip: Compensating action phải idempotent và có thể chạy nhiều lần.` },
-{ id: 'qz-microservices-046', topic: 'microservices', level: 'mid', q: 'Outbox pattern giải quyết vấn đề gì?', options: ['Gửi message lên Kafka trước khi commit DB, rủi ro mất consistency nếu commit fail', 'Đảm bảo ghi DB và publish event cùng thành công (atomic) bằng bảng outbox + relay', 'Thay thế hoàn toàn transaction DB bằng event', 'Mã hoá message trong Kafka để bảo mật'], answer: 1, explain: `**Tóm tắt:** Outbox ghi event vào bảng outbox cùng transaction với business data; relay đọc outbox và publish lên broker → dual-write atomic.\n\n### Cơ chế\n- 1 transaction: UPDATE orders + INSERT outbox.\n- Relay (CDC/worker) đọc outbox → publish Kafka → mark published.\n- Consumer phải idempotent (at-least-once).\n\n### Vì sao các phương án khác sai\n- Phương án gửi message trước commit: mất consistency nếu commit fail.\n- Phương án thay thế transaction: outbox không thay transaction, vẫn cần transaction.\n- Phương án mã hoá: mã hoá là security layer, không phải mục đích outbox.\n\n> Senior tip: Dùng Debezium CDC để relay không polling DB.` },
-{ id: 'qz-microservices-047', topic: 'microservices', level: 'mid', q: 'Service discovery (Eureka/Consul) giúp gì?', options: ['Mã hoá TLS giữa các service để bảo mật liên lạc', 'Client tìm instance healthy động theo registry, không hard-code host', 'Lưu session user tập trung cho các instance', 'Giới hạn rate request ở gateway'], answer: 1, explain: `**Tóm tắt:** Service đăng ký instance vào registry; client query registry để gọi instance healthy, hỗ trợ scale/replace động.\n\n### Vì sao các phương án khác sai\n- Phương án mã hoá TLS: TLS là mTLS/cert, không phải discovery.\n- Phương án lưu session: session lưu Redis/DB.\n- Phương án giới hạn rate: rate limit là gateway.\n\n> Senior tip: Client-side (Ribbon/Spring Cloud LoadBalancer) vs server-side (gateway) discovery; health check quyết định instance available.` },
-{ id: 'qz-microservices-048', topic: 'microservices', level: 'mid', q: 'API Gateway thường chịu trách nhiệm gì?', options: ['Chỉ routing URL đơn thuần', 'Routing, auth, rate limit, aggregation, protocol translation', 'Lưu trữ dữ liệu nghiệp vụ của service', 'Compile code service ở build time'], answer: 1, explain: `**Tóm tắt:** Gateway là điểm vào duy nhất: routing, authn/authz, rate limiting, request aggregation, protocol translation (REST↔gRPC).\n\n### Vì sao các phương án khác sai\n- Phương án chỉ routing: thiếu auth/rate limit → không đủ.\n- Phương án lưu trữ dữ liệu: DB là storage.\n- Phương án compile code: build là CI.\n\n> Senior tip: Tránh business logic trong gateway; giữ stateless để scale ngang.` },
-{ id: 'qz-microservices-049', topic: 'microservices', level: 'mid', q: 'Distributed tracing (OpenTelemetry) primarily cung cấp gì?', options: ['Metric CPU của từng pod trong cluster', 'Trace end-to-end qua nhiều service với traceId/spanId', 'Log tập trung từ mọi service', 'Backup DB định kỳ'], answer: 1, explain: `**Tóm tắt:** Trace gắn traceId/spanId qua header (traceparent) để theo dõi một request đi qua nhiều service, tìm bottleneck.\n\n### Vì sao các phương án khác sai\n- Phương án metric CPU: metric là Prometheus.\n- Phương án log tập trung: log tập trung là ELK/Loki.\n- Phương án backup DB: backup là DB ops.\n\n> Senior tip: Propagate context qua messaging (Kafka headers) để trace không bị đứt.` },
-{ id: 'qz-microservices-050', topic: 'microservices', level: 'mid', q: 'Kafka consumer group đảm bảo điều gì về thứ tự message?', options: ['Thứ tự toàn cục trên toàn topic', 'Thứ tự được bảo toàn trong mỗi partition; cùng key → cùng partition', 'Thứ tự ngẫu nhiên giữa các consumer trong group', 'Không có đảm bảo thứ tự nào'], answer: 1, explain: `**Tóm tắt:** Kafka chỉ bảo toàn thứ tự trong một partition; message có cùng key được hash vào cùng partition → xử lý theo thứ tự per key.\n\n### Vì sao các phương án khác sai\n- Phương án thứ tự toàn cục: topic có nhiều partition → không có thứ tự toàn cục.\n- Phương án thứ tự ngẫu nhiên: consumer group chia partition, mỗi partition một consumer → thứ tự trong partition vẫn giữ.\n- Phương án không có đảm bảo: có đảm bảo per-partition.\n\n> Senior tip: Nếu cần thứ tự theo entity, dùng entityId làm key.` },
-{ id: 'qz-microservices-051', topic: 'microservices', level: 'lead', multi: true, q: 'Để retry an toàn với Kafka consumer (Chọn 2)', options: ['Commit offset trước khi xử lý', 'Xử lý idempotent theo message key/id', 'Dùng manual commit sau khi xử lý xong', 'Tăng partitions để retry nhanh hơn', 'Disable rebalance'], answer: [1, 2], explain: `**Tóm tắt:** Idempotent processing + manual commit sau xử lý đảm bảo at-least-once không duplicate side-effect.\n\n### Vì sao đúng\n- Idempotent: xử lý lại cùng message không tạo duplicate (dedupe theo id).\n- Manual commit sau xử lý: crash giữa chừng → reprocess, không mất message.\n\n### Vì sao các phương án khác sai\n- Phương án commit offset trước khi xử lý: mất message nếu crash.\n- Phương án tăng partitions: thêm partition không liên quan retry.\n- Phương án disable rebalance: rebalance cần cho scale.\n\n> Senior tip: Kết hợp dead-letter topic cho poison pill.` },
-{ id: 'qz-microservices-052', topic: 'microservices', level: 'mid', q: 'Choreography saga vs orchestration saga: khi nào chọn orchestration?', options: ['Khi có ≤ 2 service và flow đơn giản', 'Khi flow phức tạp, nhiều bước, cần quan sát tập trung và retry/compensation rõ ràng', 'Khi không cần compensation', 'Khi dùng Kafka'], answer: 1, explain: `**Tóm tắt:** Flow phức tạp → orchestrator tập trung giúp theo dõi, retry, compensation rõ ràng; flow đơn giản → choreography đủ.\n\n### Vì sao các phương án khác sai\n- Phương án ≤ 2 service và flow đơn giản: flow đơn giản nên choreography.\n- Phương án không cần compensation: saga luôn cần compensation.\n- Phương án dùng Kafka: broker không quyết định kiểu saga.\n\n> Senior tip: Orchestrator có thể trở thành SPOF; làm nó resilient + observable.` },
+{ id: 'qz-microservices-046', topic: 'microservices', level: 'mid', q: 'Outbox pattern giải quyết vấn đề gì?', options: ['Gửi message lên Kafka trước khi commit DB, vẫn đảm bảo nhất quán nếu commit thất bại', 'Đảm bảo ghi DB và publish event cùng thành công (atomic) bằng bảng outbox + relay', 'Thay thế hoàn toàn transaction DB bằng chuỗi event để các service tự đồng bộ dữ liệu', 'Mã hoá message trong Kafka để bảo mật dữ liệu trước khi consumer xử lý giao dịch'], answer: 1, explain: `**Tóm tắt:** Outbox pattern ghi event vào bảng outbox trong cùng transaction DB với dữ liệu nghiệp vụ; một relay (tiến trình hoặc CDC đọc bảng) sau đó publish event lên Kafka và đánh dấu đã gửi, nên hai việc ghi DB và phát event không bao giờ lệch nhau.\n\n### Cơ chế hoạt động\n- Bước 1: trong một transaction, service UPDATE bảng nghiệp vụ (ví dụ orders) và INSERT một dòng vào bảng outbox.\n- Bước 2: transaction commit thì cả hai cùng được ghi; nếu rollback thì cả hai cùng mất.\n- Bước 3: relay (worker polling hoặc Debezium CDC đọc WAL) đọc outbox, publish lên Kafka, rồi đánh dấu published.\n- Bước 4: consumer nhận event; vì relay có thể publish lại khi crash nên consumer phải idempotent (at-least-once).\n\n### Vì sao các phương án khác sai\n- Phương án gửi message trước khi commit DB: nếu commit DB thất bại, event đã nằm trong Kafka khiến service khác làm theo một giao dịch không tồn tại.\n- Phương án thay thế transaction DB bằng chuỗi event: outbox vẫn dựa trên transaction ACID của DB; bỏ transaction thì mất tính nguyên tử giữa dữ liệu và event.\n- Phương án mã hoá message trong Kafka: mã hoá là lớp bảo mật, không giải quyết bài toán ghi hai nơi (DB và broker) không đồng bộ.\n\n> Senior tip: Dùng Debezium CDC để đọc binlog thay vì polling bảng outbox, giảm tải DB; nhớ dọn các dòng đã publish theo hạn lưu trữ.` },
+{ id: 'qz-microservices-047', topic: 'microservices', level: 'mid', q: 'Service discovery (Eureka/Consul) giúp gì?', options: ['Mã hoá TLS giữa các service giúp bảo mật liên lạc khi gọi nhau trong cluster', 'Client tìm instance healthy động theo registry, không hard-code host', 'Lưu session người dùng tập trung để mọi instance cùng đọc trạng thái đăng nhập', 'Giới hạn số request mỗi giây ở gateway để bảo vệ các service phía sau'], answer: 1, explain: `**Tóm tắt:** Service discovery (ví dụ Eureka, Consul) là cơ chế để service tự đăng ký địa chỉ của mình vào một registry và client tra cứu registry mỗi khi cần gọi, nhờ đó client luôn gọi được instance đang sống dù số pod thay đổi liên tục.\n\n### Cơ chế hoạt động\n- Instance khởi động → đăng ký IP + port vào registry (Eureka server/Consul agent).\n- Instance gửi heartbeat định kỳ; quá hạn không có heartbeat thì bị đánh dấu unhealthy và loại khỏi danh sách.\n- Client (hoặc gateway) lấy danh sách instance healthy từ registry rồi tự cân bằng tải (client-side với Spring Cloud LoadBalancer) hoặc gửi qua gateway (server-side).\n- Khi scale thêm/bớt pod, danh sách tự cập nhật, không cần sửa cấu hình host ở client.\n\n### Vì sao các phương án khác sai\n- Phương án mã hoá TLS giữa các service: TLS/mTLS chỉ bảo vệ đường truyền bằng chứng chỉ, không tìm ra instance nào đang chạy.\n- Phương án lưu session người dùng tập trung: session store là Redis/DB của tầng ứng dụng, không liên quan việc tìm địa chỉ service.\n- Phương án giới hạn request ở gateway: rate limit là chức năng của API gateway, không phải service discovery.\n\n> Senior tip: Client-side discovery (Ribbon/Spring Cloud LoadBalancer) giảm một chặng mạng so với đi qua gateway; health check quyết định instance có được nhận traffic hay không.` },
+{ id: 'qz-microservices-048', topic: 'microservices', level: 'mid', q: 'API Gateway thường chịu trách nhiệm gì?', options: ['Chỉ nhận request rồi chuyển hướng URL theo bảng route, không xử lý thêm', 'Routing, xác thực, rate limit, gom request, chuyển đổi giao thức', 'Lưu trữ dữ liệu nghiệp vụ của từng service trong database của gateway', 'Biên dịch mã nguồn service lúc build để giảm dung lượng container khi chạy'], answer: 1, explain: `**Tóm tắt:** API Gateway là cửa ngõ duy nhất cho client đi vào hệ thống microservices: nó định tuyến request tới đúng service, xác thực/ủy quyền, giới hạn tần suất (rate limit), có thể gom nhiều response thành một, và dịch giao thức (ví dụ client gọi REST còn backend dùng gRPC).\n\n### Vai trò cụ thể\n- Routing: dựa vào path/header để chuyển request tới service đích (ví dụ đường dẫn /orders đi tới order-service).\n- Authn/authz: kiểm tra JWT, API key, chèn header người dùng cho service phía sau.\n- Rate limiting: chặn client gọi quá nhanh để bảo vệ backend.\n- Aggregation: một request của client gom nhiều lời gọi tới các service (BFF pattern).\n- Protocol translation: REST ↔ gRPC, HTTP ↔ WebSocket.\n- Gateway nên stateless để scale ngang và không chứa business logic.\n\n### Vì sao các phương án khác sai\n- Phương án chỉ chuyển hướng URL: thiếu xác thực và rate limit; gateway thực tế phải làm được các việc cross-cutting đó.\n- Phương án lưu trữ dữ liệu nghiệp vụ: dữ liệu thuộc database riêng của từng service, gateway không phải storage.\n- Phương án biên dịch mã nguồn lúc build: biên dịch thuộc CI/CD, không phải chức năng của gateway lúc runtime.\n\n> Senior tip: Giữ gateway thật mỏng và stateless; nếu nhét business logic vào đây, mọi thay đổi nghiệp vụ sẽ phải deploy lại gateway và khó scale team.` },
+{ id: 'qz-microservices-049', topic: 'microservices', level: 'mid', q: 'Distributed tracing (OpenTelemetry) primarily cung cấp gì?', options: ['Thu thập metric CPU và bộ nhớ của từng pod theo thời gian', 'Trace end-to-end qua nhiều service với traceId/spanId', 'Thu thập và tìm kiếm log tập trung từ mọi service', 'Sao lưu database định kỳ để phục hồi khi mất dữ liệu'], answer: 1, explain: `**Tóm tắt:** Distributed tracing (ví dụ OpenTelemetry/Jaeger) theo dõi một request từ lúc vào hệ thống đến khi ra, đi qua nhiều service, bằng cách gắn traceId cho cả hành trình và spanId cho từng bước con; nhờ đó thấy được bước nào chậm và lỗi nằm ở đâu.\n\n### Cách hoạt động\n- Khi request vào service đầu tiên, một trace được tạo với traceId duy nhất; mỗi thao tác xử lý là một span có spanId và span cha.\n- Khi service A gọi B qua HTTP, header traceparent (W3C Trace Context) mang traceId/spanId sang B nên B tiếp tục cùng trace.\n- Khi gửi message Kafka, trace context được chép vào header để consumer nối tiếp cùng trace thay vì đứt đoạn.\n- Các span được gửi về backend (Jaeger/Tempo) và vẽ thành cây: dễ thấy request 2 giây thì 1,7 giây nằm ở truy vấn DB của service B.\n\n### Vì sao các phương án khác sai\n- Phương án thu thập metric CPU/bộ nhớ: đó là metrics (Prometheus/Micrometer), cho biết chỉ số theo thời gian chứ không thấy đường đi của một request.\n- Phương án thu thập log tập trung: đó là logging (ELK/Loki); log giúp xem chi tiết sự kiện nhưng không tự gắn thành một trace xuyên service.\n- Phương án sao lưu database: backup là công việc vận hành dữ liệu, không liên quan quan sát request.\n\n> Senior tip: Bật sampling hợp lý (ví dụ 100% request lỗi, 5-10% request bình thường) để không tốn chi phí lưu trace; luôn truyền context qua Kafka header.` },
+{ id: 'qz-microservices-050', topic: 'microservices', level: 'mid', q: 'Kafka consumer group đảm bảo điều gì về thứ tự message?', options: ['Bảo đảm thứ tự toàn cục trên toàn bộ topic dù có bao nhiêu partition', 'Thứ tự được bảo toàn trong mỗi partition; cùng key → cùng partition', 'Thứ tự ngẫu nhiên giữa các consumer trong cùng group khi chia partition', 'Không có bất kỳ đảm bảo nào về thứ tự message khi dùng consumer group'], answer: 1, explain: `**Tóm tắt:** Kafka chỉ bảo đảm thứ tự message trong phạm vi một partition: message được append theo thứ tự và consumer đọc theo offset tăng dần. Message cùng key được hash vào cùng partition nên mọi thay đổi của một entity (ví dụ cùng orderId) luôn được xử lý đúng thứ tự.\n\n### Vì sao quan trọng\n- Một topic thường có nhiều partition (ví dụ 12); mỗi partition nằm trên một broker khác nhau nên không có thứ tự toàn cục giữa các partition. Event "tạo đơn" ở partition 3 có thể được đọc sau event "hủy đơn" ở partition 7.\n- Trong một consumer group, mỗi partition chỉ được gán cho đúng một consumer tại một thời điểm; consumer A nhận partition 0-5, consumer B nhận 6-11 → mỗi partition vẫn xử lý tuần tự.\n- Khi cần thứ tự theo entity, chọn key = entityId (orderId, userId) để mọi event của entity đó vào cùng partition.\n\n### Vì sao các phương án khác sai\n- Phương án thứ tự toàn cục trên toàn topic: với topic nhiều partition, Kafka không đảm bảo thứ tự giữa các partition; muốn thứ tự toàn cục phải dùng 1 partition, đánh đổi throughput.\n- Phương án thứ tự ngẫu nhiên giữa các consumer trong group: consumer group chỉ chia partition, mỗi partition vẫn đọc tuần tự theo offset.\n- Phương án không có đảm bảo thứ tự nào: thực tế có đảm bảo thứ tự trong từng partition.\n\n> Senior tip: Nếu cần thứ tự theo entity, dùng entityId làm key; đừng đặt quá ít partition vì throughput bị giới hạn bởi số consumer hoạt động trong group.` },
+{ id: 'qz-microservices-051', topic: 'microservices', level: 'lead', multi: true, q: 'Để retry an toàn với Kafka consumer (Chọn 2)', options: ['Commit offset trước khi xử lý', 'Xử lý idempotent theo message key/id', 'Dùng manual commit sau khi xử lý xong', 'Tăng partitions để retry nhanh hơn', 'Disable rebalance'], answer: [1, 2], explain: `**Tóm tắt:** Retry an toàn với Kafka consumer dựa trên hai trụ cột: xử lý idempotent (xử lý lại cùng message không tạo tác dụng phụ trùng lặp) và commit offset sau khi xử lý xong (manual commit), để không mất message khi crash giữa chừng.\n\n### Vì sao đúng\n- Xử lý idempotent theo message key/id: Kafka chỉ đảm bảo at-least-once, nghĩa là một message có thể được giao lại sau rebalance hoặc lỗi xử lý. Nếu consumer ghi vào DB bằng khóa nghiệp vụ (ví dụ lưu messageId đã xử lý, hoặc UPSERT theo orderId) thì xử lý lại không tạo bản ghi hay trừ tiền hai lần.\n- Dùng manual commit sau khi xử lý xong: tắt auto-commit (enable.auto.commit=false), chỉ gọi commitSync/commitAsync sau khi xử lý thành công. Nếu pod chết giữa chừng, offset chưa commit nên message được giao lại cho consumer khác thay vì bị mất.\n\n### Vì sao các phương án khác sai\n- Phương án commit offset trước khi xử lý: nếu crash sau khi commit nhưng trước khi xử lý xong, message bị coi là đã xử lý và mất vĩnh viễn (at-most-once), không phải retry an toàn.\n- Phương án tăng partitions để retry nhanh hơn: số partition ảnh hưởng mức song song, không liên quan cơ chế retry hay chống trùng.\n- Phương án disable rebalance: rebalance là cơ chế cần thiết để phân chia partition khi consumer join/leave; tắt nó làm cluster không scale và không chịu lỗi được.\n\n> Senior tip: Kết hợp dead-letter topic cho poison pill (message hỏng gây lỗi mãi) và giới hạn số lần retry; nhớ rằng transaction Kafka không thay thế được idempotency ở phía DB nghiệp vụ.` },
+{ id: 'qz-microservices-052', topic: 'microservices', level: 'mid', q: 'Choreography saga vs orchestration saga: khi nào chọn orchestration?', options: ['Khi chỉ có từ 2 service trở xuống và luồng xử lý đơn giản, ít bước, không cần theo dõi tập trung', 'Khi flow phức tạp, nhiều bước, cần quan sát tập trung và retry/compensation rõ ràng', 'Khi các bước đều không cần compensation vì mọi service đều hỗ trợ rollback tự động', 'Khi các service chỉ giao tiếp qua Kafka và không dùng gọi REST đồng bộ giữa các service'], answer: 1, explain: `**Tóm tắt:** Orchestration saga dùng một service điều phối trung tâm (orchestrator) ra lệnh cho từng service thực hiện bước và biết khi nào cần bù trừ (compensation). Chọn orchestration khi luồng nghiệp vụ phức tạp, nhiều bước, cần nhìn thấy trạng thái ở một chỗ và retry/bù trừ rõ ràng.\n\n### So sánh và khi nào chọn\n- Choreography: mỗi service phát event và tự nghe event của service khác để làm bước tiếp theo. Phù hợp luồng ngắn (2-3 bước), ít service, ít thay đổi; nhưng khi có 6-8 bước thì khó nhìn toàn cảnh, dễ vòng lặp event và debug chậm.\n- Orchestration: orchestrator (ví dụ một state machine) gọi bước 1, chờ kết quả, gọi bước 2; nếu bước 3 thất bại thì gọi compensation của bước 2 và bước 1. Trạng thái nằm một chỗ nên dễ theo dõi, retry có kiểm soát, timeout rõ ràng.\n- Ví dụ đặt tour gồm giữ chỗ khách sạn, giữ vé máy bay, trừ ví: có orchestrator thì nhìn một màn hình là biết giao dịch đang kẹt ở bước nào.\n\n### Vì sao các phương án khác sai\n- Phương án chỉ 2 service, luồng đơn giản: trường hợp đó choreography gọn hơn, không cần thêm orchestrator.\n- Phương án các bước không cần compensation: saga nào cũng cần compensation cho các bước đã hoàn tất khi bước sau thất bại; không có compensation thì hệ thống rơi vào trạng thái nhất quán một phần.\n- Phương án chỉ giao tiếp qua Kafka: broker chỉ là kênh truyền; cả choreography và orchestration đều có thể dùng Kafka, nên broker không quyết định kiểu saga.\n\n> Senior tip: Orchestrator có thể thành điểm chậm hoặc single point of failure, nên thiết kế nó stateless/scale ngang với state lưu DB, và đặt timeout cho từng bước để không treo mãi.` },
 {
   id: 'qz-banking-028',
   topic: 'banking', level: 'senior',
   q: 'Khách A chuyển 1.000.000 VND sang khách B, phí 10.000 VND do A chịu. Theo ghi sổ kép (double-entry bookkeeping), ít nhất mấy bút toán và ghi vào tài khoản nào là đúng?',
   options: [
-    '1 bút toán: nợ A 1.010.000, có B 1.000.000',
+    '1 bút toán: nợ A 1.010.000, có B 1.000.000, chênh 10.000 coi như phí ngân hàng giữ lại',
     '3 bút toán: nợ A 1.010.000; có B 1.000.000; có khoản phí 10.000 (doanh thu ngân hàng)',
-    '2 bút toán: nợ A 1.000.000, có B 1.000.000; phí không ghi vào sổ cái',
-    'Nợ B 1.000.000, có A 1.000.000 (chiều ngược lại nghiệp vụ)'
+    '2 bút toán: nợ A 1.000.000, có B 1.000.000; khoản phí 10.000 ghi nhận ở kỳ sao kê sau',
+    'Nợ B 1.000.000, có A 1.000.000 và ghi phí 10.000 vào thu nhập khác theo chiều ngược nghiệp vụ'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: 3 bút toán — nợ A 1.010.000; có B 1.000.000; có khoản phí 10.000.**
+  explain: `**Đáp án đúng: 3 bút toán — nợ tài khoản A 1.010.000; có tài khoản B 1.000.000; có khoản phí thu 10.000.**
 
-**Tóm tắt:** Trong sổ kế toán, mỗi giao dịch phải có ít nhất một bút toán ghi nợ (debit) và một bút toán ghi có (credit), và tổng số tiền ghi nợ phải bằng tổng số tiền ghi có trong cùng giao dịch. Khoản phí cần bút toán riêng để ghi nhận doanh thu.
+**Tóm tắt:** Ghi sổ kép (double-entry bookkeeping) yêu cầu mỗi giao dịch có ít nhất một bút toán ghi nợ (debit) và một ghi có (credit), tổng nợ phải bằng tổng có. Khoản phí 10.000 là doanh thu của ngân hàng nên cần bút toán ghi có riêng; tổng có = 1.000.000 + 10.000 = 1.010.000 bằng tổng nợ.
 
 ### Vì sao đúng
-Ba bút toán trên cân bằng:
-- Nợ tài khoản A 1.010.000: số dư khả dụng của A giảm một triệu mười nghìn (một triệu tiền chuyển thêm mười nghìn phí).
-- Có tài khoản B 1.000.000: số dư B tăng một triệu.
-- Có khoản phí thu 10.000: doanh thu ngân hàng tăng mười nghìn.
+- Nợ tài khoản A 1.010.000: số dư khả dụng của A giảm 1.010.000 (1.000.000 chuyển cho B + 10.000 phí).
+- Có tài khoản B 1.000.000: số dư B tăng 1.000.000.
+- Có tài khoản phí thu 10.000: doanh thu phí của ngân hàng tăng 10.000.
+- Kiểm tra cân bằng: tổng nợ 1.010.000 = tổng có 1.000.000 + 10.000.
 
-Tổng nợ = 1.010.000; tổng có = 1.000.000 + 10.000 = 1.010.000. Hai bên bằng nhau, sổ cái vẫn cân bằng.
-
-Ví dụ minh hoạ:
 ~~~text
 Giao dịch: A chuyển 1.000.000 cho B, phí 10.000 do A trả
 
-             NỢ (debit)           CÓ (credit)
-Tài khoản A:   1.010.000           (số dư giảm)
-Tài khoản B:                   1.000.000   (số dư tăng)
-Khoản phí thu:                      10.000   (doanh thu)
-Tổng:              1.010.000   =  1.010.000  cân bằng
+              NỢ (debit)          CÓ (credit)
+Tài khoản A:   1.010.000
+Tài khoản B:                       1.000.000
+Phí thu:                              10.000
+Tổng:          1.010.000    =      1.010.000
 ~~~
 
 ### Vì sao các phương án khác sai
-- **1 bút toán nợ A 1.010.000, có B 1.000.000**: nợ 1.010.000 không bằng có 1.000.000, sai nguyên tắc cân bằng sổ kép; khoản phí 10.000 biến mất không được ghi nhận ở đâu cả.
-- **2 bút toán nợ A 1.000.000, có B 1.000.000, phí không ghi**: bỏ qua khoản phí, không ghi mọi sự biến động tiền tệ vào sổ cái; sau này không truy vết được phí từ đâu và số dư toàn hệ thống sẽ sai.
-- **Nợ B, có A**: chiều ghi ngược nghĩa là B chuyển tiền cho A, sai hoàn toàn nghiệp vụ.
+- Phương án 1 bút toán nợ A 1.010.000, có B 1.000.000: tổng nợ và tổng có lệch nhau 10.000, vi phạm nguyên tắc cân bằng; khoản phí không được ghi nhận vào doanh thu mà biến mất khỏi sổ.
+- Phương án 2 bút toán nợ A 1.000.000, có B 1.000.000 và ghi phí ở kỳ sau: bỏ sót khoản phí ngay trong giao dịch, số dư A giảm thiếu 10.000 và doanh thu kỳ này sai; dời sang kỳ sau tạo chênh lệch tạm thời không cần thiết.
+- Phương án nợ B 1.000.000, có A 1.000.000: ghi ngược chiều nghiệp vụ, biến A thành người nhận và B thành người trả, sai hoàn toàn so với yêu cầu chuyển tiền của A.
 
-> Senior tip: Thiết kế bảng bút toán ledger với các cột account_id, amount, direction (debit/credit), transaction_id. Trước khi commit một giao dịch, hãy tính tổng debit và tổng credit của cùng transaction_id; nếu khác nhau thì rollback toàn bộ giao dịch, chứ không chỉ rollback một bút toán.`
+> Senior tip: Thiết kế bảng bút toán ledger với các cột account_id, amount, direction (debit/credit), transaction_id. Trước khi commit một giao dịch, tính tổng debit và tổng credit cùng transaction_id; nếu khác nhau thì rollback toàn bộ giao dịch.`
 },
 {
   id: 'qz-banking-029',
   topic: 'banking', level: 'senior',
   q: 'Khách nhấn nút "Gửi" chuyển tiền hai lần nhanh, ứng dụng gửi hai HTTP request cùng idempotency key lên server. Server nhận cả hai request song song trên hai luồng khác nhau. Cách xử lý đúng là gì?',
   options: [
-    'Xử lý cả hai request vì chúng đến trên hai luồng khác nhau',
+    'Xử lý cả hai request vì chúng đến trên hai luồng khác nhau và DB đã có khóa dòng nên không cần kiểm tra idempotency key; hai bút toán trừ tiền là hai giao dịch riêng đúng như client gửi',
     'Kiểm tra idempotency key trong cơ sở dữ liệu; nếu key đã được xử lý thì trả lại kết quả cũ, không thực hiện lại bút toán; việc kiểm tra và lưu key phải nằm trong cùng một transaction DB với bút toán',
-    'Dùng thời gian gửi của client để phân biệt; hai request đến khác mili giây thì coi là hai giao dịch khác nhau',
-    'Từ chối request thứ hai bằng mã HTTP 409 Conflict'
+    'Dùng thời gian gửi của client để phân biệt; hai request đến lệch nhau vài mili giây được coi là hai giao dịch khác nhau và đều được trừ tiền, còn nếu trùng đúng millisecond mới coi là trùng',
+    'Từ chối request thứ hai bằng mã HTTP 409 Conflict để client biết đang trùng và không trừ tiền lần nữa; không cần lưu kết quả cũ vì client sẽ tự hiển thị lỗi cho người dùng'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Kiểm tra idempotency key trong DB; nếu key đã được xử lý thì trả lại kết quả cũ, không thực hiện lại bút toán; kiểm tra và lưu key phải nằm trong cùng một transaction DB với bút toán.**
@@ -3340,10 +3337,10 @@ Kiểm tra-lưu key trong cùng transaction với bút toán làm toàn bộ th�
   topic: 'banking', level: 'senior',
   q: 'File đối soát từ đối tác không có mã tham chiếu chung với hệ thống của bạn, chỉ có số tiền, thời gian và hướng giao dịch. Làm sao đối soát đúng?',
   options: [
-    'So sánh tổng tiền cuối ngày; nếu tổng bằng nhau thì coi như tất cả giao dịch đều khớp',
+    'So sánh tổng tiền cuối ngày; nếu tổng tiền hai bên bằng nhau thì coi như tất cả giao dịch đều khớp và bỏ qua bước đối soát chi tiết từng dòng vì tổng đã cân',
     'Match từng cặp theo (số tiền, hướng, thời gian trong cửa sổ nhỏ, ví dụ 5 phút); những giao dịch không tìm được cặp đưa vào hàng chờ unmatched để điều tra',
-    'Tự động tạo giao dịch trong hệ thống của bạn để khớp số liệu ngay lập tức',
-    'Bỏ qua vì không có mã tham chiếu thì không thể đối soát'
+    'Tự động tạo giao dịch trong hệ thống của bạn để khớp số liệu ngay lập tức, giúp báo cáo cuối ngày cân sớm và giảm việc điều tra cho đội vận hành',
+    'Bỏ qua vì không có mã tham chiếu chung thì không thể đối soát; chờ đối tác nâng cấp file có thêm mã tham chiếu rồi mới đối soát lại'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Match từng cặp theo (số tiền, hướng, thời gian gần nhau trong cửa sổ nhỏ, ví dụ 5 phút); giao dịch không tìm được cặp đưa vào hàng chờ unmatched để điều tra.**
@@ -3421,10 +3418,10 @@ Trạng thái PENDING:
   topic: 'banking', level: 'mid',
   q: 'Backend Java cần tích hợp chuyển tiền ngay (real-time payment) qua hệ thống thanh toán tức thời dùng ISO 20022. So sánh với kết nối thẻ qua ISO 8583, phát biểu nào đúng ở mức khái niệm?',
   options: [
-    'ISO 20022 là bản nén của ISO 8583 để truyền nhanh hơn trên mạng chậm',
-    'ISO 8583 dùng thông điệp có cấu trúc phong phú (XML) và end-to-end ID, còn ISO 20022 dùng field cố định với bitmap qua TCP socket',
+    'ISO 20022 là bản nén của ISO 8583 để truyền nhanh hơn trên mạng chậm, nghĩa là cùng các field và cùng bitmap nhưng mã hoá gọn hơn; hệ thống chỉ cần giải nén rồi parse như thông điệp ISO 8583 thông thường là dùng được ngay mà không cần đổi cách xử lý',
+    'ISO 8583 dùng thông điệp có cấu trúc phong phú (XML) với end-to-end ID để tra cứu giao dịch, còn ISO 20022 dùng field cố định kèm bitmap gửi qua kết nối TCP socket dài hạn nên phù hợp giao dịch thẻ thời gian thực nhờ kích thước gói tin nhỏ gọn và xử lý ở tốc độ cao',
     'ISO 20022 dùng thông điệp có cấu trúc phong phú (thường là XML) với ngữ nghĩa rõ ràng và mã tham chiếu liên cuối (end-to-end ID, UETR), thường kết nối qua API hoặc hàng đợi tin nhắn; ISO 8583 dùng field cố định với bitmap qua kết nối TCP socket dài hạn, tối ưu cho giao dịch thẻ thời gian thực',
-    'ISO 20022 chỉ dùng cho tiền mã hóa (crypto), ngân hàng truyền thống vẫn dùng ISO 8583'
+    'ISO 20022 chỉ dùng cho tiền mã hóa (crypto) vì cấu trúc XML phù hợp với blockchain, còn ngân hàng truyền thống vẫn dùng ISO 8583 cho mọi loại giao dịch từ chuyển tiền liên ngân hàng đến thanh toán thẻ và đối chiếu với sao kê một cách đầy đủ để kiểm toán'
   ],
   answer: 2,
   explain: `**Đáp án đúng: ISO 20022 dùng thông điệp có cấu trúc phong phú (thường là XML) với ngữ nghĩa rõ ràng và end-to-end ID (UETR), thường qua API hoặc hàng đợi tin nhắn; ISO 8583 dùng field cố định với bitmap qua TCP socket dài hạn, tối ưu cho giao dịch thẻ.**
@@ -3453,10 +3450,10 @@ ISO 20022 thông điệp dài, có cấu trúc, dễ mở rộng, mang nhiều t
   topic: 'banking', level: 'mid',
   q: 'Khách gọi tổng đài hỗ trợ quên số thẻ, yêu cầu nhân viên đọc lại toàn bộ số thẻ (PAN) và mã CVV để xác thực chủ thẻ trước khi hỗ trợ. Cách xử lý đúng theo PCI DSS là gì?',
   options: [
-    'Nhân viên đọc lại toàn bộ PAN và CVV vì khách là chủ thẻ, đây là cách xác thực nhanh nhất',
+    'Nhân viên đọc lại toàn bộ PAN và CVV vì khách đã xác thực là chủ thẻ qua số điện thoại đăng ký, đây là cách xác thực nhanh nhất và được phép khi tình huống khẩn cấp cần hỗ trợ gấp',
     'Không đọc lại PAN đầy đủ (chỉ xác nhận 4 số cuối) và tuyệt đối không đọc CVV vì CVV không được lưu và không được xuất lại; xác thực bằng cách khác như OTP, CMND/CCCD, thông tin tài khoản',
-    'Đọc PAN đầy đủ nhưng che CVV, vì PAN đã được mã hóa trong cơ sở dữ liệu',
-    'Yêu cầu khách gửi ảnh cả mặt trước và mặt sau của thẻ qua email tổng đài'
+    'Đọc PAN đầy đủ nhưng che CVV vì PAN đã được mã hóa trong cơ sở dữ liệu nên nhân viên tổng đài được phép xem để xác nhận danh tính chủ thẻ qua điện thoại và xử lý yêu cầu',
+    'Yêu cầu khách gửi ảnh cả mặt trước và mặt sau của thẻ qua email tổng đài để nhân viên đối chiếu ảnh chụp, coi như bằng chứng xác thực chủ thẻ trong hồ sơ hỗ trợ khách hàng'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Không đọc lại PAN đầy đủ (chỉ xác nhận 4 số cuối) và tuyệt đối không đọc CVV; xác thực bằng cách khác như OTP, CMND/CCCD, thông tin tài khoản.**
@@ -3486,10 +3483,10 @@ Xác thực chủ thẻ nên dùng các kênh khác: OTP gửi đến điện th
   topic: 'banking', level: 'mid',
   q: 'Phí chuyển tiền là 0.1% số tiền, tính bằng BigDecimal. Với giao dịch 100.005 VND, phát biểu nào đúng về cách tính và làm tròn phí?',
   options: [
-    'Dùng double tính rồi làm tròn ở cuối là chính xác vì sai số nhỏ không quan trọng với số tiền nhỏ',
+    'Dùng double tính rồi làm tròn ở cuối là chính xác vì sai số nhỏ không quan trọng với số tiền nhỏ; với giao dịch vài trăm nghìn đồng, sai lệch vài phần tỷ không ảnh hưởng đến số tiền phải thu của khách hàng khi đối soát cuối ngày',
     'Phí = 100.005 x 0.001 = 0.100005 VND, làm tròn về 2 chữ số thập phân theo HALF_UP là 0.10 VND; phép chia BigDecimal phải chỉ rõ RoundingMode, không thì ném ArithmeticException; trên một triệu giao dịch, sai số 1-2 đồng mỗi lần tích lũy thành chục triệu VND',
-    'BigDecimal chia không cần RoundingMode, kết quả tự động và chính xác',
-    'Dùng long lưu theo đơn vị xu thì không bao giờ cần làm tròn'
+    'BigDecimal chia không cần RoundingMode, kết quả tự động và chính xác vì BigDecimal lưu số thập phân dưới dạng chuỗi; khi gặp phép chia vô hạn như 10 chia 3, Java tự chọn cách làm tròn phù hợp với nghiệp vụ tiền tệ hiện hành',
+    'Dùng long lưu theo đơn vị xu thì không bao giờ cần làm tròn, mọi phép nhân chia đều chính xác tuyệt đối và tự động xuất đúng hai chữ số thập phân khi hiển thị số tiền cho người dùng cuối trên hoá đơn và báo cáo tài chính'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Phí 0.10 VND theo HALF_UP; phép chia BigDecimal phải chỉ rõ RoundingMode; sai số tích lũy lớn trên hàng triệu giao dịch.**
@@ -3518,31 +3515,27 @@ Ví dụ sai số tích lũy: nếu mỗi giao dịch bị lệch 1-2 đồng do
   topic: 'banking', level: 'senior',
   q: 'Ngân hàng đặt cut-off 15h30. Khách A chuyển tiền vào thứ Sáu 15h29, khách B chuyển vào thứ Sáu 15h31. Thứ Bảy và Chủ Nhật là cuối tuần, thứ Hai là ngày lễ quốc gia. Value date (ngày giá trị) của mỗi giao dịch là ngày nào?',
   options: [
-    'Cả hai đều value date thứ Sáu vì giao dịch cùng ngày',
+    'Cả hai đều value date thứ Sáu vì giao dịch được tạo trong ngày thứ Sáu và batch cuối ngày sẽ xử lý hết',
     'A: thứ Sáu (trước cut-off), B: thứ Ba (sau cut-off, trượt qua cuối tuần và ngày lễ thứ Hai)',
-    'B: thứ Bảy vì batch EOD chạy vào buổi tối thứ Sáu',
-    'Value date luôn là ngày giao dịch cộng một ngày lịch sử, không coi cuối tuần hay ngày lễ'
+    'Việc sau cut-off sang batch kế tiếp nên value date của B là thứ Bảy, còn khách A là thứ Sáu',
+    'Value date luôn là ngày giao dịch cộng thêm một ngày lịch, không xét cuối tuần hay ngày lễ quốc gia nào'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: A có value date thứ Sáu; B có value date thứ Ba (sau cut-off thứ Sáu, trượt qua cuối tuần thứ Bảy-Chủ Nhật và ngày lễ thứ Hai).**
+  explain: `**Đáp án đúng: khách A có value date thứ Sáu; khách B có value date thứ Ba.**
 
-**Tóm tắt:** Cut-off là mốc thời gian trong ngày để phân loại giao dịch vào ngày giá trị nào. Giao dịch trước cut-off ghi vào ngày làm việc hiện tại; giao dịch sau cut-off ghi vào ngày làm việc tiếp theo. Ngày làm việc loại trừ cuối tuần và ngày lễ, nên thứ Ba là ngày làm việc tiếp theo sau thứ Sáu khi thứ Hai là ngày lễ.
-
-Thuật ngữ:
-- **Cut-off (giờ cắt)**: mốc kỹ thuật trong ngày; giao dịch nhận trước cut-off thuộc ngày làm việc hiện tại, sau cut-off thuộc ngày làm việc tiếp theo.
-- **Value date (ngày giá trị)**: ngày chính thức giao dịch được ghi vào sổ cái và bắt đầu tính lãi / hạn mức.
-- **Ngày làm việc (business day)**: ngày trong tuần trừ cuối tuần và ngày lễ quốc gia, khác với ngày lịch sử (calendar day) tính 365 ngày một năm.
+**Tóm tắt:** Cut-off là giờ cắt trong ngày: giao dịch nhận trước cut-off thuộc ngày làm việc hiện tại, giao dịch nhận sau cut-off chuyển sang ngày làm việc kế tiếp. Ngày làm việc (business day) bỏ qua cuối tuần và ngày lễ, nên sau thứ Sáu có thứ Hai là lễ thì ngày kế tiếp là thứ Ba.
 
 ### Vì sao đúng
-- Khách A 15h29 thứ Sáu: trước cut-off 15h30 → value date là thứ Sáu, batch EOD thứ Sáu tổng kết giao dịch này.
-- Khách B 15h31 thứ Sáu: sau cut-off → ghi vào ngày làm việc tiếp theo. Ngày làm việc tiếp theo sau thứ Sáu là thứ Hai (bỏ qua thứ Bảy, Chủ Nhật), nhưng thứ Hai là ngày lễ → tiếp tục là thứ Ba. Value date của B là thứ Ba.
+- Khách A 15h29 thứ Sáu, trước cut-off 15h30 → value date thứ Sáu; batch EOD thứ Sáu tổng kết giao dịch này.
+- Khách B 15h31 thứ Sáu, sau cut-off → phải tìm ngày làm việc kế tiếp: thứ Bảy, Chủ Nhật nghỉ; thứ Hai là ngày lễ quốc gia nên cũng nghỉ; ngày làm việc kế tiếp là thứ Ba → value date thứ Ba.
+- Value date là ngày giao dịch chính thức được ghi vào sổ cái và bắt đầu tính lãi/hạn mức; ghi sai ngày làm lãi hoặc hạn mức tính sai.
 
 ### Vì sao các phương án khác sai
-- **Cả hai đều thứ Sáu**: sai, B sau cut-off nên không thuộc ngày thứ Sáu.
-- **B: thứ Bảy vì batch EOD tối thứ Sáu**: batch EOD chỉ xử lý giao dịch thuộc ngày làm việc hiện tại; giao dịch sau cut-off của B chưa thuộc ngày thứ Sáu, EOD không thấy nó.
-- **Value date luôn +1 ngày lịch sử**: sai vì ngày làm việc loại trừ cuối tuần và ngày lễ; tính theo ngày lịch sử sẽ ghi lãi sai và giao dịch bị trễ.
+- Phương án cả hai đều value date thứ Sáu: bỏ qua cut-off, giao dịch của khách B sau cut-off không thể vào batch thứ Sáu.
+- Phương án value date của khách B là thứ Bảy: batch EOD chỉ chạy cho ngày làm việc, thứ Bảy là cuối tuần nên không phải ngày giá trị hợp lệ.
+- Phương án luôn cộng một ngày lịch: sai vì phải cộng theo ngày làm việc, có xét ngày lễ; cộng ngày lịch sẽ ra thứ Bảy và ghi sai lãi.
 
-> Senior tip: Dev phải dùng một BusinessDayService dùng chung cho toàn hệ thống, không được tính ngày tùy tiện ở từng màn hình. Cut-off và ngày làm việc khác nhau giữa sản phẩm (tiết kiệm, vay, thẻ) — hỏi rõ specification trước khi code.`
+> Senior tip: Dùng một BusinessDayService chung cho toàn hệ thống thay vì mỗi màn hình tự tính ngày; cut-off và lịch nghỉ lễ khác nhau theo sản phẩm (tiết kiệm, vay, thẻ) nên phải hỏi rõ đặc tả trước khi code.`
 },
 {
   id: 'qz-banking-036',
@@ -3630,17 +3623,19 @@ Thuật ngữ:
 - **Dữ liệu ghi nhiều, cần đồng bộ cache ngay**: nên dùng write-through/write-behind thay vì cache-aside.
 
 > Senior tip: Cache-aside đơn giản nhưng dễ stale; luôn có TTL và chiến lược invalidation rõ ràng.` },
-{ id: 'qz-design-093', topic: 'design', level: 'senior', q: 'Consistent hashing giải quyết vấn đề gì khi thêm/bớt node cache?', options: ['Phân phối đều key theo hash modulo N', 'Chỉ remap một phần nhỏ key khi topology thay đổi', 'Đảm bảo không có key nào bị mất', 'Tăng tốc độ hash function'], answer: 1, explain: `**Tóm tắt:** Consistent hashing đặt node trên vòng tròn hash; khi thêm/bớt node chỉ remap các key thuộc cung lân cận, không phải toàn bộ.
+{ id: 'qz-design-093', topic: 'design', level: 'senior', q: 'Consistent hashing giải quyết vấn đề gì khi thêm/bớt node cache?', options: ['Phân phối đều key theo hash modulo N giữa các node cache', 'Chỉ remap một phần nhỏ key khi topology thay đổi', 'Đảm bảo không có key nào bị mất khi node bị lỗi', 'Tăng tốc độ hash function để tìm node nhanh hơn'], answer: 1, explain: `**Tóm tắt:** Consistent hashing giải quyết bài toán remap dữ liệu khi cluster cache thay đổi kích thước: thay vì đổi node của gần như toàn bộ key khi thêm/bớt node (như hash modulo N), nó chỉ dời một phần nhỏ key, giữ cache hit rate ổn định.
 
-### Vì sao đúng
-- Mỗi node quản lý một cung trên vòng; thay đổi node chỉ ảnh hưởng key trong cung đó → remap tối thiểu, cache hit rate ổn định.
+### Cơ chế
+- Hash không gian thành một vòng tròn (ring) từ 0 đến 2^32-1; mỗi node được đặt tại một hoặc nhiều điểm trên vòng (virtual node).
+- Key được hash rồi đi theo chiều kim đồng hồ tới node gần nhất.
+- Khi thêm node mới, nó chỉ chiếm các cung lân cận, nên chỉ các key thuộc cung đó đổi chủ; khi bỏ node cũng vậy. Với modulo N, đổi N làm gần như mọi key đổi node → hit rate sụp đổ.
 
 ### Vì sao các phương án khác sai
-- **Phân phối đều key theo hash modulo N**: đó là hash modulo truyền thống, thêm node làm remap gần như toàn bộ.
-- **Đảm bảo không có key nào bị mất**: consistent hashing không đảm bảo không mất; cần replication.
-- **Tăng tốc độ hash function**: không liên quan; hash function vẫn như cũ.
+- Phương án phân phối đều key theo hash modulo N giữa các node cache: modulo N phân phối đều ban đầu, nhưng khi N thay đổi thì hầu hết key bị remap sang node khác.
+- Phương án đảm bảo không có key nào bị mất khi node bị lỗi: consistent hashing chỉ giảm số key phải di chuyển; muốn không mất dữ liệu khi node chết vẫn cần replication.
+- Phương án tăng tốc độ hash function: tốc độ hàm băm không liên quan; vấn đề là cách ánh xạ hash sang node khi số node thay đổi.
 
-> Senior tip: Dùng virtual node để cân bằng tải khi node có công suất khác nhau.` },
+> Senior tip: Dùng virtual node (ví dụ 150-200 bản sao mỗi node vật lý) để tải phân bố đều hơn, đặc biệt khi các node có công suất khác nhau.` },
 { id: 'qz-design-094', topic: 'design', level: 'mid', q: 'Sharding theo key (range sharding) có rủi ro gì phổ biến?', options: ['Hot spot khi key phân bố lệch', 'Không thể join giữa shard', 'Tốn bộ nhớ metadata', 'Không hỗ trợ transaction'], answer: 0, explain: `**Tóm tắt:** Range sharding chia key theo khoảng; nếu dữ liệu phân bố lệch (hot key) một shard bị quá tải.
 
 ### Vì sao đúng
@@ -3652,17 +3647,19 @@ Thuật ngữ:
 - **Không hỗ trợ transaction**: một số DB hỗ trợ distributed transaction.
 
 > Senior tip: Hash sharding giảm hot spot nhưng làm range query khó; chọn theo pattern truy vấn.` },
-{ id: 'qz-design-095', topic: 'design', level: 'mid', q: 'Replication đồng bộ (synchronous) so với bất đồng bộ (asynchronous) khác nhau chiefly ở?', options: ['Độ trễ ghi và đảm bảo nhất quán', 'Kích thước dữ liệu', 'Số lượng replica', 'Giao thức mạng'], answer: 0, explain: `**Tóm tắt:** Sync chờ replica xác nhận trước khi trả về client (chậm hơn nhưng nhất quán); async trả về ngay (nhanh hơn nhưng có thể mất dữ liệu nếu primary chết).
+{ id: 'qz-design-095', topic: 'design', level: 'mid', q: 'Replication đồng bộ (synchronous) so với bất đồng bộ (asynchronous) khác nhau chiefly ở?', options: ['Độ trễ ghi và đảm bảo nhất quán', 'Kích thước dữ liệu giữa các node', 'Số lượng replica cần để chịu lỗi', 'Giao thức mạng giữa các node'], answer: 0, explain: `**Tóm tắt:** Replication đồng bộ (sync) chờ replica xác nhận đã ghi xong mới trả kết quả cho client, nên chậm hơn nhưng nhất quán hơn; replication bất đồng bộ (async) trả ngay sau khi primary ghi, nhanh hơn nhưng nếu primary chết có thể mất dữ liệu chưa kịp truyền.
 
 ### Vì sao đúng
-- Sync: độ trễ ghi cao hơn, RPO ≈ 0. Async: độ trễ thấp, RPO > 0.
+- Sync: client chờ ít nhất một replica ghi xong → RPO ≈ 0 (không mất dữ liệu), đổi lại độ trễ ghi tăng theo thời gian mạng tới replica; replica chậm có thể làm treo ghi nếu không cấu hình timeout.
+- Async: primary trả về ngay, replica nhận sau → độ trễ ghi thấp, throughput cao, nhưng RPO > 0 và có replication lag.
+- Khác biệt cốt lõi chính là đánh đổi giữa độ trễ ghi và mức đảm bảo nhất quán/dữ liệu không mất.
 
 ### Vì sao các phương án khác sai
-- **Kích thước dữ liệu**: không phải yếu tố phân biệt.
-- **Số lượng replica**: cả hai đều có thể nhiều replica.
-- **Giao thức mạng**: cả hai đều dùng TCP.
+- Phương án kích thước dữ liệu truyền giữa các node: cả hai kiểu đều truyền cùng loại dữ liệu, khác nhau ở việc có chờ xác nhận hay không.
+- Phương án số lượng replica cần thiết để chịu lỗi: cả sync và async đều có thể có nhiều replica, số lượng không phân biệt hai kiểu.
+- Phương án giao thức mạng giữa primary và replica: cả hai thường dùng TCP; khác biệt nằm ở luồng chờ xác nhận chứ không ở giao thức.
 
-> Senior tip: Production thường dùng semi-sync để cân bằng giữa độ trễ và an toàn.` },
+> Senior tip: Production thường dùng semi-sync (chờ ít nhất một replica) để cân bằng độ trễ và an toàn; luôn theo dõi replication lag.` },
 { id: 'qz-design-096', topic: 'design', level: 'senior', multi: true, q: 'Trong CAP theorem, khi partition xảy ra, hệ thống phải chọn? (Chọn 2)', options: ['Nhất quán (Consistency)', 'Khả dụng (Availability)', 'Phân vùng (Partition tolerance) - bắt buộc', 'Hiệu năng (Performance)'], answer: [0, 1], explain: `**Tóm tắt:** Partition tolerance là bắt buộc trong hệ thống phân tán; khi partition xảy ra phải chọn giữa Consistency và Availability.
 
 ### Vì sao đúng
@@ -3674,39 +3671,45 @@ Thuật ngữ:
 - **Hiệu năng**: không phải phần của CAP.
 
 > Senior tip: PACELC bổ sung: khi không partition, trade-off giữa latency và consistency.` },
-{ id: 'qz-design-097', topic: 'design', level: 'senior', q: 'Idempotency trong API thanh toán đạt được bằng cách nào?', options: ['Dùng idempotency key do client gửi, server lưu kết quả theo key', 'Dùng transaction ACID', 'Dùng retry với exponential backoff', 'Dùng distributed lock'], answer: 0, explain: `**Tóm tắt:** Client gửi idempotency key; server thực hiện một lần và lưu kết quả; request lặp lại trả về kết quả cũ.
+{ id: 'qz-design-097', topic: 'design', level: 'senior', q: 'Idempotency trong API thanh toán đạt được bằng cách nào?', options: ['Dùng idempotency key do client gửi, server lưu kết quả theo key', 'Dùng transaction ACID để đảm bảo mọi bút toán được thực hiện nguyên tử', 'Dùng retry với exponential backoff để tránh gửi lại quá nhanh', 'Dùng distributed lock để chỉ một request được xử lý tại một thời điểm'], answer: 0, explain: `**Tóm tắt:** Idempotency (tính lũy đẳng) trong API thanh toán đạt được bằng idempotency key: client tạo một mã duy nhất cho mỗi ý định thanh toán (ví dụ UUID), gửi kèm request; server lưu key cùng kết quả vào DB, nếu nhận lại cùng key thì trả kết quả đã lưu thay vì trừ tiền lần nữa.
 
 ### Vì sao đúng
-- Idempotency key đảm bảo retry không tạo duplicate charge.
+- Client nhấn nút Gửi hai lần hoặc retry do timeout đều dùng cùng idempotency key → cùng một ý định.
+- Server kiểm tra/lưu key trong cùng transaction với bút toán (unique constraint trên key), nên hai request song song cũng chỉ một request thắng.
+- Kết quả (mã giao dịch, số tiền, trạng thái) được lưu theo key và trả lại cho các lần gửi sau; client nhận cùng kết quả, không bị trừ tiền hai lần.
 
 ### Vì sao các phương án khác sai
-- **Transaction ACID**: đảm bảo atomicity nhưng không ngăn duplicate request.
-- **Retry với exponential backoff**: retry không idempotent sẽ duplicate.
-- **Distributed lock**: có thể ngăn race nhưng không lưu kết quả để trả lại.
+- Phương án dùng transaction ACID: transaction đảm bảo các bút toán bên trong hoặc cùng thành công hoặc cùng rollback, nhưng không biết hai request là cùng một ý định nên vẫn tạo hai giao dịch.
+- Phương án retry với exponential backoff: backoff chỉ giãn thời gian giữa các lần thử lại; bản thân retry không ngăn trùng nếu server không nhận diện được cùng một request.
+- Phương án dùng distributed lock: lock có thể ngăn hai request chạy song song tại một thời điểm, nhưng sau khi nhả lock request đến sau vẫn được xử lý; lock không lưu và trả lại kết quả cũ.
 
-> Senior tip: Lưu key + response hash với TTL; xử lý concurrent request cùng key bằng lock.` },
-{ id: 'qz-design-098', topic: 'design', level: 'mid', q: 'Queue (message queue) khác stream (event log) chủ yếu ở?', options: ['Queue xoá message sau khi consume; stream giữ log và cho replay', 'Queue nhanh hơn stream', 'Stream không hỗ trợ consumer group', 'Queue chỉ dùng cho sync'], answer: 0, explain: `**Tóm tắt:** Queue (RabbitMQ) xoá message sau acknowledge; stream (Kafka) giữ log bất biến cho replay và nhiều consumer group.
+> Senior tip: Lưu key kèm response (status, body) với TTL 24-72 giờ dài hơn cửa sổ retry của client; dùng UNIQUE constraint trên idempotency key để hai request đồng thời chỉ một request chèn được.` },
+{ id: 'qz-design-098', topic: 'design', level: 'mid', q: 'Queue (message queue) khác stream (event log) chủ yếu ở?', options: ['Queue xoá message sau khi consume; stream giữ log và cho replay', 'Queue luôn nhanh hơn stream vì không phải lưu lịch sử message dài hạn', 'Stream không hỗ trợ consumer group nên mỗi message chỉ xử lý một lần', 'Queue chỉ dùng cho giao tiếp đồng bộ còn stream chỉ dùng cho bất đồng bộ'], answer: 0, explain: `**Tóm tắt:** Message queue (ví dụ RabbitMQ, SQS) là hàng đợi: message được lấy ra, xử lý xong thì xoá/ack, mỗi message thường chỉ phục vụ một consumer. Event log/stream (ví dụ Kafka) lưu message thành log bất biến theo offset, consumer đọc theo vị trí của mình nên có thể đọc lại (replay) và nhiều consumer group cùng đọc một topic.
+
+### Cơ chế khác nhau
+- Queue: broker giữ message chờ, deliver cho một consumer (competing consumers); sau khi ack, message bị xoá. Muốn xử lý lại phải dùng retry/DLQ; lịch sử không giữ lâu.
+- Stream: producer append vào log, message nằm lại đến hết retention (ví dụ 7 ngày). Consumer tự lưu offset; có thể tua lại offset cũ để xử lý lại, hoặc consumer group B đọc độc lập với group A.
+- Ví dụ: một đơn hàng cần gửi email → queue hợp lý; một loạt sự kiện thanh toán cần nhiều hệ thống (báo cáo, chống gian lận, tổng hợp) cùng đọc → stream hợp lý.
+
+### Vì sao các phương án khác sai
+- Phương án queue luôn nhanh hơn stream: không có kết luận tuyệt đối, throughput/latency phụ thuộc cấu hình và cách dùng; Kafka cũng đạt throughput rất cao.
+- Phương án stream không hỗ trợ consumer group: Kafka hỗ trợ consumer group, mỗi group có offset riêng và các consumer trong group chia partition.
+- Phương án queue chỉ dùng đồng bộ, stream chỉ dùng bất đồng bộ: cả hai đều chủ yếu dùng cho giao tiếp bất đồng bộ giữa các service.
+
+> Senior tip: Chọn queue cho công việc phân phối một lần (task queue); chọn stream khi cần event sourcing, analytics hoặc nhiều consumer độc lập cùng đọc một luồng sự kiện.` },
+{ id: 'qz-design-099', topic: 'design', level: 'senior', q: 'CDN giúp giảm latency chủ yếu bằng cách nào?', options: ['Cache nội dung tĩnh tại edge gần người dùng', 'Tăng băng thông của server gốc để trả lời nhanh hơn', 'Nén dữ liệu trước khi gửi để giảm dung lượng truyền', 'Mã hoá TLS để bảo vệ dữ liệu trên đường truyền'], answer: 0, explain: `**Tóm tắt:** CDN (Content Delivery Network) là mạng các máy chủ đặt ở nhiều vị trí địa lý (edge/POP) gần người dùng. CDN cache nội dung tĩnh (ảnh, CSS, JS, video) tại edge, nên request của người dùng đi quãng đường ngắn hơn tới máy gần nhất thay vì sang server gốc ở nước ngoài, giảm latency (thời gian phản hồi).
 
 ### Vì sao đúng
-- Stream giữ offset, cho replay và xử lý lại; queue truyền thống xoá sau consume.
+- Khoảng cách vật lý ngắn → số vòng RTT (round-trip time) ít hơn; ví dụ server gốc ở Mỹ, người dùng ở Việt Nam mất 150-200ms mỗi RTT, edge ở Việt Nam/Singapore chỉ 10-30ms.
+- Khi edge có sẵn bản sao (cache hit), edge trả luôn, giảm tải cho server gốc; cache miss lần đầu thì edge lấy từ origin rồi lưu lại.
+- CDN cũng giúp giảm hiện tượng mất gói và tăng độ ổn định nhờ nhiều điểm kết nối.
 
 ### Vì sao các phương án khác sai
-- **Queue nhanh hơn stream**: không đúng tuyệt đối; phụ thuộc use case.
-- **Stream không hỗ trợ consumer group**: Kafka có consumer group.
-- **Queue chỉ dùng cho sync**: queue thường dùng async.
+- Phương án tăng băng thông server gốc: băng thông lớn giúp qua được nhiều dữ liệu hơn nhưng không rút ngắn khoảng cách địa lý và không giải quyết latency do RTT.
+- Phương án nén dữ liệu: nén (gzip/brotli) giúp truyền ít byte hơn, là tối ưu bổ sung, nhưng không phải cơ chế chính làm CDN nhanh hơn; nhiều nội dung đã nén sẵn (ảnh, video) hầu như không nén thêm.
+- Phương án mã hoá TLS: TLS bảo mật đường truyền, thậm chí thêm chi phí bắt tay, không phải cơ chế giảm latency.
 
-> Senior tip: Chọn queue cho task work; stream cho event sourcing và analytics.` },
-{ id: 'qz-design-099', topic: 'design', level: 'senior', q: 'CDN giúp giảm latency chủ yếu bằng cách nào?', options: ['Cache nội dung tĩnh tại edge gần người dùng', 'Tăng băng thông server gốc', 'Nén dữ liệu', 'Mã hóa TLS'], answer: 0, explain: `**Tóm tắt:** CDN đặt bản sao nội dung tĩnh tại các điểm edge gần người dùng, giảm RTT.
-
-### Vì sao đúng
-- Edge cache giảm khoảng cách vật lý, giảm latency và tải origin.
-
-### Vì sao các phương án khác sai
-- **Tăng băng thông server gốc**: không phải cơ chế chính.
-- **Nén dữ liệu**: có thể nhưng không phải cốt lõi của CDN.
-- **Mã hóa TLS**: bảo mật, không giảm latency.
-
-> Senior tip: Cache-control headers và invalidation chiến lược quyết định hiệu quả CDN.` },
+> Senior tip: Thiết lập Cache-Control hợp lý và chiến lược invalidation (version trong URL, purge theo tag) quyết định hiệu quả CDN; theo dõi tỉ lệ cache hit ở edge.` },
 { id: 'qz-design-100', topic: 'design', level: 'lead', multi: true, q: 'Hot key problem trong cache/DB thường xử lý bằng? (Chọn 2)', options: ['Local cache + TTL ngắn', 'Shard key theo hash của key', 'Replicate hot key trên nhiều node', 'Tăng TTL lên rất lớn'], answer: [0, 2], explain: `**Tóm tắt:** Hot key tập trung traffic; xử lý bằng local cache và replicate hot key trên nhiều node.
 
 ### Vì sao đúng
@@ -3738,70 +3741,84 @@ Thuật ngữ:
 - **Dùng timestamp làm key**: không unique khi retry nhanh; dễ collision.
 
 > Senior tip: Lưu idempotency key với TTL và trạng thái processing/completed; xử lý concurrent cùng key bằng lock hoặc unique constraint.` },
-{ id: 'qz-banking-040', topic: 'banking', level: 'mid', q: 'Đối soát (reconciliation) giữa ledger nội bộ và sao kê ngân hàng thường chạy khi nào và mục đích chính?', options: ['Chạy real-time mỗi giây để chặn giao dịch', 'Chạy theo batch cuối ngày/cut-off để phát hiện chênh lệch và điều chỉnh', 'Chạy khi user báo lỗi', 'Chạy khi deploy hệ thống'], answer: 1, explain: `**Tóm tắt:** Reconciliation thường chạy batch định kỳ (cuối ngày/cut-off) để so khớp ledger nội bộ với sao kê ngân hàng, phát hiện chênh lệch và điều chỉnh.
+{ id: 'qz-banking-040', topic: 'banking', level: 'mid', q: 'Đối soát (reconciliation) giữa ledger nội bộ và sao kê ngân hàng thường chạy khi nào và mục đích chính?', options: ['Chạy real-time mỗi giây để chặn giao dịch ngay khi phát hiện sai lệch', 'Chạy theo batch cuối ngày/cut-off để phát hiện chênh lệch và điều chỉnh', 'Chạy ngay khi người dùng báo lỗi để hoàn tiền nhanh cho khách hàng', 'Chạy mỗi khi deploy hệ thống để kiểm tra dữ liệu sau khi nâng cấp'], answer: 1, explain: `**Tóm tắt:** Đối soát (reconciliation) giữa ledger nội bộ và sao kê ngân hàng thường chạy theo batch định kỳ vào cuối ngày hoặc sau giờ cut-off, khi sao kê/đối tác đã chốt số liệu. Mục đích là so khớp từng giao dịch để phát hiện chênh lệch và điều chỉnh kịp thời.
 
 ### Vì sao đúng
-- **Chạy theo batch cuối ngày/cut-off để phát hiện chênh lệch và điều chỉnh**: phù hợp với chu kỳ sao kê ngân hàng.
+- Sao kê ngân hàng và file đối tác thường được tạo theo chu kỳ (cuối ngày, sau cut-off), không có dữ liệu chính xác theo từng giây.
+- Job đối soát chạy batch: lấy ledger nội bộ, lấy sao kê, match từng giao dịch, đưa các giao dịch lệch vào hàng chờ xử lý và tạo báo cáo.
+- Ví dụ: 1.000 giao dịch trong ngày, khớp 998, còn 2 giao dịch chờ xử lý (1 do lệch thời gian, 1 do đối tác chưa ghi) → đội vận hành điều tra và điều chỉnh.
 
 ### Vì sao các phương án khác sai
-- **Real-time mỗi giây để chặn giao dịch**: reconciliation không chặn giao dịch.
-- **Khi user báo lỗi**: quá muộn.
-- **Khi deploy**: không liên quan.
+- Phương án chạy real-time mỗi giây để chặn giao dịch: đối soát không phải cơ chế chặn giao dịch và dữ liệu đối tác thường không có theo thời gian thực; chạy mỗi giây còn tốn tài nguyên vô ích.
+- Phương án chạy khi người dùng báo lỗi: đối soát là kiểm soát chủ động; chỉ chạy khi khách phản ánh thì chênh lệch bị phát hiện quá muộn.
+- Phương án chạy mỗi khi deploy: deploy không liên quan chu kỳ số liệu; chạy theo deploy sẽ bỏ sót chênh lệch phát sinh giữa các lần deploy.
 
-> Senior tip: Theo dõi unmatched items aging; alert nếu item chưa match quá SLA.` },
-{ id: 'qz-banking-041', topic: 'banking', level: 'mid', q: 'Giao dịch treo (pending/hold) trên tài khoản thường được xử lý thế nào?', options: ['Luôn trừ tiền vĩnh viễn ngay lập tức', 'Tạo hold tạm thời, giải phóng nếu không settle trong thời gian quy định', 'Bỏ qua không ghi ledger', 'Chỉ ghi log, không ảnh hưởng số dư'], answer: 1, explain: `**Tóm tắt:** Pending/hold tạo reservation tạm thời trên available balance; nếu không settle trong thời gian quy định thì giải phóng hold.
+> Senior tip: Theo dõi tuổi của các mục chưa khớp (aging) và cảnh báo nếu vượt SLA (ví dụ 24 giờ); lưu log kết quả từng lần chạy để phục vụ kiểm toán.` },
+{ id: 'qz-banking-041', topic: 'banking', level: 'mid', q: 'Giao dịch treo (pending/hold) trên tài khoản thường được xử lý thế nào?', options: ['Trừ tiền vĩnh viễn ngay lập tức khi tạo giao dịch để tránh khách chi tiêu quá số dư', 'Tạo hold tạm thời, giải phóng nếu không settle trong thời gian quy định', 'Bỏ qua không ghi ledger, chỉ cập nhật số dư hiển thị để khách thấy tiền đang chờ', 'Chỉ ghi log hệ thống, không ảnh hưởng đến số dư khả dụng hay sổ cái tài khoản'], answer: 1, explain: `**Tóm tắt:** Giao dịch treo (pending/hold) được xử lý bằng cách tạo một khoản giữ tạm (hold/reservation) trên số dư khả dụng của tài khoản, không ghi hẳn vào sổ cái như giao dịch đã hoàn tất. Nếu giao dịch không settle (hoàn tất) trong thời gian quy định thì hold hết hạn và tiền được giải phóng.
+
+### Cơ chế
+- Available balance = ledger balance − tổng các hold đang hiệu lực. Hold làm giảm số dư khả dụng để khách không chi tiêu vượt quá tiền đang chờ thanh toán.
+- Khi giao dịch settle thành công: hold được chuyển thành bút toán thật trong ledger, available và ledger cùng giảm.
+- Khi giao dịch bị hủy hoặc quá hạn: job hết hạn (hold expiry job) giải phóng hold, available tăng lại; job phải idempotent để chạy lại không giải phóng hai lần.
+
+### Vì sao các phương án khác sai
+- Phương án trừ tiền vĩnh viễn ngay lập tức: nếu giao dịch sau đó bị hủy hoặc thất bại, việc trừ thật vào sổ cái rồi phải đảo bút toán gây phức tạp và làm sai báo cáo; giao dịch chưa chắc chắn thì chưa nên ghi vĩnh viễn.
+- Phương án bỏ qua không ghi ledger: không ghi nhận hold thì khách có thể chi tiêu nhiều lần vượt số dư trong lúc chờ, và không truy vết được tiền đang bị giữ.
+- Phương án chỉ ghi log hệ thống: log không phải nguồn sự thật tài chính, không bảo vệ số dư khả dụng và không hiển thị cho khách biết tiền đang chờ.
+
+> Senior tip: Phân biệt rõ available balance và ledger balance; thiết kế bảng hold có trạng thái (active/released/captured) và thời gian hết hạn để job giải phóng chạy định kỳ an toàn.` },
+{ id: 'qz-banking-042', topic: 'banking', level: 'mid', q: 'ISO 8583 và ISO 20022 khác nhau cơ bản ở điểm nào?', options: ['ISO 8583 là định dạng XML phong phú với tên trường rõ nghĩa, còn ISO 20022 là định dạng nhị phân theo bitmap dùng cho giao dịch thẻ thanh toán', 'ISO 8583 là định dạng message card payment truyền thống (binary/field-based), ISO 20022 là chuẩn XML/JSON phong phú dùng cho payments hiện đại', 'Cả hai đều giống nhau hoàn toàn, chỉ khác số phiên bản và cách đặt tên gói tin; ngân hàng có thể chuyển đổi qua lại mà không cần ánh xạ trường dữ liệu', 'ISO 20022 chỉ dùng cho tiền mã hóa (crypto) còn ISO 8583 dùng cho mọi giao dịch ngân hàng truyền thống và hiện đại trên toàn cầu'], answer: 1, explain: `**Tóm tắt:** ISO 8583 là chuẩn thông điệp cho giao dịch thẻ (ATM/POS) ra đời từ lâu: các trường dữ liệu được đánh số (field 2 là số thẻ, field 4 là số tiền…), mã hoá dạng nhị phân/bitmap, gửi qua kết nối TCP dài hạn nên rất gọn và nhanh. ISO 20022 là chuẩn mới cho chuyển tiền và thanh toán hiện đại: thông điệp có cấu trúc phong phú (XML/JSON) với tên trường và ý nghĩa rõ ràng, mang nhiều thông tin nghiệp vụ hơn.
 
 ### Vì sao đúng
-- **Tạo hold tạm thời, giải phóng nếu không settle trong thời gian quy định**: bảo vệ tiền khách nhưng không finalize.
+- ISO 8583: mỗi thông điệp là các field theo vị trí cố định, có bitmap cho biết field nào có mặt; ví dụ field 2 chứa PAN, field 4 chứa số tiền, field 39 chứa mã phản hồi. Nhờ đó gói tin rất nhỏ, phù hợp hàng triệu giao dịch thẻ thời gian thực.
+- ISO 20022: thông điệp có cấu trúc kiểu XML (ví dụ thông điệp chuyển tiền ghi rõ người gửi, người nhận, mục đích), dễ mở rộng, tra soát tốt hơn; thường truyền qua API REST hoặc hàng đợi tin nhắn.
+- Hai chuẩn không thay thế nhau hoàn toàn: thẻ vẫn dùng ISO 8583, chuyển tiền liên ngân hàng đang chuyển dần sang ISO 20022 (SWIFT CBPR+).
 
 ### Vì sao các phương án khác sai
-- **Trừ tiền vĩnh viễn ngay lập tức**: sai vì giao dịch có thể bị huỷ.
-- **Bỏ qua không ghi ledger**: mất traceability.
-- **Chỉ ghi log**: không bảo vệ số dư.
+- Phương án ISO 8583 là XML phong phú, ISO 20022 là nhị phân/bitmap: đảo ngược hoàn toàn so với thực tế.
+- Phương án cả hai giống nhau chỉ khác phiên bản: sai, khác nhau cả mô hình dữ liệu, cú pháp và cách truyền; muốn chuyển đổi phải làm mapping từng trường.
+- Phương án ISO 20022 chỉ dùng cho crypto: sai, ISO 20022 được dùng rộng rãi trong ngân hàng truyền thống (SWIFT, hệ thống thanh toán tức thời), không dành riêng cho crypto.
 
-> Senior tip: Phân biệt available balance vs ledger balance; hold expiry job phải idempotent.` },
-{ id: 'qz-banking-042', topic: 'banking', level: 'mid', q: 'ISO 8583 và ISO 20022 khác nhau cơ bản ở điểm nào?', options: ['ISO 8583 là XML phong phú, ISO 20022 là binary compat', 'ISO 8583 là định dạng message card payment truyền thống (binary/field-based), ISO 20022 là chuẩn XML/JSON phong phú dùng cho payments hiện đại', 'Cả hai đều giống nhau, chỉ khác version', 'ISO 20022 chỉ dùng cho crypto'], answer: 1, explain: `**Tóm tắt:** ISO 8583 là chuẩn message cho card payment truyền thống (field-based/binary); ISO 20022 là chuẩn dữ liệu phong phú (XML/JSON) cho payments hiện đại.
+> Senior tip: Khi migrate sang ISO 20022 cần mapping field, xử lý độ dài ký tự và mã hoá ký tự đặc biệt, đồng thời test liên thông với từng đối tác vì mỗi ngân hàng có thể dùng hồ sơ (profile) khác nhau.` },
+{ id: 'qz-banking-043', topic: 'banking', level: 'mid', q: 'Theo PCI DSS, dữ liệu thẻ nào KHÔNG được lưu trữ sau khi giao dịch hoàn tất?', options: ['PAN đầy đủ dù đã được mã hoá hay che bớt', 'CVV/CVC (sensitive authentication data)', 'Ngày hết hạn của thẻ (expiration date)', 'Tên chủ thẻ (cardholder name) in trên thẻ'], answer: 1, explain: `**Tóm tắt:** Theo PCI DSS, dữ liệu xác thực nhạy cảm (sensitive authentication data) gồm CVV/CVC, mã PIN và dữ liệu dải từ (magnetic stripe) tuyệt đối không được lưu sau khi giao dịch đã được ủy quyền, kể cả khi đã mã hoá. PAN (số thẻ) được lưu nếu cần nhưng phải được che bớt (mask) hoặc mã hoá mạnh và hạn chế quyền truy cập.
 
 ### Vì sao đúng
-- **ISO 8583 field-based/binary, ISO 20022 XML/JSON phong phú**: mô tả đúng bản chất.
+- CVV/CVC dùng một lần cho mỗi giao dịch không gặp mặt để chứng minh người mua đang giữ thẻ vật lý; nếu lưu lại, kẻ tấn công có đủ bộ số thẻ + CVV để thanh toán gian lận.
+- PCI DSS yêu cầu xoá dữ liệu xác thực nhạy cảm ngay khi đã ủy quyền; hệ thống không được giữ CVV trong DB, log, backup hay bản ghi giao dịch.
+- PAN cũng cần bảo vệ: che bớt khi hiển thị (ví dụ chỉ 4 số cuối) hoặc mã hoá/token hoá.
 
 ### Vì sao các phương án khác sai
-- **ISO 8583 là XML phong phú**: đảo ngược.
-- **Giống nhau**: sai.
-- **ISO 20022 chỉ crypto**: sai.
+- Phương án PAN đầy đủ dù đã được mã hoá hay che bớt: nếu đã che bớt thì không còn là PAN đầy đủ, còn lưu PAN đầy đủ thì phải mã hoá mạnh và kiểm soát chặt chứ không phải dữ liệu bị cấm; câu này đánh tráo khái niệm.
+- Phương án ngày hết hạn của thẻ: ngày hết hạn không thuộc nhóm dữ liệu xác thực nhạy cảm, có thể lưu nếu thực sự cần cho nghiệp vụ và tuân thủ đúng yêu cầu bảo vệ.
+- Phương án tên chủ thẻ: tên chủ thẻ là thông tin nhận dạng bình thường, có thể lưu để hiển thị/in ấn và không bị PCI DSS cấm lưu.
 
-> Senior tip: Migration ISO 20022 cần mapping field và xử lý data truncation; test interoperability.` },
-{ id: 'qz-banking-043', topic: 'banking', level: 'mid', q: 'Theo PCI DSS, dữ liệu thẻ nào KHÔNG được lưu trữ sau khi giao dịch hoàn tất?', options: ['PAN (masked)', 'CVV/CVC (sensitive authentication data)', 'Ngày hết hạn', 'Tên chủ thẻ'], answer: 1, explain: `**Tóm tắt:** PCI DSS cấm lưu trữ sensitive authentication data như CVV/CVC sau khi authorization; PAN phải được mask/truncate.
+> Senior tip: Rà soát cả log, backup, bảng analytics và trace để chắc chắn không có CVV ở đâu; khi nhận thanh toán thẻ nên dùng hosted payment page hoặc token hoá để giảm phạm vi PCI DSS.` },
+{ id: 'qz-banking-044', topic: 'banking', level: 'mid', q: 'Khi tính toán tiền tệ trong Java, nên dùng kiểu dữ liệu nào để tránh lỗi làm tròn?', options: ['float hoặc double vì cho tốc độ tính toán nhanh', 'int lưu số tiền theo đơn vị xu nhỏ nhất (cents)', 'BigDecimal với scale và rounding mode rõ ràng', 'String lưu chuỗi số rồi tự parse khi cần tính'], answer: 2, explain: `**Tóm tắt:** Tiền phải tính chính xác tuyệt đối nên trong Java dùng BigDecimal kèm scale (số chữ số sau dấu phẩy) và RoundingMode rõ ràng (ví dụ HALF_UP) cho mọi phép chia/làm tròn. float/double biểu diễn số thập phân bằng nhị phân nên có sai số (0.1 + 0.2 = 0.30000000000000004).
 
 ### Vì sao đúng
-- **CVV/CVC (sensitive authentication data)**: không được lưu sau authorization, dù mã hóa.
+- BigDecimal lưu phần số nguyên và scale chính xác, không bị sai số nhị phân; cộng/nhân cho kết quả đúng như toán học.
+- Mỗi phép chia cần scale + RoundingMode (ví dụ divide(divisor, 2, RoundingMode.HALF_UP)); nếu không chỉ định mà kết quả vô hạn thì Java ném ArithmeticException.
+- Ví dụ phí 0.1% của 100.005 VND: BigDecimal 100.005 × 0.001 = 0.100005, setScale(2, HALF_UP) → 0.10.
 
 ### Vì sao các phương án khác sai
-- **PAN (masked)**: có thể lưu nếu masked/truncated và bảo vệ.
-- **Ngày hết hạn**: có thể lưu nếu cần.
-- **Tên chủ thẻ**: có thể lưu.
+- Phương án float hoặc double: nhanh nhưng mang sai số biểu diễn nhị phân, sai số nhỏ nhân lên hàng triệu giao dịch thành chênh lệch lớn; không dùng cho tiền.
+- Phương án int theo đơn vị xu: có thể dùng được nhưng int chỉ 32 bit, dễ tràn khi số tiền lớn (long cũng giới hạn khoảng 9 tỷ tỷ); phải tự quy đổi đơn vị và không có scale/rounding built-in nên dễ sai khi chia.
+- Phương án String: không tính toán trực tiếp được, phải parse lại thành số; parse ra double lại gặp sai số cũ, parse ra BigDecimal thì chỉ là bước trung gian chứ không phải kiểu tính toán.
 
-> Senior tip: Rà soát log, backup, analytics để đảm bảo không lưu CVV ở bất kỳ đâu.` },
-{ id: 'qz-banking-044', topic: 'banking', level: 'mid', q: 'Khi tính toán tiền tệ trong Java, nên dùng kiểu dữ liệu nào để tránh lỗi làm tròn?', options: ['float/double', 'int (đơn vị cents)', 'BigDecimal với scale và rounding mode rõ ràng', 'String'], answer: 2, explain: `**Tóm tắt:** BigDecimal với scale và rounding mode rõ ràng là cách an toàn để tính tiền; float/double có lỗi biểu diễn nhị phân.
+> Senior tip: Tạo BigDecimal từ String (new BigDecimal("0.1")) thay vì từ double để không mang sai số vào; so sánh bằng compareTo chứ không equals (2.0 khác 2.00 theo equals); thống nhất thang và làm tròn ở một chỗ.` },
+{ id: 'qz-banking-045', topic: 'banking', level: 'mid', q: 'Giờ cut-off trong xử lý thanh toán batch có ý nghĩa gì?', options: ['Thời điểm hệ thống restart để nạp lại cấu hình và làm mới cache', 'Mốc thời gian: giao dịch sau cut-off được xử lý ở batch tiếp theo', 'Thời gian timeout tối đa của một request gửi tới API thanh toán', 'Giờ bảo trì hệ thống hằng tuần được thông báo trước cho khách'], answer: 1, explain: `**Tóm tắt:** Cut-off trong xử lý thanh toán batch là mốc giờ cắt mỗi ngày (ví dụ 15h30): giao dịch nhận trước cut-off được đưa vào batch xử lý trong ngày, giao dịch nhận sau cut-off nằm ở batch/chu kỳ kế tiếp nên settlement date (ngày quyết toán) bị đẩy lùi.
 
 ### Vì sao đúng
-- **BigDecimal với scale và rounding mode rõ ràng**: chính xác, kiểm soát làm tròn.
+- Batch (job chạy theo lô) thường chạy một lần cuối ngày hoặc theo chu kỳ cố định; cần một mốc để chốt danh sách giao dịch sẽ xử lý trong kỳ.
+- Giao dịch sau cut-off không kịp vào danh sách đã chốt nên được xếp sang batch tiếp theo; điều này ảnh hưởng ngày tiền về (settlement) và ngày ghi có cho người nhận.
+- Ví dụ: cut-off 15h30, khách chuyển lúc 15h29 có thể nhận tiền trong ngày; chuyển lúc 15h31 thì sang ngày làm việc kế tiếp.
 
 ### Vì sao các phương án khác sai
-- **float/double**: lỗi biểu diễn nhị phân (0.1+0.2).
-- **int cents**: có thể dùng nhưng dễ overflow.
-- **String**: không tính toán được.
+- Phương án thời điểm hệ thống restart: restart là việc vận hành kỹ thuật, không phải mốc nghiệp vụ chốt giao dịch.
+- Phương án thời gian timeout của API: timeout là giới hạn chờ phản hồi của một request, không quyết định giao dịch vào batch nào.
+- Phương án giờ bảo trì hằng tuần: bảo trì là kế hoạch kỹ thuật, không liên quan chu kỳ thanh toán.
 
-> Senior tip: Dùng BigDecimal và đặt scale/rounding mode thống nhất.` },
-{ id: 'qz-banking-045', topic: 'banking', level: 'mid', q: 'Giờ cut-off trong xử lý thanh toán batch có ý nghĩa gì?', options: ['Thời điểm hệ thống restart', 'Mốc thời gian: giao dịch sau cut-off được xử lý ở batch tiếp theo', 'Thời gian timeout của API', 'Giờ bảo trì hệ thống'], answer: 1, explain: `**Tóm tắt:** Cut-off là mốc thời gian: giao dịch sau cut-off được xử lý ở batch/chu kỳ tiếp theo, ảnh hưởng settlement date.
-
-### Vì sao đúng
-- **Mốc thời gian: giao dịch sau cut-off được xử lý ở batch tiếp theo**: đúng định nghĩa cut-off.
-
-### Vì sao các phương án khác sai
-- **Restart/timeout/bảo trì**: không liên quan.
-
-> Senior tip: Hiển thị cut-off rõ cho user và cảnh báo khi gần cut-off.` },
+> Senior tip: Hiển thị cut-off rõ trên giao diện và cảnh báo khi khách gửi gần mốc; backend phải dùng chung một nguồn cấu hình cut-off theo sản phẩm và lịch ngày lễ, tránh tính giờ theo từng màn hình.` },
 { id: 'qz-banking-046', topic: 'banking', level: 'lead', multi: true, q: 'Khi retry giao dịch thanh toán thất bại, cần đảm bảo những điều gì? (Chọn 2)', options: ['Sử dụng idempotency key để tránh duplicate', 'Retry với backoff và jitter', 'Retry ngay lập tức không giới hạn', 'Bỏ qua lỗi và trả success'], answer: [0, 1], explain: `**Tóm tắt:** Retry an toàn cần idempotency key và backoff+jitter để tránh duplicate và thundering herd.
 
 ### Vì sao đúng
@@ -3813,7 +3830,7 @@ Thuật ngữ:
 - **Bỏ qua lỗi trả success**: mất tiền/dữ liệu.
 
 > Senior tip: Có max retry và dead-letter queue cho giao dịch không settle.` },
-{ id: 'qz-banking-047', topic: 'banking', level: 'mid', q: 'Ledger append-only (chỉ thêm, không sửa/xoá) mang lại lợi ích chính nào?', options: ['Giảm dung lượng lưu trữ', 'Audit trail đầy đủ và khả năng reconstruct trạng thái tại mọi thời điểm', 'Tăng tốc độ ghi', 'Đơn giản hoá schema'], answer: 1, explain: `**Tóm tắt:** Append-only ledger giữ mọi bút toán, cho phép audit đầy đủ và reconstruct balance tại bất kỳ thời điểm nào.
+{ id: 'qz-banking-047', topic: 'banking', level: 'mid', q: 'Ledger append-only (chỉ thêm, không sửa/xoá) mang lại lợi ích chính nào?', options: ['Giảm dung lượng lưu trữ vì chỉ thêm bản ghi mới, không cần lưu phiên bản cũ của bản ghi', 'Audit trail đầy đủ và khả năng reconstruct trạng thái tại mọi thời điểm', 'Tăng tốc độ ghi vì không cần lock dòng hay UPDATE khi chỉ append', 'Đơn giản hoá schema vì không cần cột version, audit log hay soft-delete flag'], answer: 1, explain: `**Tóm tắt:** Append-only ledger giữ mọi bút toán, cho phép audit đầy đủ và reconstruct balance tại bất kỳ thời điểm nào.
 
 ### Vì sao đúng
 - **Audit trail đầy đủ và reconstruct trạng thái tại mọi thời điểm**: cốt lõi append-only.
@@ -3830,10 +3847,10 @@ Thuật ngữ:
     topic: 'scenario', level: 'senior',
     q: 'Service dùng Spring Boot 3.2+ với virtual thread ({{spring.threads.virtual.enabled=true}}). Dưới tải cao, request bị treo, CPU thấp, thread dump cho thấy hàng trăm virtual thread ở trạng thái RUNNABLE nhưng carrier thread (ForkJoinPool) đều bận trong lời gọi HTTP blocking tới đối tác bên trong khối {{synchronized}}. Bước xử lý đúng đầu tiên?',
     options: [
-      'Tăng -Xmx để giảm GC pressure',
+      'Tăng -Xmx để giảm GC pressure: tăng heap chỉ hoãn OOM, không sửa pinning; CPU thấp cho thấy không phải GC pressure, không liên quan scheduling pinning',
       'Thay {{synchronized}} bằng {{ReentrantLock}} quanh I/O, giới hạn concurrency bằng Semaphore, dùng JFR event {{jdk.VirtualThreadPinned}} để xác nhận pinning',
-      'Tắt virtual thread, quay lại platform thread',
-      'Tăng số carrier thread bằng {{-Djdk.virtualThreadScheduler.parallelism}}'
+      'Tắt virtual thread, quay lại platform thread: lãng phí throughput cao của virtual thread, chỉ cần sửa pinning là chạy tốt, không cần từ bỏ virtual thread hoàn toàn',
+      'Tăng số carrier thread bằng {{-Djdk.virtualThreadScheduler.parallelism}}: chỉ trì hoãn vấn đề; pinning vẫn xảy ra và carrier thread tiêu tốn memory/stack, không giải quyết gốc'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Thay synchronized bằng ReentrantLock quanh I/O, giới hạn concurrency bằng Semaphore, dùng JFR event jdk.VirtualThreadPinned để xác nhận pinning.**
@@ -3882,10 +3899,10 @@ Thuật ngữ:
     topic: 'scenario', level: 'senior',
     q: 'Service Java 21 dùng G1GC. p99 latency bình thường ~50 ms nhưng **mỗi 5–10 phút có đợt spike lên 3–5 giây**, cùng lúc GC log cho thấy Full GC (hoặc G1 long pause) kéo dài 2–4 giây. Heap usage sau GC vẫn cao (~80% heap). Metric {{jvm.gc.pause}} p99 tăng mạnh. Nguyên nhân khả dĩ nhất?',
     options: [
-      'Heap quá nhỏ, cần tăng -Xmx',
-      'Allocation rate cao gây young GC quá nhiều, object promote sớm sang old gen, old gen đầy và trigger Full GC; cần tuning G1 ({{-XX:G1HeapRegionSize}}, {{-XX:InitiatingHeapOccupancyPercent}}, {{-XX:MaxGCPauseMillis}}) hoặc chuyển ZGC',
-      'Database chậm làm request chờ',
-      'Memory leak, object không bị thu hồi'
+      'Heap quá nhỏ, cần tăng -Xmx: nếu heap nhỏ thì OOM sớm chứ không phải spike định kỳ; spike định kỳ không phải do heap nhỏ, tăng heap chỉ hoãn vấn đề và không giải quyết promotion pressure hay old gen occupancy trend',
+      'Allocation rate cao gây promote sớm, old gen đầy, trigger Full GC; cần tuning G1 ({{-XX:G1HeapRegionSize}}, {{-XX:InitiatingHeapOccupancyPercent}}, {{-XX:MaxGCPauseMillis}}) hoặc chuyển ZGC',
+      'Database chậm làm request chờ: sẽ thấy DB wait time trong trace, không trùng với GC pause; spike không phải do DB chậm, GC pause là nguyên nhân chính của latency spike định kỳ 5-10 phút trên G1GC',
+      'Memory leak, object không bị thu hồi: leak thì heap sau Full GC sẽ không giảm; ở đây heap giảm sau Full GC nên là promotion pressure, không phải leak; heap sau GC ~80% cho thấy old gen chứa object sống lâu'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Allocation rate cao gây promote sớm, old gen đầy, trigger Full GC; cần tuning G1 hoặc chuyển ZGC.**
@@ -3907,10 +3924,10 @@ Thuật ngữ:
     topic: 'scenario', level: 'senior',
     q: 'Sau khi bật Spring Boot DevTools hoặc dùng library sinh class động (CGLIB, ByteBuddy, Groovy), Metaspace usage tăng không ngừng và cuối cùng ném {{OutOfMemoryError: Metaspace}}. Heap vẫn bình thường. Nguyên nhân gốc và cách xử lý?',
     options: [
-      'Tăng {{-XX:MaxMetaspaceSize}} lên 1 GB là đủ',
+      'Tăng {{-XX:MaxMetaspaceSize}} lên 1 GB là đủ: chỉ trì hoãn OOM, không sửa leak; Metaspace không giới hạn mặc định sẽ ăn hết native memory và không giải quyết classloader leak hay reference đang giữ classloader cũ không được GC',
       'Classloader leak: classloader cũ không bị GC vì vẫn bị reference (static field, ThreadLocal, driver JDBC đăng ký không huỷ). Cần tìm classloader bị leak bằng heap dump + MAT dominator tree theo classloader, fix reference hoặc đăng ký shutdown hook huỷ driver',
-      'Chuyển sang Java 8 để tránh Metaspace',
-      'Tắt class loading động'
+      'Chuyển sang Java 8 để tránh Metaspace: Java 8 dùng PermGen cũng bị OOM, không giải quyết leak; classloader leak xảy ra ở mọi phiên bản Java và không phụ thuộc vào Metaspace hay PermGen, chỉ do reference giữ classloader',
+      'Tắt class loading động: DevTools, Spring AOP (CGLIB), Hibernate proxy cần class loading động; không thể tắt hoàn toàn, và tắt không sửa leak hay reference đang giữ classloader, chỉ làm mất tính năng'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Classloader leak — classloader cũ không bị GC vì vẫn bị reference (static field, ThreadLocal, driver JDBC). Cần tìm bằng heap dump + MAT dominator tree theo classloader.**
@@ -3965,10 +3982,10 @@ Thuật ngữ:
     topic: 'scenario', level: 'senior',
     q: 'Service reactive (Spring WebFlux + R2DBC) chạy ổn định vài tuần thì bất ngờ báo lỗi {{HikariPool-1 - Connection is not available, request timed out after 30000ms}}. Code dùng {{Mono.fromCallable(() -> blockingJdbcCall())}} và {{.subscribeOn(Schedulers.boundedElastic())}}. Nguyên nhân khả dĩ?',
     options: [
-      'R2DBC driver bị leak connection',
+      'R2DBC driver bị leak connection: R2DBC không dùng HikariCP; lỗi nói rõ HikariPool, nên không phải R2DBC leak; lỗi stack trace chỉ rõ HikariPool connection không available, không phải R2DBC driver',
       'Blocking JDBC call trong boundedElastic vẫn lấy connection từ HikariCP (pool chung với code blocking cũ), nhưng boundedElastic unbounded queue làm hàng nghìn task chờ connection → pool cạn; cần tách pool riêng cho blocking code hoặc chuyển hoàn toàn sang R2DBC non-blocking',
-      'Database quá tải',
-      'Cần tăng maximum-pool-size của HikariCP'
+      'Database quá tải: sẽ thấy DB CPU cao, slow query; ở đây lỗi là client-side pool timeout, không phải DB quá tải; DB CPU bình thường và query nhanh, không có slow query log, không có lock contention',
+      'Cần tăng maximum-pool-size của HikariCP: chỉ trì hoãn vấn đề; unbounded queue vẫn dồn task, pool lớn hơn làm DB quá tải hơn; không giải quyết root cause blocking I/O, và DB max_connections cũng có giới hạn, tăng pool không scale được'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Blocking JDBC call trong boundedElastic dùng chung HikariCP với code blocking cũ; boundedElastic unbounded queue làm task dồn lên, cạn connection pool.**
@@ -3990,10 +4007,10 @@ Thuật ngữ:
     topic: 'scenario', level: 'senior',
     q: 'Cache-aside pattern: đọc cache miss → query DB → set cache. Dưới tải cao, cùng một key bị miss đồng thời bởi 100 request, tất cả query DB và set cache → **cache stampede**. Code đã có lock Redis {{SET key:lock NX EX 10}} nhưng vẫn thấy stampede. Lỗi thường gặp?',
     options: [
-      'Lock key trùng với data key, bị overwrite khi set cache',
-      'Lock được lấy nhưng **exception trong query DB không release lock** (thiếu try-finally hoặc Lua script), các request sau wait hết 10s rồi tự query DB → stampede',
-      'Redis single-threaded nên không hỗ trợ lock',
-      'TTL 10 giây quá ngắn'
+      'Lock key trùng với data key, bị overwrite khi set cache: là bug khác, nhưng không phải nguyên nhân "vẫn stampede khi đã có lock"; lock/data key trùng gây race condition khác, không phải stampede khi lock đã có',
+      'Exception trong query DB không release lock (thiếu try-finally hoặc Lua script), các request sau wait hết 10s rồi tự query DB → stampede',
+      'Redis single-threaded nên không hỗ trợ lock: Redis hỗ trợ lock tốt (SET NX, Redisson); single-threaded không ngăn lock, ngược lại giúp atomic command, hỗ trợ lock tốt',
+      'TTL 10 giây quá ngắn: TTL 10 giây đủ dài cho query DB bình thường; ngắn hơn query time mới gây vấn đề, TTL ngắn không phải nguyên nhân stampede khi exception không release lock'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Exception trong query DB không release lock (thiếu try-finally hoặc Lua script), request sau wait hết TTL rồi tự query DB → stampede.**
@@ -4058,10 +4075,10 @@ if (lock) {
     topic: 'scenario', level: 'senior',
     q: 'Servlet service (Spring MVC, Tomcat) upload file lớn lên S3. Dưới tải cao, request upload chậm (S3 latency 5–10 giây), **Tomcat thread pool (max 200) cạn kệ**, health check fail, pod bị restart. Code dùng {{AmazonS3Client.putObject}} blocking. Cách xử lý đúng?',
     options: [
-      'Tăng Tomcat maxThreads lên 1000',
-      'Chuyển sang **Spring WebFlux + S3 Async Client (non-blocking)** hoặc tách upload vào service riêng dùng **virtual thread**/boundedElastic, trả presigned URL cho client upload thẳng S3',
-      'Tăng S3 timeout',
-      'Giảm file size limit'
+      'Tăng Tomcat maxThreads lên 1000: mỗi thread ~1 MB stack + kernel overhead; 1000 thread = ~1 GB RAM, GC pressure cao, context switch chậm; không scale được, chỉ hoãn cạn pool',
+      'Chuyển sang Spring WebFlux + S3 Async Client (non-blocking) hoặc tách upload vào service riêng dùng virtual thread/boundedElastic, trả presigned URL cho client upload thẳng S3',
+      'Tăng S3 timeout: không giảm thời gian chiếm thread; timeout dài hơn làm thread bị giữ lâu hơn, pool cạn nhanh hơn, không giải quyết blocking I/O, chỉ hoãn lỗi',
+      'Giảm file size limit: không giải quyết bản chất blocking I/O; file nhỏ vẫn block thread 5-10 giây khi S3 chậm, không scale được, không giải quyết blocking I/O và presigned URL vẫn tốt hơn'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Chuyển sang WebFlux + S3 Async Client hoặc tách upload service dùng virtual thread, tốt nhất là trả presigned URL cho client upload thẳng S3.**
@@ -4084,10 +4101,10 @@ if (lock) {
     topic: 'scenario', level: 'lead',
     q: 'Chạy migration Flyway/Liquibase song song trên 3 pod Kubernetes ({{initContainer}}). Pod 1 chạy migration thành công, pod 2 và 3 báo lỗi {{Lock wait timeout exceeded; try restarting transaction}} trên bảng {{flyway_schema_history}} / {{databasechangeloglock}}. Nguyên nhân và cách xử lý?',
     options: [
-      'Database khóa bảng history, cần restart DB',
+      'Database khóa bảng history, cần restart DB: không giải quyết race condition migrate; restart DB không sửa lock conflict giữa các pod migrate cùng lúc, chỉ tạm thời giải phóng lock, và lock sẽ bị acquire lại ngay khi pod migrate restart, không giải quyết gốc, chỉ hoãn vấn đề',
       'Flyway/Liquibase dùng advisory lock (hoặc row lock) trên bảng metadata để đảm bảo chỉ 1 instance migrate một lúc. Pod 1 đang giữ lock, pod 2/3 wait timeout. Cách xử lý: cấu hình {{lockTimeout}} lớn hơn thời gian migration, hoặc chỉ cho 1 pod chạy migration (Kubernetes Job + {{completions=1}}), các pod khác đợi Job hoàn tất',
-      'Chạy migration thủ công trên 1 pod, các pod khác bỏ qua',
-      'Tắt lock trong Flyway/Liquibase'
+      'Chạy migration thủ công trên 1 pod, các pod khác bỏ qua: không tự động, dễ quên, không phù hợp CI/CD; không scale được và dễ sai sót khi deploy, không có audit trail, khó rollback và không đảm bảo chỉ một lần migrate',
+      'Tắt lock trong Flyway/Liquibase: cực kỳ nguy hiểm, 2 migrate cùng lúc có thể corrupt schema history; tắt lock không giải quyết race condition, chỉ làm hỏng schema history, corrupt schema history không thể khôi phục dễ dàng và gây downtime'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Flyway/Liquibase dùng advisory lock/row lock trên bảng metadata; pod 1 giữ lock, pod 2/3 wait timeout. Chạy migration bằng Kubernetes Job (completions=1) thay vì initContainer trên mọi pod.**
@@ -4111,10 +4128,10 @@ if (lock) {
     topic: 'banking', level: 'senior',
     q: 'Hệ thống của bạn nhận lệnh chuyển 1.000.000 từ tài khoản A và ghi nhận ngay, nhưng lệnh này phải gom vào file batch gửi ngân hàng đối tác vài giờ sau mới thực sự đi. Theo ghi sổ kép, sổ cái phải luôn cân bằng. Cách ghi nào đúng trong khoảng thời gian tiền "đang đi"?',
     options: [
-      'Chưa ghi gì vào sổ cái cho tới khi đối tác báo đã cộng tiền cho B, vì lúc đó tiền mới thật sự chuyển',
+      'Chưa ghi gì vào sổ cái cho tới khi đối tác báo đã cộng tiền cho B, vì lúc đó tiền mới thật sự chuyển: trong khoảng chờ, A đã bị trừ (hoặc sẽ bị trừ) nhưng sổ không có bút toán đối ứng → sổ mất cân bằng, không biết 1.000.000 đang nằm đâu. Đây chính là lúc cần tài khoản treo',
       'Ghi ngay 2 bút toán: nợ (debit) tài khoản A 1.000.000, có (credit) một tài khoản trung chuyển (suspense/clearing account) 1.000.000; khi đối tác xác nhận đã cộng B thì ghi tiếp: nợ tài khoản trung chuyển 1.000.000, có tài khoản B 1.000.000',
-      'Ghi luôn nợ A và có B như thể chuyển xong, sau này đối tác lỗi thì sửa số dư bằng tay',
-      'Chỉ ghi một bút toán nợ A, không cần bút toán đối ứng vì đây là giao dịch nội bộ'
+      'Ghi luôn nợ A và có B như thể chuyển xong, sau này đối tác lỗi thì sửa số dư bằng tay: B "tăng số dư" cho khoản tiền chưa thật sự tới; nếu đối tác lỗi, việc sửa số dư bằng tay phá vỡ nguyên tắc append-only và mất vết kiểm toán, không thể giải trình',
+      'Chỉ ghi một bút toán nợ A, không cần bút toán đối ứng vì đây là giao dịch nội bộ: vi phạm sổ kép (một bút toán không có đối ứng), không thể tái hiện trạng thái, không cân bằng, và không biết tiền đang đi đâu, mất khả năng theo dõi'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Ghi ngay qua tài khoản trung chuyển (suspense/clearing account) để sổ luôn cân bằng, rồi "đóng" tài khoản trung chuyển khi đối tác xác nhận.**
@@ -4152,10 +4169,10 @@ Sau bước 2, tài khoản trung chuyển về 0 (đã "đóng"), tiền đã t
     topic: 'banking', level: 'senior',
     q: 'Hai giao dịch chạy song song: giao dịch 1 chuyển từ A sang B, giao dịch 2 chuyển từ B sang A. Cả hai đều dùng pessimistic lock ({{SELECT ... FOR UPDATE}}) trên từng dòng tài khoản. Thỉnh thoảng DB ném lỗi deadlock. Nguyên nhân gốc và cách sửa đúng là gì?',
     options: [
-      'Deadlock do DB yếu, chỉ cần tăng {{lock_timeout}} cho thật lớn',
-      'Bỏ {{FOR UPDATE}}, dùng {{SELECT}} thường để không ai phải chờ lock',
+      'Deadlock do DB yếu, chỉ cần tăng {{lock_timeout}} cho thật lớn: chỉ làm giao dịch chờ lâu hơn rồi vẫn deadlock; timeout lớn còn giữ connection và khoá lâu, dễ nghẽn pool. Không loại bỏ vòng chờ, không sửa nguyên nhân gốc, chỉ hoãn vấn đề',
+      'Bỏ {{FOR UPDATE}}, dùng {{SELECT}} thường để không ai phải chờ lock: mất khoá → hai giao dịch cùng đọc số dư cũ rồi cùng ghi (lost update), số dư có thể sai hoặc âm; đổi deadlock lấy lỗi tiền tệ còn tệ hơn và mất tính nhất quán',
       'Các giao dịch khoá hai dòng theo thứ tự ngược nhau (giao dịch 1 giữ A rồi xin B, giao dịch 2 giữ B rồi xin A) nên cùng chờ nhau vô hạn; sửa bằng cách luôn khoá các tài khoản theo một thứ tự nhất quán (ví dụ id tăng dần) trước khi trừ/cộng',
-      'Đọc số dư bằng {{SELECT}}, kiểm tra ở Java rồi ghi lại giá trị mới, không cần lock'
+      'Đọc số dư bằng {{SELECT}}, kiểm tra ở Java rồi ghi lại giá trị mới, không cần lock: chính là read-modify-write không nguyên tử, hai request cùng đọc 100, cùng thấy đủ, cùng ghi kết quả → mất cập nhật và có thể âm số dư, không đảm bảo tính đúng đắn'
     ],
     answer: 2,
     explain: `**Đáp án đúng: Deadlock do hai giao dịch khoá hai dòng theo thứ tự ngược nhau; sửa bằng quy tắc lock theo thứ tự nhất quán (ví dụ luôn theo id tăng dần).**
@@ -4235,10 +4252,10 @@ Tổng = 100,00  -> khớp tuyệt đối
     topic: 'banking', level: 'lead',
     q: 'Một hệ thống tính phí và lãi cho hàng triệu giao dịch, làm tròn về 2 chữ số thập phân bằng {{RoundingMode.HALF_UP}}. Sau vài tháng, tổng tiền thu lệch nhẹ so với đối tác dù mỗi phép làm tròn trông "đúng". Vì sao {{HALF_EVEN}} (banker rounding) thường được khuyến nghị cho tính toán tài chính quy mô lớn?',
     options: [
-      'Vì {{HALF_EVEN}} chạy nhanh hơn {{HALF_UP}}',
-      'Vì {{HALF_EVEN}} luôn làm tròn xuống nên có lợi cho ngân hàng',
-      'Vì {{HALF_UP}} bị cấm trong Java nên bắt buộc dùng {{HALF_EVEN}}',
-      'Vì {{HALF_UP}} luôn đẩy số 0,5 lên trên, tạo thiên lệch tích luỹ (bias) khi lặp lại rất nhiều lần; {{HALF_EVEN}} làm tròn về số chẵn gần nhất nên thiên lệch dương và âm triệt tiêu nhau, tổng sai số gần 0 hơn'
+      'Vì {{HALF_EVEN}} chạy nhanh hơn {{HALF_UP}}: hai chế độ cùng độ phức tạp, tốc độ không phải lý do; đây là vấn đề đúng đắn số học, không phải hiệu năng, không có sự khác biệt đáng kể về tốc độ',
+      'Vì {{HALF_EVEN}} luôn làm tròn xuống nên có lợi cho ngân hàng: sai mô tả — HALF_EVEN làm tròn về số chẵn (lúc lên lúc xuống), không phải luôn xuống; "có lợi cho ngân hàng" cũng không phải mục tiêu kỹ thuật, HALF_EVEN chỉ giảm bias',
+      'Vì {{HALF_UP}} bị cấm trong Java nên bắt buộc dùng {{HALF_EVEN}}: hoàn toàn sai, {{HALF_UP}} là hằng số hợp lệ và được dùng phổ biến; không có lệnh cấm nào, cả hai đều là hằng số hợp lệ trong RoundingMode',
+      'Vì {{HALF_UP}} luôn làm tròn phần 0,5 lên trên nên tạo thiên lệch tích luỹ (bias) khi lặp lại rất nhiều lần; {{HALF_EVEN}} làm tròn về số chẵn gần nhất nên thiên lệch dương và âm triệt tiêu nhau, tổng sai số gần 0 hơn'
     ],
     answer: 3,
     explain: `**Đáp án đúng: {{HALF_UP}} luôn làm tròn phần 0,5 lên trên nên tạo thiên lệch tích luỹ; {{HALF_EVEN}} làm tròn về số chẵn gần nhất giúp triệt tiêu thiên lệch, tổng sai số gần 0.**
@@ -4278,9 +4295,9 @@ Khi lặp hàng triệu giao dịch, phần dư "0,5" của HALF_UP dồn hết 
     q: 'Hệ thống đặt trên server cấu hình múi giờ UTC, dùng {{LocalDate.now()}} để so với cut-off 15h30. Ngân hàng áp cut-off theo giờ Việt Nam (UTC+7). Khách chuyển lúc 15h00 giờ VN (tức 08h00 UTC) bị tính nhầm sang value date hôm sau. Nguyên nhân gốc và cách sửa đúng?',
     options: [
       '{{LocalDate.now()}} lấy ngày/giờ theo múi giờ mặc định của JVM (đang là UTC), không phải giờ nghiệp vụ của ngân hàng; phải quy mọi so sánh cut-off về một timezone nghiệp vụ cố định (ví dụ {{Asia/Ho_Chi_Minh}}), hoặc dùng {{Instant}}/{{OffsetDateTime}} và đổi sang zone đó trước khi so với cut-off dạng giờ tường',
-      'Tăng cut-off lên 16h30 cho chắc, không lo lệch nữa',
-      'Thay {{LocalDate.now()}} bằng {{System.currentTimeMillis()}} là hết lệch múi giờ',
-      'Cách duy nhất và tốt nhất là đổi múi giờ hệ điều hành của server sang giờ VN'
+      'Tăng cut-off lên 16h30 cho chắc, không lo lệch nữa: chỉ che một trường hợp, không sửa nguyên nhân; các mốc giờ khác (qua đêm, ngày lễ) vẫn sai, và đổi cut-off là đổi nghiệp vụ tuỳ tiện, không giải quyết nguyên nhân gốc, chỉ che một trường hợp',
+      'Thay {{LocalDate.now()}} bằng {{System.currentTimeMillis()}} là hết lệch múi giờ: đây chỉ là epoch millis (một Instant), vẫn phải quy về múi giờ nghiệp vụ mới so được với "15h30"; bản thân nó không chứa thông tin múi giờ, không sửa được lệch, chỉ đổi cách lấy thời điểm',
+      'Cách duy nhất và tốt nhất là đổi múi giờ hệ điều hành của server sang giờ VN: phụ thuộc cấu hình hạ tầng, dễ vỡ khi deploy lên môi trường khác (container, cloud mặc định UTC), và không giải quyết khi hệ thống phục vụ nhiều múi giờ. Cách bền vững là xử lý timezone trong code một cách tường minh, không phụ thuộc hạ tầng'
     ],
     answer: 0,
     explain: `**Đáp án đúng: {{LocalDate.now()}} dùng múi giờ mặc định của JVM (UTC) chứ không phải giờ nghiệp vụ; phải quy về timezone nghiệp vụ cố định ({{Asia/Ho_Chi_Minh}}) hoặc dùng {{Instant}} rồi đổi sang zone đó trước khi so cut-off.**
@@ -4317,10 +4334,10 @@ Cách chuẩn: dùng {{Instant}} (luôn chính xác tuyệt đối), khi cần s
     topic: 'banking', level: 'lead',
     q: 'Ledger append-only của bạn đã có hàng trăm triệu bút toán. Mỗi lần khách mở app xem số dư, không thể cộng lại toàn bộ từ đầu. Thiết kế nào vừa nhanh vừa giữ được tính chính xác và kiểm toán?',
     options: [
-      'Mỗi khi có bút toán mới thì {{UPDATE}} số dư trên bảng tài khoản; số dư đó là nguồn sự thật duy nhất, ledger chỉ để tham khảo',
+      'Mỗi khi có bút toán mới thì {{UPDATE}} số dư trên bảng tài khoản; số dư đó là nguồn sự thật duy nhất, ledger chỉ để tham khảo: phá vỡ append-only (sửa trực tiếp số dư), mất khả năng tái dựng lịch sử; nếu một lần UPDATE sai hoặc lost update thì không còn cách đối chiếu đáng tin. Số dư nên là hệ quả suy ra từ ledger',
       'Lưu snapshot số dư định kỳ (ví dụ cuối ngày) kèm mốc bút toán cuối cùng đã áp dụng; số dư hiện tại = snapshot gần nhất + cộng các bút toán phát sinh sau mốc đó; có job đối chiếu snapshot với ledger để phát hiện lệch',
-      'Đếm số bút toán rồi nhân với số tiền trung bình để ra số dư',
-      'Cache số dư trong Redis và không bao giờ cập nhật lại cho tới khi restart'
+      'Đếm số bút toán rồi nhân với số tiền trung bình để ra số dư: vô nghĩa về nghiệp vụ — các bút toán có số tiền khác nhau và cả hai chiều; không thể ra số dư đúng, các bút toán khác số tiền và chiều, không có ý nghĩa',
+      'Cache số dư trong Redis và không bao giờ cập nhật lại cho tới khi restart: số dư sẽ đứng yên sai ngay khi có giao dịch mới; cache phải được cập nhật hoặc invalidate theo bút toán, không phải "đóng băng", không thể đóng băng số dư'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Snapshot số dư định kỳ + cộng bút toán phát sinh sau mốc snapshot (replay), kèm job đối chiếu snapshot với ledger.**
@@ -4392,10 +4409,10 @@ So khớp: 130 - 30 = 100? -> phải nhóm đúng chiều để ra 70; nếu ra 
     topic: 'banking', level: 'mid',
     q: 'Theo ghi sổ kép, khi khách nộp 5.000.000 tiền mặt vào tài khoản của họ tại ngân hàng, bút toán đúng trên sổ cái của ngân hàng là gì?',
     options: [
-      'Nợ (debit) tài khoản khách 5.000.000, có (credit) tiền mặt 5.000.000, vì tài khoản khách tăng',
-      'Chỉ ghi có (credit) tài khoản khách 5.000.000, không cần bút toán nợ',
+      'Nợ (debit) tài khoản khách 5.000.000, có (credit) tiền mặt 5.000.000, vì tài khoản khách tăng: hiểu sai bản chất — tài khoản khách (tiền gửi) là nợ phải trả của ngân hàng, khi nó tăng phải ghi có, không phải nợ; chiều ghi này sẽ làm sổ hiểu ngược',
+      'Chỉ ghi có (credit) tài khoản khách 5.000.000, không cần bút toán nợ: vi phạm sổ kép (thiếu bút toán đối ứng), sổ mất cân bằng, không biết 5.000.000 đến từ đâu, mất khả năng theo dõi',
       'Nợ (debit) tài khoản tiền mặt/két của ngân hàng 5.000.000 (tài sản tăng), có (credit) tài khoản tiền gửi khách hàng 5.000.000 (nợ phải trả của ngân hàng tăng)',
-      'Nợ tiền mặt 5.000.000, có doanh thu 5.000.000'
+      'Nợ tiền mặt 5.000.000, có doanh thu 5.000.000: tiền khách nộp không phải doanh thu của ngân hàng (không phải phí/lãi); ghi vào doanh thu làm sai báo cáo kết quả kinh doanh và phải trả lại tiền cho khách sau này'
     ],
     answer: 2,
     explain: `**Đáp án đúng: Nợ tiền mặt (tài sản ngân hàng tăng) 5.000.000, có tiền gửi khách hàng (nợ phải trả của ngân hàng tăng) 5.000.000.**
@@ -4433,9 +4450,9 @@ Tổng nợ = tổng có = 5.000.000, sổ cân bằng. Bản chất: tiền kh�
     topic: 'banking', level: 'senior',
     q: 'Bảng idempotency key đặt TTL 24 giờ, một job dọn key cũ chạy mỗi giờ. Một đối tác bị offline lâu, retry một giao dịch sau 25 giờ kể từ lần đầu. Hậu quả có thể xảy ra và cách phòng ngừa đúng là gì?',
     options: [
-      'Không có hậu quả gì, vì retry luôn an toàn',
-      'Giao dịch sẽ bị từ chối hoàn toàn, đúng như mong muốn',
-      'Nên đặt TTL ngắn hơn (1 giờ) để bảng gọn, retry sớm vẫn an toàn',
+      'Không có hậu quả gì, vì retry luôn an toàn: sai — retry chỉ an toàn khi hệ thống còn nhận diện được request trùng; mất key thì retry trở thành giao dịch mới, có nguy cơ trừ tiền hai lần, mất tiền khách',
+      'Giao dịch sẽ bị từ chối hoàn toàn, đúng như mong muốn: không đúng nghiệp vụ — nếu lần đầu đã thành công, retry đến muộn cần được trả về kết quả cũ (thành công), không phải từ chối; từ chối khiến đối tác tưởng thất bại và có thể xử lý bù',
+      'Nên đặt TTL ngắn hơn (1 giờ) để bảng gọn, retry sớm vẫn an toàn: làm vấn đề nặng thêm — cửa sổ không nhớ ngắn hơn, retry sau 1 giờ chắc chắn bị coi là mới; "gọn bảng" không đáng đánh đổi bằng rủi ro trừ tiền hai lần, không giải quyết gốc',
       'Key đã bị dọn nên hệ thống coi request là mới và có thể trừ tiền lần hai; TTL của key phải dài hơn cửa sổ retry tối đa của đối tác, hoặc lưu kết quả giao dịch (theo mã giao dịch gốc) lâu hơn để tra soát khi retry đến muộn'
     ],
     answer: 3,
@@ -4512,10 +4529,10 @@ Khách chuyển 15h31 thứ Sáu (cut-off 15h30):
     topic: 'banking', level: 'mid',
     q: 'Một giao dịch chuyển tiền 500.000 VND từ tài khoản A sang B đã được ghi nhận (posting). Hôm sau phát hiện sai số tài khoản đích (nhầm B thành C). Cách khắc phục đúng theo sổ kế toán là gì?',
     options: [
-      'Xoá bút toán cũ và ghi lại bút toán đúng (A nợ 500.000, B có 500.000)',
+      'Xoá bút toán cũ và ghi lại bút toán đúng (A nợ 500.000, B có 500.000): vi phạm nguyên tắc bất biến của sổ cái, mất audit trail, không thể giải thích tại sao số dư thay đổi',
       'Ghi bút toán đảo ngược (reversal): A có 500.000, C nợ 500.000; sau đó ghi bút toán đúng: A nợ 500.000, B có 500.000',
-      'Chỉ sửa trường account_id trong hàng ledger từ C thành B',
-      'Ghi bút toán mới: B nợ 500.000, C có 500.000 (chuyển tiền từ B về C để khấu trừ)'
+      'Chỉ sửa trường account_id trong hàng ledger từ C thành B: tương tự xoá, làm mất vết tích lịch sử; database ledger thường không cho UPDATE/DELETE trên bảng bút toán',
+      'Ghi bút toán mới: B nợ 500.000, C có 500.000 (chuyển tiền từ B về C để khấu trừ): B chưa bao giờ nhận tiền, không thể nợ B; logic nghiệp vụ sai và tạo bút toán không có bằng chứng'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Ghi bút toán đảo ngược (reversal) để hoàn tác giao dịch sai, sau đó ghi bút toán đúng — không bao giờ xoá hoặc sửa bút toán đã ghi.**
@@ -4574,10 +4591,10 @@ Kết quả A: -500.000, B: +500.000, C: 0
     topic: 'banking', level: 'mid',
     q: 'Đối soát hàng ngày giữa ledger nội bộ và sao kê ngân hàng đối tác: file đối tác có 10.000 dòng, ledger nội bộ khớp 9.950 dòng, 50 dòng unmatched. 30 dòng unmatched là "timing difference" (giao dịch cuối ngày đối tác ghi sáng hôm sau). Cách xử lý 30 dòng timing difference đúng nhất là gì?',
     options: [
-      'Tạo 30 bút toán điều chỉnh (adjustment) trong ledger nội bộ để khớp số liệu ngay',
+      'Tạo 30 bút toán điều chỉnh (adjustment) trong ledger nội bộ để khớp số liệu ngay: adjustment dùng cho SAI SÓT (sai số tiền, sai tài khoản, thiếu ghi). Timing difference không phải sai sót; tạo adjustment sẽ gây duplicate khi ngày sau đối tác ghi dòng thật',
       'Đánh dấu 30 dòng là "timing difference", chờ batch ngày hôm sau tự khớp khi đối tác ghi, không tạo bút toán điều chỉnh',
-      'Yêu cầu đối tác sửa file sao kê hôm nay để khớp',
-      'Bỏ qua 30 dòng vì số lượng ít, không ảnh hưởng tổng tiền'
+      'Yêu cầu đối tác sửa file sao kê hôm nay để khớp: đối tác không sửa sao kê chính thức vì chênh lệch thời gian xử lý; timing difference là hợp pháp, không phải sai sót, không cần sửa file',
+      'Bỏ qua 30 dòng vì số lượng ít, không ảnh hưởng tổng tiền: phải theo dõi rõ ràng (có danh sách aging), không được "bỏ qua" ngầm. Nếu quá hạn vẫn chưa khớp → escalate'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Đánh dấu là timing difference, chờ ngày sau tự khớp khi đối tác ghi, không tạo bút toán điều chỉnh.**
@@ -4601,10 +4618,10 @@ Ví dụ: Khách chuyển tiền 23h50. Ledger nội bộ ghi posting ngay (cùn
     topic: 'banking', level: 'mid',
     q: 'Giao dịch thẻ bị "treo" ở trạng thái AUTHORIZED (đã hold tiền, chưa capture/settlement). Sau 7 ngày hold tự động hết hạn (expire), tiền được giải phóng về available balance. Khách hàng than phiền: "Tôi đã mua hàng, tại sao tiền bị trừ rồi lại hoàn về?" Phát biểu nào đúng?',
     options: [
-      'Hệ thống lỗi, cần capture thủ công để giữ tiền',
-      'Đây là hành vi chuẩn: AUTHORIZED chỉ là hold tạm thời; merchant phải capture trong thời hạn (thường 7 ngày), hết hạn thì hold tự giải phóng — tiền chưa thực sự chuyển cho merchant',
-      'Khách hàng bị lừa, giao dịch không hợp lệ',
-      'Cần tăng thời gian hold lên 30 ngày để tránh hoàn tiền'
+      'Hệ thống lỗi, cần capture thủ công để giữ tiền: expire là quy tắc card scheme, không phải bug hệ thống. Capture thủ công sau expire thường bị từ chối bởi issuer, không giữ được tiền',
+      'AUTHORIZED chỉ là hold (authorization); merchant phải capture trong thời hạn, hết hạn thì tự giải phóng — đây là hành vi chuẩn của card network (Visa/MC), không phải lỗi',
+      'Khách hàng bị lừa, giao dịch không hợp lệ: giao dịch hợp lệ, chỉ merchant quên capture; expire là hành vi chuẩn của card network, không phải gian lận',
+      'Cần tăng thời gian hold lên 30 ngày để tránh hoàn tiền: card scheme giới hạn tối đa (Visa thường 7 ngày cho POS, 30 ngày cho hotel/car rental); tăng tùy ý vi phạm quy tắc scheme'
     ],
     answer: 1,
     explain: `**Đáp án đúng: AUTHORIZED chỉ là hold (authorization); merchant phải capture trong thời hạn, hết hạn thì tự giải phóng — đây là hành vi chuẩn của card network (Visa/MC), không phải lỗi.**
@@ -4661,10 +4678,10 @@ Ngày 7 23:59: Không capture → hold EXPIRE → available balance khôi phục
     topic: 'banking', level: 'mid',
     q: 'Hệ thống lưu PAN (số thẻ) đã token hóa: PAN thật được mã hóa AES-256 và lưu trong vault riêng (HSM), backend chỉ giữ token (mã đại diện 16 ký tự). Khi cần hiển thị 4 số cuối PAN cho khách xem trên app, cách làm an toàn và đúng PCI DSS là gì?',
     options: [
-      'Gọi API vault giải mã PAN thật, lấy 4 số cuối, trả về app; vault log mọi lần giải mã',
+      'Gọi API vault giải mã PAN thật, lấy 4 số cuối, trả về app; vault log mọi lần giải mã: PAN thật load vào memory backend, log, tracing, dump → phạm vi PCI DSS mở rộng ra toàn backend. Vault log giải mã không giảm rủi ro ở backend, phạm vi PCI DSS mở rộng',
       'Tokenization service trả về 4 số cuối ngay trong token (ví dụ token format: TK_xxxx1234), backend không bao giờ gọi vault giải mã PAN',
-      'Backend tự lưu 4 số cuối PAN trong DB riêng (không mã hóa) để hiển thị nhanh',
-      'App tự giải mã token bằng public key để lấy 4 số cuối'
+      'Backend tự lưu 4 số cuối PAN trong DB riêng (không mã hóa) để hiển thị nhanh: 4 số cuối PAN là dữ liệu nhạy cảm (PII), lưu riêng vẫn trong phạm vi PCI DSS nếu liên kết được với token. Không cần thiết vì token service đã cung cấp masked PAN',
+      'App tự giải mã token bằng public key để lấy 4 số cuối: token không phải mã hóa PAN (thường là random surrogate); không có public key để giải mã. Ngay khi token là encrypted PAN, key không được đưa vào app'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Tokenization service thiết kế token chứa 4 số cuối (hoặc trả metadata kèm 4 số cuối), backend không bao giờ gọi vault giải mã PAN thật.**
@@ -4757,10 +4774,10 @@ Thứ Ba EOD: batch tổng kết B (posted balance cập nhật)
     topic: 'banking', level: 'senior',
     q: 'Hệ thống core banking dùng Oracle, cần migrate sang PostgreSQL. Bảng ledger có cột {{amount NUMBER(19,4)}}. Khi migrate sang PostgreSQL, kiểu dữ liệu nào tương đương an toàn nhất cho tiền tệ?',
     options: [
-      'REAL (4 byte float)',
-      'DOUBLE PRECISION (8 byte float)',
-      'NUMERIC(19,4) hoặc DECIMAL(19,4)',
-      'BIGINT lưu số tiền nhân 10.000'
+      'REAL (4 byte float): float nhị phân, KHÔNG biểu diễn chính xác 0.1, 0.01... Sai số tích lũy không chấp nhận được cho ledger, không dùng cho tiền',
+      'NUMERIC(19,4) hoặc DECIMAL(19,4) — kiểu điểm cố định (fixed-point) chính xác, tương đương Oracle NUMBER(19,4)',
+      'DOUBLE PRECISION (8 byte float): double cũng là float nhị phân, sai số biểu diễn tích lũy; không biểu diễn chính xác 0.1, 0.01, không dùng cho tiền tệ',
+      'BIGINT lưu số tiền nhân 10.000: chính xác về mặt toán học nhưng application phải tự nhân/chia 10.000 ở mọi chỗ → dễ quên, bug; không tự mang thông tin scale'
     ],
     answer: 2,
     explain: `**Đáp án đúng: NUMERIC(19,4) hoặc DECIMAL(19,4) — kiểu điểm cố định (fixed-point) chính xác, tương đương Oracle NUMBER(19,4).**
@@ -4786,10 +4803,10 @@ Thứ Ba EOD: batch tổng kết B (posted balance cập nhật)
     topic: 'banking', level: 'senior',
     q: 'Saga pattern cho chuyển tiền liên ngân hàng: Service A (initiator) gọi Service B (ngân hàng nhận) qua async message. B xử lý thành công và reply. Sau đó A cập nhật trạng thái SUCCESS. Nếu A crash SAU khi B reply thành công NHƯNG TRƯỚC khi A cập nhật SUCCESS, khi A restart phải làm gì?',
     options: [
-      'Gửi lại request sang B để xử lý lại (retry)',
-      'Không làm gì, đợi B gửi callback lần nữa',
+      'Gửi lại request sang B để xử lý lại (retry): nếu B không idempotent hoặc key khác, B xử lý lần 2 → duplicate. Ngay khi B idempotent, retry vẫn tốn tài nguyên và làm phức tạp logic',
+      'Không làm gì, đợi B gửi callback lần nữa: B đã reply xong, không callback lần 2 trừ khi có cơ chế riêng (webhook retry), không đáng tin cậy cho recover, không giải quyết trạng thái',
       'Query trạng thái thực tế từ B (idempotent inquiry) rồi cập nhật local state cho khớp; không gửi request nghiệp vụ mới',
-      'Đánh dấu giao dịch FAILED và hoàn tiền cho khách'
+      'Đánh dấu giao dịch FAILED và hoàn tiền cho khách: sai nghiệp vụ — giao dịch THÀNH CÔNG ở B, đánh giá FAILED và hoàn tiền sẽ tạo reversal không cần thiết, làm rối ledger'
     ],
     answer: 2,
     explain: `**Đáp án đúng: Query trạng thái thực tế từ B (idempotent inquiry) rồi đồng bộ local state; không gửi request nghiệp vụ mới.**
@@ -4875,10 +4892,10 @@ GET /transfers/{id}/status
     topic: 'scenario', level: 'senior',
     q: 'Consumer Kafka group {{order-service}} lag tăng từ 0 lên 500 nghìn trong 30 phút, sau đó ổn định ở mức cao. Metric {{records-consumed-rate}} bằng 0, {{fetch-rate}} thấp. Log consumer không có error, chỉ log {{poll}} đều đặn. Nguyên nhân khả dĩ nhất?',
     options: [
-      'Broker partition leader đang election, consumer chờ metadata refresh',
-      'Consumer bị stuck ở một record (poison pill) do deserialization error, cấu hình retry vô hạn chặn toàn bộ partition',
-      'Network giữa consumer và broker bị gãy gọn, consumer không nhận được record',
-      'Topic bị xóa partition nên consumer không tìm thấy offset'
+      'Broker partition leader đang election, consumer chờ metadata refresh: thường mất vài giây, consumer reconnect và tiếp tục; không gây lag 500k ổn định 30 phút, không giải thích stuck yên lặng',
+      'Poison pill (record độc) chặn partition do deserialization error + retry vô hạn',
+      'Network giữa consumer và broker bị gãy gọn, consumer không nhận được record: consumer sẽ log error disconnect, rebalance liên tục, không chỉ lag tăng yên lặng; không có error log',
+      'Topic bị xóa partition nên consumer không tìm thấy offset: không thể xóa partition trong Kafka; chỉ có thể tăng. Nếu partition giảm thì consumer sẽ rebalance, không gây stuck yên lặng'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Poison pill (record độc) chặn partition do deserialization error + retry vô hạn.**
@@ -4926,10 +4943,10 @@ GET /transfers/{id}/status
     topic: 'scenario', level: 'senior',
     q: 'Cache sản phẩm dùng Redis TTL 5 phút. Một sản phẩm hot bị update giá, ngay sau đó 10.000 request/giây đọc sản phẩm này. Cache miss -> 10.000 request cùng lúc đánh vào DB (cache stampede). Cách giảm thiệt hại hiệu quả nhất?',
     options: [
-      'Tăng TTL lên 1 giờ để giảm cache miss',
+      'Tăng TTL lên 1 giờ để giảm cache miss: chỉ giảm tần suất stampede, không xóa bỏ. Key vẫn sẽ hết hạn lúc nào đó và stampede xảy ra. Càng TTL dài càng dễ dữ liệu cũ, không giải quyết gốc',
       'Dùng distributed lock (Redis SET NX) khi cache miss: chỉ 1 request nạp DB, các request khác chờ lock rồi đọc cache; lock có TTL ngắn (ví dụ 5s) để tránh deadlock',
-      'Tắt cache cho sản phẩm hot này, đọc thẳng DB',
-      'Tăng connection pool DB lên 500 để chịu được 10k request'
+      'Tắt cache cho sản phẩm hot này, đọc thẳng DB: DB chịu 10k QPS đọc, khả năng cao sập ngay. Cache stampede là vấn đề khi miss, không phải cache sai, tắt cache làm tệ hơn',
+      'Tăng connection pool DB lên 500 để chịu được 10k request: connection pool không xử lý được 10k QPS đồng thời; DB vẫn quá tải CPU/I/O; pool lớn hơn chỉ làm DB quá tải hơn, không giải quyết stampede'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Dùng distributed lock (SET NX) khi cache miss để chỉ 1 request nạp DB, các request khác chờ rồi đọc cache.**
@@ -4954,9 +4971,9 @@ GET /transfers/{id}/status
     q: 'Service A gọi service B qua REST. B chậm (p99 10s) do sự cố downstream. A cấu hình retry 3 lần, timeout 5s. Kết quả: A cạn thread pool, toàn bộ A ngừng phục vụ request khác. Những biện pháp nào bảo vệ A? (Chọn 2)',
     options: [
       'Circuit breaker: sau ngưỡng lỗi (ví dụ 50% trong 10s) mở mạch, fail fast trong khoảng thời gian chờ, không gọi B nữa',
-      'Tăng thread pool A lên 1000 để chứa thêm request chờ B',
+      'Tăng thread pool A lên 1000 để chứa thêm request chờ B: chỉ trì hoãn cạn, tốn RAM/CPU, context switch chậm; B vẫn chậm, retry vẫn giữ thread lâu. Không sửa root cause',
       'Bulkhead: tách thread pool/connection pool riêng cho việc gọi B, lỗi B chỉ cạn pool đó, không ảnh hưởng luồng khác của A',
-      'Tăng timeout lên 30s để B kịp trả lời, giảm retry'
+      'Tăng timeout lên 30s để B kịp trả lời, giảm retry: giữ thread lâu hơn (3 retry x 30s = 90s/request), pool cạn nhanh hơn, request khác thất bại nhanh hơn'
     ],
     answer: [0, 2],
     explain: `**Đáp án đúng: Circuit breaker để fail fast khi B lỗi; Bulkhead để cô lập tài nguyên gọi B.**
@@ -4977,10 +4994,10 @@ GET /transfers/{id}/status
     topic: 'scenario', level: 'lead',
     q: 'Retry storm: client gọi API, lỗi 500, retry 3 lần ngay lập tức. 100 client cùng làm vậy -> API nhận gấp 4 lần tải, lỗi nhiều hơn, client retry nhiều hơn -> vòng luẩn quẩn. Cách thiết kế retry đúng?',
     options: [
-      'Retry ngay lập tức không giới hạn cho tới khi thành công',
+      'Retry ngay lập tức không giới hạn cho tới khi thành công: chính là cấu trúc retry storm, dồn tải, không bao giờ hồi phục; retry vô hạn không giải quyết gốc, chỉ làm tệ thêm',
       'Exponential backoff + jitter: chờ 1s, 2s, 4s... + random(0-500ms); giới hạn max retry (3-5); chỉ retry lỗi tạm thời (429, 5xx), không retry 4xx; có retry budget (tổng retry <= 10% traffic)',
-      'Retry 10 lần với fixed delay 100ms',
-      'Không retry, trả lỗi ngay để client tự xử lý'
+      'Retry 10 lần với fixed delay 100ms: không backoff, vẫn thundering herd; 10 lần retry nhân 10 tải, không phân tán retry theo thời gian, không giảm tải',
+      'Không retry, trả lỗi ngay để client tự xử lý: mất khả năng tự hồi phục từ lỗi tạm thời (network blip, GC pause); client phải tự implement retry -> lặp lại sai lầm, không tận dụng khả năng tự hồi phục'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Exponential backoff + jitter, giới hạn retry, chỉ retry lỗi tạm thời, có retry budget.**
@@ -5033,26 +5050,26 @@ GET /transfers/{id}/status
     topic: 'scenario', level: 'lead',
     q: 'Topic Kafka {{payments}} 12 partition, consumer group 12 pod, lag tăng lúc cao điểm. Scale lên 20 pod nhưng lag không giảm. Team cấu hình {{max.poll.records=500}}, {{max.poll.interval.ms=300000}}. Mỗi record xử lý 1 giây. Nguyên nhân và cách xử lý?',
     options: [
-      'Kafka cần vài giờ để cân bằng lại partition và consumer mới, lag sẽ tự giảm sau khi rebalance hoàn tất; chỉ cần chờ thêm là được',
+      'Chờ vài giờ để consumer group rebalance xong: khi thêm pod, Kafka tự động tạo thêm partition cho topic nên lag sẽ giảm dần theo thời gian, không cần thay đổi cấu hình gì thêm và không cần can thiệp thêm',
       'Trong một consumer group, mỗi partition chỉ giao cho tối đa 1 consumer; 12 partition = tối đa 12 consumer làm việc; 8 pod thừa ngồi không. Cần tăng partition (lưu ý key distribution) hoặc tăng tốc xử lý (batch, parallel consumer)',
-      'Broker mặc định giới hạn 12 consumer/topic theo số partition hiện tại, nên phải tăng config broker (num.partitions) để cho phép thêm consumer',
-      'Consumer group bị rebalance liên tục do heartbeat timeout giữa các pod; cần tăng session.timeout.ms để consumer không bị coi là chết'
+      'Giảm {{max.poll.records}} xuống 50 và tăng {{session.timeout.ms}} lên 10 phút: batch nhỏ giúp consumer không bị rebalance, còn timeout cao giúp consumer không bị coi là chết nên lag sẽ tự giảm dần mà không cần tăng partition',
+      'Tăng {{session.timeout.ms}} và {{heartbeat.interval.ms}} trên consumer: rebalance xảy ra do heartbeat timeout khi xử lý chậm, sửa timeout là consumer ổn định ngay mà không cần đụng tới số partition hay cấu hình poll'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Số partition là trần độ song song trong consumer group; 12 partition = max 12 consumer hoạt động.**
- 
+
 ### Vì sao đúng
 - Kafka giao mỗi partition cho đúng 1 consumer trong group để giữ thứ tự. 12 partition -> tối đa 12 consumer xử lý song song. 8 pod scale thêm idle (chỉ làm standby khi pod khác chết).
 - **max.poll.records=500**, mỗi record 1s -> 500s xử lý một batch > {{max.poll.interval.ms=300000}} (5 phút) -> consumer bị coi là chết, rebalance, lag tăng thêm. Cần giảm {{max.poll.records}} (ví dụ 50) hoặc tăng {{max.poll.interval.ms}}.
 - Hướng xử lý lag:
   - Tăng partition (ví dụ 24, 48). Lưu ý: key mapping {{hash(key) % partitions}} thay đổi -> cùng key có thể đổi partition, thứ tự tạm bị đảo.
   - Tối ưu xử lý: batch write DB, async I/O, hoặc dùng Confluent Parallel Consumer (xử lý song song trong partition nhưng giữ thứ tự theo key).
- 
+
 ### Vì sao các phương án khác sai
-- **Chờ vài giờ**: rebalance xong trong giây; partition không tự tăng.
-- **Broker giới hạn 12 consumer**: không có giới hạn này; giới hạn từ partition.
-- **Rebalance do heartbeat**: heartbeat chạy thread riêng; stuck processing gây ra bởi max.poll.interval.ms, không phải session.timeout.ms.
- 
+- **Chờ vài giờ để rebalance xong**: rebalance chỉ mất vài giây; thêm pod không tự tạo partition mới, Kafka không tự tăng partition khi scale, nên lag không tự giảm.
+- **Giảm {{max.poll.records}} xuống 50 và tăng {{session.timeout.ms}}**: batch nhỏ tránh được rebalance nhưng không tăng throughput, 12 partition vẫn là trần 12 consumer; session.timeout.ms không giải quyết lỗi vượt max.poll.interval.ms.
+- **Tăng {{session.timeout.ms}} và {{heartbeat.interval.ms}}**: consumer bị coi là chết vì xử lý batch vượt {{max.poll.interval.ms}}, không phải do heartbeat; sửa timeout heartbeat không cứu được lag.
+
 > Senior tip: Tạo topic với partition ước lượng theo peak throughput / throughput một consumer, cộng dư 2-3x. Tăng partition dễ, giảm thì không làm được.`
   },
   {
@@ -5085,10 +5102,10 @@ GET /transfers/{id}/status
     topic: 'scenario', level: 'lead',
     q: 'Sau deploy, team scale app từ 5 pod lên 50 pod để chịu tải. Mỗi pod dùng HikariCP {{maximumPoolSize=20}}. PostgreSQL báo lỗi {{FATAL: sorry, too many clients already}} và app không kết nối được. Nguyên nhân và cách xử lý đúng đầu tiên?',
     options: [
-      'Tăng {{max_connections}} của PostgreSQL lên 2000 và restart DB để chứa đủ 1000 connection từ 50 pod mà không bị từ chối',
-      'Mỗi pod cần một pool lớn để xử lý song song nên giữ nguyên 20 connection/pod và chỉ thêm RAM cho DB để chịu tải',
+      'Tăng {{max_connections}} lên 2000 rồi restart PostgreSQL: mỗi connection chỉ tốn vài MB RAM nên server 32 GB đủ chỗ cho 2000 kết nối, cách này nhanh nhất và không cần đổi cấu hình pool của app',
+      'Giữ nguyên 20 connection mỗi pod và chỉ tăng RAM cho PostgreSQL: khi DB có thêm RAM thì giới hạn max_connections tự nâng lên, app sẽ hết lỗi too many clients mà không phải đổi pool hay thêm PgBouncer',
       'Tổng connection xấp xỉ 50 x 20 = 1000 vượt {{max_connections}} của PostgreSQL (mặc định 100); cần dùng connection pool trung gian (PgBouncer) hoặc giảm pool mỗi pod, không để mỗi pod tự mở hàng chục connection',
-      'Lỗi do DNS resolution giữa pod và DB; cần restart connection pool của mỗi pod để resolve lại IP mới'
+      'Kiểm tra DNS và network: lỗi too many clients xuất hiện khi pod không phân giải được tên service DB, nên cấu hình lại CoreDNS/resolver và tăng thời gian chờ kết nối HikariCP là đủ, không cần giảm pool'
     ],
     answer: 2,
     explain: `**Đáp án đúng: Tổng 1000 connection vượt max_connections; dùng PgBouncer hoặc giảm pool mỗi pod.**
@@ -5098,9 +5115,9 @@ GET /transfers/{id}/status
 - PgBouncer giữ ít connection trực tiếp tới PostgreSQL và multiplex hàng ngàn connection từ app qua pool nhỏ hơn. Hoặc giảm {{maximumPoolSize}} mỗi pod (ví dụ 5–8) và theo dõi {{pg_stat_activity}}.
 
 ### Vì sao các phương án khác sai
-- **Tăng {{max_connections}} lên 2000**: mỗi connection PostgreSQL tốn RAM và context switch; 2000 connection đồng thời làm DB quá tải, chỉ dời nút thắt sang CPU/I/O, không phải cách xử lý bền vững.
-- **Giữ 20 mỗi pod**: tổng vẫn vượt hạn, lỗi tiếp tục.
-- **DNS**: thông báo lỗi rõ ràng là too many clients, không phải DNS.
+- **Tăng {{max_connections}} lên 2000 rồi restart**: mỗi connection PostgreSQL là một process tốn RAM và context switch; 2000 connection đồng thời làm DB quá tải, chỉ dời nút thắt sang CPU/I/O.
+- **Tăng RAM cho PostgreSQL**: RAM không làm tăng max_connections (giới hạn nằm ở tham số cấu hình); 50 pod x 20 vẫn vượt hạn và bị từ chối.
+- **Kiểm tra DNS/network**: thông báo too many clients nghĩa là server đã nhận kết nối nhưng từ chối vì hết slot, không phải lỗi phân giải tên; tăng timeout chỉ giữ kết nối lâu hơn.
 
 > Senior tip: quy tắc ngón tay: tổng {{maximumPoolSize}} của tất cả app pod không được vượt quá 70–80% {{max_connections}} của PostgreSQL (trừ khi dùng PgBouncer). Cảnh báo metric {{pg_stat_activity}} và {{hikaricp.connections.pending}}.`
   },
@@ -5134,10 +5151,10 @@ GET /transfers/{id}/status
     topic: 'scenario', level: 'senior',
     q: 'Cache giỏ hàng dùng Redis, một giỏ hàng hot có khoảng 1 triệu mục. Code gọi {{DEL cart:123}} để xóa giỏ sau khi thanh toán. Redis đơn luồng bị chặn khoảng 10 giây, tất cả lệnh cache khác (GET/SET) cũng chờ theo. Cách xử lý đúng?',
     options: [
-      'Gọi {{DEL}} nhiều lần với timeout nhỏ hơn',
+      'Gọi {{DEL}} nhiều lần với timeout nhỏ hơn (ví dụ chia thành 10 lệnh DEL mỗi lệnh timeout 100ms): ngắt lệnh sớm sẽ nhả luồng chính, client khác không còn bị chặn trong lúc xóa key lớn',
       'Dùng {{UNLINK cart:123}} (xóa non-blocking trong luồng nền) hoặc xóa dần bằng pipeline (HSCAN/HDEL theo lô nhỏ), không gọi DEL trực tiếp trên key lớn trong luồng chính',
-      'Tăng số luồng Redis để xử lý song song',
-      'Tắt persistence (RDB/AOF) để DEL nhanh hơn'
+      'Tăng số luồng xử lý lệnh của Redis lên 4 hoặc 8 (io-threads): khi có nhiều luồng thì lệnh DEL key lớn được chia nhỏ và xử lý song song, các lệnh GET/SET không còn phải chờ',
+      'Tắt persistence (RDB/AOF) tạm thời trong lúc xóa: khi không phải ghi snapshot/log, Redis sẽ xóa key lớn nhanh hơn nhiều và không còn chặn các lệnh GET/SET khác'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Dùng UNLINK hoặc xóa dần lô nhỏ, không DEL key lớn trực tiếp trong luồng chính.**
@@ -5147,9 +5164,9 @@ GET /transfers/{id}/status
 - {{UNLINK}} chỉ xóa metadata ngay và trả về, việc giải phóng bộ nhớ chạy trong nền. Key lớn cũng nên xóa lô nhỏ qua pipeline để không gây spike latency.
 
 ### Vì sao các phương án khác sai
-- **DEL nhiều lần**: vẫn là lệnh chặn, không giải quyết vấn đề gốc.
-- **Tăng số luồng Redis**: Redis vẫn đơn luồng cho lệnh dữ liệu (IO thread chỉ xử lý mạng), không giúp DEL key lớn nhanh hơn.
-- **Tắt persistence**: không làm giảm chi phí O(N) của lệnh DEL.
+- **Gọi {{DEL}} nhiều lần với timeout nhỏ hơn**: timeout phía client chỉ ngắt chờ, lệnh DEL trên server vẫn chạy O(N) và giữ luồng chính; còn có thể bỏ dở việc xóa giữa chừng.
+- **Tăng số luồng xử lý lệnh (io-threads)**: io-threads chỉ xử lý đọc/ghi socket mạng; lệnh dữ liệu vẫn chạy tuần tự trên luồng chính nên DEL key lớn vẫn chặn.
+- **Tắt persistence (RDB/AOF)**: không làm giảm chi phí O(N) của DEL; còn giảm độ bền dữ liệu, key lớn vẫn chặn luồng chính trong lúc xóa.
 
 > Senior tip: theo dõi metric {{blocked_clients}} và latency p99 của Redis; key lớn (hàng trăm nghìn thành viên trở lên) không nên thao tác toàn bộ trong một lệnh. Dùng {{SCAN}} thay vì {{KEYS}}, và chia nhỏ giỏ hàng nếu giỏ có thể lớn.`
   },
@@ -5158,22 +5175,22 @@ GET /transfers/{id}/status
     topic: 'scenario', level: 'mid',
     q: 'Producer Kafka cần gửi thông báo kèm tệp PDF nhị sinh khoảng 2 MB. Broker báo lỗi {{MessageTooLargeException}} và message không được ghi. Giới hạn mặc định của Kafka là 1 MB cho mỗi bản ghi. Cách xử lý đúng?',
     options: [
-      'Retry gửi liên tục cho tới khi thành công',
+      'Retry gửi lại nhiều lần với backoff ngắn: khi broker đỡ tải thì message 2 MB sẽ được chấp nhận, không cần đổi cấu hình broker hay producer vì giới hạn chỉ mang tính tạm thời',
       'Tăng {{message.max.bytes}} trên broker và {{max.request.size}} trên producer (hoặc nén/chia tệp, gửi metadata qua Kafka và tải nội dung lên object storage), không để message lớn lấn át broker',
-      'Tắt compression.type để message nhỏ hơn',
-      'Gửi message qua topic khác có phân vùng nhiều hơn'
+      'Tắt compression.type ở producer và broker: nén làm message lớn hơn do thêm header, tắt nén giúp message 2 MB về đúng kích thước gốc và không vượt giới hạn 1 MB mỗi bản ghi của broker',
+      'Gửi message qua topic mới có nhiều partition hơn (ví dụ 12 thay vì 3): mỗi partition nhận một phần message nên kích thước mỗi bản ghi nhỏ lại và broker không còn báo MessageTooLargeException'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Tăng giới hạn kích thước message cả hai bên, hoặc dùng object storage cho payload lớn.**
 
 ### Vì sao đúng
-- Kafka không dùng cho payload lớn; message lớn lấn aufs broker, phân vùng và consumer. Nếu payload dưới vài MB: tăng {{message.max.bytes}} (broker) và {{max.request.size}} (producer) đồng bộ, bật nén.
+- Kafka không dùng cho payload lớn; message lớn lấn át broker, phân vùng và consumer. Nếu payload dưới vài MB: tăng {{message.max.bytes}} (broker) và {{max.request.size}} (producer) đồng bộ, bật nén.
 - Cách tốt hơn đối với tệp lớn: tải tệp lên S3/object storage, gửi message chỉ chứa URL và metadata qua Kafka (thin message, fat payload outside).
 
 ### Vì sao các phương án khác sai
-- **Retry liên tục**: message lớn vẫn bị từ chối, retry dồn tải lên broker.
-- **Tắt compression**: compression làm message nhỏ hơn, không phải lớn hơn.
-- **Topic phân vùng nhiều hơn**: giới hạn là kích thước mỗi bản ghi, không liên quan số phân vùng.
+- **Retry gửi lại nhiều lần với backoff ngắn**: message lớn vẫn bị broker từ chối do vượt giới hạn; retry chỉ dồn thêm tải, không bao giờ thành công.
+- **Tắt compression**: nén làm message nhỏ hơn chứ không phải lớn hơn; tắt nén làm message to hơn và dễ vượt giới hạn hơn.
+- **Gửi qua topic nhiều partition hơn**: giới hạn áp cho kích thước từng bản ghi, số partition không chia nhỏ một message; topic mới vẫn giới hạn 1 MB.
 
 > Senior tip: Best practice là Kafka mang sự kiện + URL, object storage mang nội dung. Giới hạn 1 MB có tác dụng phòng vệ, không nên mở rộng vô hạn vì một message lớn có thể treo một phân vùng trong nhiều giây.`
   },
@@ -5182,10 +5199,10 @@ GET /transfers/{id}/status
     topic: 'scenario', level: 'senior',
     q: 'Sau deploy phiên bản mới, mỗi giờ ứng dụng bị treo 3–5 giây, mọi request chờ đồng thời. Log GC cho thấy Full GC stop-the-world kéo dài vài giây. Dump code tìm thấy đoạn gọi {{System.gc()}} trong tác vụ báo cáo định kỳ. Nguyên nhân và cách xử lý?',
     options: [
-      'System.gc() chỉ là gợi ý, JVM thường bỏ qua nên không liên quan',
+      'System.gc() chỉ là gợi ý: JVM có thể bỏ qua nếu đang bận, nên chỉ cần bật {{-XX:+AlwaysPreTouch}} và tăng heap để JVM xử lý nhanh hơn, không cần sửa code gọi System.gc()',
       'System.gc() ép JVM thực hiện Full GC stop-the-world; cần xóa lệnh gọi này, để JVM tự quản lý GC (hoặc dùng {{-XX:+DisableExplicitGC}} nếu không kiểm soát được source)',
-      'Tăng heap lên gấp đôi để Full GC ít xảy ra hơn',
-      'Chuyển sang serial GC để Full GC nhanh hơn'
+      'Tăng heap lên gấp đôi: khi heap còn nhiều chỗ trống, System.gc() sẽ chuyển thành young GC và không còn gây Full GC stop-the-world, nên latency định kỳ sẽ hết',
+      'Chuyển sang Serial GC hoặc Parallel GC: hai collector này không có pha stop-the-world nên System.gc() không còn làm treo ứng dụng, phù hợp cho tác vụ báo cáo định kỳ chạy mỗi giờ'
     ],
     answer: 1,
     explain: `**Đáp án đúng: System.gc() gây Full GC stop-the-world, hãy xóa hoặc tắt rõ ràng.**
@@ -5195,9 +5212,9 @@ GET /transfers/{id}/status
 - Sửa: xóa lời gọi, để JVM tự kích hoạt GC dựa trên ngưỡng heap. Nếu không kiểm soát được source (thư viện bên thứ ba), khởi động JVM với {{-XX:+DisableExplicitGC}}.
 
 ### Vì sao các phương án khác sai
-- **Gợi ý có thể bỏ qua**: đúng lý thuyết, nhưng JVM thường tuân thủ, và đây là nguyên nhân spike định kỳ kinh điển trong production.
-- **Tăng heap**: Full GC vẫn xảy ra khi System.gc() được gọi; heap lớn hơn thậm chí làm Full GC kéo dài hơn.
-- **Serial GC**: chỉ thích hợp heap nhỏ, không giải quyết việc ép Full GC stop-the-world.
+- **System.gc() chỉ là gợi ý**: đúng là API chỉ đề nghị, nhưng HotSpot mặc định vẫn thực hiện Full GC khi gọi System.gc(); bật AlwaysPreTouch hay tăng heap không ngăn lời gọi định kỳ gây stop-the-world.
+- **Tăng heap lên gấp đôi**: Full GC vẫn xảy ra khi System.gc() được gọi; heap lớn hơn thậm chí làm Full GC kéo dài hơn.
+- **Chuyển sang Serial GC hoặc Parallel GC**: mọi collector vẫn stop-the-world khi Full GC; Serial/Parallel không miễn nhiễm System.gc(), Serial còn dừng lâu hơn trên heap lớn.
 
 > Senior tip: Full GC định kỳ cùng lúc trên nhiều instance thường do System.gc() hoặc cron job/JMX gọi nó. Tìm bằng {{-Xlog:gc*safepoint}} hoặc JFR event {{jdk.GCPhasePause}}.`
   },
@@ -5230,10 +5247,10 @@ GET /transfers/{id}/status
     topic: 'scenario', level: 'lead',
     q: 'Sau deploy code mới, bảng {{orders}} bị chậm: các session khác chờ lên đến 30 giây khi cập nhật cùng một đơn hàng. Tra cứu {{pg_locks}} cho thấy một session giữ row lock trên đơn hàng này hơn 10 phút mà không commit/rollback. Nguyên nhân và xử lý đúng đầu tiên?',
     options: [
-      'Tăng {{max_connections}} để nhiều session hơn',
-      'Transaction quên commit/rollback (ví dụ kết nối lấy từ pool không được trả lại, hoặc code gọi dịch vụ bên ngoài bên trong transaction giữ khoá dòng). Xác định session bị treo qua {{pg_stat_activity}}/{{pg_locks}}, hoàn tác hoặc pg_terminate_backend nếu cần, rồi sửa code: transaction ngắn, không gọi I/O bên trong khoá',
-      'Chuyển isolation level sang SERIALIZABLE để khoá mạnh hơn',
-      'Restart PostgreSQL để giải phóng mọi khoá'
+      'Tăng {{max_connections}} lên 500 và giảm connection timeout: khi có thêm kết nối, các session đang chờ sẽ được cấp session mới để đọc bảng {{orders}} song song, không phải đợi session giữ row lock nữa, nhờ đó cập nhật không còn chậm',
+      'Transaction quên commit/rollback hoặc gọi dịch vụ bên ngoài khi đang giữ khoá dòng; tìm session treo qua {{pg_stat_activity}}/{{pg_locks}}, kết thúc bằng pg_terminate_backend nếu cần, rồi sửa code: transaction ngắn, không gọi I/O khi đang giữ khoá',
+      'Chuyển isolation level sang SERIALIZABLE để PostgreSQL phát hiện xung đột sớm: ở mức này DB sẽ tự huỷ session giữ khoá quá lâu, các session chờ được nhả ngay mà không cần can thiệp thủ công hay sửa code',
+      'Restart PostgreSQL vào giờ thấp điểm và tăng autovacuum: restart xoá mọi lock cũ và autovacuum dọn dead tuple nên các cập nhật {{orders}} sau đó không còn phải chờ khoá 30 giây nữa, chỉ cần làm một lần là hết'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Transaction dài giữ row lock; tìm session qua pg_stat_activity/pg_locks, sửa code transaction ngắn, không gọi I/O bên trong khoá.**
@@ -5244,21 +5261,21 @@ GET /transfers/{id}/status
 - Xử lý: xác định PID qua {{pg_stat_activity}}, xem lý do (state = idle in transaction), pg_terminate_backend chỉ khi cần, rồi sửa root cause: transaction ngắn nhất có thể, không gọi dịch vụ bên ngoài khi đang nắm khoá DB.
 
 ### Vì sao các phương án khác sai
-- **Tăng max_connections**: thêm session chờ không giúp, thậm chí làm nặng hơn.
-- **SERIALIZABLE**: khoá mạnh hơn, dễ deadlock hơn, không giải quyết transaction quên commit.
-- **Restart DB**: giải quyết tạm thời nhưng gây downtime, không sửa code, lỗi sẽ lặp lại.
+- **Tăng {{max_connections}} và giảm connection timeout**: thêm session không giải phóng row lock đang bị giữ; session mới vẫn phải chờ session giữ khoá, còn nhiều session chờ làm DB nặng hơn.
+- **Chuyển isolation level sang SERIALIZABLE**: khoá mạnh hơn, dễ deadlock và serialization failure hơn, không tự huỷ session giữ khoá quá lâu; không giải quyết transaction quên commit.
+- **Restart PostgreSQL và tăng autovacuum**: restart chỉ giải phóng khoá tạm thời nhưng gây downtime và không sửa code; autovacuum dọn dead tuple, không liên quan row lock; lỗi sẽ lặp lại.
 
-> Senior tip: đặt {{statement_timeout}} và {{idle_in_transaction_session_timeout}} để tự huỷ transaction chạy lâu và transaction nghỉ uốn, ngăn trường hợp này lặp lại. Cảnh báo session idle in transaction > 5 phút.`
+> Senior tip: đặt {{statement_timeout}} và {{idle_in_transaction_session_timeout}} để tự huỷ transaction chạy lâu và transaction bị bỏ quên, ngăn trường hợp này lặp lại. Cảnh báo session idle in transaction > 5 phút.`
   },
   {
     id: 'qz-scenario-058',
     topic: 'scenario', level: 'senior',
     q: 'Code dùng một {{HashMap}} static làm cache chia sẻ giữa tất cả request. Lúc cao điểm, nhiều thread cùng {{put}} vào HashMap đang gần đầy, CPU nhảy lên 100% và ứng dụng không phản hồi. Thread dump cho thấy nhiều thread kẹt trong vòng lặp trên phần tử của HashMap. Nguyên nhân và cách xử lý?',
     options: [
-      'HashMap không an toàn với nhiều thread đồng thời ghi: khi resize (tham khuyết), các phần tử bị đính lại thành danh sách ngược và có thể tạo vòng lặp (infinite loop) trên cùng một bucket, thread kẹt mãi',
-      'Tăng heap vì HashMap quá lớn',
-      'Dùng {{Collections.synchronizedMap}} là đủ và hiệu quả nhất',
-      'HashMap chỉ đọc an toàn, ghi thì không sao vì mỗi request có bản sao'
+      'HashMap không an toàn với nhiều thread đồng thời ghi: khi resize (tăng kích thước bảng băm), các phần tử bị đính lại thành danh sách ngược và có thể tạo vòng lặp (infinite loop) trên cùng một bucket, thread kẹt mãi',
+      'Tăng heap và bật {{-XX:+UseG1GC}}: HashMap quá lớn nên GC phải chạy liên tục, thêm bộ nhớ giúp resize nhanh hơn và thread không còn bị kẹt trong vòng lặp danh sách khi cao điểm',
+      'Dùng {{Collections.synchronizedMap}} là đủ và hiệu quả nhất: chỉ cần bọc HashMap bằng synchronizedMap là mọi thao tác put/read được đồng bộ, không còn vòng lặp và hiệu năng vẫn giữ nguyên ở cao điểm',
+      'HashMap chỉ đọc mới an toàn: lỗi xảy ra do lúc đọc gần như đồng thời với lúc ghi, nên chỉ cần giữ cache là read-only sau khi khởi tạo, không cần thay bằng ConcurrentHashMap hay đổi cấu trúc'
     ],
     answer: 0,
     explain: `**Đáp án đúng: HashMap không thread-safe; resize cộng lúc ghi đồng thời có thể tạo vòng lặp danh sách, CPU 100%.**
@@ -5268,9 +5285,9 @@ GET /transfers/{id}/status
 - Sửa: dùng {{ConcurrentHashMap}} (chia khoá, không khóa toàn bảng) hoặc {{Collections.synchronizedMap}} nếu ít ghi; không dùng static HashMap làm cache chia sẻ mà không có giới hạn kích thước.
 
 ### Vì sao các phương án khác sai
-- **Tăng heap**: không liên quan, vấn đề là vòng lặp không thoát, không phải thiếu bộ nhớ.
-- **synchronizedMap**: an toàn về dữ liệu nhưng khóa toàn bảng trên mỗi thao tác -> throughput thấp lúc cao điểm; ConcurrentHashMap thường phù hợp hơn.
-- **HashMap chỉ đọc an toàn**: sai, thậm chí đọc khi có thread đang ghi cũng có thể thấy trạng thái hỏng (vô hạn lặp).
+- **Tăng heap và bật G1GC**: vấn đề là vòng lặp vô hạn do ghi đồng thời, không phải thiếu heap; tăng heap không ngăn được thread kẹt.
+- **Dùng {{Collections.synchronizedMap}}**: an toàn dữ liệu hơn nhưng khóa toàn bảng trên mỗi thao tác, throughput thấp lúc cao điểm; lựa chọn phổ biến là {{ConcurrentHashMap}}.
+- **HashMap chỉ đọc mới an toàn**: thậm chí đọc khi có thread khác đang ghi cũng có thể thấy trạng thái hỏng (bucket đang resize), dẫn đến vòng lặp vô hạn; cache trong tình huống này vẫn bị ghi đồng thời.
 
 > Senior tip: cache dùng chung nên có chính sách xoá (TTL, kích thước tối đa, ví dụ Caffeine) và luôn chọn cấu trúc thread-safe cho trạng thái chia sẻ. Không bao giờ dùng HashMap/ArrayList static làm cache trong ứng dụng đa luồng.`
   },
@@ -5279,22 +5296,22 @@ GET /transfers/{id}/status
     topic: 'scenario', level: 'senior',
     q: 'Service mới dùng {{@Async}} cho việc gửi email và sinh báo cáo. Executor mặc định của Spring tạo một luồng mới cho mỗi tác vụ và không giới hạn số luồng. Lúc cao điểm có hàng nghìn tác vụ đồng thời, ứng dụng tạo hàng nghìn luồng, heap và CPU spiking, pod bị OOMKilled. Cách xử lý đúng?',
     options: [
-      'Tăng memory limit của pod lên 8Gi để chứa nhiều luồng hơn',
-      'Tắt @Async, chạy tất cả tác vụ tuần tự trên luồng chính',
+      'Tăng memory limit của pod lên 8Gi và giảm ngưỡng heap: luồng tạo ra cần stack ~1 MB nên thêm RAM là đủ chỗ cho hàng nghìn luồng, ứng dụng sẽ không còn bị OOMKilled lúc cao điểm nữa và không cần đổi cấu hình executor',
+      'Tắt @Async và chạy các tác vụ tuần tự trên luồng chính: gửi email và sinh báo cáo không cần realtime nên xử lý lần lượt sẽ tránh được hàng nghìn luồng, bảo đảm đúng thứ tự và không bao giờ bị OOMKilled lúc cao điểm',
       'Cấu hình {{TaskExecutor}} riêng (ví dụ {{ThreadPoolTaskExecutor}}) với pool size và queueCapacity giới hạn, áp dụng backpressure (các tác vụ vượt quá được chờ hoặc từ chối), không để executor tạo luồng không giới hạn',
-      'Mỗi tác vụ @Async tự tạo {{new Thread()}} để isolates lỗi'
+      'Dùng {{new Thread()}} thay cho executor mặc định: mỗi luồng vẫn tốn 1 MB stack nhưng được OS thu hồi ngay khi xong việc nên không tích luỹ, tránh được OOMKilled lúc cao điểm và không cần giới hạn pool'
     ],
     answer: 2,
     explain: `**Đáp án đúng: TaskExecutor riêng có giới hạn pool và hàng chờ, áp dụng backpressure.**
 
 ### Vì sao đúng
 - @Async mặc định có thể tạo luồng mới cho mỗi tác vụ (không giới hạn). Hàng nghìn tác vụ -> hàng nghìn luồng, mỗi luồng khoảng 1 MB stack -> heap/RAM spiking, GC chật, pod OOMKilled.
-- Sửa: định nghĩa {{ThreadPoolTaskExecutor}} bean với {{corePoolSize}}, {{maxPoolSize}}, {{queueCapacity}}, chính sách khi đầy (ví dụ {{CallerRunsPolicy}} áp lực ngược về caller), dùng {{@Async(\"myExecutor\")}}.
+- Sửa: định nghĩa {{ThreadPoolTaskExecutor}} bean với {{corePoolSize}}, {{maxPoolSize}}, {{queueCapacity}}, chính sách khi đầy (ví dụ {{CallerRunsPolicy}} áp lực ngược về caller), dùng {{@Async("myExecutor")}}.
 
 ### Vì sao các phương án khác sai
-- **Tăng memory**: chỉ trì hoãn OOM, hàng nghìn luồng vẫn gây context switch nặng, GC pressure, tăng thời gian stop-the-world.
-- **Chạy tuần tự**: throughput xuống gần không, không chấp nhận được.
-- **new Thread() mỗi tác vụ**: sai tương tự, nặng hơn và khó quản lý.
+- **Tăng memory limit của pod lên 8Gi**: chỉ trì hoãn OOM; hàng nghìn luồng vẫn gây context switch nặng, áp lực GC và thời gian stop-the-world tăng.
+- **Tắt @Async, chạy tuần tự trên luồng chính**: throughput giảm mạnh, request phải chờ gửi email/sinh báo cáo, không đáp ứng được tải cao điểm.
+- **Dùng {{new Thread()}} cho mỗi tác vụ**: cũng tạo luồng không giới hạn, nặng hơn và khó quản lý; OS thu hồi luồng không ngăn được việc hàng nghìn luồng cùng tồn tại.
 
 > Senior tip: bất kỳ tác vụ nền nào (gửi email, báo cáo, gọi đối tác) cũng phải đi qua executor có giới hạn, kèm hàng đợi và chính sách khi đầy. Theo dõi metric số luồng của JVM và thread của container.`
   },
@@ -5303,10 +5320,10 @@ GET /transfers/{id}/status
     topic: 'scenario', level: 'senior',
     q: 'Sau deploy tính năng lưu toàn bộ lịch sử sự kiện vào một {{ArrayList}} static trong bộ nhớ để tra cứu nhanh, danh sách không bao giờ bị xoá. Sau vài ngày, heap tăng dần, GC lại liên tục, cuối cùng ném {{java.lang.OutOfMemoryError: Java heap space}} (JVM vẫn ghi log, có heap dump). Nguyên nhân và cách xử lý?',
     options: [
-      'Tăng {{-Xmx}} lên gấp đôi là giải pháp triệt tiêu',
+      'Tăng {{-Xmx}} lên gấp đôi và bật G1GC: heap rộng gấp đôi cho đủ chỗ chứa lịch sử sự kiện vài tuần, GC sẽ có thời gian thu dọn nên không còn OutOfMemoryError như trước và không cần đổi code',
       'ArrayList static lưu liên tục mà không giới hạn -> memory leak logic; cần giới hạn kích thước (ví dụ Caffeine cache với TTL/kích thước tối đa, hoặc Queue cố định), theo dõi heap, không nên lưu lịch sử vĩnh viễn trong JVM heap',
-      'Chuyển sang {{LinkedList}} tiêu thụ ít bộ nhớ hơn',
-      'Gọi {{System.gc()}} định kỳ để dọn danh sách'
+      'Chuyển sang {{LinkedList}}: mỗi node chỉ cấp phát khi thêm sự kiện nên không giữ mảng đệm dự phòng như ArrayList, heap sẽ giảm dần và hết OOM sau vài ngày chạy, không cần giới hạn danh sách',
+      'Gọi {{System.gc()}} mỗi giờ một lần và đặt {{-XX:+DisableExplicitGC}} sau khi xử lý: GC sẽ quét và thu hồi các sự kiện cũ không còn tham chiếu, giải phóng heap trước khi OOM xảy ra lúc cao điểm'
     ],
     answer: 1,
     explain: `**Đáp án đúng: ArrayList static không giới hạn là memory leak logic; giới hạn kích thước/TTL, không lưu vĩnh viễn trong heap.**
@@ -5316,9 +5333,9 @@ GET /transfers/{id}/status
 - Sửa: dùng cấu trúc có giới hạn (Caffeine cache với maximumSize/expireAfterWrite, hoặc ring buffer/Queue cố định), hoặc đẩy lịch sử vào database/file, không giữ vĩnh viễn trong JVM heap.
 
 ### Vì sao các phương án khác sai
-- **Tăng {{-Xmx}}**: chỉ trì hoãn OOM vài ngày, không sửa gốc, và heap lớn hơn làm GC lâu hơn.
-- **LinkedList**: mỗi node là đối tượng riêng, bộ nhớ thậm chí nhiều hơn ArrayList; vấn đề là không xoá dữ liệu, không phải kiểu danh sách.
-- **System.gc() định kỳ**: không thu hồi được vì các phần tử vẫn được static field tham chiếu; gây Full GC stop-the-world thêm nặng.
+- **Tăng {{-Xmx}} lên gấp đôi và bật G1GC**: chỉ trì hoãn OOM, không sửa việc danh sách tăng vô hạn; heap lớn hơn làm mỗi lần GC lâu hơn.
+- **Chuyển sang {{LinkedList}}**: mỗi node là đối tượng riêng nên tốn bộ nhớ hơn ArrayList; vấn đề là không xoá dữ liệu tích luỹ, không phải kiểu danh sách.
+- **Gọi {{System.gc()}} định kỳ**: không thu hồi được vì các phần tử vẫn được static field tham chiếu; còn gây Full GC stop-the-world nặng hơn.
 
 > Senior tip: bất kỳ container static (list, map, queue) tích luỹ dữ liệu theo thời gian đều là suspected memory leak. Quy tắc: mỗi cache cần chính sách eviction (xoá) — TTL, kích thước tối đa, hoặc lưu ngoài heap. Heap dump mở Eclipse MAT xem dominator tree sẽ xác định ngay nguyên nhân.`
   },
@@ -5327,10 +5344,10 @@ GET /transfers/{id}/status
     topic: 'architecture', level: 'senior',
     q: 'Trong kiến trúc Clean/Hexagonal, entity Order phát ra sự kiện domain {{OrderShipped}} khi chuyển sang trạng thái SHIPPED. Việc gửi email thông báo cho khách hàng nên được đặt ở đâu?',
     options: [
-      'Entity Order gọi trực tiếp service gửi email khi đặt trạng thái SHIPPED',
+      'Entity Order gọi trực tiếp service gửi email khi chuyển sang SHIPPED: nhanh nhất vì entity đã có thông tin đơn hàng, không cần thêm tầng xử lý sự kiện',
       'Entity chỉ ghi sự kiện domain; application service (use case) nhận sự kiện sau khi commit và gọi port thông báo (ví dụ {{NotificationPort}})',
-      'Controller REST gọi service gửi email sau khi nhận phản hồi từ use case',
-      'Repository lưu sự kiện vào bảng nhưng không bao giờ đẩy ra bên ngoài'
+      'Controller REST gọi service gửi email sau khi nhận phản hồi từ use case: phản hồi HTTP đã trả về, email gửi sau không làm chậm request của khách hàng',
+      'Repository lưu sự kiện vào bảng event; coi như xong trách nhiệm gửi email vì bảng đã có dữ liệu, không cần application service xử lý sự kiện'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Entity chỉ ghi sự kiện; application service nhận sự kiện sau khi commit và gọi port thông báo.**
@@ -5341,9 +5358,9 @@ GET /transfers/{id}/status
 - Nhờ vậy entity có thể kiểm thử thuần Java, không cần khởi động mail server hay mock infra. Thay đổi infra (ví dụ đổi email sang push notification) chỉ đổi adapter, không đụng vào code nghiệp vụ.
 
 ### Vì sao các phương án khác sai
-- Entity Order gọi trực tiếp service gửi email: domain phụ thuộc vào infra và lớp cụ thể (mail client). Entity không thể kiểm thử đơn lẻ, và mọi thay đổi cách gửi thông báo đều đụng vào code nghiệp vụ — vi phạm dependency rule của Clean Architecture.
-- Controller REST gọi email: controller không phải nơi chứa quy tắc nghiệp vụ. Nhiều entry point (REST, Kafka consumer, scheduler) đều cần gửi email thì logic lặp lại ở mỗi nơi; controller cũng khó kiểm thử và không nên biết nghiệp vụ chi tiết.
-- Repository lưu sự kiện vào bảng nhưng không đẩy ra bên ngoài: sự kiện được lưu nhưng không bao giờ được xử lý, tương đương không làm gì. Cần một bộ phận đọc bảng event/outbox và đẩy ra bên ngoài (event dispatcher, process manager).
+- **Entity Order gọi trực tiếp service gửi email**: domain phụ thuộc vào hạ tầng và lớp cụ thể (mail client); entity không thể kiểm thử đơn lẻ, đổi cách gửi thông báo phải sửa code nghiệp vụ — vi phạm dependency rule của Clean Architecture.
+- **Controller REST gọi email sau khi use case trả về**: controller không phải nơi chứa quy tắc nghiệp vụ; nhiều entry point (REST, Kafka consumer, scheduler) đều cần gửi email thì logic lặp lại ở mỗi nơi.
+- **Repository lưu sự kiện vào bảng event rồi coi như xong**: không có gì gửi email nếu không có application service/relay đọc bảng đó; trách nhiệm dispatch vẫn thuộc application layer, còn nếu transaction rollback thì bảng event cũng mất.
 
 > Senior tip: sự kiện domain nên được ghi vào một bảng outbox trong cùng transaction với dữ liệu nghiệp vụ, rồi một relay đọc bảng đó và gửi ra message broker hoặc email. Đây là outbox pattern, giúp đảm bảo "sự kiện được gửi nếu và chỉ nếu dữ liệu đã commit", không phụ thuộc vào message broker ngay lúc ghi DB.`,
   },
@@ -5377,10 +5394,10 @@ GET /transfers/{id}/status
     topic: 'architecture', level: 'mid',
     q: 'Trong strangler fig, module Catalog đang chuyển từ monolith sang service mới. Hai hệ thống cùng đọc và ghi bảng {{products}} trong thời gian chuyển. Cách chuyển quyền sở hữu dữ liệu an toàn nhất là gì?',
     options: [
-      'Cả hai hệ thống cùng ghi vào bảng cũ vô thời hạn',
-      'Xoá bảng cũ ngay sau khi deploy service mới',
+      'Cả hai hệ thống cùng ghi vào bảng cũ trong thời gian chuyển: monolith và service mới dùng chung một nguồn dữ liệu nên luôn nhất quán, không cần đồng bộ phức tạp',
+      'Xoá bảng cũ ngay sau khi deploy service mới: service mới đã sẵn sàng thay thế nên monolith không cần dữ liệu này nữa, xoá sớm tránh ghi trùng hai nơi',
       'Catalog mới đọc từ bản sao của bảng cũ, đồng bộ thay đổi qua CDC sang DB mới; khi đủ tự tin, route ghi catalog sang service mới và dừng ghi bảng cũ',
-      'Chỉ đọc từ bảng cũ, không ghi gì vào service mới'
+      'Chỉ để service mới đọc bảng cũ, mọi thao tác ghi vẫn đi qua monolith: cách này tránh xung đột ghi và có thể chuyển quyền sở hữu sau mà không cần CDC'
     ],
     answer: 2,
     explain: `**Đáp án đúng: Catalog mới đọc từ bản sao của bảng cũ, đồng bộ qua CDC sang DB mới; khi đủ tự tin, route ghi catalog sang service mới và dừng ghi bảng cũ.**
@@ -5393,9 +5410,9 @@ GET /transfers/{id}/status
 - Nhờ CDC, mọi thay đổi trên monolith đều bị bắt (kể cả SQL trực tiếp), không bị bỏ sót.
 
 ### Vì sao các phương án khác sai
-- Cả hai cùng ghi vô thời hạn: hai hệ thống ghi chung dữ liệu vẫn coupling ở tầng DB, không bao giờ có điểm kết thúc; dễ xảy ra xung đột dữ liệu (diverge data).
-- Xoá bảng cũ ngay sau deploy: monolith (vẫn còn phần lớn traffic) lập tức lỗi vì bảng không còn; không thể rollback vì schema đã đổi.
-- Chỉ đọc, không ghi mới: service mới không sở hữu dữ liệu, không thể chuyển quyền, strangler fig không bao giờ hoàn thành.
+- **Cả hai cùng ghi vào bảng cũ trong thời gian chuyển**: hai hệ thống ghi chung dữ liệu vẫn coupling ở tầng DB, không bao giờ có điểm kết thúc; dễ xảy ra xung đột dữ liệu (diverge data).
+- **Xoá bảng cũ ngay sau khi deploy**: monolith vẫn còn phần lớn traffic sẽ lập tức lỗi vì bảng không còn; không thể rollback vì schema đã đổi.
+- **Chỉ đọc bảng cũ, mọi ghi vẫn qua monolith**: service mới không sở hữu dữ liệu, không thể chuyển quyền, strangler fig không bao giờ hoàn thành.
 
 > Senior tip: đặt metric "tỉ lệ traffic catalog đã đi qua hệ mới" và mốc tắt từng chức năng của monolith. Không có mốc tắt, dự án strangler dễ thành hai hệ thống song song mãi mãi. Khi backfill dữ liệu lịch sử, chia thành batch nhỏ để tránh khóa bảng lâu và WAL tăng vọt.`,
   },
@@ -5429,10 +5446,10 @@ GET /transfers/{id}/status
     topic: 'architecture', level: 'mid',
     q: 'Dùng Event Sourcing, event {{OrderPlaced}} phiên bản 1 có trường {{customerName}}. Sau này đổi thành {{customerId}} và {{customerFullName}}. Sự kiện cũ trong event store vẫn giữ định dạng cũ. Cách đọc sự kiện cũ mà không lỗi là gì?',
     options: [
-      'Xoá sự kiện cũ và ghi lại theo phiên bản mới',
+      'Xoá sự kiện cũ và ghi lại theo phiên bản mới: event store chỉ cần định dạng mới nhất, code đọc đơn giản, không phải hỗ trợ nhiều phiên bản',
       'Upcaster: khi đọc event phiên bản cũ, chuyển sang phiên bản mới (bổ sung trường, ánh xạ) trước khi đưa vào aggregate',
-      'Dùng reflection tự động gán trường cho sự kiện cũ',
-      'Bỏ qua các sự kiện cũ khi rebuild trạng thái'
+      'Dùng reflection/Jackson tự map trường theo tên: thư viện tự xử lý mọi thay đổi schema nên không cần bộ chuyển đổi cho từng phiên bản',
+      'Bỏ qua sự kiện cũ khi rebuild trạng thái: sự kiện cũ chỉ chiếm phần nhỏ nên bỏ qua không ảnh hưởng nhiều, code lại đơn giản hơn'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Upcaster — khi đọc event phiên bản cũ, chuyển sang phiên bản mới trước khi đưa vào aggregate.**
@@ -5443,9 +5460,9 @@ GET /transfers/{id}/status
 - Aggregate chỉ làm việc với phiên bản event mới nhất, nên code domain không cần xử lý nhiều định dạng event cũ.
 
 ### Vì sao các phương án khác sai
-- Xoá sự kiện cũ và ghi lại: vi phạm bản chất append-only của event store; mất dấu vết lịch sử, không thể time-travel hay rebuild trạng thái ở thời điểm trong quá khứ.
-- Dùng reflection tự động gán trường: không đáng tin cậy với sự thay đổi cấu trúc (đổi tên trường, tách một trường thành hai), dễ gây lỗi runtime khó phát hiện.
-- Bỏ qua các sự kiện cũ: aggregate sẽ rebuild sai trạng thái (thiếu sự kiện), dẫn đến dữ liệu không chính xác.
+- **Xoá sự kiện cũ và ghi lại theo phiên bản mới**: vi phạm bản chất append-only của event store; mất dấu vết lịch sử, không thể time-travel hay rebuild trạng thái ở thời điểm trong quá khứ.
+- **Dùng reflection/Jackson tự map trường theo tên**: không đáng tin cậy với thay đổi cấu trúc (đổi tên trường, tách một trường thành hai), dễ gây lỗi runtime khó phát hiện.
+- **Bỏ qua sự kiện cũ khi rebuild trạng thái**: aggregate sẽ rebuild sai trạng thái vì thiếu sự kiện, dẫn đến dữ liệu không chính xác và sai lệch nghiệp vụ.
 
 > Senior tip: kèm theo upcaster hãy có snapshot (lưu trạng thái aggregate định kỳ) để rebuild không phải replay từ sự kiện đầu tiên. Khi đổi schema event, hãy giữ upcaster cho mọi phiên bản cũ còn sống trong store, và documentation rõ ràng cho sự biến đổi của từng trường.`,
   },
@@ -5455,9 +5472,9 @@ GET /transfers/{id}/status
     q: 'Orchestrator saga đặt hàng crash ở giữa compensation (đã trừ tiền thất bại, đang nhả kho). Khi khởi động lại, orchestrator cần biết làm gì để không gây charge kép hay thiếu nhả kho?',
     options: [
       'Orchestrator lưu state machine (bước đã hoàn thành, trạng thái compensation) vào DB bền vững; khởi động lại tiếp tục từ điểm dừng',
-      'Bắt đầu lại từ bước 1 (gây charge kép)',
-      'Chờ admin can thiệp thủ công',
-      'Xoá trạng thái saga và bắt đầu mới'
+      'Bắt đầu lại từ bước 1 khi khởi động lại: saga luôn chạy lại toàn bộ cho chắc, các bước trước sẽ được service kiểm tra trùng và bỏ qua nếu đã làm',
+      'Chờ admin can thiệp thủ công khi crash: admin xem log rồi tự chạy lại bước compensation còn thiếu, cách này an toàn vì có người kiểm tra',
+      'Xoá trạng thái saga và bắt đầu mới: trạng thái cũ có thể hỏng nên xoá đi tạo saga mới giúp tránh lỗi, tồn kho sẽ được nhả ở lần chạy sau'
     ],
     answer: 0,
     explain: `**Đáp án đúng: Orchestrator lưu state machine vào DB bền vững; khởi động lại tiếp tục từ điểm dừng.**
@@ -5469,9 +5486,9 @@ GET /transfers/{id}/status
 - Các bước compensation nên idempotent (theo reservationId, lần đầu nhả, lần sau thấy đã nhả thì trả OK) vì lời gọi có thể bị lặp khi retry.
 
 ### Vì sao các phương án khác sai
-- Bắt đầu lại từ bước 1: sẽ gọi lại thanh toán từ đầu -> charge kép cho khách hàng, sai nghiệp vụ và làm mất tiền uy tín.
-- Chờ admin can thiệp thủ công: chậm, không khả năng mở rộng, và admin dễ gây lỗi khi can thiệp vào dữ liệu đang chạy.
-- Xoá trạng thái saga và bắt đầu mới: mất ngữ cảnh của lần chạy cũ, bước bù trừ chưa hoàn thành sẽ bị bỏ qua, tồn kho bị giữ mãi.
+- **Bắt đầu lại từ bước 1 khi khởi động lại**: sẽ gọi lại thanh toán từ đầu -> charge kép cho khách hàng; không phải service nào cũng tự phát hiện trùng, nhất là các bước compensation.
+- **Chờ admin can thiệp thủ công**: chậm, không mở rộng được, và admin dễ gây lỗi khi thao tác tay trên dữ liệu đang chạy trong hệ thống phân tán.
+- **Xoá trạng thái saga và bắt đầu mới**: mất ngữ cảnh của lần chạy cũ, bước bù trừ chưa hoàn thành bị bỏ qua, tồn kho bị giữ mãi không được nhả.
 
 > Senior tip: thiết kế bước có khả năng thất bại cao nhất (thanh toán) càng sớm càng tốt, và bước không thể bù trừ (gửi hàng, gửi email) để cuối cùng. Thứ tự bước tốt làm giảm đáng kể số lần phải compensate. Luôn lưu trạng thái saga trong DB, không chỉ trong bộ nhớ của orchestrator.`,
   },
@@ -5505,9 +5522,9 @@ GET /transfers/{id}/status
     topic: 'architecture', level: 'senior',
     q: 'API trả về trực tiếp entity JPA {{Order}} (có annotation {{@Entity}}, lazy loading) cho client. Vấn đề lớn nhất và cách sửa theo Clean Architecture là gì?',
     options: [
-      'Giữ nguyên, trả trực tiếp entity cho đơn giản',
-      'Tắt lazy loading và fetch tất cả trường',
-      'Đặt {{@JsonIgnore}} lên các trường nhạy cảm',
+      'Giữ nguyên, trả trực tiếp entity cho client: đơn giản, ít code và luôn phản ánh đúng dữ liệu mới nhất trong database',
+      'Tắt lazy loading và fetch tất cả trường: entity luôn đủ dữ liệu nên serialize an toàn, không gặp LazyInitializationException',
+      'Đặt {{@JsonIgnore}} lên các trường nhạy cảm: chỉ cần ẩn trường không muốn client thấy là API an toàn, không phải viết DTO',
       'Map sang OrderDTO / projection ở adapter (controller) trước khi trả về client; domain không biết DTO của API'
     ],
     answer: 3,
@@ -5519,9 +5536,9 @@ GET /transfers/{id}/status
 - Map xảy ra ở adapter (bên ngoài), domain chỉ trả về domain entity hoặc value object. Việc này cũng tránh over-fetching và giúp thay đổi API mà không đổi database.
 
 ### Vì sao các phương án khác sai
-- Giữ nguyên, trả trực tiếp entity: đơn giản nhưng gây ra các vấn đề trên; đây là vi phạm rõ ràng dependency rule.
-- Tắt lazy loading và fetch tất cả trường: hiệu năng kém, dễ gây N+1 query và tải cả tập dữ liệu lớn không cần thiết.
-- Đặt {{@JsonIgnore}} lên trường nhạy cảm: chỉ ẩn field ở mức serialization, không giải quyết gốc (vẫn lộ schema, vẫn có lazy loading, domain rò ra ngoài). Dễ bỏ sót một trường mới thêm sau này.
+- **Giữ nguyên, trả trực tiếp entity**: đơn giản nhưng làm rò rỉ schema database ra ngoài API, client thấy trường nội bộ, và Hibernate proxy/lazy loading dễ gây LazyInitializationException; vi phạm dependency rule.
+- **Tắt lazy loading và fetch tất cả trường**: hiệu năng kém, dễ gây N+1 query và tải cả tập dữ liệu lớn không cần thiết, làm chậm phản hồi API.
+- **Đặt {{@JsonIgnore}} lên trường nhạy cảm**: chỉ ẩn field ở mức serialization, không giải quyết gốc (vẫn lộ schema, vẫn có lazy loading, domain rò ra ngoài); dễ bỏ sót trường mới thêm sau này.
 
 > Senior tip: dùng record (Java 14+) hoặc class DTO không mutable để chuyển dữ liệu ra ngoài. Nếu có nhiều loại client, mỗi client một DTO; đừng dùng một DTO chung cho mọi thứ. Map có thể dùng MapStruct hoặc viết tay (viết tay rõ ràng hơn và dễ debug hơn khi mapping sai).`,
   },
@@ -5531,9 +5548,9 @@ GET /transfers/{id}/status
     q: 'Port {{NotificationPort}} có method {{send(Notification)}}; có hai adapter triển khai: {{EmailAdapter}} và {{SmsAdapter}}. Client có thể chọn kênh thông báo. Mô hình nào đúng theo Hexagonal?',
     options: [
       'Domain định nghĩa port; hai adapter implement port; client/injection chọn adapter tuỳ kênh',
-      'Port có hai method {{sendEmail}} và {{sendSms}}',
-      'Domain trực tiếp import thư viện gửi email (SDK)',
-      'Chỉ để một adapter, bỏ kênh khác'
+      'Port có hai method {{sendEmail}} và {{sendSms}}; mỗi adapter chỉ cài một method tương ứng',
+      'Domain trực tiếp import SDK gửi email và SMS; chọn kênh bằng if/else trong domain',
+      'Chỉ để một adapter tổng hợp, bên trong tự rẽ nhánh email hay SMS theo cấu hình kênh'
     ],
     answer: 0,
     explain: `**Đáp án đúng: Domain định nghĩa port; hai adapter implement port; client/injection chọn adapter tuỳ kênh.**
@@ -5544,9 +5561,9 @@ GET /transfers/{id}/status
 - Domain hoàn toàn độc lập thư viện bên ngoài (SDK email, SMS gateway), dễ kiểm thử bằng một adapter in-memory.
 
 ### Vì sao các phương án khác sai
-- Port có hai method sendEmail/sendSms: port bị ôm theo công cụ cụ thể, không còn trung lập. Mỗi lần thêm kênh mới phải đổi port và tất cả adapter, vi phạm OCP.
-- Domain trực tiếp import thư viện gửi email: domain phụ thuộc vào thư viện bên ngoài, vi phạm dependency rule và khó kiểm thử (cần mail server thật hoặc mock nặng).
-- Chỉ để một adapter: không giải quyết vấn đề chọn kênh, và mất tính mở rộng của hexagonal.
+- **Port có hai method {{sendEmail}} và {{sendSms}}**: port bị ôm theo công cụ cụ thể, không còn trung lập; mỗi lần thêm kênh mới phải đổi port và tất cả adapter, vi phạm Open/Closed Principle.
+- **Domain trực tiếp import SDK gửi email và SMS**: domain phụ thuộc vào thư viện bên ngoài, vi phạm dependency rule và khó kiểm thử nếu không có mail server hoặc mock nặng.
+- **Chỉ để một adapter tổng hợp, bên trong tự rẽ nhánh email/SMS**: adapter phải biết nhiều công nghệ và cấu hình kênh; domain vẫn không chọn được kênh, thêm kênh mới phải sửa adapter, mất tính mở rộng của hexagonal.
 
 > Senior tip: tên port nên từ góc nhìn domain (ví dụ {{NotificationPort}}, {{PaymentPort}}), không phải tên công nghệ ({{SmtpPort}}, {{KafkaPort}}). Adapter trong, còn domain ngoài — nhớ rằng phụ thuộc chỉ được trỏ về phía trong.`,
   },
@@ -5555,10 +5572,10 @@ GET /transfers/{id}/status
     topic: 'architecture', level: 'senior',
     q: 'Hai module Order và Inventory đều cần class {{Money}}. Team tạo module {{common}} chứa Money, DateUtil, StringUtils và cả entity {{User}} dùng chung; mọi module import common. Điều gì xảy ra và cách xử lý đúng là gì?',
     options: [
-      'Giữ common phình to, mọi module import',
-      'Xoá common, chép toàn bộ code vào mỗi module',
+      'Giữ common phình to, mọi module import: tập trung một chỗ dễ quản lý, tránh trùng code và mọi module dùng chung một chuẩn',
+      'Xoá common, chép toàn bộ code vào mỗi module: loại bỏ phụ thuộc chéo, mỗi module tự chủ hoàn toàn nên đổi code không ảnh hưởng module khác',
       'Tách shared kernel nhỏ, ổn định (chỉ những thứ thực sự chung và hiếm đổi như Money); phần util còn lại từng module tự giữ hoặc chép lại nhỏ',
-      'Chỉ architect được phép sửa common'
+      'Chỉ architect được phép sửa common: kiểm soát thay đổi qua quy trình review là đủ để common không phình to và không gây hồi quy'
     ],
     answer: 2,
     explain: `**Đáp án đúng: Tách shared kernel nhỏ, ổn định (chỉ những thứ thực sự chung và hiếm đổi như Money); phần util còn lại từng module tự giữ hoặc chép lại nhỏ.**
@@ -5569,7 +5586,7 @@ GET /transfers/{id}/status
 - Phần util chung từng module tự giữ hoặc chép lại một chút (duplication nhỏ) tốt hơn việc tạo một module chung lớn bị sai lầm abstraction. Trong Java, trùng một ít code tốt hơn là buộc mọi module phụ thuộc vào một god module.
 
 ### Vì sao các phương án khác sai
-- Giữ common phình to, mọi module import: nguyên nhân trực tiếp của coupling cao và hồi hộp khi thay đổi; mọi module đều rủi ro vì common.
+- Giữ common phình to, mọi module import: nguyên nhân trực tiếp của coupling cao và hồi quy khi thay đổi; mọi module đều rủi ro vì common.
 - Xoá common, chép toàn bộ code vào mỗi module: độ trùng quá lớn, khó bảo trì khi có lỗi chung cần sửa nhiều chỗ.
 - Chỉ architect được phép sửa common: đó là quy trình quản lý, không giải quyết vấn đề thiết kế; common vẫn là god module.
 
@@ -6986,6 +7003,293 @@ Modular monolith là mặc định hợp lý; chỉ tách service khi có **lự
 - **4 — Tách cả bốn module theo trend**: quyết định theo phong trào, không có số liệu pain, big-bang tăng rủi ro vận hành và chi phí đồng thời; nên tách từng module có lực đẩy rõ ràng.
 
 > Senior tip: ghi quyết định tách service vào ADR kèm số liệu profile, tần suất deploy và chi phí vận hành dự kiến; dùng strangler để chuyển dần từng capability, contract test cho API/event, và giữ đường lùi trước khi bỏ code trong monolith.`
-  }
+  },
+
+{
+  id: 'qz-microservices-053',
+  topic: 'microservices',
+  level: 'mid',
+  q: 'Một service gọi downstream; 500 client cùng gặp lỗi ở 10:00:00 và tất cả dùng backoff cố định 1s, 2s, 4s, 8s cho 3 lần retry. Downstream vừa khôi phục nhưng mỗi lần retry vẫn nhận 500 request đúng một giây. Cách cấu hình retry tốt nhất?',
+  options: [
+    'Giữ backoff cố định 1s, 2s, 4s, 8s vì dễ tính và ưu tiên retry nhiều hơn (10 lần) để không bỏ sót thành công',
+    'Dùng full jitter: delay ngẫu nhiên trong khoảng 0 đến backoff của mỗi lần (ví dụ 1s thì 0–1s, 2s thì 0–2s, 4s thì 0–4s, 8s thì 0–8s), giới hạn số lần và delay tối đa, để 500 client dàn đều thay vì retry cùng lúc',
+    'Chỉ jitter thêm 50ms cố định cho mỗi lần retry, vì jitter làm delay trung bình tăng và không nên làm chậm quá',
+    'Retry ngay lập tức 5 lần liên tiếp rồi mới sleep 8s, vì downstream thường khôi phục trong vài trăm ms và retry sớm giảm latency'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: full jitter với backoff tăng kép và giới hạn số lần.**
+
+### Vì sao đúng
+- Khi 500 client gặp lỗi gần như cùng lúc (do cùng timeout, cùng lần deploy, cùng sự cố), backoff cố định tạo ra một đợt retry thứ hai: tất cả retry ở 1s, tất cả ở 2s, 4s, 8s. Downstream vừa phục hồi lại bị 500 request đồng thời, có thể chìm lại.
+- Full jitter: với backoff lý thuyết cap = min(base × 2^attempt, maxDelay), sleep = random(0, cap). Ví dụ attempt 1: cap 1s thì delay 0–1s; attempt 2: cap 2s thì 0–2s; attempt 3: cap 4s thì 0–4s. 500 client không còn cùng một mốc; request được dàn đều trong mỗi cửa sổ, nên downstream thấy tải tăng dần thay vì từng đợt 500.
+- Jitter không làm giảm tổng số retry; nó chỉ thay đổi thời điểm. Vì vậy vẫn cần giới hạn số lần (ví dụ 3–5), delay tối đa, và tốt nhất là retry budget (chỉ retry một phần nhỏ số request) plus circuit breaker để không retry khi downstream vẫn unhealthy.
+- Với request không idempotent, retry chỉ an toàn nếu có idempotency key hoặc thao tác tự nhiên idempotent; nếu không, jitter không chữa được double charge.
+- Có thể dùng equal jitter (cap/2 + random(0, cap/2)) hoặc decorrelated jitter (base + random(0, prev×3)), miễn là delay có tính ngẫu nhiên và tăng theo attempt; full jitter thường đơn giản và phân tán tốt nhất.
+
+### Vì sao các phương án khác sai
+- **0 — backoff cố định + 10 lần retry**: cố định vẫn tạo các đợt đồng thời; tăng số lần làm tải tăng khi downstream chỉ vừa khôi phục. 10 lần cũng tăng xác suất retry request không an toàn.
+- **2 — chỉ thêm 50ms**: 500 client vẫn gần như đồng thời (chỉ lệch vài chục ms), nên không phá được đợt đồng thời; jitter cần ngẫu nhiên trong khoảng lớn và theo backoff.
+- **3 — retry ngay 5 lần**: tăng tải ngay lúc downstream yếu, có thể biến sự cố ngắn thành outage; không có backoff, không giới hạn.
+
+> Senior tip: đặt lịch retry ở một chút (client hoặc gateway) và ghi log attempt/latency; theo dõi tỉ lệ retry và số request retry mỗi giây. Với endpoint đồng bộ quan trọng, ưu tiên deadline bớt đi qua từng lần gọi thay vì retry mò.`
+},
+
+{
+  id: 'qz-microservices-054',
+  topic: 'microservices',
+  level: 'mid',
+  multi: true,
+  q: 'Luồng đặt hàng dùng TCC: bước 1 Try giữ chỗ kho, bước 2 Confirm trừ tiền, nếu hủy thì Cancel nhả chỗ. Nhận định nào đúng về TCC? (Chọn 2)',
+  options: [
+    'TCC là 2PC: nó khoá toàn bộ tài nguyên của mọi participant trong một transaction XA và rollback tự động nếu Confirm thất bại.',
+    'Try thường chỉ giữ hoặc đánh dấu tài nguyên (ví dụ chỗ kho) trong một thời gian hữu hạn và trả lời khả dụng hay không; Confirm mới chuyển sang trạng thái cố định, còn Cancel nhả giữ.',
+    'Confirm có thể thất bại sau khi Try đã thành công; hệ thống phải xử lý lỗi này (retry nếu lỗi tạm, hoặc Cancel/compensation nếu lỗi vĩnh viễn) và không được giả định là rollback 2PC.',
+    'Không cần idempotent cho Try/Confirm/Cancel vì luồng bình thường mỗi request chỉ gọi một lần; chỉ cần log là đủ.',
+    'TCC chỉ dùng được khi mọi participant cùng hỗ trợ XA, nên không phù hợp microservice; nếu thiếu XA thì phải dùng 2PC.'
+  ],
+  answer: [1, 2],
+  explain: `**Đáp án đúng: 1 và 2.**
+
+### Vì sao đúng
+- TCC (Try-Confirm-Cancel) là pattern ở tầng nghiệp vụ: Try giữ tài nguyên nhưng chưa commit nghiệp vụ cuối (ví dụ đặt chỗ kho, authorize thẻ, giữ vé), Confirm mới thực hiện thao tác cố định (trừ kho thật, capture thanh toán), Cancel nhả giữ khi không đi tiếp. Try thường có thời gian giữ/lease; nếu không Confirm trong thời gian đó, hệ thống phải dọn hoặc coi như hủy.
+- TCC không phải 2PC: không có transaction XA toàn cục, không khoá mọi tài nguyên trong suốt luồng, và không rollback tự động ở tầng khoá. Participant tự implement Try/Confirm/Cancel; Confirm có thể thất bại (thẻ bị từ chối, service downtime) sau khi Try thành công, nên cần xử lý tường minh: retry nếu lỗi tạm, Cancel/compensation nếu lỗi vĩnh viễn, và có cơ chế tra trạng thái nếu timeout mơ hồ.
+- Cả Try/Confirm/Cancel nên idempotent (theo orderId/commandId) vì retry và đánh giá lại có thể lặp; Try có thể bị gọi lại sau timeout.
+- Khác saga compensation: compensation là hành động bù trừ nghiệp vụ ở bước đã commit (ví dụ nhả tồn kho); TCC giữ tài nguyên ở trạng thái giữ rồi mới confirm/cancel, nên phù hợp khi tài nguyên có thể giữ ngắn và participant hỗ trợ ba bước. TCC có thể được xem là dạng saga có reservation, nhưng không cùng cơ chế.
+
+### Vì sao các phương án khác sai
+- **0 — 2PC/XA**: TCC không cần XA và không rollback tự động; 2PC là khác biệt cốt lõi (khoá toàn cầu, coordinator). Nếu mọi hệ hỗ trợ XA và cần nguyên tử tuyệt đối, 2PC có thể được cân nhắc, nhưng thường đánh đổi bằng khoá và điểm chết.
+- **3 — không cần idempotent**: retry và timeout mơ hồ khiến Try/Confirm/Cancel có thể bị gọi nhiều lần; không idempotent thì dễ giữ/confirm trùng hoặc nhả sai.
+- **4 — chỉ XA/2PC**: sai, TCC là pattern nghiệp vụ, không đòi XA; nhiều participant không hỗ trợ XA vẫn có thể implement Try/Confirm/Cancel. Thiếu XA không buộc phải 2PC.
+
+> Senior tip: đặt thời gian giữ của Try ngắn hơn SLA người dùng và có job dọn Try quá hạn; với thanh toán, phân biệt authorize (Try) và capture (Confirm), và dùng idempotency key cho cả Confirm/Cancel. Nếu Confirm thất bại vĩnh viễn, Cancel là tương đương nghiệp vụ, không phải rollback database.`
+},
+
+{
+  id: 'qz-microservices-055',
+  topic: 'microservices',
+  level: 'senior',
+  multi: true,
+  q: 'Service đặt hàng ghi bảng outbox trong cùng transaction với nghiệp vụ, sau đó 2 relay pod cùng poll bảng outbox và publish lên Kafka, rồi đánh dấu đã gửi. Có lúc event cùng orderId đến Kafka sai thứ tự và có trùng. Nhận định nào đúng? (Chọn 2)',
+  options: [
+    'Nếu không khóa hoặc claim dòng outbox, hai relay có thể cùng xử lý một dòng và gửi trùng; cần cơ chế khóa/claim (ví dụ PostgreSQL FOR UPDATE SKIP LOCKED) hoặc chia việc theo aggregate/partition để mỗi dòng hoặc mỗi aggregate được xử lý nhất quán.',
+    'Outbox đảm bảo thứ tự toàn cục của mọi event trong Kafka, nên thứ tự cùng orderId không cần lo.',
+    'Với nhiều relay, thứ tự event cùng aggregate có thể đảo nếu các dòng được xử lý song song; nên đảm bảo một relay/worker cho từng aggregate (hoặc partition outbox theo aggregate) và consumer vẫn idempotent để xử lý lại an toàn.',
+    'Tăng số relay để tăng throughput là đủ; Kafka tự sắp xếp lại event và tự bỏ trùng.',
+    'Vì outbox ghi trong cùng transaction với nghiệp vụ nên không thể có trùng hay thứ tự đảo, dù có nhiều relay.'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: 0 và 2.**
+
+### Vì sao đúng
+- Outbox giải quyết dual-write: update nghiệp vụ và ghi event vào bảng outbox trong cùng transaction DB, nên cả hai cùng commit hoặc cùng rollback. Nhưng relay là bước riêng, và relay thường chạy at-least-once: nếu publish xong mà chưa đánh dấu published, hoặc crash giữa publish và mark, event được gửi lại → trùng. Đây là lý do consumer vẫn phải idempotent.
+- Hai relay cùng query SELECT ... WHERE published_at IS NULL ORDER BY id LIMIT 100 có thể chọn cùng một dòng nếu không khóa/claim; cả hai publish cùng event. Cần claim: SELECT ... FOR UPDATE SKIP LOCKED (PostgreSQL) để mỗi dòng được một relay, hoặc một relay/partition cho từng aggregate. Nếu chỉ ORDER BY id mà nhiều worker cùng đọc, thứ tự không được bảo đảm.
+- Thứ tự: Kafka giữ thứ tự trong một partition. Nếu event cùng orderId được publish bởi nhiều worker song song, chúng có thể đến các partition/order khác nhau và đảo thứ tự. Cần đảm bảo mọi event cùng aggregate đi theo cùng một partition (ví dụ key = orderId) và chỉ một worker xử lý từng aggregate theo đúng thứ tự; hoặc gán aggregate vào worker/partition cố định. Consumer idempotent vẫn cần cho trùng do at-least-once.
+
+### Vì sao các phương án khác sai
+- **1 — thứ tự toàn cục**: outbox không tạo thứ tự toàn cục; Kafka chỉ bảo đảm thứ tự trong partition. Nhiều producer/relay có thể ghi khác partition/order.
+- **3 — tăng relay là đủ**: tăng relay làm tăng khả năng tranh chấp/trùng và đảo thứ tự; Kafka không tự sắp xếp lại giữa partition và không tự dedupe.
+- **4 — không thể trùng/đảo**: atomic DB+outbox chỉ đảm bảo hai bước trong DB; relay và publish vẫn có thể lặp/đảo nếu không claim và không đảm bảo thứ tự.
+
+> Senior tip: dùng FOR UPDATE SKIP LOCKED cho claim, thêm aggregate_id và sequence để consumer/relay phát hiện đảo thứ tự; hoặc dùng CDC (Debezium) đọc WAL — CDC cũng at-least-once, nên vẫn cần idempotent consumer. Theo dõi số dòng outbox chưa publish và độ trễ relay; dọn outbox cũ theo retention.`
+},
+
+{
+  id: 'qz-microservices-056',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Service A gọi 100 instance B. Dùng Eureka client-side + Spring Cloud LoadBalancer so với gọi qua một server-side LB (NGINX/Envoy/K8s Service). So sánh nào chính xác nhất?',
+  options: [
+    'Client-side luôn ít tốn tài nguyên hơn vì A không cần biết danh sách instance; server-side buộc mỗi backend phải giữ toàn bộ danh sách.',
+    'Server-side LB có thể cân bằng và retry mà không cần discovery nào, nên Eureka/Consul không cần thiết trong bất kỳ kiến trúc nào.',
+    'Client-side: A tự lấy danh sách instance từ registry và chọn cục bộ mỗi request (với thuật toán LB), tránh một hop đi qua LB và có thể dùng chiến lược theo client/server; server-side: A gọi một endpoint LB, LB chọn backend và có thể retry/giám sát; đánh đổi là thêm hop/component trung tâm so với việc A phải gắn discovery client và phụ thuộc registry.',
+    'Cả hai giống nhau về kiến trúc; chỉ khác tên phần mềm, không ảnh hưởng chỗ chọn backend hay nơi xử lý retry/health.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: so sánh client-side vs server-side.**
+
+### Vì sao đúng
+- Service discovery trả về danh sách address/instance; load balancing chọn một instance. Hai khái niệm tách biệt, dù thường đi cùng.
+- Client-side (Eureka/Consul + client library + LoadBalancer): A định kỳ lấy/refresh danh sách instance (qua registry hoặc DNS), chọn một instance cục bộ cho mỗi request/lần chọn. Ưu: không thêm hop qua LB, có thể dùng chiến lược theo client (locality, weighted, theo tài nguyên), xử lý lỗi cục bộ. Nhược: mỗi A cần code/library discovery, phải tải/refresh danh sách, có thể chọn instance chết nếu health cũ; registry là thành phần cần độ tin cậy.
+- Server-side (NGINX/Envoy, K8s Service/ClusterIP, gateway): A gọi một endpoint duy nhất; LB chọn backend (L4/L7), có thể health check, retry, cân bằng. Ưu: A đơn giản, chính sách tập trung, có thể retry/observe ở một chút. Nhược: thêm hop/component trung tâm, LB phải HA/scale, và LB chỉ thấy backend do nó được cấu hình; với L4 K8s Service, chọn theo endpoint/health do kube-proxy/endpoints điều khiển.
+- Discovery vẫn cần cho server-side nếu backend động: LB/endpoint list phải lấy từ registry, K8s API hoặc health; Eureka không phải lúc nào cũng cần (K8s DNS/endpoints, Consul, cloud LB). Discovery không đồng nghĩa load balancing.
+- Health: chỉ instance ready/healthy nên được chọn; registry heartbeat/readiness và stale endpoint là pitfall.
+
+### Vì sao các phương án khác sai
+- **0 — sai**: client-side cần danh sách instance (đó là discovery); server-side LB cũng cần backend list/endpoint; không có chỗ nào "không cần biết".
+- **1 — sai**: server-side LB vẫn cần biết backend healthy/dynamic qua health/registry/endpoints; Eureka không bắt buộc trong mọi kiến trúc nhưng discovery/health vẫn tồn tại ở một dạng.
+- **3 — sai**: chỗ chọn backend và nơi xử lý retry/health khác nhau; ảnh hưởng kiến trúc, hop và coupling.
+
+> Senior tip: chọn client-side khi cần locality/chiến lược phức tạp và số client/điều kiện thuận lợi; server-side khi muốn đơn giản hóa client và tập trung chính sách. Luôn dùng readiness, không chỉ "process up"; theo dõi số instance và stale endpoints; với K8s, Service ClusterIP là LB L4, headless service + client LB là cách để thấy từng pod.`
+},
+
+{
+  id: 'qz-microservices-057',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'App dùng SSE qua API gateway để nhận trạng thái đơn realtime. Một số event đến muộn, đôi khi chỉ đến khi client ngắt, và kết nối dài bị ngắt sau ~60 giây. Nguyên nhân và cách xử lý nào đúng?',
+  options: [
+    'SSE không thể đi qua API gateway; phải bỏ SSE và chỉ dùng polling mỗi giây.',
+    'Vấn đề là client không dùng HTTPS; bật TLS là đủ, gateway không liên quan.',
+    'Gateway luôn buffer toàn bộ response cho mọi request, nên không thể có streaming nào; phải tự viết socket TCP từ app.',
+    'Nhiều proxy/gateway buffer response và có idle/read timeout; cần tắt/bỏ buffering cho SSE (ví dụ cấu hình tương đương proxy_buffering off hoặc header X-Accel-Buffering: no nếu dùng nginx), đảm bảo flush từng chunk, đặt idle/read timeout lớn hơn khoảng cách event (kèm heartbeat định kỳ), và hỗ trợ đúng streaming; với WebSocket cần xử lý Upgrade và idle timeout riêng.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: buffering + idle/read timeout của proxy/gateway; cần flush và cấu hình streaming.**
+
+### Vì sao đúng
+- SSE là một response HTTP giữ kết nối mở, server gửi các event theo chunk (ví dụ dòng data: ... kết thúc bằng hai dấu xuống dòng). Proxy/gateway có thể buffer response để gửi theo block; nếu buffer, event chỉ được client nhận khi buffer đầy hoặc connection đóng → trông như muộn/đến cuối.
+- Nhiều gateway/proxy có idle/read timeout mặc định (ví dụ ALB mặc định 60 giây; nginx proxy_read_timeout mặc định 60s). Kết nối dài hơn sẽ bị ngắt nếu không có hoạt động; nên đặt timeout lớn hơn khoảng cách giữa các event và/hoặc gửi heartbeat (comment dòng : ping hai dấu nghịch) định kỳ để giữ kết nối và phát hiện chết.
+- Cần đảm bảo response được flush từng chunk: tắt buffering cho route SSE (ví dụ nginx proxy_buffering off; app gửi header X-Accel-Buffering: no), cân nhắc tắt gzip/buffer nếu nó làm chậm flush, và đúng Content-Type: text/event-stream. Với WebSocket, cần xử lý Upgrade/Connection và idle timeout riêng; WebSocket cũng có thể bị proxy ngắt nếu không cấu hình.
+- HTTP/2 không xóa buffering/timeout của proxy; nó giúp multiplex nhưng không thay thế cấu hình streaming. Polling là phương án thay thế nhưng tốn request/latency; SSE phù hợp khi server chủ động push và dữ liệu một chiều.
+
+### Vì sao các phương án khác sai
+- **0 — sai**: nhiều gateway/proxy hỗ trợ SSE/WebSocket; không phải "không thể".
+- **1 — sai**: TLS không giải quyết buffering/timeout; vấn đề nằm ở luồng dữ liệu/timeout.
+- **2 — sai**: không phải gateway luôn buffer mọi response; streaming có thể cấu hình, và không cần tự viết TCP.
+
+> Senior tip: đặt heartbeat ngắn hơn idle timeout (ví dụ 15–25s nếu timeout 60s), theo dõi độ trễ event và số connection; với nhiều client, cân nhắc backpressure và giới hạn connection trên gateway.`
+},
+
+{
+  id: 'qz-microservices-058',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Order service publish OrderPlaced lên Kafka; Invoice service consume rồi gọi payment. Trong Jaeger/Tempo, span của order và invoice thành hai trace riêng (traceId khác nhau), log ở invoice không có traceId. Cách giải thích/xử lý nào đúng?',
+  options: [
+    'Chỉ cần đặt traceId vào body message là đủ; consumer đọc ra rồi bắt đầu trace mới, vẫn ghép được bằng tra cứu.',
+    'Trace context (W3C traceparent/tracestate) phải được inject vào metadata/headers của message khi producer gửi và extract bởi consumer; nếu không, span ở ThreadLocal không vượt qua ranh giới process/Kafka, nên consumer tạo trace mới. Dùng instrumentation OpenTelemetry hoặc inject/extract thủ công; với HTTP cũng cần propagation qua header.',
+    'Kafka tự động chia sẻ trace context vì Kafka là hệ thống distributed tracing sẵn; không cần cấu hình.',
+    'Với Kafka không cần propagation vì mỗi service là process riêng và trace riêng là mong muốn để tránh chi phí.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: phải truyền trace context qua headers/message metadata, không chỉ body hay mong đợi Kafka tự làm.**
+
+### Vì sao đúng
+- Trace context là chuỗi ngữ cảnh (trace id, span id, sampled flag, thường tracestate theo W3C) nằm trong ThreadLocal hiện tại. Khi producer gửi message, instrumentation/OpenTelemetry phải inject context vào metadata/headers (ví dụ header traceparent/tracestate; tên header tuỳ instrumentation). Consumer extract từ message và làm context hiện tại, rồi tạo child span; nếu không, consumer không biết trace nào nên bắt đầu trace mới.
+- Đây là ranh giới process/kênh nhắn tin: ThreadLocal không đi qua Kafka. Với HTTP, context đi qua header HTTP; với Kafka, đi qua record headers. Nếu chỉ đặt traceId trong body, consumer có thể dùng để tra cứu/log correlation, nhưng instrumentation không tự nối span thành cùng trace; và body không phải nơi propagation chuẩn.
+- Cần đảm bảo cả producer và consumer (và các bước sau) đều propagate; với async/threads trong consumer, context cũng phải propagate (đã nói ở câu tracing về thread). Sampling: nếu parent sampled, con thường đi theo rule parent-based; nếu root không sampled, trace mới không được ghi.
+- Nếu dùng instrumentation, kiểm tra client/consumer library được bridge đúng và headers thực sự được ghi/đọc; có thể test bằng một publish/consume và xem traceId khớp.
+
+### Vì sao các phương án khác sai
+- **0 — sai**: body traceId chỉ để tra cứu thủ công; không tự tạo parent-child/span link, và có thể lệch nếu body sửa/không propagate đầy đủ.
+- **2 — sai**: Kafka không tự distributed tracing; cần instrumentation/propagator.
+- **3 — sai**: trace riêng cho từng service làm khó debug end-to-end; propagation là mục đích của tracing, không phải chi phí cần tránh.
+
+> Senior tip: đưa traceId vào log và header lỗi; với Kafka, kiểm tra header thật trong message (hoặc dùng log/hook) khi thêm topic mới; nếu consumer có nhiều thread, đảm bảo context propagation cho từng task.`
+},
+
+{
+  id: 'qz-microservices-059',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Topic orders có 1 partition, 1 consumer trong group. Consumer nhận ORDER_CREATED rồi ORDER_PAID của cùng đơn, nhưng code submit mỗi record vào thread pool và cập nhật DB bất đồng bộ. DB thấy PAID trước CREATED hoặc ghi đè trạng thái sai. Cách xử lý nào đúng?',
+  options: [
+    'Chạy song song trong cùng partition là an toàn vì Kafka đảm bảo thứ tự, nên DB cũng tự sắp xếp lại.',
+    'Dùng nhiều consumer trong cùng group cho cùng partition để tăng throughput; Kafka tự chia message theo thứ tự.',
+    'Giữ xử lý tuần tự trong từng partition (hoặc theo key/aggregate bằng một luồng/partition riêng) và cùng key luôn vào cùng partition; không chạy song song trong cùng partition nếu thứ tự nghiệp vụ quan trọng. Nếu cần throughput, tăng partition theo key và xử lý mỗi partition một luồng.',
+    'Ghi CREATED và PAID bằng hai transaction độc lập không cần giữ thứ tự, vì trạng thái cuối cùng sẽ là PAID và đúng.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: giữ thứ tự trong partition, không chạy song song trong cùng partition nếu cần thứ tự nghiệp vụ.**
+
+### Vì sao đúng
+- Kafka bảo đảm thứ tự message trong một partition theo log, và trong một consumer group mỗi partition chỉ được giao cho một consumer. Nhưng thứ tự trong log không có nghĩa các tác vụ bên ngoài (DB, API) hoàn tất theo thứ tự. Nếu consumer đẩy record vào thread pool, record A có thể được xử lý xong sau B; update DB A xong sau B có thể ghi đè trạng thái sai.
+- Với 1 partition, mọi record của mọi đơn đi qua cùng một consumer. Nếu cần thứ tự theo đơn, cách chắc chắn là xử lý tuần tự trong partition (đơn giản, có thể chậm) hoặc tách partition theo key (orderId) để mỗi đơn chỉ ở một partition và xử lý partition đó một luồng. Khi tăng partition, cùng key vẫn hash vào một partition, nhưng thay đổi số partition có thể làm mapping thay đổi; thứ tự cũ/mới có thể bị ảnh hưởng trong giai đoạn chuyển tiếp.
+- Nếu cần throughput song song, hãy song song theo key/aggregate, không song song trong cùng key/partition; hoặc dùng cơ chế đảm bảo per-key ordering (ví dụ xử lý theo key với nhiều thread nhưng có map key đến thread/partition, hoặc framework streaming có tính key). Consumer group không cho nhiều consumer cùng một partition cho cùng một group; mỗi partition một consumer.
+- DB cũng cần an toàn: nếu hai update cùng key, dùng transaction/lock/optimistic versioning theo orderId, nhưng không thay thế được thứ tự xử lý; nếu xử lý tuần tự thì thứ tự logic được đảm bảo.
+
+### Vì sao các phương án khác sai
+- **0 — sai**: Kafka đảm bảo thứ tự trong log/partition, không đảm bảo thứ tự hoàn tất của thread pool/DB.
+- **1 — sai**: trong một group, một partition chỉ được giao cho một consumer; nhiều consumer cùng partition không phải cơ chế của group và sẽ gây trùng/xung đột, không tự sắp xếp.
+- **3 — sai**: trạng thái cuối cùng có thể trùng hợp là PAID, nhưng side effect của CREATED (giữ kho, audit, email) có thể mất/sai, và update song song có thể mất update; không an toàn.
+
+> Senior tip: quy định rõ thứ tự theo gì: theo partition, theo key, hay theo aggregate; với 1 partition và nhiều đơn, song song toàn cục là đánh đổi thứ tự. Nếu buộc song song, tách theo key và dùng idempotent/update theo version; theo dõi lag và thời gian xử lý p99 mỗi partition.`
+},
+
+{
+  id: 'qz-microservices-060',
+  topic: 'microservices',
+  level: 'lead',
+  q: 'Orchestrator saga lưu state trong PostgreSQL và cần gửi command ReserveInventory cho inventory service. Code: BEGIN; UPDATE saga_state SET status=...; COMMIT; rồi riêng lẻ kafka.send(...). Nếu crash giữa COMMIT và send, command mất và saga kẹt. Thiết kế nào đúng?',
+  options: [
+    'Chỉ retry kafka.send vô hạn sau crash; nếu mất message thì orchestrator gửi lại khi restart, nên không cần outbox.',
+    'Dùng 2PC giữa saga DB và Kafka để commit cả hai cùng lúc; Kafka hỗ trợ XA chuẩn nên không cần outbox.',
+    'Ghi state vào DB rồi publish event trước; nếu crash giữa hai bước, event vẫn được gửi và saga chạy tiếp, nên không cần lo.',
+    'Ghi state và command/event vào bảng outbox trong CÙNG transaction với update state, commit một lần; relay riêng đọc outbox và publish rồi đánh dấu đã gửi; command consumer phải idempotent theo sagaId/commandId để xử lý lại an toàn.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: outbox cho command, cùng transaction với state; relay at-least-once + consumer idempotent.**
+
+### Vì sao đúng
+- Đây là dual-write giữa DB và Kafka: không có transaction vật lý bao trùm cả hai (trừ 2PC/XA, không thực dụng cho Kafka+DB). Nếu commit DB xong rồi send, crash ở giữa mất command; nếu send trước commit, có thể publish command nhưng state rollback → command không mong muốn.
+- Outbox: ghi row command/event vào bảng outbox trong cùng transaction với UPDATE saga_state. Commit một lần là điểm khóa. Relay riêng (polling hoặc CDC/Debezium đọc WAL) đọc outbox, publish Kafka, đánh dấu sent hoặc xóa cũ. Nếu relay crash sau publish trước khi mark, event gửi lại → at-least-once; nên command consumer idempotent theo sagaId/commandId (hoặc xử lý trong transaction DB với unique key), và có thể lưu trạng thái command đã xử lý.
+- Orchestrator phải lưu state bền để restart tiếp đúng bước; không dùng memory. Relay cần đảm bảo thứ tự nếu command cùng aggregate phải theo thứ tự (liên quan câu outbox multi relay); nếu không, có thể chấp nhận at-least-once với idempotent consumer.
+- Kafka transactions: transactional producer có thể commit offset đầu vào và output trong cùng transaction trong Kafka, nhưng không phối hợp với DB ngoài; không phải XA chuẩn giữa PostgreSQL và Kafka. Vì vậy outbox là lựa chọn thực dụng.
+
+### Vì sao các phương án khác sai
+- **0 — sai**: retry in-memory/kafka.send sau crash không bền; nếu mất message, không có nguồn nào gửi lại; cần durable outbox/queue.
+- **1 — sai**: Kafka không cung cấp XA chuẩn giữa DB và Kafka; transaction Kafka chỉ phạm vi Kafka (produce + offset), không commit PostgreSQL.
+- **2 — sai**: publish trước commit có thể event tồn tại nhưng state rollback; crash giữa hai bước vẫn gây không nhất quán.
+
+> Senior tip: đặt commandId/sagaId ổn định, dùng unique index ở consumer, và đưa outbox vào monitoring (số dòng chờ, độ trễ, lỗi relay); với nhiều aggregate, đảm bảo thứ tự theo aggregate nếu nghiệp vụ cần.`
+},
+
+{
+  id: 'qz-microservices-061',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'API gateway dùng discovery và cache danh sách instance 30 giây. Một pod pricing chết nhưng vẫn trong cache; request bị 502/504 cho tới khi cache hết. Bộ biện pháp nào tốt nhất?',
+  options: [
+    'Tăng cache lên 5 phút để giảm tải discovery; pod chết sẽ tự bị gỡ vì gateway quét lại.',
+    'Kết hợp discovery/health readiness-aware (chỉ instance sẵn sàng phục vụ được chọn), cache ngắn hoặc invalidate, retry tới instance khác trong gateway có giới hạn và chỉ với request idempotent hoặc có idempotency key, kèm health check/connection retry; gateway phải HA nhiều instance/region và fail fast bằng circuit breaker.',
+    'Retry tất cả request sang instance khác, kể cả POST đã có thể đã xử lý, vì gateway luôn an toàn.',
+    'Tắt discovery và hard-code IP pod để luôn biết địa chỉ; pod mới sẽ được thêm khi restart.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: health-aware discovery, cache ngắn/invalidate, retry an toàn, gateway HA.**
+
+### Vì sao đúng
+- Gateway cache danh sách instance để giảm gọi discovery; nhưng cache 30s là cửa sổ stale. Pod chết cần bị gỡ qua health/readiness hoặc discovery watch/invalidate; nếu chỉ quét lại định kỳ, pod có thể vẫn nằm trong cache lâu hơn.
+- Retry chỉ nên với request idempotent hoặc có idempotency key; retry POST đã có thể xử lý sẽ tạo tác dụng phụ trùng. Gateway nên giới hạn số lần retry, chỉ retry lỗi kết nối/5xx nhất định, và dùng circuit breaker/timeout để fail fast thay vì giữ client chờ.
+- Gateway phải HA: nhiều instance, đặt sau LB/load balancer, phân tán region nếu cần; một gateway là điểm chết. Health check/connection pool: bỏ connection chết, retry tới instance khác; discovery và endpoint health nên nhất quán.
+- Nếu discovery chỉ trả instance up ở tầng process, hãy dùng readiness (sẵn sàng phục vụ) để loại pod đang khởi động/DB lỗi; nhưng cũng cân nhắc không đưa mọi pod vào not-ready đồng thời.
+
+### Vì sao các phương án khác sai
+- **0 — sai**: cache dài hơn làm tăng cửa sổ stale; quét lại không tức thời gỡ pod chết.
+- **2 — sai**: retry POST không an toàn có thể double xử lý; cần idempotent/key hoặc chỉ retry idempotent.
+- **3 — sai**: hard-code IP không theo scaling/restart và vẫn stale; discovery cần thiết cho instance động.
+
+> Senior tip: theo dõi số lần retry, tỉ lệ 502/504, độ trễ discovery, và số instance stale; đặt TTL cache ngắn hơn tối đa thời gian phát hiện unhealthy, và test retry với request idempotent/key. Gateway không thay thế được việc service phải tự xử lý lỗi và timeout đúng.`
+},
+
+{
+  id: 'qz-microservices-062',
+  topic: 'microservices',
+  level: 'lead',
+  multi: true,
+  q: 'Hệ 50.000 RPS. Đội cân nhắc sampling trace. Nhận định nào đúng về head-based vs tail-based sampling? (Chọn 2)',
+  options: [
+    'Head sampling quyết định giữ/bỏ ngay tại đầu trace (thường ở service/root) theo tỷ lệ hoặc rule; chi phí thấp nhưng có thể bỏ sót trace lỗi hiếm nếu tỷ lệ thấp. Tail sampling để collector xem trace (hoặc đủ span) rồi quyết định, ví dụ giữ trace lỗi/chậm; chi phí và tài nguyên cao hơn vì phải gom/tạm giữ.',
+    'Head sampling luôn giữ mọi trace lỗi vì lỗi thường bắt đầu ở service đầu tiên.',
+    'Tail sampling chỉ cần quyết định ngay khi nhận span đầu tiên, nên không cần gom span cùng trace về một nơi.',
+    'Tail sampling có thể ưu tiên giữ trace lỗi/chậm, nhưng cần đủ span cùng trace và tạm giữ trong collector/memory; cần lưu lượng/độ bền và có rủi ro mất trace nếu collector mất dữ liệu trước khi quyết định.',
+    'Sampling chỉ áp dụng cho log, trace không sampling.'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: 0 và 3.**
+
+### Vì sao đúng
+- Head sampling: quyết định ở đầu trace (thường root/first service) trước khi span nào được ghi/điều tra, theo tỷ lệ hoặc rule (ví dụ mẫu 1%, hoặc rule theo route/lỗi tại root). Chi phí thấp vì không thu thập nhiều; nhược: quyết định sớm, nên trace lỗi hiếm có thể bị bỏ nếu chỉ dùng tỷ lệ ngẫu nhiên; nếu muốn giữ lỗi, cần rule ở đầu (không đảm bảo mọi lỗi) hoặc tail.
+- Tail sampling: collector (hoặc pipeline trace-aware) nhận đủ span của trace, ghép lại, rồi quyết định giữ/bỏ (ví dụ giữ 100% trace có lỗi, latency cao, hoặc mẫu một phần trace bình thường). Ưu: có thể ưu tiên lỗi/chậm; nhược: phải gom span cùng trace, tạm giữ trong buffer/memory/store, tốn tài nguyên và độ trễ; nếu collector restart/mất dữ liệu trước khi quyết định, trace có thể mất; cần thiết kế độ bền (queue, persistence, backend lưu tạm) và hiểu rằng tail sampling thường cần toàn trace (hoặc đủ span) ở một nơi/state.
+- Với 50k RPS, head sampling là mặc định thường dùng để giảm chi phí; tail sampling cho các trường hợp cần chắt lọc lỗi/chậm, thường chạy ở collector sau khi đã nhận trace, và có thể kết hợp: head mẫu thô + tail giữ lỗi. Cần đo chi phí (span/giây, storage) và đảm bảo sampling không phá vỡ trace (cần đủ span để ghép; nếu drop span giữa trace, trace không hoàn chỉnh).
+- Parent-based sampling: quyết định của root ảnh hưởng con; head sampling nên dùng policy nhất quán. Tail sampling có thể giữ trace lỗi dù head đã drop? Nếu head đã drop span, tail không thấy; nên tail sampling cần nhận đủ span (không drop sớm) hoặc được thiết kế tại collector.
+
+### Vì sao các phương án khác sai
+- **1 — sai**: head sampling không đảm bảo giữ mọi lỗi; lỗi có thể ở service sau root, và tỷ lệ ngẫu nhiên có thể bỏ.
+- **2 — sai**: tail sampling cần gom span cùng trace và hoãn quyết định; quyết định ngay span đầu là head sampling.
+- **4 — sai**: sampling áp dụng cho trace (và có thể metric/log tùy hệ), không phải chỉ log.
+
+> Senior tip: bắt đầu bằng head sampling theo tỷ lệ + rule, thêm tail sampling cho lỗi/chậm nếu cần; đo chi phí/latency của collector và rủi ro mất trace; luôn đảm bảo trace có đủ span để không quyết định sai.`
+}
 
 );
