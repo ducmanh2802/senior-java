@@ -52,7 +52,7 @@
         'lessons-spring.js', 'lessons-jpa.js', 'lessons-design.js', 'lessons-microservices.js', 'lessons-db.js',
         'lessons-jvm.js', 'lessons-sql.js', 'lessons-security.js', 'lessons-testing.js', 'lessons-api.js',
         'lessons-devops.js', 'lessons-architecture.js', 'lessons-ai.js', 'lessons-claude.js', 'lessons-aws.js', 'lessons-banking.js', 'lessons-autotest.js', 'lessons-osnet.js', 'lessons-frontend.js', 'lessons-patterns.js', 'lessons-sysadmin.js'],
-      steps: ['steps-core.js', 'steps-db.js', 'steps-microservices.js', 'steps-testing.js', 'steps-security.js', 'steps-api.js', 'steps-ai.js', 'steps-sql.js', 'steps-patterns.js', 'steps-collections.js', 'steps-concurrency.js', 'steps-jvm.js', 'steps-modern.js', 'steps-spring.js', 'steps-jpa.js', 'steps-sysadmin.js'],
+      steps: ['steps-core.js', 'steps-db.js', 'steps-microservices.js', 'steps-testing.js', 'steps-security.js', 'steps-api.js', 'steps-ai.js', 'steps-sql.js', 'steps-patterns.js', 'steps-collections.js', 'steps-concurrency.js', 'steps-jvm.js', 'steps-modern.js', 'steps-spring.js', 'steps-jpa.js', 'steps-sysadmin.js', 'steps-banking.js', 'steps-devops.js', 'steps-design.js', 'steps-architecture.js', 'steps-osnet.js', 'steps-claude.js', 'steps-autotest.js', 'steps-aws.js', 'steps-frontend.js'],
       sd: ['sd-problems.js'],
       drills: ['drills-shadow.js', 'drills-qa.js', 'drills-term.js'],
       glossary: ['glossary-dist.js', 'glossary-java.js', 'glossary-infra.js'],
