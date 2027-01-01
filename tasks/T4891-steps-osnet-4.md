@@ -1,6 +1,31 @@
 # T4891 — Màn chơi thật: steps đợt 4 cho track osnet (6 bài)
 
-Status: TODO
+Status: DONE
+Agent: kilo
+
+## Notes
+
+Đã thêm 19 step (015–033) vào `js/data/steps-osnet.js`, trước dòng `);` cuối. Không sửa step có sẵn, không sửa file khác.
+
+| Bài | Số step | predict | order | tapline | blank |
+|---|---|---|---|---|---|
+| lesson-osnet-007 | 4 | 1 (015) | 1 (016) | 1 (017) | 1 (018) |
+| lesson-osnet-008 | 3 | 1 (019) | 1 (020) | 1 (021) | 0 |
+| lesson-osnet-009 | 3 | 1 (022) | 1 (023) | 1 (024) | 0 |
+| lesson-osnet-010 | 3 | 1 (025) | 1 (026) | 1 (027) | 0 |
+| lesson-osnet-011 | 3 | 1 (028) | 1 (029) | 0 | 1 (030) |
+| lesson-osnet-012 | 3 | 1 (031) | 1 (032) | 1 (033) | 0 |
+
+Tổng mới 19: predict 6, order 6, tapline 4, blank 2. File sau khi thêm: 33 step, predict 12, order 9, tapline 7, blank 5.
+
+Kết quả kiểm tra:
+- `node --check js/data/steps-osnet.js` → OK
+- `node scripts/check-steps.js` → 0 lỗi, không cảnh báo mồ côi cho step osnet (các warning còn lại là dữ liệu cũ của file khác: microservices/code-field, db/sysadmin/devops/predict-spread)
+- `node scripts/validate.js` → `OK — không có lỗi.`
+- `node scripts/check-owned.js tasks/T4891-steps-osnet-4.md` → `check-owned: OK`
+- Đếm theo bài: 007:4, 008:3, 009:3, 010:3, 011:3, 012:3 (mỗi bài ≥ 2); không trùng id, id tăng dần 001–033.
+
+Không commit, không git push, không branch.
 Agent: kilo
 Owns: `js/data/steps-osnet.js`
 After: T4867
@@ -26,3 +51,4 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)
