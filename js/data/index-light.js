@@ -4750,6 +4750,8 @@ window.DATA_INDEX = {
     {"id":"lesson-microservices-053","track":"microservices","order":53,"title":"Circuit breaker nhiều thread: một probe duy nhất trong HALF_OPEN","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-microservices-054","track":"microservices","order":54,"title":"Saga có bước không hoàn tác được: compensation bằng hành động thuận","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-microservices-055","track":"microservices","order":55,"title":"Consumer Kafka cập nhật tồn kho: at-least-once, idempotent, thứ tự theo key","level":"senior","minutes":40,"ex":2},
+    {"id":"lesson-microservices-056","track":"microservices","order":56,"title":"Circuit breaker: tự viết máy trạng thái 3 trạng thái với Clock giả và sliding window","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-microservices-057","track":"microservices","order":57,"title":"Saga orchestration: đặt hàng 3 bước, compensation ngược và idempotent","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-db-001","track":"db","order":1,"title":"Isolation level qua lịch xen kẽ: dirty read, non-repeatable read và lost update","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-db-002","track":"db","order":2,"title":"Optimistic locking: version check và retry có giới hạn","level":"senior","minutes":25,"ex":1},
     {"id":"lesson-db-003","track":"db","order":3,"title":"B-tree index và full scan: đếm phép so sánh, hiểu chọn lọc","level":"mid","minutes":25,"ex":1},

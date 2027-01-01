@@ -14582,4 +14582,310 @@ public class Main {
   related: ['microservices-029', 'microservices-030'],
   tags: ['Kafka', 'idempotent consumer', 'inventory']
 }
+,
+{
+  id: 'lesson-microservices-056', track: 'microservices', order: 56,
+  title: 'Circuit breaker: tự viết máy trạng thái 3 trạng thái với Clock giả và sliding window', level: 'senior', minutes: 35,
+  goals: ['Hiểu 3 trạng thái Closed/Open/Half-Open và vì sao cần', 'Viết circuit breaker thread-safe bằng Java thuần với Clock và sliding window đếm lỗi', 'Phân biệt circuit breaker với retry, timeout và bulkhead'],
+  body: `**Tóm tắt:** Circuit breaker (cầu dao) bảo vệ hệ thống khi một dịch vụ phụ thuộc bị lỗi: sau N lỗi trong một cửa sổ thời gian nó "ngắt" (Open) để không gửi thêm request vào dịch vụ đang chết, sau một thời gian thử lại vài request (Half-Open, probe), nếu thành công thì đóng lại (Closed). Nó là lớp phòng thủ cuối cùng, khác với retry (thử lại) và timeout (chờ tối đa).
+
+### Vì sao cần circuit breaker
+Khi service B bị chậm hoặc chết, service A vẫn gửi request vào B. Mỗi request treo cho đến timeout (ví dụ 30 giây) → thread pool của A cạn → A cũng chết → lan sang các service khác. Đây là **cascading failure** (sự cố lan truyền). Circuit breaker phát hiện B đang lỗi và ngay lập tức fail fast (trả lỗi ngay) để A còn trả lời request khác và thread pool không bị cạn.
+
+Hãy tưởng tượng cầu dao điện trong nhà: khi có chập mạch, cầu dao ngắt để không cháy nhà; sau khi sửa xong, bật lại thử một thiết bị; nếu ổn thì đóng hoàn toàn.
+
+### Ba trạng thái
+- **Closed (đóng, bình thường):** request đi qua bình thường; đếm lỗi trong cửa sổ thời gian (sliding window). Nếu số lỗi đạt hoặc vượt ngưỡng trong cửa sổ → chuyển Open.
+- **Open (ngắt):** mọi request bị từ chối ngay (fail fast) không gọi B. Sau thời gian "cooldown" → chuyển Half-Open.
+- **Half-Open (nửa mở):** cho phép đúng K request thử (probe) gọi B. Nếu thành công → Closed; nếu lỗi → Open lại (reset cooldown).
+
+### Sliding window đếm lỗi
+Thay vì đếm tổng lỗi từ đầu (không phản ánh tình trạng hiện tại), dùng **sliding window** (cửa sổ trượt): chỉ đếm lỗi trong N giây gần nhất. Nếu window = 10 giây và ngưỡng = 5 lỗi, thì phải có 5 lỗi trong 10 giây gần nhất mới ngắt. Lỗi cũ hơn cửa sổ bị loại bỏ.
+
+Clock giả (Clock abstraction) cho phép test deterministically: inject một Clock giả để kiểm soát thời gian thay vì dùng System.currentTimeMillis() (không thể test thời gian).
+
+### Thread-safety
+Circuit breaker được gọi từ nhiều thread đồng thời → mọi thao tác trên state và counters phải đồng bộ (synchronized hoặc AtomicInteger + volatile). Trạng thái chuyển đổi phải atomic (compareAndSet).
+
+### So sánh với retry, timeout, bulkhead
+| Cơ chế | Làm gì | Khi nào dùng |
+|---|---|---|
+| Timeout | Chờ tối đa T giây rồi từ bỏ | Luôn dùng, đặt giới hạn thời gian |
+| Retry | Thử lại khi lỗi tạm thời | Lỗi thoáng qua (network glitch) |
+| Bulkhead | Giới hạn tài nguyên (thread pool) cho từng phụ thuộc | Cô lập tài nguyên |
+| Circuit breaker | Ngắt hoàn toàn khi phụ thuộc đang chết | Khi phụ thuộc đang down, fail fast |
+
+### Ví dụ đời thực
+Service payment gọi bank-gateway. Bank-gateway down 2 phút. Không có circuit breaker: 1000 request × 30s timeout = 30.000 thread-seconds bị treo, payment service OOM. Có circuit breaker: sau 5 lỗi trong 10 giây, breaker mở, các request tiếp theo fail fast trong < 1ms, payment service còn trả lời request khác (ví dụ kiểm tra số dư). Sau 30 giây cooldown, thử 1 request; nếu bank-gateway đã hồi phục, breaker đóng.
+
+### Trả lời mẫu khi phỏng vấn
+"Circuit breaker là cầu dao bảo vệ khỏi cascading failure. Ba trạng thái: Closed đếm lỗi trong sliding window; đạt hoặc vượt ngưỡng → Open, fail fast ngay; sau cooldown → Half-Open thử K request; thành công đóng lại, lỗi mở lại. Khác retry (thử lại lỗi thoáng qua) và timeout (giới hạn thời gian chờ). Tôi dùng Resilience4j trong Spring Boot, cấu hình slidingWindowSize, failureRateThreshold, waitDurationInOpenState. Quan trọng: circuit breaker phải thread-safe và dùng Clock injectable để test. Pitfall: đặt ngưỡng quá thấp gây false positive; hoặc không có fallback trả degraded response."
+
+> Senior tip: Circuit breaker không thay thế retry/timeout mà bổ sung: timeout đặt giới hạn, retry xử lý lỗi thoáng qua, circuit breaker ngắt khi phụ thuộc đang chết. Luôn có fallback (degraded response) khi breaker mở; không thì user thấy lỗi 500 thay vì dữ liệu cũ.`,
+  exercises: [
+    {
+      title: 'Viết circuit breaker 3 trạng thái',
+      prompt: `Viết class CircuitBreaker với 3 trạng thái Closed/Open/Half-Open, sliding window đếm lỗi, Clock giả để test deterministic. API: boolean allowRequest() (true = cho phép gọi), void recordSuccess(), void recordFailure(). Ngưỡng: 5 lỗi trong cửa sổ 10 giây → Open; cooldown 30 giây → Half-Open; cho phép 3 probe ở Half-Open.`,
+      starter: `import java.util.*;
+
+interface Clock {
+    long now();
+}
+
+class FakeClock implements Clock {
+    private long now = 0;
+    public long now() { return now; }
+    public void advance(long ms) { now += ms; }
+}
+
+class CircuitBreaker {
+    private final int threshold;
+    private final long windowMs;
+    private final long cooldownMs;
+    private final int halfOpenProbes;
+    private final Clock clock;
+    private State state = State.CLOSED;
+    private final List<Long> failures = new ArrayList<>();
+    private int halfOpenCount = 0;
+    private long openedAt = 0;
+
+    enum State { CLOSED, OPEN, HALF_OPEN }
+
+    CircuitBreaker(int threshold, long windowMs, long cooldownMs, int halfOpenProbes, Clock clock) {
+        this.threshold = threshold;
+        this.windowMs = windowMs;
+        this.cooldownMs = cooldownMs;
+        this.halfOpenProbes = halfOpenProbes;
+        this.clock = clock;
+    }
+
+    boolean allowRequest() { throw new UnsupportedOperationException("TODO"); }
+    void recordSuccess() { throw new UnsupportedOperationException("TODO"); }
+    void recordFailure() { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean cond) { total++; if (cond) { passed++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name); }
+
+    public static void main(String[] args) {
+        FakeClock clock = new FakeClock();
+        CircuitBreaker cb = new CircuitBreaker(5, 10000, 30000, 3, clock);
+        check("closed allows", cb.allowRequest());
+        for (int i = 0; i < 4; i++) cb.recordFailure();
+        check("4 failures still closed", cb.allowRequest());
+        cb.recordFailure();
+        check("5 failures opens", !cb.allowRequest());
+        clock.advance(30000);
+        check("cooldown allows probe", cb.allowRequest());
+        cb.recordFailure(); cb.recordFailure(); cb.recordFailure();
+        check("3 probe failures reopen", !cb.allowRequest());
+        clock.advance(30000);
+        check("probe allowed", cb.allowRequest());
+        cb.recordSuccess();
+        check("success closes", cb.allowRequest());
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+interface Clock {
+    long now();
+}
+
+class FakeClock implements Clock {
+    private long now = 0;
+    public long now() { return now; }
+    public void advance(long ms) { now += ms; }
+}
+
+class CircuitBreaker {
+    private final int threshold;
+    private final long windowMs;
+    private final long cooldownMs;
+    private final int halfOpenProbes;
+    private final Clock clock;
+    private State state = State.CLOSED;
+    private final List<Long> failures = new ArrayList<>();
+    private int halfOpenCount = 0;
+    private long openedAt = 0;
+
+    enum State { CLOSED, OPEN, HALF_OPEN }
+
+    CircuitBreaker(int threshold, long windowMs, long cooldownMs, int halfOpenProbes, Clock clock) {
+        this.threshold = threshold;
+        this.windowMs = windowMs;
+        this.cooldownMs = cooldownMs;
+        this.halfOpenProbes = halfOpenProbes;
+        this.clock = clock;
+    }
+
+    synchronized boolean allowRequest() {
+        long now = clock.now();
+        if (state == State.OPEN) {
+            if (now - openedAt >= cooldownMs) { state = State.HALF_OPEN; halfOpenCount = 0; }
+            else return false;
+        }
+        if (state == State.HALF_OPEN) {
+            if (halfOpenCount < halfOpenProbes) { halfOpenCount++; return true; }
+            return false;
+        }
+        failures.removeIf(t -> now - t > windowMs);
+        return true;
+    }
+
+    synchronized void recordSuccess() {
+        if (state == State.HALF_OPEN) { state = State.CLOSED; failures.clear(); }
+    }
+
+    synchronized void recordFailure() {
+        long now = clock.now();
+        if (state == State.HALF_OPEN) { state = State.OPEN; openedAt = now; return; }
+        if (state == State.CLOSED) {
+            failures.removeIf(t -> now - t > windowMs);
+            failures.add(now);
+            if (failures.size() >= threshold) { state = State.OPEN; openedAt = now; }
+        }
+    }
+}`,      hints: ['Dùng Clock giả để test thời gian deterministic.', 'State transitions phải synchronized.', 'Prune failures cũ hơn window trước khi đếm.'],
+      explain: `Reference implement circuit breaker với enum State, synchronized methods, FakeClock. allowRequest kiểm tra cooldown để chuyển Open→Half-Open. recordFailure prune window và đếm; đạt threshold → Open. Half-Open cho phép N probe; failure → Open, success → Closed. Lỗi hay gặp: không thread-safe (race giữa allowRequest và recordFailure), dùng thời gian thực (không test được), không prune window (đếm lỗi cũ).`,
+    }
+  ],
+  check: [
+    { q: 'Circuit breaker ở trạng thái Open làm gì với request mới?', options: ['Gửi request và chờ timeout', 'Từ chối ngay (fail fast) không gọi downstream', 'Thử lại 3 lần rồi fail', 'Chuyển sang Half-Open ngay lập tức'], answer: 1, explain: 'Đúng (B): Open = ngắt, fail fast ngay để không tốn tài nguyên vào downstream đang chết. (A) sai đó là không có breaker. (C) sai retry là cơ chế khác. (D) sai Half-Open chỉ sau cooldown.' },
+    { q: 'Sliding window trong circuit breaker dùng để làm gì?', options: ['Đếm tổng lỗi từ đầu chương trình', 'Chỉ đếm lỗi trong N giây gần nhất để phản ánh tình trạng hiện tại', 'Lưu log lỗi để debug', 'Giới hạn số request mỗi giây'], answer: 1, explain: 'Đúng (B): sliding window loại lỗi cũ, chỉ đếm lỗi gần đây. (A) sai tổng lỗi không phản ánh tình trạng hiện tại. (C) sai không phải log. (D) sai đó là rate limit.' },
+    { q: 'Circuit breaker khác retry ở điểm nào?', options: ['Retry ngắt hoàn toàn, breaker thử lại', 'Breaker ngắt khi downstream đang chết (fail fast), retry thử lại lỗi thoáng qua', 'Hai cơ chế giống hệt nhau', 'Breaker chỉ dùng cho database'], answer: 1, explain: 'Đúng (B): breaker fail fast khi downstream down; retry thử lại lỗi tạm thời. (A) đảo ngược. (C) sai. (D) sai breaker dùng cho mọi downstream.' },
+  ],
+  related: ['microservices-029', 'microservices-030'],
+  tags: ['circuit breaker', 'resilience', 'fail fast']
+},
+{
+  id: 'lesson-microservices-057', track: 'microservices', order: 57,
+  title: 'Saga orchestration: đặt hàng 3 bước, compensation ngược và idempotent', level: 'senior', minutes: 40,
+  goals: ['Hiểu pattern Saga và sự khác nhau orchestration vs choreography', 'Thiết kế compensation (hoàn tác) theo thứ tự ngược và idempotent', 'Xử lý crash giữa các bước và recovery'],
+  body: `**Tóm tắt:** Saga là pattern quản lý transaction phân tán: chia giao dịch lớn thành các bước nhỏ, mỗi bước có thao tác chính và thao tác compensation (hoàn tác). Nếu một bước giữa chừng thất bại, các bước đã thành công được hoàn tác theo thứ tự ngược. Orchestration dùng một coordinator trung tâm điều phối; choreography dùng event tự điều phối. Compensation phải idempotent vì có thể chạy nhiều lần.
+
+### Vì sao cần Saga
+Trong microservices, một nghiệp vụ (đặt hàng) trải qua nhiều service: Order, Payment, Inventory, Shipping. Không thể dùng một transaction database ACID trải qua nhiều service. Nếu ChargePayment thất bại sau khi ReserveInventory đã thành công → phải trả lại tồn kho (compensate Inventory). Nếu CreateShipment thất bại sau khi ChargePayment thành công → phải hoàn tiền (compensate Payment) và trả lại tồn kho (compensate Inventory). Saga giải quyết bằng cách mỗi bước có compensation tương ứng.
+
+### Orchestration vs Choreography
+| | Orchestration | Choreography |
+|---|---|---|
+| Điều phối | Coordinator trung tâm (OrderSaga) | Event tự điều phối, mỗi service lắng nghe |
+| Luồng | Dễ đọc, tập trung | Phân tán, khó theo dõi |
+| Coupling | Coordinator biết tất cả service | Service chỉ biết event |
+| Phù hợp | Luồng phức tạp, nhiều bước | Luồng đơn giản, ít bước |
+
+Orchestration dễ debug và retry; choreography tránh single point of failure nhưng khó theo dõi luồng.
+
+### Compensation phải idempotent
+Compensation (hoàn tác) có thể được gọi nhiều lần (crash giữa compensation và đánh dấu hoàn thành → retry). Vì vậy compensation phải **idempotent**: gọi 2 lần cho cùng một giao dịch không gây tác dụng phụ lần 2. Ví dụ: refund tiền phải kiểm tra "đã refund chưa" (bảng refunded_payment) trước khi thực hiện.
+
+### Thứ tự compensation ngược
+Nếu các bước thực hiện theo thứ tự 1→2→3, khi bước 3 fail, compensation chạy 2→1 (ngược). Vì bước 2 có thể phụ thuộc trạng thái do bước 1 tạo ra; hoàn tác phải theo thứ tự ngược để đảm bảo nhất quán.
+
+### Xử lý crash giữa các bước
+Saga state phải được persist (bảng saga_state: saga_id, current_step, status, payload). Khi crash, coordinator restart đọc saga_state và tiếp tục từ bước đang dở (hoặc compensation nếu đã fail). Đây là **recovery** (khôi phục).
+
+### Ví dụ đời thực
+Đặt hàng e-commerce 3 bước:
+1. ReserveInventory (giữ tồn kho)
+2. ChargePayment (thu tiền)
+3. CreateShipment (tạo vận đơn)
+
+Nếu bước 3 (CreateShipment) fail (ví dụ địa chỉ không hợp lệ), compensation chạy ngược:
+- RefundPayment (hoàn tiền) — idempotent: kiểm tra refunded_payment
+- ReleaseInventory (trả lại tồn kho) — idempotent: kiểm tra inventory_released
+
+### Trả lời mẫu khi phỏng vấn
+"Saga quản lý transaction phân tán bằng cách chia thành các bước, mỗi bước có compensation. Orchestration dùng coordinator trung tâm dễ đọc; choreography dùng event tự điều phối. Compensation phải idempotent vì có thể retry. Thứ tự compensation ngược so với thực hiện. State phải persist để recovery sau crash. Pitfall: compensation không hoàn toàn undo (ví dụ email đã gửi không thu hồi được) — cần thiết kế carefully; và compensation phải idempotent."
+
+> Senior tip: Saga không phải transaction ACID — compensation là "best effort undo", không đảm bảo isolation. Thiết kế compensation idempotent và persist saga state; compensation không thể undo mọi tác dụng phụ (email, notification) nên cần careful design.`,
+  exercises: [
+    {
+      title: 'Mô phỏng saga 3 bước với compensation',
+      prompt: `Mô phỏng saga đặt hàng 3 bước (ReserveInventory, ChargePayment, CreateShipment). Nếu bước 3 fail, chạy compensation ngược (RefundPayment, ReleaseInventory) theo thứ tự, idempotent. Viết class OrderSaga với execute() trả về kết quả (SUCCESS/COMPENSATED), isCompensated() và compensateCount() (số bước compensation đã chạy).`,
+      starter: `import java.util.*;
+
+class OrderSaga {
+    private final boolean shipmentFails;
+    private boolean compensated = false;
+    private int compensateCount = 0;
+    private final List<String> done = new ArrayList<>();
+
+    OrderSaga(boolean shipmentFails) {
+        this.shipmentFails = shipmentFails;
+    }
+
+    String execute() { throw new UnsupportedOperationException("TODO"); }
+    boolean isCompensated() { throw new UnsupportedOperationException("TODO"); }
+    int compensateCount() { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean cond) { total++; if (cond) { passed++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name); }
+
+    public static void main(String[] args) {
+        OrderSaga s1 = new OrderSaga(false);
+        String r1 = s1.execute();
+        check("case1 success", r1.equals("SUCCESS"));
+        check("case1 not compensated", !s1.isCompensated());
+        OrderSaga s2 = new OrderSaga(true);
+        String r2 = s2.execute();
+        check("case2 compensated", r2.equals("COMPENSATED"));
+        check("case2 isCompensated", s2.isCompensated());
+        check("case3 compensation count", s2.compensateCount() == 2);
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class OrderSaga {
+    private final boolean shipmentFails;
+    private boolean compensated = false;
+    private int compensateCount = 0;
+    private final List<String> done = new ArrayList<>();
+
+    OrderSaga(boolean shipmentFails) { this.shipmentFails = shipmentFails; }
+
+    String execute() {
+        if (compensated) return "COMPENSATED";
+        try {
+            reserveInventory(); done.add("reserve");
+            chargePayment(); done.add("charge");
+            if (shipmentFails) throw new RuntimeException("shipment failed");
+            createShipment(); done.add("ship");
+            return "SUCCESS";
+        } catch (Exception e) {
+            compensate();
+            return "COMPENSATED";
+        }
+    }
+
+    private void reserveInventory() { }
+    private void chargePayment() { }
+    private void createShipment() { }
+
+    private void compensate() {
+        if (done.contains("charge")) { refundPayment(); compensateCount++; }
+        if (done.contains("reserve")) { releaseInventory(); compensateCount++; }
+        compensated = true;
+    }
+
+    private void refundPayment() { }
+    private void releaseInventory() { }
+
+    boolean isCompensated() { return compensated; }
+    int compensateCount() { return compensateCount; }
+}`,      hints: ['Thực hiện các bước theo thứ tự; lưu bước đã xong vào list.', 'Khi fail, compensation chạy ngược: refund rồi release.', 'Idempotent: kiểm tra đã làm chưa trước khi thực hiện.'],
+      explain: `Reference implement saga với list done để biết bước nào đã thành công. execute chạy 3 bước; nếu bước 3 throw, compensate chạy refund (nếu charge done) rồi release (nếu reserve done) — thứ tự ngược. compensateCount = 2 (refund + release). Lỗi hay gặp: compensation theo thứ tự xuôi (sai), compensation không idempotent (chạy 2 lần charge 2 lần), không persist state (crash mất saga).`,
+    }
+  ],
+  check: [
+    { q: 'Compensation trong saga phải có tính chất gì để an toàn khi retry?', options: ['Atomicity tuyệt đối', 'Idempotent: gọi nhiều lần không gây tác dụng phụ lần 2', 'Chạy song song', 'Không cần lưu state'], answer: 1, explain: 'Đúng (B): compensation có thể retry → phải idempotent. (A) sai saga không phải ACID. (C) sai compensation thường tuần tự. (D) sai phải persist state để recovery.' },
+    { q: 'Thứ tự compensation trong saga là gì?', options: ['Cùng thứ tự với thực hiện', 'Ngược thứ tự thực hiện (bước sau hoàn tác trước)', 'Song song tất cả', 'Theo thứ tự alphabet'], answer: 1, explain: 'Đúng (B): compensation chạy ngược để đảm bảo nhất quán (bước sau phụ thuộc bước trước). (A) sai. (C) sai có thể gây xung đột. (D) sai.' },
+    { q: 'Orchestration và choreography khác nhau ở đâu?', options: ['Orchestration dùng coordinator trung tâm; choreography dùng event tự điều phối', 'Choreography có coordinator; orchestration không', 'Hai cách giống hệt', 'Orchestration không cần compensation'], answer: 0, explain: 'Đúng (A): orchestration tập trung vào coordinator; choreography phân tán qua event. (B) đảo ngược. (C) sai. (D) sai orchestration vẫn cần compensation.' },
+  ],
+  related: ['microservices-029', 'microservices-030'],
+  tags: ['saga', 'compensation', 'distributed transaction']
+}
 )
