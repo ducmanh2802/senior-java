@@ -15103,5 +15103,120 @@ Reset account lockout counter after: 30 minutes
   ],
   tags: ['active-directory', 'lockout', 'service-account', 'gmsa', 'event-4740'],
 },
+{
+  id: 'lab-incident-093',
+  category: 'incident',
+  title: 'Redis đầy bộ nhớ: cache ghi lỗi OOM và key không có TTL',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **product-service** (Spring Boot 3.3) dùng Redis 7.2 làm cache cho danh mục sản phẩm và session người dùng. Redis cấu hình maxmemory 4GB, maxmemory-policy noeviction. Một số key cache không đặt TTL. Ngày 23/10/2026, Redis báo OOM, cache ghi lỗi, ứng dụng fallback DB, DB quá tải.`,
+  artifacts: [
+    { name: 'redis-cli-info.txt', lang: 'text', content: `# Server
+redis_version:7.2.4
+os:Linux 5.15.0
+# Memory
+used_memory:4294967296
+used_memory_human:4.00G
+used_memory_rss:4402341478
+maxmemory:4294967296
+maxmemory_human:4.00G
+maxmemory_policy:noeviction
+mem_fragmentation_ratio:1.03
+# Keyspace
+db0:keys=1847293,expires=120341,avg_ttl=0
+# Stats
+total_commands_processed:98765432
+rejected_connections:0
+evicted_keys:0
+keyspace_hits:123456789
+keyspace_misses:2345678` },
+    { name: 'app-log.txt', lang: 'text', content: `2026-10-23T10:02:11.204+07:00 ERROR product-service - cache put failed: OOM command not allowed when used memory > 'maxmemory'
+2026-10-23T10:02:11.210+07:00 WARN product-service - fallback to DB for key product:detail:SKU-88123` },
+  ],
+  questions: [
+    'Vì sao Redis báo OOM và cache ghi lỗi?',
+    'Key nào không có TTL và gây đầy bộ nhớ?',
+    'Cách sửa và phòng ngừa?',
+  ],
+  hints: [
+    'maxmemory_policy noeviction: khi đầy, mọi lệnh ghi bị từ chối.',
+    'db0 keys=1.8M, expires=120k: phần lớn key không có TTL.',
+    'Đặt TTL và đổi policy sang allkeys-lru.',
+  ],
+  answer: `**Tóm tắt:** Redis đạt maxmemory 4GB với policy noeviction, nên mọi lệnh ghi bị từ chối (OOM). Phần lớn key không có TTL (1.8M key, chỉ 120k có expires), nên bộ nhớ không tự giải phóng. Cách sửa: đặt TTL cho cache, đổi maxmemory-policy sang allkeys-lru, giám sát used_memory và eviction.
+
+### Dẫn chứng
+- redis-cli-info: used_memory = maxmemory = 4GB, policy noeviction.
+- keyspace: keys=1847293, expires=120341 → đa số key không TTL.
+- app-log: OOM command not allowed; fallback DB.
+
+### Cách sửa
+- Ngắn hạn: xóa key không TTL lớn nhất, tăng maxmemory tạm thời.
+- Dài hạn: đặt TTL cho mọi cache key, đổi policy allkeys-lru, giám sát used_memory/maxmemory và eviction rate.
+
+### Phòng ngừa
+- Alert khi used_memory > 80% maxmemory.
+- Review code: mọi cache put phải có TTL.
+- Dùng maxmemory-policy phù hợp (allkeys-lru cho cache).
+
+> Senior tip: noeviction phù hợp cho dữ liệu quan trọng không được mất; với cache, allkeys-lru an toàn hơn.`,
+  rubric: [
+    'Nhận ra noeviction gây OOM khi đầy bộ nhớ.',
+    'Nhận ra phần lớn key không TTL.',
+    'Đề xuất đặt TTL và đổi policy allkeys-lru.',
+    'Đề xuất giám sát used_memory và eviction.',
+  ],
+  tags: ['redis', 'oom', 'ttl', 'maxmemory', 'cache'],
+},
+{
+  id: 'lab-incident-094',
+  category: 'incident',
+  title: 'Consumer Kafka lag tăng do rebalance liên tục',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **ledger-posting** (Spring Boot 3.2, spring-kafka) đọc topic payment-events (24 partition). Consumer xử lý batch 500 record, mỗi record gọi core banking mất ~700 ms, vượt max.poll.interval.ms 300000. Log "consumer poll timeout has expired", consumer rời group, rebalance liên tục, lag tăng.`,
+  artifacts: [
+    { name: 'consumer-log.txt', lang: 'text', content: `2026-10-22T11:25:02.130+07:00 WARN consumer - consumer poll timeout has expired. This means the time between subsequent calls to poll() was longer than the configured max.poll.interval.ms
+2026-10-22T11:25:02.131+07:00 INFO consumer - Member ... sending LeaveGroup request ... due to consumer poll timeout has expired.
+2026-10-22T11:25:52.412+07:00 ERROR consumer - CommitFailedException: Offset commit cannot be completed since the consumer is not part of an active group` },
+    { name: 'metrics.txt', lang: 'text', content: `# tbp_max = max time between poll (ms)
+time    lag       tbp_max   rebal/h
+11:00   543300    352617   44
+11:43   1656392   352310   46
+# max-poll-records: 500 (default)
+# max.poll.interval.ms: 300000 (default)` },
+  ],
+  questions: [
+    'Vì sao consumer bị đá khỏi group?',
+    'Vì sao lag tăng dù core banking vẫn nhận request?',
+    'Cách sửa (max.poll.records, xử lý nhanh, cooperative rebalancing)?',
+  ],
+  hints: [
+    '500 record x 700 ms = 350 s > 300 s max.poll.interval.ms.',
+    'ack-mode batch: commit chỉ sau cả batch; bị đá → không commit → bắt đầu lại từ offset cũ.',
+    'Giảm max.poll.records, tăng max.poll.interval.ms, dùng CooperativeStickyAssignor.',
+  ],
+  answer: `**Tóm tắt:** Consumer xử lý batch 500 record × 700 ms = 350 giây, vượt max.poll.interval.ms 300 giây, nên client tự rời group (consumer poll timeout). Với ack-mode batch, offset chỉ commit sau cả batch, nên bị đá → CommitFailedException → partition giao consumer khác bắt đầu lại từ offset cũ → xử lý lại (409 DUPLICATE) → lag tăng. Cách sửa: giảm max.poll.records (ví dụ 20), tăng max.poll.interval.ms, xử lý nhanh hơn (batch API, song song theo khoá), dùng CooperativeStickyAssignor và static membership.
+
+### Dẫn chứng
+- consumer-log: consumer poll timeout has expired; LeaveGroup; CommitFailedException.
+- metrics: tbp_max ~352s > 300s; lag tăng từ 543k lên 1.65M; rebal/h ~44-46.
+
+### Cách sửa
+- Ngắn hạn: max-poll-records: 20; max.poll.interval.ms: 600000.
+- Dài hạn: API hạch toán theo lô, song song theo khoá, CooperativeStickyAssignor, static membership, commit thường xuyên hơn (ack-mode RECORD/COUNT/TIME).
+
+### Phòng ngừa
+- Alert khi time-between-poll > 70% max.poll.interval.ms.
+- Alert khi committed/s = 0 trong 5 phút khi vẫn có message đến.
+- Review max.poll.records × p99 latency downstream < 0.5 × max.poll.interval.ms.
+
+> Senior tip: consumer poll timeout không phải warning vô hại; với downstream chậm, luôn tính max.poll.records × p99 và giữ dưới một nửa max.poll.interval.ms.`,
+  rubric: [
+    'Nhận ra 500 × 700 ms = 350 s > 300 s max.poll.interval.ms.',
+    'Giải thích ack-mode batch và CommitFailedException khi bị đá.',
+    'Giải thích offset đứng yên → lag tăng bằng tốc độ đến.',
+    'Đề xuất giảm max.poll.records, tăng max.poll.interval.ms, cooperative rebalancing.',
+  ],
+  tags: ['kafka', 'consumer', 'rebalance', 'max-poll-interval', 'spring-kafka'],
+},
 );
 

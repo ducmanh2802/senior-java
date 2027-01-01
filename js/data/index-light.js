@@ -5650,6 +5650,8 @@ window.DATA_INDEX = {
     ["lab-incident-090","incident","Sau chuyển file server sang máy mới, một nửa nhân viên không mở được \\\\fs01","mid"],
     ["lab-incident-091","incident","Job backup báo Success 3 tuần nhưng restore thất bại khi cần","senior"],
     ["lab-incident-092","incident","Sáng thứ Hai hàng loạt tài khoản bị khoá","senior"],
+    ["lab-incident-093","incident","Redis đầy bộ nhớ: cache ghi lỗi OOM và key không có TTL","senior"],
+    ["lab-incident-094","incident","Consumer Kafka lag tăng do rebalance liên tục","senior"],
     ["lab-review-001","review","PR \"API chuyển tiền nội bộ\": review trước khi merge","senior"],
     ["lab-review-002","review","PR \"Gọi API đối tác thanh toán qua RestClient, có retry\"","senior"],
     ["lab-review-003","review","PR \"Thêm cột + index cho bảng orders 50 triệu dòng\"","lead"],
