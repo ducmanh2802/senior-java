@@ -1,6 +1,6 @@
 # T4857 — Màn chơi thật: steps đợt 3 cho track jvm (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-jvm.js`
 
@@ -25,3 +25,18 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Đã thêm 24 step mới vào `js/data/steps-jvm.js` (id `step-jvm-041` → `step-jvm-064`), 4 step cho mỗi bài:
+
+| Bài | predict | order | tapline | blank | Tổng |
+|---|---:|---:|---:|---:|---:|
+| `lesson-jvm-017` | 3 | 1 | 0 | 0 | 4 |
+| `lesson-jvm-018` | 3 | 0 | 1 | 0 | 4 |
+| `lesson-jvm-019` | 3 | 0 | 0 | 1 | 4 |
+| `lesson-jvm-020` | 3 | 1 | 0 | 0 | 4 |
+| `lesson-jvm-021` | 2 | 0 | 1 | 1 | 4 |
+| `lesson-jvm-022` | 2 | 1 | 0 | 1 | 4 |
+| **Tổng** | **16** | **3** | **2** | **3** | **24** |
+
+Kiểm tra: `node --check` OK; `node scripts/check-steps.js` → lỗi 0, không cảnh báo mồ côi cho `steps-jvm.js`, phân bố đáp án predict 4/10/6/7 (chỉ số 1 chiếm 10/27 = 37%, ≤ 40%); mỗi bài có 4 step; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4857-steps-jvm-3.md` → `check-owned: OK`. Không commit, không sửa file ngoài sở hữu.
+Reviewed-by: verify-only (code/UI task)

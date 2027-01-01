@@ -817,4 +817,276 @@ Vì sao khác sai:
 - **root**: root dominate mọi node nhưng không phải dominator trực tiếp; retained size tính theo dominator trực tiếp.
 - **B/C**: một node không dominate chính nó theo nghĩa retained; retained size không tính chính nó.`
 }
+,
+{
+  id: 'step-jvm-041',
+  lesson: 'lesson-jvm-017',
+  heading: '7) Lỗi hay gặp',
+  type: 'predict',
+  prompt: 'Đoạn code nào có nguy cơ deadlock ngắt quãng?',
+  code: 'void transfer(Account a, Account b) {\n  synchronized (a) {\n    synchronized (b) { move(a, b); }\n  }\n}',
+  options: ['Không bao giờ deadlock', 'Deadlock nếu hai thread gọi transfer(a,b) và transfer(b,a) đồng thời', 'Chỉ livelock', 'Chỉ deadlock khi có 3 thread'],
+  answer: 1,
+  explain: 'Hai thread lock theo thứ tự ngược nhau tạo chu kỳ lock. Chỉ đúng khi cả hai thread chạy đồng thời và timing trùng; nếu không thì không deadlock. Livelock không áp dụng vì thread đứng yên. Deadlock có thể xảy ra với 2 thread.'
+},
+{
+  id: 'step-jvm-042',
+  lesson: 'lesson-jvm-017',
+  heading: '3) Lock ordering',
+  type: 'order',
+  prompt: 'Sắp xếp các bước xử lý deadlock ngắt quãng theo thứ tự đúng:',
+  lines: [
+    'Lấy 3 thread dump cách 5 giây',
+    'Nhóm thread theo locked/waiting to lock',
+    'Tìm chu kỳ lock giữa các dump',
+    'Sửa bằng lock ordering cố định'
+  ],
+  explain: 'Phải thu thập nhiều dump trước, sau đó phân tích chu kỳ, cuối cùng mới sửa. Đảo thứ tự sẽ không có dữ liệu để phân tích.'
+},
+{
+  id: 'step-jvm-043',
+  lesson: 'lesson-jvm-018',
+  heading: '3) Classloader leak khi redeploy',
+  type: 'predict',
+  prompt: 'Classloader leak khi redeploy xảy ra vì sao?',
+  code: 'class OldPlugin {}\n// redeploy: class loader cũ chưa được thu hồi\n// OldPlugin vẫn tham chiếu từ static field của class loader mới',
+  options: ['Classloader cũ bị giữ vì còn reference (static field, thread, listener)', 'GC luôn thu classloader cũ', 'Leak chỉ khi app stop', 'Không leak nếu classloader mới'],
+  answer: 0,
+  explain: 'Classloader không thu hồi khi còn reference; redeploy tạo classloader mới, OldPlugin giữ qua static/thread/listener. GC không thu. Leak chỉ khi app stop không đủ vì app chạy tiếp.'
+},
+{
+  id: 'step-jvm-044',
+  lesson: 'lesson-jvm-018',
+  heading: '4) Phát hiện',
+  type: 'tapline',
+  prompt: 'Dòng nào là nguyên nhân leak cần sửa?',
+  code: 'public void handle(Request r) {\n  CTX.set(r.user);\n  process(r);\n  // TODO: cleanup\n}',
+  bad: [4],
+  explain: 'Dòng 4 thiếu CTX.remove(); phải gọi remove trong finally. Các dòng khác đúng.'
+},
+{
+  id: 'step-jvm-045',
+  lesson: 'lesson-jvm-019',
+  heading: '2) Các trạng thái quan trọng',
+  type: 'blank',
+  prompt: 'Điền từ còn thiếu: thread đang chờ monitor lock có trạng thái ____.',
+  code: 'Thread state when waiting for monitor lock: ___',
+  blanks: [['BLOCKED']],
+  explain: 'BLOCKED là trạng thái thread chờ monitor lock. RUNNABLE là đang chạy, WAITING là chờ signal.'
+},
+{
+  id: 'step-jvm-046',
+  lesson: 'lesson-jvm-019',
+  heading: '3) Tìm deadlock',
+  type: 'predict',
+  prompt: 'JVM in deadlock section khi nào?',
+  code: 'jstack pid | grep -i deadlock',
+  options: ['Luôn in nếu có thread BLOCKED', 'Chỉ khi có chu kỳ lock tại thời điểm dump', 'Chỉ khi CPU cao', 'Chỉ khi OOM'],
+  answer: 1,
+  explain: 'Deadlock section chỉ xuất hiện nếu chu kỳ lock tồn tại đúng lúc chụp dump. Thread BLOCKED đơn lẻ không đủ. CPU cao/OOM không liên quan.'
+},
+{
+  id: 'step-jvm-047',
+  lesson: 'lesson-jvm-020',
+  heading: '7) Lỗi hay gặp',
+  type: 'predict',
+  prompt: 'Static Map không bound gây leak vì sao?',
+  code: 'static Map<String, Object> CACHE = new HashMap<>();',
+  options: ['GC không thu được vì reference tĩnh còn sống', 'HashMap tự xóa khi đầy', 'GC xóa entry cũ', 'Không leak nếu dùng String key'],
+  answer: 0,
+  explain: 'Static field sống suốt đời class, GC không thu. HashMap không tự xóa. String key không giúp GC.'
+},
+{
+  id: 'step-jvm-048',
+  lesson: 'lesson-jvm-020',
+  heading: '3) Sửa: bound + eviction',
+  type: 'order',
+  prompt: 'Sắp xếp các bước sửa cache leak:',
+  lines: [
+    'Đo heap và xác nhận leak',
+    'Chọn bound tối đa entry',
+    'Thêm eviction (LRU/TTL)',
+    'Đo lại và so sánh'
+  ],
+  explain: 'Phải đo trước/sau để xác nhận. Eviction chỉ có ý nghĩa sau khi đặt bound.'
+},
+{
+  id: 'step-jvm-049',
+  lesson: 'lesson-jvm-021',
+  heading: 'Ý nghĩa từng trạng thái thread',
+  type: 'blank',
+  prompt: 'Thread đang chạy trên CPU có trạng thái ____.',
+  code: 'Running on CPU: ___',
+  blanks: [['RUNNABLE']],
+  explain: 'RUNNABLE bao gồm cả đang chạy và sẵn sàng chạy. BLOCKED/WAITING không chạy.'
+},
+{
+  id: 'step-jvm-050',
+  lesson: 'lesson-jvm-021',
+  heading: 'Lock owner chain: ai nắm khoá, ai đang chờ',
+  type: 'tapline',
+  prompt: 'Dòng nào chỉ ra owner của lock?',
+  code: '- locked <0x111> (a java.lang.Object)\n- waiting to lock <0x111> (a java.lang.Object)\n- parking to wait for <0x222>',
+  bad: [2],
+  explain: 'Dòng 2 là thread đang chờ lock, không phải owner. Dòng 1 là owner. Dòng 3 là park chờ condition, khác lock owner.'
+},
+{
+  id: 'step-jvm-051',
+  lesson: 'lesson-jvm-022',
+  heading: 'Cache có bound: số lượng entry tối đa',
+  type: 'predict',
+  prompt: 'Bound cache nên đặt theo tiêu chí nào?',
+  code: 'CacheBuilder.newBuilder().maximumSize(1000)',
+  options: ['Số lớn nhất có thể', 'Theo bộ nhớ khả dụng và hit rate mong muốn', 'Luôn 100', 'Không cần bound nếu có TTL'],
+  answer: 1,
+  explain: 'Bound phải dựa trên bộ nhớ và hit rate; không phải số cố định. TTL không thay thế bound vì burst có thể vượt.'
+},
+{
+  id: 'step-jvm-052',
+  lesson: 'lesson-jvm-022',
+  heading: 'TTL: thời gian tồn tại của entry',
+  type: 'blank',
+  prompt: 'Điền method đặt TTL trong Caffeine: expireAfter____.',
+  code: 'CacheBuilder.newBuilder().expireAfter___(Duration.ofMinutes(5))',
+  blanks: [['Write', 'write']],
+  explain: 'expireAfterWrite đặt TTL từ lần ghi. expireAfterAccess đặt TTL từ lần truy cập. Chấp nhận Write/write.'
+},
+{
+  id: 'step-jvm-053',
+  lesson: 'lesson-jvm-022',
+  heading: 'Kết hợp bound và TTL',
+  type: 'order',
+  prompt: 'Sắp xếp các bước thiết kế cache an toàn:',
+  lines: [
+    'Xác định dữ liệu và kích thước entry',
+    'Đặt bound theo bộ nhớ',
+    'Đặt TTL theo tần suất thay đổi',
+    'Giám sát eviction và hit rate'
+  ],
+  explain: 'Phải biết kích thước entry trước khi đặt bound. Giám sát là bước cuối để điều chỉnh.'
+},
+{
+  id: 'step-jvm-054',
+  lesson: 'lesson-jvm-017',
+  heading: '5) Ví dụ đời thực',
+  type: 'predict',
+  prompt: 'Dấu hiệu livelock trong thread dump là gì?',
+  code: 'Thread state: RUNNABLE\nat retryLoop()',
+  options: ['Thread BLOCKED mãi', 'Thread RUNNABLE retry liên tục không tiến', 'Thread WAITING', 'CPU 0%'],
+  answer: 1,
+  explain: 'Livelock: thread RUNNABLE, CPU cao, retry liên tục nhưng không tiến. Deadlock: BLOCKED/WAITING đứng yên. CPU 0% không phải livelock.'
+}
+
+,
+{
+  id: 'step-jvm-055',
+  lesson: 'lesson-jvm-017',
+  heading: '2) Vì sao cần nhiều dump',
+  type: 'predict',
+  prompt: 'Vì sao phải lấy nhiều thread dump trong deadlock ngắt quãng?',
+  code: 'thread dump 1: no deadlock\nthread dump 2: no deadlock\nthread dump 3: deadlock section',
+  options: ['Để thấy chu kỳ xuất hiện rồi biến mất qua các lần chụp', 'Để phát hiện OOM', 'Để tìm CPU core', 'Để xem heap'],
+  answer: 0,
+  explain: 'Một dump không chứng minh không có deadlock. Chu kỳ ngắn có thể rơi ra khỏi thời điểm chụp. Ba dump liên tiếp giúp thấy pattern xuất hiện và biến mất.'
+},
+{
+  id: 'step-jvm-056',
+  lesson: 'lesson-jvm-018',
+  heading: '2) Listener không unregister',
+  type: 'predict',
+  prompt: 'Listener không unregister gây leak vì sao?',
+  code: 'eventBus.register(this);\n// không gọi eventBus.unregister(this)',
+  options: ['Reference từ singleton eventBus giữ tới listener', 'GC xóa listener tự động', 'Leak chỉ khi app stop', 'Không leak nếu listener nhẹ'],
+  answer: 3,
+  explain: 'Event bus thường là singleton giữ danh sách listener. Không unregister thì reference giữ listener và toàn bộ object nó trỏ tới, GC không thu.'
+},
+{
+  id: 'step-jvm-057',
+  lesson: 'lesson-jvm-018',
+  heading: '2) Listener không unregister',
+  type: 'predict',
+  prompt: 'Cách chắc chắn nhất để tránh leak listener?',
+  code: 'eventBus.register(listener);\ntry { handle(); } finally { eventBus.unregister(listener); }',
+  options: ['Không cần unregister', 'Unregister trong finally', 'Dùng static listener', 'Chờ GC'],
+  answer: 2,
+  explain: 'finally đảm bảo unregister kể cả khi exception. Không unregister để lại reference. Chờ GC không chắc và có thể rất lâu.'
+},
+{
+  id: 'step-jvm-058',
+  lesson: 'lesson-jvm-019',
+  heading: '4) Lock tranh chấp nhiều nhất',
+  type: 'predict',
+  prompt: 'Nếu một lock xuất hiện nhiều nhất ở nhiều thread BLOCKED, điều này cho thấy gì?',
+  code: 'synchronized (LOCK) { ... }',
+  options: ['Không có tranh chấp', 'Lock đó là hot spot, cần phân tích và có thể chia/coarsen', 'Chắc chắn deadlock', 'Chắc chắn OOM'],
+  answer: 3,
+  explain: 'Nhiều thread BLOCKED cùng một lock là contention cao. Có thể chia vùng, dùng lock nhiều hơn hoặc giảm thời gian giữ. Chỉ cần nhiều BLOCKED không đủ suy ra deadlock.'
+},
+{
+  id: 'step-jvm-059',
+  lesson: 'lesson-jvm-019',
+  heading: '4) Lock tranh chấp nhiều nhất',
+  type: 'predict',
+  prompt: 'Top contended lock thường được lấy từ đâu?',
+  code: 'jstack pid | grep -E "waiting to lock|locked <"',
+  options: ['Từ số liệu CPU mỗi core', 'Từ stack trace thread trong dump', 'Từ log SQL', 'Từ file cấu hình'],
+  answer: 3,
+  explain: 'Dump cho biết thread nào locked và đang chờ lock trên một object. Đếm số lần xuất hiện cho thấy lock tranh chấp. CPU/SQL/log không trực tiếp cho lock identity.'
+},
+{
+  id: 'step-jvm-060',
+  lesson: 'lesson-jvm-020',
+  heading: '2) Đo để xác nhận',
+  type: 'predict',
+  prompt: 'Đo heap như thế nào để xác nhận static cache leak?',
+  code: 'jcmd pid GC.class_histogram | grep CACHE',
+  options: ['Đo thời gian chạy', 'Đo retained size của object CACHE qua nhiều lần full GC', 'Đo số request', 'Đo CPU'],
+  answer: 2,
+  explain: 'Leak được xác nhận khi retained size tăng qua nhiều full GC dù không có reference ngoài. CPU/time/request không chứng minh leak.'
+},
+{
+  id: 'step-jvm-061',
+  lesson: 'lesson-jvm-020',
+  heading: '2) Đo để xác nhận',
+  type: 'predict',
+  prompt: 'Khi nào nên kết luận có leak cache?',
+  code: 'size: 10000 -> 50000 -> 50000',
+  options: ['Khi size tăng mà không có thêm dữ liệu vào cache', 'Khi heap CPU cao', 'Khi cache có TTL', 'Khi app restart'],
+  answer: 3,
+  explain: 'Leak khi kích thước tăng suốt dù không thêm entry. Nếu số entry ổn định thì có thể cache đầy bình thường. TTL/CPU/restart không đủ.'
+},
+{
+  id: 'step-jvm-062',
+  lesson: 'lesson-jvm-021',
+  heading: 'Mỗi dump là một chụp, không phải phim',
+  type: 'predict',
+  prompt: 'Vì sao cần ≥2 dump để kết luận deadlock chắc chắn?',
+  code: 'dump1: A waiting B, B waiting A',
+  options: ['Để xác nhận trạng thái ổn định qua thời gian', 'Để thấy CPU', 'Để tìm heap', 'Để xem số thread'],
+  answer: 3,
+  explain: 'Một dump có thể bị chụp ở thời điểm ngẫu nhiên. Hai dump giống nhau gần như xác nhận thread thực sự treo. Với deadlock ngắt quãng cần nhiều hơn.'
+},
+{
+  id: 'step-jvm-063',
+  lesson: 'lesson-jvm-021',
+  heading: 'Ví dụ đời thực',
+  type: 'predict',
+  prompt: 'Trong ví dụ 2% giao dịch treo, bước đầu tiên nên làm?',
+  code: '2% transactions hang intermittently',
+  options: ['Sửa ngay mọi transaction', 'Lấy 3 dump và so sánh lock state', 'Restart server', 'Tắt logging'],
+  answer: 2,
+  explain: 'Trước khi sửa phải thu thập bằng chứng. 3 dump so sánh lock state là bước đầu tiên hợp lý. Sửa mù, restart hoặc tắt logging không giải quyết.'
+},
+{
+  id: 'step-jvm-064',
+  lesson: 'lesson-jvm-022',
+  heading: 'Đồng hồ thủ công ({{nowMs}}) để kiểm thử xác định',
+  type: 'predict',
+  prompt: 'Đồng hồ thủ công giúp gì khi test TTL cache?',
+  code: 'clock = () -> 1000;',
+  options: ['Tăng tốc thời gian thực', 'Kiểm soát thời điểm TTL trơn tru để test xác định', 'Xoá cache luôn', 'Bỏ TTL'],
+  answer: 1,
+  explain: 'Clock giả lập cho phép nhảy thời gian mà không chờ 5 phút, test TTL/không chờ TTL xác định. Không xoá cache hay bỏ TTL.'
+}
+
 );
