@@ -23,3 +23,5 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 - **041, 043, 044, 045, 046** — đọc kỹ, không tìm thấy lỗi kỹ thuật/số liệu/markup: định nghĩa MTTD/MTTA/MTTR, RHCSA/EX200, RHCE/EX294, CCNA 200-301, SAA-C03, AZ-104 (hiệu lực 1 năm, gia hạn miễn phí), `df -P -x tmpfs -x devtmpfs`, bảng TCO 100/100, 4 IT/120 người dùng/3 hệ thống... Không sửa.
 
 Kiểm tra: `node --check js/data/q-sysadmin.js` OK; `node scripts/validate.js` → `OK — không có lỗi.` (chỉ cảnh báo có sẵn ngoài file); `node scripts/check-owned.js tasks/T4839R-review.md` → `check-owned: OK`; `node scripts/check-links.mjs q-sysadmin.js` → 10 links, 0 hỏng. Không commit, không sửa file khác.
+
+Lưu ý diff: working tree đã dùng LF, HEAD dùng CRLF (do lần chạy trước), nên `git diff` hiện nhiều dòng; `git diff -w` cho thấy nội dung 001–040 không thay đổi, chỉ 041–048 là nội dung mới + 3 sửa trên.
