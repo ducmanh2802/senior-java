@@ -1,6 +1,6 @@
 # T4843 — 3 bài học sysadmin (AD, chứng chỉ, cron) vào lessons-sysadmin.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/lessons-sysadmin.js`
 After: T4842
@@ -29,3 +29,10 @@ Mỗi bài theo AGENTS.md mục 12 (**đọc kỹ bài mẫu `lesson-collections
 Xong: `Status: DONE`, Notes ghi id + tên bài + số test.
 
 ## Notes
+- Đã thêm 3 bài vào `js/data/lessons-sysadmin.js` (chỉ thêm, giữ nguyên 001–009):
+  - `lesson-sysadmin-010` — "Nhóm lồng nhau trong Active Directory và quyền hiệu lực: AGDLP, cộng dồn, Deny thắng Allow, NTFS vs share" — 2 bài tập (EffectiveAccess.resolve 7 test, SmbAcl.effective 8 test), 4 check, flow, refs Microsoft Learn, related sysadmin-021/sysadmin-017/devops-065.
+  - `lesson-sysadmin-011` — "Chứng chỉ TLS: chuỗi tin cậy, SAN, wildcard, ACME và giám sát hết hạn" — 2 bài tập (CertHostnames.matches 9 test, CertMonitor.audit 9 test dùng Clock cố định), 4 check, flow, refs RFC 5280/8555, Let's Encrypt, blackbox_exporter, openssl s_client; related osnet-011..014.
+  - `lesson-sysadmin-012` — "Cron và lịch chạy job: 5 trường, múi giờ, job chồng lấn và systemd timer" — 1 bài tập (CronSchedule.next 9 test), 4 check, flow, refs crontab(5)/cron(8)/systemd.timer/systemd.time; related devops-028/sysadmin-002/devops-080.
+- Đã chạy `node --check`, `node scripts/test-lessons.js` cho từng bài 3 lần (reference PASS 100%, starter không pass hết), `node scripts/build-light-index.js`, `node scripts/validate.js` → OK, `node scripts/check-owned.js` → OK.
+- Ghi chú góc nội dung: 010 tập trung vận hành AD (group scope, token, Deny kế thừa, Effective access, share vs NTFS); 011 tập trung chuỗi tin cậy/SNI/wildcard/ACME/SC-081 và giám sát hết hạn; 012 tập trung OR dom/dow, múi giờ UTC vs VN, flock/idempotent, systemd timer — tránh trùng các câu hỏi Linux/TLS đã có, chủ yếu đi sâu hạ tầng và bài tập Java.
+Reviewed-by: opencode (T4843R)

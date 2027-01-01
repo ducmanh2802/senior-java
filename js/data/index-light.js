@@ -5202,6 +5202,9 @@ window.DATA_INDEX = {
     {"id":"lesson-sysadmin-007","track":"sysadmin","order":7,"title":"Firewall ACL first-match và NAT: stateful, thứ tự rule, default deny, SNAT/DNAT","level":"mid","minutes":30,"ex":2},
     {"id":"lesson-sysadmin-008","track":"sysadmin","order":8,"title":"Đọc log và phát hiện brute-force: auth.log, Event 4625, cửa sổ thời gian và fail2ban","level":"mid","minutes":30,"ex":2},
     {"id":"lesson-sysadmin-009","track":"sysadmin","order":9,"title":"Cảnh báo giám sát: ngưỡng, thời gian duy trì và hysteresis để tránh nhấp nháy","level":"senior","minutes":30,"ex":2},
+    {"id":"lesson-sysadmin-010","track":"sysadmin","order":10,"title":"Nhóm lồng nhau trong Active Directory và quyền hiệu lực: AGDLP, cộng dồn, Deny thắng Allow, NTFS vs share","level":"senior","minutes":35,"ex":2},
+    {"id":"lesson-sysadmin-011","track":"sysadmin","order":11,"title":"Chứng chỉ TLS: chuỗi tin cậy, SAN, wildcard, ACME và giám sát hết hạn","level":"senior","minutes":35,"ex":2},
+    {"id":"lesson-sysadmin-012","track":"sysadmin","order":12,"title":"Cron và lịch chạy job: 5 trường, múi giờ, job chồng lấn và systemd timer","level":"mid","minutes":30,"ex":1},
   ],
   labs: [
     ["lab-thread-001","thread","Chuyển tiền giữa hai ví bị treo, jstack báo deadlock","senior"],

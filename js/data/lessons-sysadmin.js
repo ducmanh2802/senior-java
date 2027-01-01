@@ -3142,4 +3142,1532 @@ Trong hệ thống thật, trạng thái phải bền qua restart/retry; nếu k
     }
   ]
 },
+{
+  id: 'lesson-sysadmin-010',
+  track: 'sysadmin',
+  order: 10,
+  title: 'Nhóm lồng nhau trong Active Directory và quyền hiệu lực: AGDLP, cộng dồn, Deny thắng Allow, NTFS vs share',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Giải thích vì sao cấp quyền qua nhóm lồng nhau (AGDLP) thay vì gán trực tiếp cho từng user hoặc từng file',
+    'Tính quyền hiệu lực của một user: token chứa SID mọi nhóm, quyền cộng dồn, Deny thắng Allow',
+    'Phân biệt NTFS permission và share permission, biết quyền hiệu lực khi truy cập qua mạng là quyền chặt hơn trong hai lớp',
+    'Viết thuật toán lan truyền nhóm có chống vòng lặp và tính quyền hiệu lực có Deny'
+  ],
+  body: `### Vì sao cấp quyền qua nhóm thay vì gán trực tiếp cho từng người
+
+**Tóm tắt:** Trong **Active Directory (AD)** — dịch vụ danh mục (directory service) của Windows Server, hoạt động như một "sổ danh bạ tập trung" lưu user, máy tính, nhóm và quyền trong domain — quyền truy cập tài nguyên không nên gán trực tiếp cho từng user hay từng file. Thay vào đó, user được đưa vào **nhóm bảo mật (security group)**, các nhóm có thể **lồng nhau (group nesting)**, và quyền (ACL) được gán cho nhóm ở tầng cuối theo mô hình **AGDLP**: Accounts → Global groups → Domain Local groups → Permissions. Khi user đăng nhập, Windows tạo **access token** chứa SID của user và SID của **mọi nhóm trực tiếp lẫn gián tiếp**; khi mở file, hệ thống đối chiếu token với các ACE trong ACL: quyền **cộng dồn** từ mọi nhóm, **Deny thắng Allow**, và nếu truy cập qua mạng SMB thì quyền hiệu lực là **chặt hơn** giữa share permission và NTFS permission.
+
+Hình dung một công ty 200 người với 50 thư mục dùng chung. Nếu cấp quyền trực tiếp cho từng người trên từng thư mục, bạn sẽ có hàng nghìn dòng ACE rải rác, không ai biết ai có quyền gì, nhân viên nghỉ việc vẫn còn quyền ở vài chỗ vì quên gỡ. Nếu cấp qua nhóm, mỗi người chỉ cần một vài nhóm, còn quyền trên tài nguyên chỉ gắn với vài nhóm; khi nhân sự đổi vai trò, bạn chỉ sửa thành viên nhóm thay vì đi sửa ACL ở hàng chục thư mục.
+
+### Thuật ngữ phải nắm trước khi nói về quyền hiệu lực
+
+- **Security principal (đối tượng bảo mật)**: user, computer, group, service account — mọi thứ có thể được gán quyền và có định danh riêng.
+- **SID (Security Identifier)**: mã định danh duy nhất của principal, ví dụ user alice trong domain có SID dạng {{S-1-5-21-3623811015-3361044348-30300820-1105}}. SID là "số căn cước" thật sự mà Windows dùng; tên {{HU-CAU\\alice}} chỉ là nhãn hiển thị. Đổi tên user hay chuyển sang OU khác vẫn giữ SID; xoá rồi tạo lại user trùng tên sẽ có SID mới nên mất hết quyền cũ phải gán lại.
+- **ACL (Access Control List)**: danh sách kiểm soát truy cập gắn trên một object (file, thư mục, share SMB, object trong AD). Trong File Explorer đây là tab **Security** của file/thư mục.
+- **ACE (Access Control Entry)**: một dòng trong ACL, gồm principal + quyền + cờ Allow/Deny + cờ kế thừa (inherit từ thư mục cha) + loại object/quyền chi tiết nếu là ACE nâng cao.
+- **NTFS (New Technology File System)**: hệ thống file của Windows, có ACL chi tiết trên từng file và thư mục.
+- **Share (SMB share)**: thư mục được chia sẻ qua mạng, truy cập bằng đường dẫn {{HU-CAU\\fs01\\Finance}}; share permission chỉ có ba mức thô Read / Change / Full Control.
+- **Access token**: "thẻ ra vào" Windows tạo lúc đăng nhập, liệt kê user SID và SID mọi nhóm của user (kèm một số quyền đặc biệt). Mỗi lần mở file, Windows so token với ACE mà không cần hỏi lại domain controller cho từng file, nhờ vậy truy cập nhanh.
+
+### Group scope trong AD: global, domain local, universal
+
+AD có ba loại **scope** (phạm vi) cho security group. Hiểu scope để lồng nhóm đúng và để không gây lỗi replication:
+
+| Scope | Thành viên có thể là | Thường dùng để |
+|---|---|---|
+| **Global** | User, computer, global group khác **cùng domain** | Gom thành viên theo phòng ban/chức năng (ví dụ GG-Finance-Staff), không gắn quyền tài nguyên trực tiếp |
+| **Domain local** | User, global, universal từ **bất kỳ domain nào trong forest**; domain local khác cùng domain | Đại diện cho quyền trên **một tài nguyên** (thư mục, mailbox, OU). ACL chỉ gán cho nhóm loại này |
+| **Universal** | User, global, universal từ bất kỳ domain nào trong forest | Dùng chung xuyên nhiều domain (ví dụ nhóm xem báo cáo toàn tập đoàn); thành viên được replicate qua Global Catalog nên thay đổi nhiều có thể tốn replication |
+
+**AGDLP** là quy tắc xếp lớp kinh điển: **A**ccounts (user) vào **G**lobal groups, global groups vào **D**omain **L**ocal groups, rồi **P**ermissions (ACL) gán cho domain local group. Ví dụ với công ty HƯ CẤU:
+
+~~~text
+alice (user)
+  → GG-Finance-Staff        (Global, domain HU-CAU.LOCAL)
+    → DL-FS-Finance-RW      (Domain Local, đặt trên file server fs01)
+      → Allow Modify trên \\\\fs01\\Finance
+
+ACL của \\\\fs01\\Finance chỉ có một dòng: DL-FS-Finance-RW : Allow Modify
+~~~
+
+Khi alice chuyển sang phòng Kế toán, bạn chỉ gỡ alice khỏi GG-Finance-Staff và thêm vào GG-Accounting-Staff; ACL trên fs01 không đổi. Khi cần cấp quyền thư mục mới cho cả phòng, bạn tạo nhóm domain local mới (hoặc thêm GG-Finance-Staff vào nhóm domain local đã có), thay vì thêm 50 user vào ACL. Kiểm toán cũng dễ: "ai có quyền" trả lời bằng "nhóm nào nằm trong ACL, nhóm đó chứa ai". Khi có nhiều domain, thêm Universal ở giữa thành **AGUDLP** (Accounts → Global → Universal → Domain local → Permissions).
+
+### Group nesting, token và quyền cộng dồn
+
+**Nesting (lồng nhóm)** là đưa một group làm thành viên của group khác. AD cho phép lồng nhiều tầng, nhưng thực tế nên giữ **nông (khoảng 3–5 tầng)** và có quy ước. Lý do: mỗi tầng lồng làm token của user dài thêm; khi token quá lớn (token bloat, liên quan giới hạn MaxTokenSize của Windows), đăng nhập chậm hoặc lỗi, và việc truy vết "quyền này từ đâu ra" rất mệt. Universal group còn làm tăng dữ liệu replication.
+
+Khi alice đăng nhập, Windows/LSA xây token bằng cách lấy SID của alice, rồi **duyệt đệ quy** mọi nhóm mà alice là thành viên (trực tiếp và gián tiếp), thêm SID của tất cả vào token. Ví dụ token có các SID:
+
+~~~text
+alice (S-1-5-21-...-1105)
+GG-Finance-Staff (S-1-5-21-...-2101)
+DL-FS-Finance-RW (S-1-5-21-...-3105)
+GG-AllStaff (S-1-5-21-...-2005)
+DL-FS-ReadOnly (S-1-5-21-...-3101)
+~~~
+
+Khi mở một file trên fs01, Windows lấy token đối chiếu với ACL. Quy tắc:
+
+- **Allow cộng dồn**: mọi ACE Allow khớp với bất kỳ SID nào trong token đều có hiệu lực; quyền là **hợp** của các Allow (ví dụ nhóm này cho Read, nhóm kia cho Write thì user có cả hai, không phải "nhóm mới ghi đè nhóm cũ").
+- **Không có Allow nào khớp** thì không có quyền, kể cả khi user là chủ sở hữu file (owner có ngầm quyền đổi quyền Read/Write permissions nhưng không tự động có quyền đọc nội dung nếu không có ACE Allow).
+- **Chỉ tính nhóm đã có trong token tại thời điểm đăng nhập**. Thêm alice vào nhóm mới thì phiên đăng nhập cũ chưa thấy quyền mới cho tới khi alice đăng xuất/đăng nhập lại (hoặc lấy vé Kerberos mới). Đây là lý do hay gặp: admin nói "tôi đã thêm nhóm rồi" nhưng user vẫn bị từ chối vì chưa đăng nhập lại.
+
+### Deny thắng Allow — kể cả Deny kế thừa
+
+Quy tắc quyết định của Windows rất đơn giản nhưng hay bị hiểu sai: **nếu có bất kỳ ACE Deny nào khớp với token cho quyền đó thì quyền đó bị từ chối, bất kể có bao nhiêu ACE Allow khớp.** Một Deny **kế thừa** từ thư mục cha cũng thắng một Allow đặt trực tiếp trên file. Không phải "ACE đặt sau thắng" hay "explicit thắng inherited" — thứ tự hiển thị trong tab Security chỉ để dễ đọc, bản thân Windows luôn xử lý Deny trước Allow.
+
+Ví dụ: thư mục HR có ACE kế thừa "Deny Write" cho nhóm GG-Contractors (để nhà thầu không sửa tài liệu), trong khi alice nằm cả trong GG-Employees (được Allow Modify) và GG-Contractors:
+
+| ACE khớp với alice | Kết quả cho Write |
+|---|---|
+| DL-HR-Employees: Allow Modify | Có Allow |
+| GG-Contractors: Deny Write (kế thừa) | **Có Deny → từ chối** |
+
+Kết quả: alice vẫn đọc được (Read không bị Deny) nhưng không ghi được. Cách sửa đúng là **gỡ alice khỏi nhóm bị Deny** (hoặc sửa ACE Deny nếu chính sách sai), không phải thêm alice vào một nhóm Allow khác — thêm bao nhiêu Allow cũng không thắng được Deny.
+
+Vì Deny khó nhìn thấy và khó vận hành, thực hành tốt là **hạn chế dùng Deny ACE**; ưu tiên thiết kế nhóm sao cho chỉ có Allow. Khi bắt buộc dùng Deny (ví dụ chặn toàn bộ nhà thầu truy cập thư mục lương), phải ghi tài liệu, review định kỳ, và tuyệt đối tránh Deny cho **Everyone** vì nó chặn cả quản trị viên cho tới khi họ giành quyền sở hữu (take ownership).
+
+### NTFS permission và share permission: hai lớp cửa
+
+Khi truy cập file qua mạng SMB (ví dụ Explorer mở {{HU-CAU\\fs01\\Finance\\baocao.xlsx}}), quyền phải qua **hai lớp**:
+
+1. **Share permission** trên thư mục được chia sẻ: chỉ gồm **Read**, **Change**, **Full Control** (thô, không phân biệt từng file).
+2. **NTFS permission** trên file/thư mục thật: chi tiết hơn nhiều, gồm Full control, Modify, Read & execute, List folder contents, Read, Write và các quyền đặc biệt (Special permissions/Advanced).
+
+Quyền hiệu lực qua mạng là **phần giao = mức chặt hơn** của hai lớp. Ví dụ bảng:
+
+| Share permission | NTFS permission | Quyền hiệu lực qua mạng |
+|---|---|---|
+| Full Control | Read & execute | **Read** |
+| Change | Modify | **Modify** (tương đương mức Change) |
+| Read | Full Control | **Read** |
+| Full Control | Full Control | **Full Control** |
+| Change | Read | **Read** |
+| Read | Write | **Read** |
+
+Nếu user ngồi trực tiếp tại fs01 (đăng nhập console/RDP, mở ổ đĩa cục bộ), **share permission không áp dụng**, chỉ còn NTFS. Đây là lý do một user "ở server bấm được nhưng qua mạng không sửa được": NTFS cho Modify nhưng share chỉ cho Read. Ngược lại, nhiều team hiện đại đặt share permission = **Full Control** (hoặc Change) cho một nhóm quản trị và để **NTFS làm lớp kiểm soát chi tiết**; đó là thực hành phổ biến vì dễ quản lý hơn, nhưng ý nghĩa bảo mật vẫn phải bảo đảm cả hai lớp đúng. Tuyệt đối không để share cho Everyone Full Control rồi chỉ trông vào NTFS, vì một lỗi ACL trên NTFS sẽ mở toang cả share.
+
+~~~flow
+title: Quyền hiệu lực khi user mở thư mục qua SMB
+dir: TB
+user[User đăng nhập] -> token[Access token: user SID + SID các nhóm]
+token -> smb{Truy cập qua mạng SMB?}
+smb -> share[Kiểm tra share permission]: có
+smb -> ntfs: không, chỉ xét NTFS
+share -> ntfs[Kiểm tra NTFS ACE]
+ntfs -> deny{Có ACE Deny khớp?}
+deny -> result[Từ chối truy cập]: có
+deny -> allow{Có ACE Allow khớp?}: không
+allow -> result: không
+allow -> ok[Cho phép]: có
+~~~
+
+### Kiểm tra thực tế bằng công cụ Windows
+
+~~~text
+# Các nhóm thực sự có trong token đăng nhập hiện tại (gồm cả nhóm lồng nhau)
+whoami /groups
+
+# Chỉ liệt kê nhóm trực tiếp của user trong AD (không gồm nhóm lồng)
+Get-ADUser alice -Properties MemberOf | Select-Object -ExpandProperty MemberOf
+
+# Liệt kê thành viên của một nhóm, đi xuyên các nhóm lồng nhau
+Get-ADGroupMember "DL-FS-Finance-RW" -Recursive
+
+# Xem ACL NTFS của thư mục
+icacls "D:\Shares\Finance"
+
+# Xem quyền share SMB (khác với NTFS)
+Get-SmbShareAccess -Name Finance
+~~~
+
+Trong Explorer, **Properties → Security → Advanced → Effective access** cho phép chọn một user/group để xem quyền NTFS hiệu lực sau khi tính mọi nhóm lồng nhau — công cụ đầu tiên nên dùng khi user báo "không có quyền dù đã thêm nhóm". Tab này tính NTFS; share permission phải xem riêng bằng {{Get-SmbShareAccess}} và nhớ hợp nhất theo mức chặt hơn.
+
+### Vòng lặp nhóm và thuật toán duyệt an toàn
+
+Giao diện AD và nhiều API từ chối tạo vòng thành viên trực tiếp, nhưng dữ liệu nhập từ hệ thống cũ, script LDAP, đồng bộ lỗi hoặc cấu trúc qua nhiều domain/SIDHistory vẫn có thể tạo ra đồ thị nhóm có vòng (A là thành viên của B, B là thành viên của A). Vì vậy mọi thuật toán tự duyệt nhóm phải dùng **tập visited** (đánh dấu SID/tên nhóm đã gặp) trước khi thêm vào hàng đợi/đệ quy:
+
+~~~java
+// Ý tưởng lan truyền nhóm bằng BFS, an toàn với vòng
+Set<String> principals = new HashSet<>();
+Deque<String> queue = new ArrayDeque<>();
+principals.add(user);
+queue.add(user);
+while (!queue.isEmpty()) {
+    String cur = queue.poll();
+    for (String group : membership.getOrDefault(cur, List.of())) {
+        if (principals.add(group)) {   // trả về false nếu đã có -> không lặp vô hạn
+            queue.add(group);
+        }
+    }
+}
+~~~
+
+Không có visited, một vòng A → B → A sẽ làm đệ quy tràn stack hoặc vòng lặp vô hạn. Khi duyệt bằng đệ quy, độ sâu chuỗi nhóm cũng có thể gây stack overflow với dữ liệu lớn; BFS/DFS với hàng đợi và visited an toàn hơn. Token builder của Windows cũng làm tương tự: nó gom SID theo tập hợp, gặp SID đã có thì bỏ qua.
+
+### Ví dụ đời thực (HƯ CẤU)
+
+Công ty HƯ CẤU có domain {{HU-CAU.LOCAL}}, file server fs01 chia sẻ thư mục Finance theo AGDLP: {{GG-Finance-Staff}} (Global) nằm trong {{DL-FS-Finance-RW}} (Domain Local) được Allow Modify trên {{D:\\Shares\\Finance}}. Chính sách bảo mật có một ACE kế thừa "Deny Write" cho nhóm {{GG-Contractors}} trên thư mục Finance để nhà thầu kiểm toán chỉ đọc được hồ sơ.
+
+Một ngày, anh Nam (nhân viên kế toán) báo mở được file Excel nhưng bấm Save bị "Access is denied", dù helpdesk đã thêm anh vào một nhóm Allow Write mới. Điều tra mất khoảng 15 phút: chạy {{whoami /groups}} trên máy Nam thấy token có cả {{GG-Finance-Staff}} và {{GG-Contractors}}; chạy {{icacls "D:\\Shares\\Finance"}} thấy ACE kế thừa {{(DENY)(W)}} cho {{GG-Contractors}}; tab Effective access xác nhận Write bị từ chối. Nguyên nhân gốc: đợt nhập danh sách nhân sự từ file Excel của bộ phận hành chính đã thêm nhầm 4 nhân viên kế toán vào nhóm nhà thầu. Xử lý: gỡ 4 người khỏi {{GG-Contractors}}, yêu cầu họ đăng xuất/đăng nhập lại để token mới có hiệu lực, và thêm script kiểm tra user nào thuộc cả nhóm Allow và nhóm Deny. Kết quả: quyền ghi của 4 người hoạt động lại sau khoảng 20 phút; phát hiện thêm 1 nhóm khác có xung đột tương tự nhờ báo cáo review quyền hằng quý. Bài học: khi "đã thêm nhóm mà vẫn không được", hãy kiểm tra **Deny**, **token cũ chưa refresh** và **share vs NTFS**, chứ đừng thêm tiếp nhóm Allow.
+
+### Lỗi hay gặp
+
+1. **Gán ACE trực tiếp cho user** thay vì nhóm: ACL phình to, nghỉ việc vẫn còn quyền, audit không làm được.
+2. **Lồng nhóm quá sâu / quá nhiều nhóm**: token bloat làm chậm hoặc lỗi đăng nhập, khó truy vết; giữ quy ước AGDLP và review.
+3. **Dùng Deny ACE bừa bãi**: Deny thắng Allow nên gây sự cố khó hiểu; Deny cho Everyone chặn cả admin; chỉ dùng có tài liệu.
+4. **Quên share permission**: NTFS Full Control nhưng share Read thì qua mạng vẫn chỉ đọc; ngược lại user ở local server sửa được.
+5. **Tưởng thay đổi nhóm có hiệu lực ngay**: token cũ còn hiệu lực tới khi user đăng nhập lại.
+6. **Chỉ xem MemberOf trực tiếp**: bỏ sót nhóm lồng và nhóm qua nhiều tầng; dùng {{whoami /groups}} hoặc duyệt đệ quy có visited.
+7. **Cấp quyền cho Domain Users hoặc Everyone**: mọi user trong domain đều thuộc Domain Users, nên quyền này rộng như "toàn công ty".
+8. **Không xử lý vòng nhóm trong code tự viết**: script đồng bộ/quyền treo vô hạn.
+9. **Xoá và tạo lại account trùng tên**: SID mới, mất nhóm cũ; phải gán lại hoặc giữ account và disable thay vì xoá ngay.
+
+### Trả lời mẫu khi phỏng vấn
+
+Em cấp quyền theo nhóm và AGDLP: user vào global group theo phòng ban, global group vào domain local group đại diện quyền trên tài nguyên, ACL chỉ gán cho domain local group. Khi user đăng nhập, Windows tạo access token gồm SID user và SID mọi nhóm trực tiếp lẫn gián tiếp; quyền là cộng dồn các Allow khớp token, nhưng bất kỳ Deny nào khớp — kể cả Deny kế thừa — sẽ thắng mọi Allow. Vì vậy em hạn chế dùng Deny; nếu user bị từ chối sau khi "đã thêm nhóm", em kiểm tra token đã refresh chưa, có Deny từ nhóm khác không, và share với NTFS có chặt hơn ý muốn không. Với share SMB, quyền hiệu lực qua mạng là mức chặt hơn giữa share permission và NTFS permission; truy cập local chỉ áp NTFS. Em cũng giữ cây nhóm nông, tránh token bloat, và mọi đoạn code duyệt nhóm đều dùng tập visited để chống vòng lặp.
+
+### Liên hệ phỏng vấn
+
+Interviewer hay hỏi tiếp: vì sao AGDLP, khác biệt group scope, token bloat, vì sao thêm nhóm mà user vẫn không có quyền, Deny kế thừa thắng Allow đặt trực tiếp thế nào, share permission áp dụng cho local hay network, và cách kiểm tra Effective access. Hai bài tập dưới đây cho bạn tự viết thuật toán lan truyền nhóm có chống vòng lặp kèm Deny, và mô phỏng phép giao share/NTFS.
+
+> Senior tip: Hãy coi quyền là dữ liệu cần kiểm kê như tài sản. Đặt quy ước nhóm rõ ràng (ví dụ tiền tố GG-, DL-), ghi chú mọi Deny ACE trong tài liệu, review quyền định kỳ bằng báo cáo user thuộc nhiều nhóm xung đột, và khi điều tra sự cố "không có quyền" hãy bắt đầu từ {{whoami /groups}} trên máy user kèm tab Effective access trên file server thay vì đoán.
+`,
+  exercises: [
+    {
+      title: 'EffectiveAccess.resolve: lan truyền nhóm lồng nhau có chống vòng lặp và Deny thắng Allow',
+      prompt: `Trong AD, một user nhận quyền qua mọi security group mà họ là thành viên trực tiếp hoặc gián tiếp (nhóm lồng nhau). Viết {{EffectiveAccess.resolve(user, membership, aces)}} trả về tập quyền hiệu lực ({{Set<String>}}) của user.
+
+- {{membership}}: {{Map<String, List<String>>}} — key là tên user hoặc group, value là danh sách các nhóm mà key là thành viên **trực tiếp** (quan hệ con → cha). Ví dụ alice nằm trong GG-Finance thì membership có alice → [GG-Finance]. Chuỗi lồng nhau có thể tạo vòng (X → Y, Y → X): phải xử lý để không lặp vô hạn.
+- {{aces}}: danh sách {{Ace(principal, permission, allow)}}. Một ACE khớp nếu principal là chính user hoặc là bất kỳ group nào trong tập nhóm hiệu lực (kể cả gián tiếp).
+- Quyền hiệu lực: một permission được cấp nếu có **ít nhất một ACE Allow khớp** và **không có ACE Deny nào khớp**. Deny thắng Allow; Allow từ nhiều nhóm cộng dồn.
+- Tên user/group so khớp đúng nguyên văn (phân biệt hoa thường trong bài tập này cho đơn giản).
+- Trả về {{Set<String>}}; thứ tự không quan trọng.`,
+      starter: `import java.util.*;
+
+record Ace(String principal, String permission, boolean allow) {}
+
+class EffectiveAccess {
+    static Set<String> resolve(String user, Map<String, List<String>> membership, List<Ace> aces) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static Ace allow(String principal, String permission) { return new Ace(principal, permission, true); }
+    static Ace deny(String principal, String permission) { return new Ace(principal, permission, false); }
+
+    public static void main(String[] args) {
+        check("nested groups accumulate allow", () -> {
+            Map<String, List<String>> m = Map.of(
+                "alice", List.of("GG-Finance"),
+                "GG-Finance", List.of("DL-Finance-RW", "GG-AllStaff"),
+                "DL-Finance-RW", List.of("DL-Root")
+            );
+            List<Ace> aces = List.of(
+                allow("DL-Root", "READ"),
+                allow("DL-Finance-RW", "WRITE"),
+                allow("alice", "DELETE")
+            );
+            eq(Set.of("READ", "WRITE", "DELETE"), EffectiveAccess.resolve("alice", m, aces));
+        });
+
+        check("deny from one nested group overrides allow from another", () -> {
+            Map<String, List<String>> m = Map.of(
+                "alice", List.of("GG-Editor", "GG-Contractor"),
+                "GG-Editor", List.of("DL-Finance-RW"),
+                "GG-Contractor", List.of("DL-Finance-DenyWrite")
+            );
+            List<Ace> aces = List.of(
+                allow("DL-Finance-RW", "READ"),
+                allow("DL-Finance-RW", "WRITE"),
+                deny("DL-Finance-DenyWrite", "WRITE")
+            );
+            eq(Set.of("READ"), EffectiveAccess.resolve("alice", m, aces));
+        });
+
+        check("direct deny on the user wins over group allow", () -> {
+            Map<String, List<String>> m = Map.of("alice", List.of("GG-Finance"));
+            List<Ace> aces = List.of(
+                allow("GG-Finance", "READ"),
+                allow("GG-Finance", "WRITE"),
+                deny("alice", "WRITE")
+            );
+            eq(Set.of("READ"), EffectiveAccess.resolve("alice", m, aces));
+        });
+
+        check("membership cycle terminates and collects outer groups", () -> {
+            Map<String, List<String>> m = Map.of(
+                "alice", List.of("A"),
+                "A", List.of("B"),
+                "B", List.of("A", "C"),
+                "C", List.of("D"),
+                "D", List.of("B")
+            );
+            List<Ace> aces = List.of(
+                allow("A", "WRITE"),
+                deny("C", "WRITE"),
+                allow("D", "READ")
+            );
+            eq(Set.of("READ"), EffectiveAccess.resolve("alice", m, aces));
+        });
+
+        check("unrelated principal is ignored", () -> {
+            Map<String, List<String>> m = Map.of(
+                "alice", List.of("GG-Finance"),
+                "bob", List.of("GG-Admin")
+            );
+            List<Ace> aces = List.of(
+                allow("GG-Admin", "FULL"),
+                allow("GG-Finance", "READ")
+            );
+            eq(Set.of("READ"), EffectiveAccess.resolve("alice", m, aces));
+        });
+
+        check("multiple allows still lose to one deny", () -> {
+            Map<String, List<String>> m = Map.of(
+                "alice", List.of("G1", "G2", "G3")
+            );
+            List<Ace> aces = List.of(
+                allow("G1", "WRITE"),
+                allow("G2", "WRITE"),
+                deny("G3", "WRITE")
+            );
+            eq(Set.of(), EffectiveAccess.resolve("alice", m, aces));
+        });
+
+        check("user with no groups still gets direct allow", () -> {
+            List<Ace> aces = List.of(allow("alice", "READ"));
+            eq(Set.of("READ"), EffectiveAccess.resolve("alice", Map.of(), aces));
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+record Ace(String principal, String permission, boolean allow) {}
+
+class EffectiveAccess {
+    static Set<String> resolve(String user, Map<String, List<String>> membership, List<Ace> aces) {
+        Set<String> principals = new HashSet<>();
+        Deque<String> queue = new ArrayDeque<>();
+        principals.add(user);
+        queue.add(user);
+        while (!queue.isEmpty()) {
+            String cur = queue.poll();
+            for (String parent : membership.getOrDefault(cur, Collections.emptyList())) {
+                if (principals.add(parent)) {
+                    queue.add(parent);
+                }
+            }
+        }
+        Set<String> allow = new HashSet<>();
+        Set<String> deny = new HashSet<>();
+        for (Ace a : aces) {
+            if (!principals.contains(a.principal())) continue;
+            if (a.allow()) allow.add(a.permission());
+            else deny.add(a.permission());
+        }
+        allow.removeAll(deny);
+        return allow;
+    }
+}`,
+      hints: [
+        'Dùng BFS với hàng đợi và tập visited: bắt đầu từ user, lần lượt thêm mọi nhóm cha từ membership.',
+        'Chỉ thêm group vào hàng đợi khi tập visited chưa có nó (Set.add trả về false nếu đã tồn tại).',
+        'Sau khi có tập principal hiệu lực, gom permission của các ACE Allow khớp vào một Set, các ACE Deny khớp vào Set khác rồi removeAll.'
+      ],
+      explain: `Điểm cốt lõi là **bao đóng bắc cầu** (transitive closure) của quan hệ thành viên nhóm: user → nhóm trực tiếp → nhóm của nhóm → ...; tập visited vừa tránh lặp vô hạn khi có vòng, vừa tránh thêm trùng. Duyệt bằng BFS/DFS đều được, nhưng BFS dùng hàng đợi tránh stack overflow nếu chuỗi nhóm dài.
+
+Lỗi hay gặp:
+- Duyệt đệ quy không có visited: gặp vòng A ↔ B là treo chương trình hoặc tràn stack.
+- Quên user không nằm trong {{membership}}: phải luôn coi user là principal hiệu lực để ACE gán trực tiếp cho user vẫn có tác dụng.
+- Cộng quyền sai cách: gộp Allow và Deny vào cùng một Set rồi trả về, hoặc để Deny bị Allow "ghi đè" tùy thứ tự duyệt. Phải luôn loại permission có trong tập Deny.
+- Deny của nhóm không khớp token (không liên quan) vẫn bị áp: chỉ xét ACE có principal trong tập hiệu lực.
+
+Trong AD thật, token còn chứa quyền đặc biệt và SIDHistory, ACL có ACE kế thừa và ACE theo loại object; bài tập mô phỏng đúng phần lõi: cộng dồn Allow, Deny thắng Allow, lan truyền nhóm có chống vòng. Sau khi thay đổi nhóm, nhớ rằng user phải đăng nhập lại mới có token mới.`,
+    },
+    {
+      title: 'SmbAcl.effective: quyền hiệu lực qua mạng là phép giao share và NTFS',
+      prompt: `Một user truy cập thư mục trên file server Windows qua SMB (ví dụ {{HU-CAU\\fs01\\Finance}}). Quyền hiệu lực phụ thuộc cả share permission và NTFS permission.
+
+Viết {{SmbAcl.effective(boolean viaNetwork, String share, String ntfs)}} trả về một chuỗi mức quyền: {{"NONE"}}, {{"READ"}}, {{"CHANGE"}} hoặc {{"FULL"}}.
+
+Quy đổi mức (số càng lớn càng mạnh):
+- share: {{"NONE"}} = 0, {{"READ"}} = 1, {{"CHANGE"}} = 2, {{"FULL"}} = 3.
+- ntfs: {{"NONE"}} = 0, {{"READ"}} = 1, {{"MODIFY"}} = 2, {{"FULL"}} = 3.
+- Khi truy cập qua mạng (viaNetwork = true): mức hiệu lực = **min** của mức share và mức NTFS — quyền chặt hơn thắng.
+- Khi truy cập trực tiếp console/RDP (viaNetwork = false): share permission không áp dụng, chỉ dùng mức NTFS.
+- Trả về theo thang chung: 0 → NONE, 1 → READ, 2 → CHANGE, 3 → FULL (NTFS MODIFY ở mức 2 trả về CHANGE).
+
+Chuỗi đầu vào luôn là một trong các giá trị nêu trên.`,
+      starter: `import java.util.*;
+
+class SmbAcl {
+    static String effective(boolean viaNetwork, String share, String ntfs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+
+    public static void main(String[] args) {
+        check("network: share FULL + ntfs MODIFY -> CHANGE", () ->
+            eq("CHANGE", SmbAcl.effective(true, "FULL", "MODIFY")));
+        check("network: share READ + ntfs FULL -> READ", () ->
+            eq("READ", SmbAcl.effective(true, "READ", "FULL")));
+        check("network: share CHANGE + ntfs READ -> READ", () ->
+            eq("READ", SmbAcl.effective(true, "CHANGE", "READ")));
+        check("network: share FULL + ntfs NONE -> NONE", () ->
+            eq("NONE", SmbAcl.effective(true, "FULL", "NONE")));
+        check("network: share NONE + ntfs FULL -> NONE", () ->
+            eq("NONE", SmbAcl.effective(true, "NONE", "FULL")));
+        check("local access ignores share: share NONE + ntfs FULL -> FULL", () ->
+            eq("FULL", SmbAcl.effective(false, "NONE", "FULL")));
+        check("local access: share READ + ntfs MODIFY -> CHANGE", () ->
+            eq("CHANGE", SmbAcl.effective(false, "READ", "MODIFY")));
+        check("network: share CHANGE + ntfs FULL -> CHANGE", () ->
+            eq("CHANGE", SmbAcl.effective(true, "CHANGE", "FULL")));
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class SmbAcl {
+    static String effective(boolean viaNetwork, String share, String ntfs) {
+        int ntfsLevel = levelNtfs(ntfs);
+        int finalLevel = viaNetwork ? Math.min(levelShare(share), ntfsLevel) : ntfsLevel;
+        if (finalLevel <= 0) return "NONE";
+        if (finalLevel == 1) return "READ";
+        if (finalLevel == 2) return "CHANGE";
+        return "FULL";
+    }
+
+    private static int levelShare(String s) {
+        if ("FULL".equals(s)) return 3;
+        if ("CHANGE".equals(s)) return 2;
+        if ("READ".equals(s)) return 1;
+        return 0;
+    }
+
+    private static int levelNtfs(String s) {
+        if ("FULL".equals(s)) return 3;
+        if ("MODIFY".equals(s)) return 2;
+        if ("READ".equals(s)) return 1;
+        return 0;
+    }
+}`,
+      hints: [
+        'Viết hai hàm riêng quy đổi chuỗi share và NTFS sang số 0..3 trước; đừng so sánh chuỗi trực tiếp.',
+        'viaNetwork = true thì lấy Math.min(mức share, mức NTFS); viaNetwork = false thì chỉ lấy mức NTFS.',
+        'Một hàm quy đổi số chung về chuỗi NONE/READ/CHANGE/FULL.'
+      ],
+      explain: `Qua mạng SMB, quyền hiệu lực là **phần giao** của share permission (ba mức thô) và NTFS permission (chi tiết hơn), tức là mức chặt hơn. Truy cập local/RDP không đi qua SMB share nên chỉ kiểm tra NTFS. Vì NTFS có thêm mức Modify tương đương mức 2, ta quy cả hai về thang 0..3 rồi lấy min và đổi ngược về tên chung.
+
+Lỗi hay gặp: so sánh theo chuỗi (CHANGE < READ theo alphabet nhưng mạnh hơn), quên áp share khi truy cập qua mạng, hoặc cộng hai mức lại thay vì lấy min. Trong thực tế NTFS còn có các quyền chi tiết (Write Attributes, Delete subfolders, Take ownership) không biểu diễn đủ bằng bốn mức; khi thiết kế share bạn phải xem cả quyền đặc biệt nếu chúng được dùng. Cách kiểm tra trên Windows: tab Effective access cho NTFS, Get-SmbShareAccess cho share, và luôn thử từ máy client qua UNC để thấy đúng trải nghiệm người dùng.`,
+    }
+  ],
+  check: [
+    {
+      q: 'User là thành viên của nhiều nhóm lồng nhau, mỗi nhóm có ACE Allow khác nhau và một nhóm có ACE Deny Write. Quyền Write của user thế nào?',
+      options: [
+        'Được phép vì có nhiều Allow hơn Deny',
+        'Được phép nếu Allow là explicit còn Deny là inherited',
+        'Bị từ chối vì bất kỳ Deny nào khớp token đều thắng mọi Allow',
+        'Tùy thứ tự ACE trong tab Security'
+      ],
+      answer: 2,
+      explain: 'Windows luôn xử lý Deny trước Allow: chỉ cần một ACE Deny khớp token (kể cả Deny kế thừa) là quyền đó bị từ chối, không phụ thuộc số lượng Allow hay thứ tự hiển thị.'
+    },
+    {
+      q: 'Share permission là Read, NTFS permission là Full Control. User mở thư mục qua mạng UNC. Quyền hiệu lực là gì?',
+      options: [
+        'Full Control vì NTFS chi tiết hơn share',
+        'Read vì qua mạng quyền hiệu lực là mức chặt hơn giữa share và NTFS',
+        'Read + Full Control cộng lại thành Full Control',
+        'Không truy cập được vì hai lớp phải giống nhau'
+      ],
+      answer: 1,
+      explain: 'Qua SMB, quyền hiệu lực là giao (min) của share và NTFS; share Read giới hạn còn Read dù NTFS cho Full Control. Nếu user ngồi trực tiếp trên server thì share không áp dụng và sẽ có Full Control.'
+    },
+    {
+      q: 'Một ACE Deny Write được kế thừa từ thư mục cha, trên file có ACE Allow Write đặt trực tiếp cho nhóm của user. User có ghi được file không?',
+      options: [
+        'Không, Deny kế thừa vẫn thắng Allow đặt trực tiếp',
+        'Có, vì Allow đặt trực tiếp mạnh hơn ACE kế thừa',
+        'Có, vì kế thừa chỉ là gợi ý',
+        'Chỉ khi user là chủ sở hữu file'
+      ],
+      answer: 0,
+      explain: 'Deny luôn thắng Allow bất kể Allow là explicit hay inherited. Muốn ghi được phải gỡ user khỏi nhóm bị Deny hoặc sửa ACE Deny, thêm Allow khác không giúp.'
+    },
+    {
+      q: 'AGDLP là quy tắc sắp xếp nhóm nào sau đây?',
+      options: [
+        'Permissions → Domain Local → Global → Accounts',
+        'Accounts → Domain Local → Global → Permissions',
+        'Global → Accounts → Permissions → Domain Local',
+        'Accounts → Global groups → Domain Local groups → Permissions'
+      ],
+      answer: 3,
+      explain: 'AGDLP: Accounts (user) vào Global groups, Global lồng vào Domain Local groups, rồi Permissions (ACL) gán cho Domain Local. Nhờ vậy ACL ổn định khi nhân sự thay đổi và dễ audit.'
+    }
+  ],
+  related: ['sysadmin-021', 'sysadmin-017', 'devops-065'],
+  tags: ['Active Directory', 'group nesting', 'AGDLP', 'NTFS', 'share permission', 'Deny', 'ACL'],
+  refs: [
+    {
+      type: 'doc',
+      title: 'Microsoft Learn — Active Directory security groups',
+      url: 'https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-groups'
+    },
+    {
+      type: 'doc',
+      title: 'Microsoft Learn — Active Directory security principals',
+      url: 'https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-principals'
+    },
+    {
+      type: 'doc',
+      title: 'Microsoft Learn — Access control lists (Windows)',
+      url: 'https://learn.microsoft.com/en-us/windows/win32/secauthz/access-control-lists'
+    }
+  ]
+},
+{
+  id: 'lesson-sysadmin-011',
+  track: 'sysadmin',
+  order: 11,
+  title: 'Chứng chỉ TLS: chuỗi tin cậy, SAN, wildcard, ACME và giám sát hết hạn',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Giải thích chuỗi tin cậy leaf → intermediate → root và vì sao thiếu intermediate gây lỗi',
+    'Phân biệt CN và SAN, quy tắc wildcard, vì sao wildcard cần DNS-01',
+    'Giải thích ACME (Let\'s Encrypt), loại challenge và quy trình renew tự động',
+    'Thiết kế giám sát hết hạn chứng chỉ: probe đúng SNI, nhiều hostname, múi giờ, kênh cảnh báo, dead man\'s switch'
+  ],
+  body: `### Chứng chỉ TLS là gì và vì sao hết hạn lại thành sự cố
+
+**Tóm tắt:** Một chứng chỉ **TLS** (X.509 certificate) là văn bản số được CA ký, gắn một **tên miền** (hoặc nhiều tên trong SAN) với một **public key**; client dùng chứng chỉ để xác thực server rồi thiết lập kênh mã hoá. Chứng chỉ có **thời hạn (validity)**, khi hết hạn trình duyệt, Java, curl, load balancer... đều từ chối kết nối. Vì vậy vận hành phải hiểu chuỗi tin cậy, cách cấp qua **ACME** (Let\'s Encrypt) và **giám sát hết hạn** đúng cách (đúng SNI, mọi hostname, múi giờ UTC, cảnh báo có người trực, kiểm tra cả job gia hạn).
+
+Khi bạn mở {{https://api.hu-cau.vn}}, trước khi trao đổi dữ liệu, client (trình duyệt, Java HttpClient, curl) nhận chứng chỉ từ server và kiểm tra: chứng chỉ có hợp lệ về thời gian không, có được ký bởi chuỗi CA mà máy mình tin cậy không, tên miền mình đang gọi có nằm trong chứng chỉ không, chứng chỉ có bị thu hồi không (nếu client kiểm tra). Chỉ cần một điều sai là kết nối bị dừng. Hết hạn là sự cố kinh điển vì nó **xảy ra đúng giờ đã biết trước** nhưng vẫn làm sập API, vì thời điểm hết hạn nằm trong file/cấu hình chứ không ai theo dõi, hoặc job gia hạn âm thầm thất bại.
+
+### X.509 certificate gồm những gì
+
+| Trường | Ý nghĩa | Ghi chú vận hành |
+|---|---|---|
+| **Subject** | Tên chủ thể (thường là CN, tên miền) | Từ vài năm gần đây trình duyệt **không dùng CN** để khớp tên miền nữa, phải dùng SAN |
+| **Issuer** | CA đã ký chứng chỉ | Phải khớp CA trong chuỗi tin cậy; sai issuer là do thiếu intermediate hoặc CA lạ |
+| **Validity** | notBefore / notAfter | Thời gian **UTC**; đây là mốc gây sự cố hết hạn |
+| **Public key** | Khoá công khai của server (RSA/ECDSA) | Kích thước, thuật toán; ECDSA phổ biến hơn vì nhẹ |
+| **SAN** (subjectAltName) | Danh sách tên miền và/hoặc IP hợp lệ | Nơi client thực sự đối chiếu hostname; chứng chỉ multi-domain/wildcard thể hiện ở đây |
+| **EKU** (extendedKeyUsage) | Mục đích sử dụng: serverAuth, clientAuth... | Thiếu serverAuth có thể bị từ chối dù chuỗi đúng |
+| **BasicConstraints** | CA:TRUE/FALSE, pathLenConstraint | Chứng chỉ leaf phải CA:FALSE; intermediate CA chịu giới hạn độ sâu |
+| **Serial number** | Số hiệu duy nhất trong CA | Dùng để theo dõi, thu hồi |
+| **Chữ ký của CA** | Xác nhận CA đã ký nội dung chứng chỉ | Verify bằng public key của CA cha |
+
+### Chuỗi tin cậy: leaf, intermediate, root và trust store
+
+Chứng chỉ thực tế hầu như không được ký trực tiếp bởi root CA mà qua trung gian:
+
+~~~text
+Root CA (tự ký, nằm trong trust store của OS/browser/Java)
+  └─ Intermediate CA (CA trung gian, ký bởi root)
+       └─ Leaf certificate (chứng chỉ của api.hu-cau.vn)
+~~~
+
+- **Leaf** là chứng chỉ server gửi khi bắt tay TLS.
+- **Intermediate** phải được server gửi kèm (file **fullchain** gồm leaf + intermediate) để client nối được từ leaf lên root.
+- **Root** đã có sẵn trong **trust store** của client: Linux dùng bộ CA của hệ điều hành ({{ca-certificates}}, thường ở {{/etc/ssl/certs}}), trình duyệt có store riêng, Java có {{cacerts}} trong thư mục JDK ({{$JAVA_HOME/lib/security/cacerts}}, mật khẩu mặc định {{changeit}}), Windows có Windows Certificate Store.
+
+Nếu server chỉ gửi leaf mà thiếu intermediate, client có thể nối qua cache hoặc AIA fetching (tải intermediate từ URL trong chứng chỉ) nên lỗi hay xuất hiện lúc test bằng trình duyệt nhưng **Java/curl/openssl báo lỗi**:
+
+~~~text
+curl: (60) SSL certificate problem: unable to get local issuer certificate
+Java: javax.net.ssl.SSLHandshakeException: PKIX path building failed: sun.security.provider.certpath.SunCertPathBuilderException: unable to find valid certification path to requested target
+~~~
+
+Cách sửa phổ biến: cấu hình nginx/HAProxy/LB dùng file **fullchain** (ví dụ {{fullchain.pem}}) chứ không dùng {{cert.pem}} đơn lẻ. Với CA nội bộ (internal CA, ví dụ AD CS của công ty), root/intermediate nội bộ phải được cài vào trust store của các client gọi tới (đặc biệt Java app server và container).
+
+**Thu hồi chứng chỉ (revocation)**: khi lộ private key hoặc chứng chỉ bị cấp sai, CA công bố trong **CRL** (danh sách hàng loạt) hoặc trả lời **OCSP** (truy vấn từng chứng chỉ). Nhiều client coi OCSP không bắt buộc vì làm chậm kết nối; bạn cũng nên dùng **OCSP stapling** để server đính sẵn phản hồi OCSP trong handshake. Thực tế phòng ngừa chính vẫn là giữ private key an toàn và chứng chỉ ngắn hạn.
+
+### SAN vs CN và quy tắc wildcard
+
+Client hiện đại đối chiếu hostname với **SAN**, không còn dùng **CN** (và nhiều CA hiện đại yêu cầu SAN bắt buộc). Ví dụ chứng chỉ cho {{api.hu-cau.vn}} phải có SAN: {{DNS:api.hu-cau.vn}}, có thể thêm {{DNS:hu-cau.vn}} hoặc IP {{IP:203.0.113.10}} nếu gọi theo IP. Gọi bằng IP mà SAN không có IP Address thì lỗi {{hostname mismatch}}.
+
+**Wildcard** có quy tắc chặt hơn nhiều người tưởng. Một wildcard {{*.hu-cau.vn}} khớp:
+
+| Hostname ví dụ | Khớp {{*.hu-cau.vn}}? | Lý do |
+|---|---|---|
+| {{api.hu-cau.vn}} | Có | Đúng một nhãn thay cho dấu * |
+| {{www.hu-cau.vn}} | Có | Đúng một nhãn |
+| {{hu-cau.vn}} | Không | Wildcard không khớp apex (nhiều tên miền), phải thêm SAN {{hu-cau.vn}} riêng |
+| {{a.b.hu-cau.vn}} | Không | Wildcard chỉ thay **một nhãn**, không khớp nhiều nhãn |
+| {{api.hu-cau.vn.evil.com}} | Không | Phải khớp toàn bộ tên miền, không so kiểu "chứa" |
+| {{*.vn}} | Không | Không được cấp wildcard cho public suffix |
+
+Một wildcard cũng **không khớp** chính chuỗi {{*.hu-cau.vn}} theo nghĩa literal; client phải chuẩn hoá chữ thường và bỏ dấu chấm cuối (FQDN). Giá trị wildcard tốt cho subdomain mới thêm nhanh, nhưng **một private key dùng chung cho mọi subdomain** nên rủi ro lớn hơn; nhiều tổ chức chỉ dùng wildcard nội bộ hoặc rất hạn chế. Với tên miền lộ lọt như {{*.hu-cau.vn}} bị lộ key, kẻ xấu có thể giả mạo bất kỳ subdomain nào.
+
+### Loại CA và ACME (Let's Encrypt)
+
+- **DV (Domain Validation)**: CA chỉ xác minh bạn kiểm soát tên miền; phổ biến cho web, cấp tự động.
+- **OV (Organization Validation)**: CA xác minh pháp nhân tổ chức; danh tiếng cao hơn trong một số ngữ cảnh B2B.
+- **EV (Extended Validation)**: kiểm tra chặt hơn; thanh địa chỉ của trình duyệt không còn hiển thị tên công ty như trước nên giá trị chủ yếu là chính sách/quy định.
+- **Internal CA**: tự vận hành (AD CS, HashiCorp Vault PKI...), không tin cậy công khai, phải phân phối root vào trust store các client nội bộ.
+
+**ACME** (Automatic Certificate Management Environment, RFC 8555) là giao thức chuẩn để CA công cộng (Let's Encrypt, ZeroSSL, Google Trust Services...) tự động cấp và gia hạn chứng chỉ DV. Client ACME (certbot, acme.sh, lego, cert-manager trên Kubernetes, Caddy built-in) tạo tài khoản, tạo khoá riêng, gửi CSR, chứng minh kiểm soát tên miền qua **challenge**, nhận chứng chỉ và tự renew.
+
+| Challenge | Cách chứng minh | Dùng khi | Hạn chế |
+|---|---|---|---|
+| **HTTP-01** | Client đặt file tại {{http://domain/.well-known/acme-challenge/...}}, CA gọi HTTP port 80 vào | Web cơ bản, đơn giản | Phải mở port 80 ra Internet (hoặc redirect đúng), không cấp được wildcard |
+| **DNS-01** | Client tạo bản ghi TXT {{_acme-challenge.domain}} qua API DNS provider | **Wildcard bắt buộc dùng DNS-01**; cấp được cả khi server nội bộ không mở port | Cần API token/quyền sửa DNS, chờ DNS propagate (TTL) |
+| **TLS-ALPN-01** | CA kết nối TLS port 443 với ALPN acme-tls/1 | Khi chỉ có 443, không muốn mở 80 | Ít được dùng hơn, không hỗ trợ wildcard phổ biến |
+
+~~~text
+# Gia hạn / cấp mới bằng certbot cho web nginx
+certbot --nginx -d api.hu-cau.vn -d www.hu-cau.vn
+
+# Kiểm tra giả lập việc renew (không thay đổi file thật)
+certbot renew --dry-run
+
+# Xem trạng thái các chứng chỉ certbot đang quản lý
+certbot certificates
+~~~
+
+Let's Encrypt cấp chứng chỉ **90 ngày**, client nên tự renew khi còn khoảng 30 ngày và chạy định kỳ (cron/systemd timer 2 lần/ngày để có nhiều cơ hội nếu lỗi tạm thời). Quy định **CA/B Forum SC-081** đang rút ngắn thời hạn tối đa: chứng chỉ công cộng tối đa **398 ngày** trước 15/03/2026, **200 ngày** từ 15/03/2026, **100 ngày** từ 15/03/2027, **47 ngày** từ 15/03/2029 (thời hạn tái sử dụng DCV cũng giảm tương ứng 200/100/10 ngày). Xu hướng là **tự động hoá gia hạn càng ngày càng bắt buộc**: chứng chỉ 47 ngày mà gia hạn bằng tay là bất khả thi.
+
+Sau khi có chứng chỉ mới, **phải reload/restart đúng tất cả điểm kết thúc TLS** đang nạp file cũ: nginx, HAProxy, Load Balancer (đôi khi phải upload lên ACM/ALB), ingress controller, API gateway. Nếu chỉ reload nginx mà quên LB phía trước đang giữ chứng chỉ cũ thì người dùng vẫn gặp cảnh báo; nếu dùng LB kết thúc TLS và backend nội bộ TLS nữa thì phải kiểm cả hai chặng. Với cert trong Kubernetes, **cert-manager** tự cập nhật Secret và controller (ingress) reload theo dõi Secret để nạp lại.
+
+### Giám sát hết hạn chứng chỉ đúng cách
+
+Đừng dựa vào cảm giác "chắc certbot vẫn chạy". Bốn nguyên tắc:
+
+1. **Probe đúng endpoint thật mà user gọi**, kèm **SNI** đúng hostname và kiểm tra **từ bên ngoài** (multi-region nếu có). Ai cũng từng thấy probe {{https://203.0.113.10}} báo ổn vì nhận được cert mặc định của server, trong khi gọi {{api.hu-cau.vn}} lại nhận chứng chỉ hết hạn khác. Công cụ kinh điển là **blackbox_exporter** của Prometheus với module HTTP/S cho phép cấu hình SNI, hoặc probe script gọi {{openssl s_client -servername}} từ nhiều điểm.
+2. **Kiểm tra mọi hostname trong SAN/wildcard** và mọi chứng chỉ trên đường đi (LB, ingress, backend) — không chỉ hostname chính.
+3. **Cảnh báo trước đủ lâu và có người trực**: ví dụ WARNING ở 30 ngày, CRITICAL ở 14 ngày và 7 ngày, EXPIRED ngay lập tức; cảnh báo gửi vào kênh on-call có người chịu trách nhiệm, không phải một email ít ai đọc.
+4. **Giám sát cả job gia hạn (dead man's switch)**: cert còn 29 ngày nhưng job renew đã chết âm thầm thì báo động trước khi hết hạn. Ví dụ Pushgateway/cron monitoring, hoặc probe kiểm tra "lần chạy renew thành công cuối cùng" không quá 24 giờ. Đừng chỉ dựa vào output của cron vì cron không gửi mail nếu bạn quên cấu hình MAILTO/redirect.
+
+Lệnh kiểm tra nhanh bằng OpenSSL (Linux/macOS/WSL):
+
+~~~bash
+# Lấy chứng chỉ server đang phục vụ đúng hostname (có SNI) và xem thông tin
+echo | openssl s_client -connect api.hu-cau.vn:443 -servername api.hu-cau.vn 2>/dev/null \
+  | openssl x509 -noout -subject -issuer -dates -ext subjectAltName
+
+# Kiểm tra còn ít nhất 14 ngày không (exit code khác 0 nếu sắp hết hạn)
+openssl x509 -in /etc/letsencrypt/live/api.hu-cau.vn/cert.pem -noout -checkend $((14*86400))
+~~~
+
+PromQL gợi ý khi dùng blackbox_exporter:
+
+~~~text
+(probe_ssl_earliest_cert_expiry{job="blackbox-https"} - time()) < 14 * 86400
+~~~
+
+Lưu ý ngưỡng 14 ngày ở trên áp cho chứng chỉ 90 ngày; khi ngày hết hạn bị đẩy lên 100/47 ngày (SC-081), ngưỡng cảnh báo phải điều chỉnh theo chu kỳ renew thực tế để không báo động quá sớm hoặc quá muộn.
+
+~~~flow
+title: Client kiểm tra chứng chỉ api.hu-cau.vn
+dir: TB
+client[Client gọi https] -> server[TLS server:443]
+server -> client: leaf + intermediate
+client -> san{SAN khớp hostname?}
+san -> fail[Handshake fail]: không
+san -> chain{Ký bởi CA trong trust store?}: có
+chain -> fail: không
+chain -> time{Nằm trong notBefore..notAfter?}: có
+time -> fail: không
+time -> ok[Trao đổi khoá, kết nối HTTPS]: có
+~~~
+
+### Ví dụ đời thực (HƯ CẤU)
+
+HƯ CẤU dùng chứng chỉ wildcard {{*.hu-cau.vn}} cấp qua Let's Encrypt, dùng DNS-01 với token API của nhà cung cấp DNS lưu trong file của user {{certbot}} trên máy bastion, cấu hình nạp vào nginx và sau đó upload tay lên Load Balancer (chưa tự động hoá bước upload).
+
+Ngày 05/01/2027, bộ phận security xoá token DNS cũ và tạo token mới, nhưng quên cập nhật file credential trên bastion. Job certbot renew chạy hằng ngày vẫn có exit code 0 ở một số lần vì cert còn hạn nên certbot **bỏ qua** việc renew khi chưa tới ngưỡng (mặc định renew khi còn 30 ngày); không ai để ý. Đến 10:00 UTC ngày 15/01/2027 (17:00 giờ Việt Nam), chứng chỉ hết hạn. Các API trên {{api.hu-cau.vn}} bắt đầu lỗi kết nối từ Java client ({{PKIX path building failed}}) và trình duyệt người dùng báo "Your connection is not private". Probe giám sát cũ chỉ kiểm tra {{https://203.0.113.10}} **không SNI** nên mỗi ngày nhận chứng chỉ mặc định của server (do SNI mặc định) có hạn đến 28/02/2027 và không hề cảnh báo.
+
+Điều tra: {{openssl s_client -connect api.hu-cau.vn:443 -servername api.hu-cau.vn}} cho thấy cert hết hạn 10:00 UTC; {{certbot renew --dry-run}} báo lỗi xác thực DNS; xem log cron thấy job renew thất bại từ 05/01 nhưng mail báo lỗi gửi vào hộp thư chung không ai đọc. Xử lý: tạo token DNS tạm, cập nhật credential, chạy {{certbot renew --force-renewal}}, reload nginx, upload cert mới lên LB, xác minh lại. Tổng thời gian từ lúc phát hiện đến khi phục vụ ổn định khoảng 22 phút. Hành động khắc phục: (1) đổi probe blackbox sang kiểm tra đúng hostname kèm SNI cho mọi hostname trong SAN, cảnh báo WARNING 30 ngày / CRITICAL 14 ngày / 7 ngày; (2) thêm giám sát "renew thành công gần nhất" và cảnh báo khi job thất bại; (3) chuyển bước upload lên LB vào pipeline tự động và kiểm chứng lại bằng probe SNI sau khi triển khai; (4) ghi credential token vào vault, không lưu file trên bastion.
+
+### Lỗi hay gặp
+
+1. **Dùng cert.pem thay vì fullchain.pem** trên nginx/LB: trình duyệt có thể chấp nhận nhờ cache, nhưng Java/curl/API gateway báo lỗi chuỗi tin cậy.
+2. **Probe không SNI hoặc chỉ probe 1 hostname**: nhận nhầm chứng chỉ mặc định hoặc bỏ sót subdomain hết hạn.
+3. **Chỉ cảnh báo 1 mốc quá muộn** (ví dụ 3 ngày) hoặc gửi email không ai đọc: không kịp xoay token/credential.
+4. **Quên reload mọi điểm TLS sau renew** (nginx xong nhưng quên LB/ingress/backend).
+5. **Cho rằng wildcard khớp apex hoặc nhiều nhãn**: {{*.hu-cau.vn}} không khớp {{hu-cau.vn}} hay {{a.b.hu-cau.vn}}; phải thêm SAN.
+6. **Không giám sát job renew**: certbot/acme.sh thất bại âm thầm; cron không mail vì quên MAILTO hoặc output rỗng khi lỗi chưa tới ngưỡng renew.
+7. **Lưu private key/token DNS quá rộng quyền** trên máy không ai theo dõi; lộ key wildcard ảnh hưởng mọi subdomain.
+8. **Quên kiểm tra múi giờ/UTC**: cảnh báo tính ngày theo giờ địa phương hoặc thời điểm hiển thị khác UTC gây hiểu nhầm hạn 1 ngày.
+9. **Gia hạn bằng tay vì "còn 3 tháng"**: với SC-081 chu kỳ rút còn 100 rồi 47 ngày, cách làm tay sẽ vỡ.
+
+### Trả lời mẫu khi phỏng vấn
+
+Em hiểu chứng chỉ TLS là chứng chỉ X.509 do CA ký, gồm public key nhưng quan trọng là thời hạn, chuỗi tin cậy và SAN. Server phải gửi leaf kèm intermediate; client nối lên root trong trust store của OS/browser/Java, thiếu intermediate là lỗi PKIX path building failed dù trình duyệt đôi khi che được. Client hiện đại khớp hostname với SAN, không dùng CN; wildcard kiểu *.hu-cau.vn chỉ thay đúng một nhãn nên không khớp apex hay hai nhãn, và muốn cấp wildcard thì ACME phải dùng DNS-01 vì HTTP-01 không cấp wildcard được. Cấp tự động bằng ACME qua certbot, rồi sau khi renew phải reload tất cả điểm TLS như nginx và LB. Giám sát em probe đúng hostname kèm SNI từ bên ngoài, kiểm tra mọi hostname trong SAN, cảnh báo theo ngưỡng 30/14/7 ngày theo UTC, gửi kênh on-call có người trực, và có dead man's switch cho job renew vì thất bại âm thầm là nguyên nhân phổ biến nhất. Gần đây CA/B SC-081 rút hạn tối đa xuống 200, 100 rồi 47 ngày nên tự động hoá là bắt buộc.
+
+### Liên hệ phỏng vấn
+
+Câu hỏi tiếp theo thường là: khác nhau HTTP-01/DNS-01/TLS-ALPN-01, vì sao thiếu intermediate lại lỗi, wildcard khớp được tên nào, cách xử lý cert trong Kubernetes (cert-manager), OCSP stapling, và ca thực tế "probe xanh mà user vẫn lỗi cert" (gợi ý: SNI, probe đúng module, LB giữ cert cũ). Hai bài tập dưới đây mô phỏng đúng hai lỗi hay gặp nhất: khớp hostname theo quy tắc SAN/wildcard và giám sát hạn chứng chỉ cho nhiều hostname.
+
+> Senior tip: Hãy viết một bài test "chứng chỉ còn hạn ít nhất N ngày" chạy từ mỗi vùng mạng thật và thử tay lệnh {{openssl s_client ... -servername}} cho từng hostname sau mỗi lần triển khai. Đừng tin cảnh báo cảm tính; hãy tin phép đo từ client thật.
+`,
+  exercises: [
+    {
+      title: 'CertHostnames.matches: khớp hostname với SAN và wildcard một nhãn',
+      prompt: `Viết {{CertHostnames.matches(String hostname, String san)}} trả về {{boolean}} cho biết hostname có khớp một giá trị SAN hay không.
+
+Quy tắc:
+- Chuẩn hoá cả hai về **chữ thường**, bỏ **một dấu chấm cuối cùng** nếu có (ví dụ {{"API.hu-cau.vn."}} thành {{"api.hu-cau.vn"}}).
+- Nếu một trong hai rỗng sau chuẩn hoá thì trả về {{false}}.
+- Nếu {{hostname}} bắt đầu bằng {{"*"}} thì trả về {{false}} (hostname gọi thực tế không được là wildcard).
+- Nếu {{san}} **không** bắt đầu bằng {{"*."}} thì khớp khi hai chuỗi bằng nhau.
+- Nếu {{san}} bắt đầu bằng {{"*."}}: phần hậu tố là {{san.substring(2)}}; hostname khớp khi nó kết thúc bằng {{"." + hậu tố}} và phần trước dấu chấm đó (prefix) **không rỗng** và **không chứa dấu chấm** (wildcard chỉ thay đúng một nhãn). Ví dụ {{*.hu-cau.vn}} khớp {{api.hu-cau.vn}}, không khớp {{hu-cau.vn}} hay {{a.b.hu-cau.vn}}.
+- Không được chỉ dùng {{endsWith}} thô: {{api.hu-cau.vn.evil.com}} không khớp {{*.hu-cau.vn}} và {{x.hu-cau.vn}} không khớp {{hu-cau.vn}}.`,
+      starter: `import java.util.*;
+
+class CertHostnames {
+    static boolean matches(String hostname, String san) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+
+    public static void main(String[] args) {
+        check("exact match", () ->
+            eq(true, CertHostnames.matches("api.hu-cau.vn", "api.hu-cau.vn")));
+        check("wildcard matches one label", () ->
+            eq(true, CertHostnames.matches("www.hu-cau.vn", "*.hu-cau.vn")));
+        check("wildcard does not match two labels", () ->
+            eq(false, CertHostnames.matches("a.b.hu-cau.vn", "*.hu-cau.vn")));
+        check("wildcard does not match apex", () ->
+            eq(false, CertHostnames.matches("hu-cau.vn", "*.hu-cau.vn")));
+        check("case-insensitive and trailing dot", () ->
+            eq(true, CertHostnames.matches("API.HU-CAU.VN.", "*.hu-cau.vn")));
+        check("literal wildcard hostname is rejected", () ->
+            eq(false, CertHostnames.matches("*.hu-cau.vn", "*.hu-cau.vn")));
+        check("different hostname does not match", () ->
+            eq(false, CertHostnames.matches("api.other.vn", "api.hu-cau.vn")));
+        check("suffix trick is rejected", () ->
+            eq(false, CertHostnames.matches("api.hu-cau.vn.evil.com", "*.hu-cau.vn")));
+        check("empty inputs are false", () -> {
+            eq(false, CertHostnames.matches("", "*.hu-cau.vn"));
+            eq(false, CertHostnames.matches("api.hu-cau.vn", ""));
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class CertHostnames {
+    static boolean matches(String hostname, String san) {
+        String h = normalize(hostname);
+        String s = normalize(san);
+        if (h.isEmpty() || s.isEmpty()) return false;
+        if (h.startsWith("*")) return false;
+        if (!s.startsWith("*.")) return h.equals(s);
+        String suffix = s.substring(2);
+        if (suffix.isEmpty()) return false;
+        String dotSuffix = "." + suffix;
+        if (!h.endsWith(dotSuffix)) return false;
+        String prefix = h.substring(0, h.length() - dotSuffix.length());
+        return !prefix.isEmpty() && prefix.indexOf('.') < 0;
+    }
+
+    private static String normalize(String v) {
+        String x = v.toLowerCase(Locale.ROOT);
+        if (x.endsWith(".")) x = x.substring(0, x.length() - 1);
+        return x;
+    }
+}`,
+      hints: [
+        'Viết hàm normalize: toLowerCase(Locale.ROOT), bỏ một dấu chấm cuối, kiểm tra rỗng.',
+        'Với SAN wildcard, tách hậu tố sau "*.", rồi kiểm tra hostname kết thúc bằng "." + hậu tố; phần còn lại (prefix) phải không rỗng và không chứa dấu chấm.',
+        'Đừng quên trả về false khi hostname bắt đầu bằng dấu hoa thị.'
+      ],
+      explain: `Đây là phiên bản lõi của quy tắc RFC 6125 cho wildcard một nhãn. Điểm hay sai là dùng {{endsWith}} thô hoặc lấy {{indexOf("*")}}: {{api.hu-cau.vn.evil.com}} không kết thúc bằng {{.hu-cau.vn}} nên {{endsWith}} cho false, nhưng {{x.hu-cau.vn}} kết thúc đúng mà wildcard chỉ được thay một nhãn và phải có ít nhất một nhãn trước hậu tố. Kiểm tra prefix không rỗng cũng loại trường hợp hostname đúng bằng hậu tố (apex).
+
+Các lỗi hay gặp khác: quên chuẩn hoá chữ hoa và dấu chấm cuối (FQDN); so khớp CN thay vì SAN; cho phép hostname bắt đầu bằng {{*}} làm input rác khớp nhầm; wildcard {{*.}} hoặc rỗng sau {{*.}} phải trả false. Trong thực tế còn có wildcard nhiều tầng (không được CA công cộng cấp), IDN/punycode phải chuẩn hoá trước khi so, và IP SAN so theo địa chỉ IP chứ không qua hàm này.`,
+    },
+    {
+      title: 'CertMonitor.audit: trạng thái hết hạn chứng chỉ theo hostname với Clock cố định',
+      prompt: `Viết {{CertMonitor.audit(certs, hosts, clock, warnDays, critDays)}} trả về {{Map<String, String>}} ánh xạ từng hostname (đúng thứ tự trong {{hosts}}) sang mức trạng thái: {{"OK"}}, {{"WARNING"}}, {{"CRITICAL"}}, {{"EXPIRED"}}, {{"NO_CERT"}}.
+
+Đầu vào:
+- {{certs}}: danh sách {{CertInfo(name, notAfter, sans)}}; {{notAfter}} là {{Instant}}; {{sans}} là danh sách SAN (có thể chứa wildcard {{*.domain}}).
+- {{hosts}}: danh sách hostname cần kiểm tra.
+- {{clock}}: nguồn thời gian ({{java.time.Clock}}); dùng {{Instant now = clock.instant()}}.
+- {{warnDays}}, {{critDays}}: ngưỡng cảnh báo và ngưỡng nghiêm trọng (số ngày).
+
+Quy tắc cho mỗi hostname:
+1. Chọn trong {{certs}} những chứng chỉ có ít nhất một SAN khớp hostname theo đúng quy tắc của bài trước (chuẩn hoá chữ thường, bỏ dấu chấm cuối, wildcard một nhãn; hostname bắt đầu bằng {{*}} không khớp).
+2. Không có chứng chỉ nào khớp → {{"NO_CERT"}}.
+3. Nếu có nhiều chứng chỉ khớp, chọn chứng chỉ có {{notAfter}} **sớm nhất** (hết hạn sớm nhất là rủi ro cao nhất).
+4. Với chứng chỉ được chọn:
+   - Nếu {{!now.isBefore(notAfter)}} (now >= notAfter) → {{"EXPIRED"}}.
+   - Ngược lại tính {{daysLeft = Math.floorDiv(Duration.between(now, notAfter).getSeconds(), 86400L)}} (số ngày trọn vẹn còn lại).
+   - Nếu {{daysLeft <= critDays}} → {{"CRITICAL"}}.
+   - Nếu {{daysLeft <= warnDays}} → {{"WARNING"}}.
+   - Còn lại → {{"OK"}}.
+
+Dùng {{LinkedHashMap}} để giữ thứ tự hostname.`,
+      starter: `import java.time.*;
+import java.util.*;
+
+record CertInfo(String name, Instant notAfter, List<String> sans) {}
+
+class CertMonitor {
+    static Map<String, String> audit(List<CertInfo> certs, List<String> hosts, Clock clock, int warnDays, int critDays) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.time.*;
+import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static Clock at(String iso) { return Clock.fixed(Instant.parse(iso), ZoneOffset.UTC); }
+    static CertInfo cert(String name, String expiry, String... sans) {
+        return new CertInfo(name, Instant.parse(expiry), List.of(sans));
+    }
+
+    public static void main(String[] args) {
+        Clock c = at("2027-01-01T00:00:00Z");
+        List<CertInfo> certs = List.of(
+            cert("cert-wildcard", "2027-01-20T00:00:00Z", "*.hu-cau.vn"),
+            cert("cert-pay", "2027-01-10T00:00:00Z", "pay.hu-cau.vn"),
+            cert("cert-apex", "2027-03-01T00:00:00Z", "hu-cau.vn"),
+            cert("cert-old", "2026-12-31T23:59:59Z", "legacy.hu-cau.vn"),
+            cert("cert-other", "2027-01-02T00:00:00Z", "api.other.vn")
+        );
+
+        check("full host list keeps order and levels", () -> {
+            List<String> hosts = List.of("www.hu-cau.vn", "pay.hu-cau.vn", "hu-cau.vn", "legacy.hu-cau.vn", "a.b.hu-cau.vn", "api.hu-cau.vn");
+            Map<String, String> r = CertMonitor.audit(certs, hosts, c, 30, 14);
+            eq(List.of("www.hu-cau.vn", "pay.hu-cau.vn", "hu-cau.vn", "legacy.hu-cau.vn", "a.b.hu-cau.vn", "api.hu-cau.vn"), new ArrayList<>(r.keySet()));
+            eq("WARNING", r.get("www.hu-cau.vn"));
+            eq("CRITICAL", r.get("pay.hu-cau.vn"));
+            eq("OK", r.get("hu-cau.vn"));
+            eq("EXPIRED", r.get("legacy.hu-cau.vn"));
+            eq("NO_CERT", r.get("a.b.hu-cau.vn"));
+            eq("WARNING", r.get("api.hu-cau.vn"));
+        });
+
+        check("earliest expiring matching cert wins", () -> {
+            List<CertInfo> cs = List.of(
+                cert("late", "2027-06-01T00:00:00Z", "api.hu-cau.vn"),
+                cert("early", "2027-01-05T00:00:00Z", "api.hu-cau.vn")
+            );
+            Map<String, String> r = CertMonitor.audit(cs, List.of("api.hu-cau.vn"), c, 30, 14);
+            eq("CRITICAL", r.get("api.hu-cau.vn"));
+        });
+
+        check("boundaries: 30 days WARNING, 31 days OK", () -> {
+            List<CertInfo> cs = List.of(
+                cert("d30", "2027-01-31T00:00:00Z", "a.hu-cau.vn"),
+                cert("d31", "2027-02-01T00:00:00Z", "b.hu-cau.vn")
+            );
+            Map<String, String> r = CertMonitor.audit(cs, List.of("a.hu-cau.vn", "b.hu-cau.vn"), c, 30, 14);
+            eq("WARNING", r.get("a.hu-cau.vn"));
+            eq("OK", r.get("b.hu-cau.vn"));
+        });
+
+        check("boundaries: 14 days CRITICAL, 15 days WARNING", () -> {
+            List<CertInfo> cs = List.of(
+                cert("d14", "2027-01-15T00:00:00Z", "a.hu-cau.vn"),
+                cert("d15", "2027-01-16T00:00:00Z", "b.hu-cau.vn")
+            );
+            Map<String, String> r = CertMonitor.audit(cs, List.of("a.hu-cau.vn", "b.hu-cau.vn"), c, 30, 14);
+            eq("CRITICAL", r.get("a.hu-cau.vn"));
+            eq("WARNING", r.get("b.hu-cau.vn"));
+        });
+
+        check("expired one second ago and exactly now", () -> {
+            List<CertInfo> cs = List.of(
+                cert("a", "2026-12-31T23:59:59Z", "a.hu-cau.vn"),
+                cert("b", "2027-01-01T00:00:00Z", "b.hu-cau.vn")
+            );
+            Map<String, String> r = CertMonitor.audit(cs, List.of("a.hu-cau.vn", "b.hu-cau.vn"), c, 30, 14);
+            eq("EXPIRED", r.get("a.hu-cau.vn"));
+            eq("EXPIRED", r.get("b.hu-cau.vn"));
+        });
+
+        check("less than one day left is CRITICAL", () -> {
+            List<CertInfo> cs = List.of(cert("soon", "2027-01-01T23:59:59Z", "a.hu-cau.vn"));
+            Map<String, String> r = CertMonitor.audit(cs, List.of("a.hu-cau.vn"), c, 30, 14);
+            eq("CRITICAL", r.get("a.hu-cau.vn"));
+        });
+
+        check("normalization and Clock with +7 zone", () -> {
+            Clock c7 = Clock.fixed(Instant.parse("2027-01-01T00:00:00Z"), ZoneOffset.ofHours(7));
+            List<CertInfo> cs = List.of(cert("w", "2027-01-20T00:00:00Z", "*.HU-CAU.VN"));
+            Map<String, String> r = CertMonitor.audit(cs, List.of("API.hu-cau.vn."), c7, 30, 14);
+            eq("WARNING", r.get("API.hu-cau.vn."));
+        });
+
+        check("empty cert list gives NO_CERT", () -> {
+            Map<String, String> r = CertMonitor.audit(List.of(), List.of("api.hu-cau.vn"), c, 30, 14);
+            eq("NO_CERT", r.get("api.hu-cau.vn"));
+        });
+
+        check("host starting with star never matches", () -> {
+            List<CertInfo> cs = List.of(cert("w", "2027-01-20T00:00:00Z", "*.hu-cau.vn"));
+            Map<String, String> r = CertMonitor.audit(cs, List.of("*.hu-cau.vn"), c, 30, 14);
+            eq("NO_CERT", r.get("*.hu-cau.vn"));
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.*;
+import java.util.*;
+
+record CertInfo(String name, Instant notAfter, List<String> sans) {}
+
+class CertMonitor {
+    static Map<String, String> audit(List<CertInfo> certs, List<String> hosts, Clock clock, int warnDays, int critDays) {
+        Instant now = clock.instant();
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String host : hosts) {
+            CertInfo best = null;
+            for (CertInfo cert : certs) {
+                boolean match = false;
+                for (String san : cert.sans()) {
+                    if (CertHostnames.matches(host, san)) { match = true; break; }
+                }
+                if (!match) continue;
+                if (best == null || cert.notAfter().isBefore(best.notAfter())) {
+                    best = cert;
+                }
+            }
+            if (best == null) { out.put(host, "NO_CERT"); continue; }
+            if (!now.isBefore(best.notAfter())) { out.put(host, "EXPIRED"); continue; }
+            long daysLeft = Math.floorDiv(Duration.between(now, best.notAfter()).getSeconds(), 86400L);
+            if (daysLeft <= critDays) out.put(host, "CRITICAL");
+            else if (daysLeft <= warnDays) out.put(host, "WARNING");
+            else out.put(host, "OK");
+        }
+        return out;
+    }
+
+    static class CertHostnames {
+        static boolean matches(String hostname, String san) {
+            String h = normalize(hostname);
+            String s = normalize(san);
+            if (h.isEmpty() || s.isEmpty()) return false;
+            if (h.startsWith("*")) return false;
+            if (!s.startsWith("*.")) return h.equals(s);
+            String suffix = s.substring(2);
+            if (suffix.isEmpty()) return false;
+            String dotSuffix = "." + suffix;
+            if (!h.endsWith(dotSuffix)) return false;
+            String prefix = h.substring(0, h.length() - dotSuffix.length());
+            return !prefix.isEmpty() && prefix.indexOf('.') < 0;
+        }
+
+        private static String normalize(String v) {
+            String x = v.toLowerCase(Locale.ROOT);
+            if (x.endsWith(".")) x = x.substring(0, x.length() - 1);
+            return x;
+        }
+    }
+}`,
+      hints: [
+        'import java.time.*; để có Clock, Instant, Duration, ZoneOffset — code bài tập không được tự thêm sẵn java.time.',
+        'Với mỗi host, duyệt certs, kiểm tra SAN bằng quy tắc khớp wildcard (có thể viết lại hàm matches ngay trong lớp); nếu nhiều cert khớp thì giữ cert có notAfter() sớm nhất.',
+        'Dùng Duration.between(now, notAfter).getSeconds() chia lấy phần nguyên 86400L (Math.floorDiv) để ra số ngày trọn vẹn; kiểm tra EXPIRED bằng !now.isBefore(notAfter) trước khi tính ngày.',
+        'Dùng LinkedHashMap để giữ thứ tự hosts theo input.'
+      ],
+      explain: `Bài tập mô phỏng đúng logic của probe hết hạn trong vận hành thật, nhưng đưa {{Clock}} vào để test tất định (không phụ thuộc giờ máy). Thứ tự kiểm tra quan trọng: xét hết hạn trước ({{now >= notAfter}}), sau đó mới tính số ngày còn lại; Nếu tính ngày cho cert đã hết hạn, {{floorDiv}} sẽ cho số âm và vẫn rơi vào CRITICAL thay vì EXPIRED, mất phân biệt giữa "sắp hết hạn" và "đã hết hạn" mà on-call cần biết.
+
+Với nhiều chứng chỉ khớp cùng hostname (ví dụ SAN trùng giữa cert cũ và cert mới trong lúc xoay vòng), phải chọn cert hết hạn sớm nhất vì đó là rủi ro client sẽ gặp. Lỗi hay gặp: dùng {{Duration.toDays()}} (cắt về 0 với phần dương nhỏ hơn 1 ngày) nhưng quên trường hợp còn vài giờ là CRITICAL — {{toDays()}} cho 0 vẫn ra CRITICAL nếu critDays >= 0, nhưng {{Math.floorDiv}} biểu diễn rõ ràng số ngày trọn vẹn; quên phân biệt hoa thường/dấu chấm cuối; quên import {{java.time.*}} (test harness không tự thêm); so sánh ngày theo timezone địa phương thay vì {{Instant}} UTC; và chỉ lưu kết quả theo tên cert mà quên map về hostname thật sự mà user gọi — giống lỗi probe không SNI ngoài đời.`,
+    }
+  ],
+  check: [
+    {
+      q: 'Chứng chỉ có SAN ghi đúng một giá trị *.hu-cau.vn (không có SAN khác). Hostname nào sau đây khớp hợp lệ khi client kiểm tra TLS?',
+      options: [
+        'hu-cau.vn (apex)',
+        'api.hu-cau.vn',
+        'a.b.hu-cau.vn',
+        'api.hu-cau.vn.evil.com'
+      ],
+      answer: 1,
+      explain: 'Wildcard chỉ thay đúng một nhãn và không khớp apex hay nhiều nhãn: *.hu-cau.vn khớp api.hu-cau.vn, không khớp hu-cau.vn, a.b.hu-cau.vn hay tên miền kết thúc kiểu khác. Muốn phủ apex phải thêm SAN hu-cau.vn.'
+    },
+    {
+      q: 'Theo CA/B Forum SC-081, thời hạn tối đa của chứng chỉ phổ thông (public cert) trong giai đoạn từ 15/03/2027 đến trước 15/03/2029 là bao lâu?',
+      options: [
+        '398 ngày',
+        '200 ngày',
+        '90 ngày',
+        '100 ngày'
+      ],
+      answer: 3,
+      explain: "SC-081 giảm dần: 398 ngày trước 15/03/2026, 200 ngày từ 15/03/2026, 100 ngày từ 15/03/2027, 47 ngày từ 15/03/2029. Let's Encrypt vẫn phát hành chứng chỉ 90 ngày theo chính sách riêng của họ."
+    },
+    {
+      q: 'Bạn cần cấp chứng chỉ wildcard *.hu-cau.vn bằng ACME. Loại challenge nào là bắt buộc?',
+      options: [
+        'DNS-01 vì HTTP-01 không cấp được wildcard',
+        'HTTP-01 vì tự động và không cần token DNS',
+        'TLS-ALPN-01 vì chạy trên port 443',
+        'Không loại nào, wildcard chỉ cấp qua CA nội bộ'
+      ],
+      answer: 0,
+      explain: 'ACME không cho phép HTTP-01 (hay TLS-ALPN-01) chứng minh wildcard vì cần kiểm soát toàn bộ tên miền; DNS-01 tạo bản ghi TXT _acme-challenge qua API DNS provider, nên cần quyền/credential DNS và chờ propagation.'
+    },
+    {
+      q: 'Probe giám sát của bạn kiểm tra https://203.0.113.10 (không gửi SNI) mỗi ngày thấy chứng chỉ còn hạn 40 ngày nên báo xanh, nhưng người dùng gọi https://api.hu-cau.vn lại gặp lỗi chứng chỉ hết hạn. Nguyên nhân hợp lý nhất?',
+      options: [
+        'Client gửi SNI sai nên server trả nhầm cert',
+        'Chứng chỉ đã hết hạn ở mọi hostname nhưng probe không đọc được hạn',
+        'Probe không gửi SNI đúng api.hu-cau.vn nên server trả chứng chỉ mặc định cho IP; probe cũng chỉ kiểm tra một hostname nên bỏ sót chứng chỉ của api.hu-cau.vn',
+        'Cần cảnh báo 3 ngày mới phát hiện được'
+      ],
+      answer: 2,
+      explain: 'TLS ảo hoá hostname/multi-site dựa vào SNI; không gửi SNI thì server trả chứng chỉ mặc định (có thể là cert khác). Probe phải gửi đúng servername cho từng hostname, kiểm cả SAN và cả chứng chỉ ở mọi điểm TLS, rồi cảnh báo theo ngưỡng đủ sớm.'
+    }
+  ],
+  related: ['osnet-013', 'osnet-012', 'osnet-011', 'osnet-014'],
+  tags: ['TLS', 'X.509', 'certificate', 'ACME', "Let's Encrypt", 'DNS-01', 'wildcard', 'openssl', 'Prometheus'],
+  refs: [
+    {
+      type: 'doc',
+      title: 'RFC 5280 — Internet X.509 Public Key Infrastructure Certificate and CRL Profile',
+      url: 'https://datatracker.ietf.org/doc/html/rfc5280'
+    },
+    {
+      type: 'doc',
+      title: 'RFC 8555 — Automatic Certificate Management Environment (ACME)',
+      url: 'https://datatracker.ietf.org/doc/html/rfc8555'
+    },
+    {
+      type: 'article',
+      title: "Let's Encrypt — Challenge Types",
+      url: 'https://letsencrypt.org/docs/challenge-types/'
+    },
+    {
+      type: 'doc',
+      title: 'Prometheus blackbox_exporter',
+      url: 'https://github.com/prometheus/blackbox_exporter'
+    },
+    {
+      type: 'doc',
+      title: 'OpenSSL — openssl-s_client',
+      url: 'https://docs.openssl.org/3.0/man1/openssl-s_client/'
+    }
+  ]
+},
+{
+  id: 'lesson-sysadmin-012',
+  track: 'sysadmin',
+  order: 12,
+  title: 'Cron và lịch chạy job: 5 trường, múi giờ, job chồng lấn và systemd timer',
+  level: 'mid',
+  minutes: 30,
+  goals: [
+    'Đọc và viết đúng biểu thức 5 trường của cron, kể cả quy tắc OR giữa ngày trong tháng và thứ trong tuần',
+    'Giải thích ảnh hưởng của múi giờ server (UTC vs Asia/Ho_Chi_Minh) và cách tránh lỗi lệch giờ',
+    'Xử lý job chạy chồng lấn bằng flock, timeout, idempotent và biết vì sao systemd timer an toàn hơn',
+    'Biết khi nào dùng crontab, /etc/cron.d, systemd timer và cách kiểm tra log, lần chạy kế tiếp'
+  ],
+  body: `### Cron là gì và job nằm ở đâu
+
+**Tóm tắt:** **Cron** là dịch vụ chạy job định kỳ trên Unix/Linux: tiến trình nền **crond** đọc bảng lịch (**crontab**) mỗi phút, nếu thời điểm khớp thì khởi chạy lệnh. Lịch gồm **5 trường** (phút, giờ, ngày trong tháng, tháng, thứ trong tuần), giờ được hiểu theo **múi giờ của tiến trình crond** (thường là UTC trên server), cron **không chống chạy chồng** nếu job trước còn kéo dài, và không chạy bù khi máy tắt. Các vấn đề vận hành kinh điển vì vậy là lệch múi giờ, hai entry trùng lặp chạy cùng lúc, job treo giữ lock, và lỗi âm thầm không ai thấy. Với yêu cầu cao hơn (chạy bù, log tập trung, không chồng lấn, múi giờ theo lịch), **systemd timer** là lựa chọn hiện đại hơn.
+
+Trên RHEL/CentOS/Rocky/AlmaLinux bản mới (cronie) và trên Debian/Ubuntu (gói cron), daemon chạy nền là {{crond}} hoặc {{cron}}. Các nơi đặt lịch:
+
+| Vị trí | Ghi chú |
+|---|---|
+| {{crontab -e}} của từng user (file thật trong {{/var/spool/cron/}}) | Lịch riêng của user, **không** có cột user; chạy dưới quyền user đó |
+| {{/etc/crontab}} | File hệ thống, có **thêm cột user** sau 5 trường thời gian |
+| {{/etc/cron.d/}} | Thư mục file rời cho từng app, cũng có cột user; tên file chỉ gồm chữ, số, gạch dưới/gạch nối, **không có dấu chấm**, quyền 644 và **kết thúc bằng newline**; file thiếu newline cuối có thể bị bỏ qua |
+| {{/etc/cron.hourly}}, {{/etc/cron.daily}}, {{/etc/cron.weekly}}, {{/etc/cron.monthly}} | Chạy script trong thư mục tương ứng theo lịch của distro (trên Debian/Ubuntu chạy bằng cron + anacron; RHEL dùng {{/etc/anacrontab}}) |
+
+Lệnh quản lý cơ bản: {{crontab -l}} xem lịch của mình, {{crontab -e}} sửa, {{crontab -r}} xoá toàn bộ (cẩn thận, không hỏi lại). Nhớ rằng {{crontab -e}} của user {{deploy}} không nhìn thấy job của {{root}} hay job trong {{/etc/cron.d}}; khi điều tra "job chạy hai lần" phải xem cả ba nơi.
+
+Cron không có terminal, stdin rỗng và **PATH rất ngắn** (kiểu {{/usr/bin:/bin}}). Vì vậy luôn dùng đường dẫn tuyệt đối trong job, đặt {{SHELL=/bin/bash}} và {{PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}} nếu cần. Output stdout/stderr nếu không redirect sẽ được gửi qua mail cho user (hoặc ghi log của mail), nên thực hành tốt là đặt {{MAILTO=""}} hoặc redirect vào file/log rồi theo dõi exit code. Log của cron: RHEL ghi {{/var/log/cron}}; Debian/Ubuntu ghi vào {{/var/log/syslog}} hoặc dùng {{journalctl -u cron}} để xem lịch sử job đã chạy. Bản thân cron chỉ ghi "CMD (...)" lúc chạy, còn kết quả job là do lệnh của bạn ghi ra.
+
+### Năm trường thời gian và quy tắc OR ngày/thứ
+
+Dạng chuẩn: {{phút giờ ngày-trong-tháng tháng thứ-trong-tuần lệnh}}.
+
+| Trường | Giá trị | Hỗ trợ |
+|---|---|---|
+| Phút | 0–59 | số, danh sách {{1,15,30}}, khoảng {{10-20}}, bước {{*/5}}, {{10-30/10}} |
+| Giờ | 0–23 | tương tự |
+| Ngày trong tháng | 1–31 | tương tự; ngày không tồn tại trong tháng sẽ không chạy |
+| Tháng | 1–12 | tương tự (tên tháng tắt được hỗ trợ ở một số bản nhưng nên dùng số) |
+| Thứ trong tuần | 0–7 (0 và 7 = Chủ nhật, 1 = thứ Hai) | tương tự; cẩn thận vài ngôn ngữ/nguồn tài liệu đếm thứ Hai = 0 |
+| Lệnh | phần còn lại của dòng | chứa khoảng trắng, pipe, redirect |
+
+Ví dụ và lần chạy kế tiếp, giả sử bây giờ là **09:30 thứ Hai ngày 03/03/2025**:
+
+| Biểu thức | Ý nghĩa | Lần chạy kế tiếp |
+|---|---|---|
+| {{*/15 * * * *}} | Mỗi 15 phút | 09:45 cùng ngày |
+| {{30 2 * * *}} | 02:30 mỗi ngày | 02:30 ngày 04/03 (giờ server) |
+| {{0 8 * * 1-5}} | 08:00 thứ Hai đến thứ Sáu | 08:00 ngày 04/03 |
+| {{0 9 * * 1}} | 09:00 mỗi thứ Hai | 09:00 ngày 10/03 (hôm nay đã qua 09:00) |
+| {{0 0 1 * *}} | 00:00 ngày đầu mỗi tháng | 00:00 ngày 01/04 |
+| {{0 6 * * 0,6}} | 06:00 thứ Bảy và Chủ nhật | 06:00 thứ Bảy 08/03 |
+| {{0 0 31 2 *}} | Ngày 31 tháng 2 | Không bao giờ chạy (dữ liệu lịch hợp lệ nhưng không có ngày đó) |
+| {{@daily}} | Tương đương {{0 0 * * *}} | 00:00 ngày 04/03 (giờ server) |
+
+Các mốc tắt: {{@reboot}} chạy một lần khi khởi động, {{@hourly}}, {{@daily}}, {{@weekly}}, {{@monthly}}, {{@yearly}}.
+
+**Quy tắc dễ sai nhất**: khi **cả** trường ngày-trong-tháng và thứ-trong-tuần đều khác dấu sao {{*}}, cron hiểu là **OR** (khớp một trong hai, KHÔNG phải AND như nhiều người tưởng). Ví dụ {{0 0 1 * 1}} chạy vào 00:00 của **ngày mùng 1 mỗi tháng HOẶC mọi thứ Hai**, tức là nhiều hơn dự kiến. Muốn chạy đúng "ngày mùng 1 nếu đó là thứ Hai" thì cron biểu diễn khó; hãy kiểm tra ngày trong script. Còn khi một trong hai trường là {{*}} thì chỉ trường kia quyết định (ví dụ {{0 8 * * 1-5}} chỉ thứ Hai–Sáu). Lưu ý {{*/2}} trong trường ngày không được coi là "mọi ngày" mà là bước 2 nên vẫn là ràng buộc làm kích hoạt quy tắc OR.
+
+### Múi giờ: server thường chạy UTC, người dùng nghĩ giờ Việt Nam
+
+Cron dùng **múi giờ của tiến trình crond**, thường lấy từ cấu hình hệ thống lúc daemon khởi động. Server production hiện đại mặc định **UTC**; Việt Nam là **UTC+7** và **không có DST** (giờ mùa hè), nên lệch cố định 7 giờ:
+
+| Ý muốn (giờ Việt Nam) | Cron trên server UTC nếu ghi theo giờ VN | Cron đúng trên server UTC |
+|---|---|---|
+| 02:30 hằng ngày | {{30 2 * * *}} chạy lúc **09:30 VN** | {{30 19 * * *}} (19:30 UTC hôm trước = 02:30 VN hôm sau) |
+| 09:30 hằng ngày | {{30 9 * * *}} chạy lúc **16:30 VN** | {{30 2 * * *}} |
+| 23:30 hằng ngày | {{30 23 * * *}} chạy lúc **06:30 VN ngày hôm sau** | {{30 16 * * *}} |
+| 00:00 ngày đầu tháng (giờ VN) | {{0 0 1 * *}} chạy 07:00 ngày mùng 1 VN | {{0 17 31 * *}} (17:00 UTC ngày cuối tháng = 00:00 VN mùng 1) |
+
+Cách xử lý nên chọn một trong các hướng sau và ghi rõ vào tài liệu:
+
+- **Ghi cron theo UTC** và comment rõ giờ Việt Nam tương ứng (đơn giản, nhưng phải tính ngày hôm trước cho mốc gần nửa đêm).
+- **Đổi múi giờ hệ thống** bằng {{timedatectl set-timezone Asia/Ho_Chi_Minh}} rồi restart cron; đổi cả hệ thống ảnh hưởng log, timestamp mọi thứ nên cân nhắc trước.
+- **Dùng {{CRON_TZ=Asia/Ho_Chi_Minh}}** trong crontab: chỉ có **cronie (RHEL/Fedora/CentOS/Rocky)** hỗ trợ; **cron trên Debian/Ubuntu không hỗ trợ** và sẽ bỏ qua/hiểu sai. Đặt {{TZ=Asia/Ho_Chi_Minh}} chỉ đổi múi giờ mà lệnh *nhìn thấy* bên trong, **không** đổi giờ cron kích hoạt.
+- **Dùng systemd timer** với {{OnCalendar=*-*-* 23:30:00 Asia/Ho_Chi_Minh}} (systemd 235+ hỗ trợ timezone trong OnCalendar nếu biết tên vùng), hoặc Kubernetes CronJob có trường {{timeZone}} (mặc định là UTC — xem câu devops-028).
+- Tránh mốc 00:00–02:00 giờ local nếu hệ thống có DST (có thể chạy 0 lần hoặc 2 lần trong đêm đổi giờ); Việt Nam không bị nhưng user ở múi giờ khác có thể bị.
+
+Máy cũng phải đồng bộ giờ đúng: dùng chrony/systemd-timesyncd (kiểm tra {{chronyc tracking}} hoặc {{timedatectl status}}). Nếu đồng hồ server lệch vài phút hoặc chạy sai giờ, lịch cron sai theo dù cấu hình đúng.
+
+### Job chồng lấn, job treo và job chạy trùng
+
+Cron rất "nhiệt tình": đến giờ là spawn tiến trình mới, **không quan tâm tiến trình lần trước còn chạy hay không**. Một job đáng lẽ 5 phút mất 8 phút vì gọi API chậm hoặc bị treo trên lock DB sẽ có 2 phiên bản chạy cùng lúc, rồi 3, rồi 4 — transactional outbox bị xử lý trùng, email gửi hai lần, file ghi đè nhau.
+
+Các lớp bảo vệ nên kết hợp:
+
+- **flock** để đảm bảo chỉ một tiến trình: {{flock -n /var/lock/job.lock comando}} — {{-n}} là non-blocking: nếu không lấy được lock thì thoát ngay (exit khác 0), phù hợp với cron; {{-w 30}} chờ tối đa 30 giây rồi mới bỏ. Lock file được giữ bởi file descriptor và tự nhả khi tiến trình kết thúc (kể cả bị kill).
+- **timeout** để không treo mãi chiếm lock: {{timeout 1h comando}} (hoặc {{timeout -k 60s 1h}} gửi SIGTERM rồi SIGKILL nếu không thoát).
+- **Idempotent và không dựa vào "chỉ chạy một lần"**: job nên là {{UPSERT}} hoặc xử lý theo **watermark** (lấy dữ liệu kể từ {{last_processed_id}}), để dù chạy trùng hay chạy lại sau sự cố vẫn an toàn.
+- **Chạy trên nhiều node**: cron trong container/VM có trên mọi replica sẽ chạy N lần. Hoặc chỉ chạy trên một node được chỉ định, hoặc dùng **distributed lock** (ví dụ Redis SET NX PX, PostgreSQL advisory lock), hoặc chuyển sang scheduler tập trung (systemd timer trên một máy riêng, Kubernetes CronJob {{concurrencyPolicy: Forbid}}).
+- **Bù khi máy tắt**: cron **không chạy bù** job bị lỡ khi server off/reboot. Nếu cần, dùng anacron cho job ngày/tuần, hoặc systemd timer với {{Persistent=true}} (chạy bù một lần khi bật lại nếu đã lỡ).
+
+### Ví dụ crontab và systemd timer
+
+Một file {{/etc/cron.d/nightly-backup}} điển hình (nhớ có cột user):
+
+~~~text
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+
+# 02:30 giờ Việt Nam = 19:30 UTC hôm trước nếu server chạy UTC
+30 19 * * * deploy /usr/bin/flock -n /var/lock/nightly-backup.lock /usr/bin/timeout 3600 /opt/backup/run.sh >> /var/log/nightly-backup.log 2>&1
+~~~
+
+Systemd timer tương đương, gồm hai unit. File {{/etc/systemd/system/backup.service}}:
+
+~~~text
+[Unit]
+Description=Nightly backup
+
+[Service]
+Type=oneshot
+User=deploy
+ExecStart=/opt/backup/run.sh
+~~~
+
+File {{/etc/systemd/system/backup.timer}}:
+
+~~~text
+[Unit]
+Description=Run nightly backup every day at 23:30 Vietnam time
+
+[Timer]
+OnCalendar=*-*-* 23:30:00 Asia/Ho_Chi_Minh
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target
+~~~
+
+Cách kích hoạt và kiểm tra:
+
+~~~bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now backup.timer
+
+# Xem timer và thời điểm chạy kế tiếp
+systemctl list-timers --all
+
+# Kiểm tra biểu thức OnCalendar được hiểu thế nào
+systemd-analyze calendar "*-*-* 23:30:00 Asia/Ho_Chi_Minh"
+
+# Xem log các lần chạy service
+journalctl -u backup.service --since today
+~~~
+
+Lưu ý chỉ {{enable backup.timer}}, **không** enable luôn {{backup.service}} (service là {{Type=oneshot}}, enable nó có thể chạy/service khởi động không chủ ý); không dùng chung tên giữa service và timer nếu cần tránh nhầm. Nếu muốn timer chạy với độ ưu tiên tài nguyên thấp, dùng {{Nice=}}, {{IOSchedulingClass=idle}} trong service.
+
+| Tiêu chí | Cron | Systemd timer |
+|---|---|---|
+| Cấm chồng lấn | Không tự động, phải tự dùng flock | Không chạy instance mới khi service cùng tên còn active (mặc định) |
+| Log | Gửi mail hoặc tự redirect/log | Tự vào journald, xem bằng {{journalctl -u}} |
+| Chạy bù khi bỏ lỡ | Không | Có, với {{Persistent=true}} |
+| Múi giờ theo lịch | Phụ thuộc crond (UTC hoặc CRON_TZ ở cronie) | Có trong {{OnCalendar}} (bản systemd đủ mới) |
+| Trì hoãn ngẫu nhiên | Không có sẵn | {{RandomizedDelaySec=}} |
+| Đơn giản, rải rác | Rất nhanh, có ở mọi máy | Cần viết unit, cần systemd |
+| Trạng thái/exit lần cuối | Phải tự ghi log/exit file | {{systemctl status}}, {{Result=}} trong journal |
+
+~~~flow
+title: Một lần cron trigger job
+dir: TB
+crond[crond đọc lịch mỗi phút] -> match{Phút, giờ, ngày khớp?}
+match -> end[Chờ phút sau]: không
+match -> start[Khởi chạy lệnh]: có
+start -> lock{flock đang bị giữ?}
+lock -> skip[Bỏ qua lần này]: có
+lock -> work[Chạy job]: không
+work -> log[Ghi log và exit code]
+~~~
+
+### Ví dụ đời thực (HƯ CẤU)
+
+HƯ CẤU có job đối soát giao dịch cuối ngày chạy lúc **23:30 giờ Việt Nam**, ban đầu đặt trong crontab của user {{deploy}} trên server có timezone UTC. Lúc chuyển từ server cũ sang server mới, team migration copy file crontab cũ và bộ phận vận hành tạo thêm một file {{/etc/cron.d/reconcile}} trên server mới theo runbook, nên job tồn tại **hai lần**. Ngày đầu tiên sau khi chuyển, báo cáo đối soát có số liệu sai và nhân viên kế toán thấy dữ liệu được xử lý lúc **06:30 sáng** thay vì 23:30 đêm hôm trước. Điều tra: xem log cron thấy cùng lệnh chạy hai lần trong cùng một phút; {{timedatectl status}} cho thấy timezone UTC; giờ chạy 22:30 UTC = 06:30 giờ Việt Nam. Nguyên nhân gốc: entry {{30 23 * * *}} được viết theo giờ Việt Nam nhưng server chạy UTC, cộng thêm hai nguồn lịch trùng nhau; không có lock nên hai tiến trình cùng đọc cùng batch và ghi trùng.
+
+Xử lý: xoá entry trùng, chuyển lịch sang **systemd timer** với {{OnCalendar=*-*-* 23:30:00 Asia/Ho_Chi_Minh}}, thêm {{Persistent=true}} để không mất lần chạy nếu máy bảo trì, trong script bổ sung xử lý theo watermark và UPSERT theo mã giao dịch để chạy trùng vẫn an toàn, thêm check khoá distributed trên Redis để chắc chắn chỉ một node chạy. Sau sự cố, báo cáo đối soát đúng vào 23:30, thời gian chạy job ổn định, và team có thêm cảnh báo khi job không chạy trong 24 giờ gần nhất. Tổng thời gian ngừng ảnh hưởng khoảng một buổi tối.
+
+### Lỗi hay gặp
+
+1. **Lệch múi giờ**: viết lịch theo giờ Việt Nam lên server UTC mà không chú thích, hoặc tưởng {{TZ}} đổi được giờ cron chạy.
+2. **Hai nơi cùng lịch**: entry ở {{crontab -e}} của user, {{/etc/cron.d}}, hoặc cron chạy trên mọi node sau migration — job chạy trùng.
+3. **Không có lock/timeout**: job quá thời lượng sinh nhiều tiến trình, hoặc treo giữ lock vĩnh viễn.
+4. **PATH tối thiểu**: lệnh không tìm thấy (exit 127) vì gọi {{python3}} hay script không đường dẫn tuyệt đối.
+5. **Ký tự phần trăm trong lệnh**: cron hiểu dấu % là newline và cắt lệnh; phải đặt dấu gạch chéo ngược ngay trước mỗi dấu %, ví dụ {{date +\\%Y\\%m\\%d}} (hiển thị trong crontab là date + dấu gạch chéo ngược trước mỗi %)
+6. **File trong /etc/cron.d sai**: có dấu chấm trong tên, quyền không phải 644, thiếu newline cuối hoặc thiếu cột user — cron bỏ qua âm thầm.
+7. **MAILTO ngập hộp thư**: job không redirect output gửi mail mỗi phút, hoặc mail lỗi vào hộp không ai đọc.
+8. **Quy tắc OR ngày/thứ**: dùng {{0 0 1 * 1}} tưởng chỉ chạy mùng 1 là thứ Hai.
+9. **Không giám sát job**: không biết job thất bại cho tới khi dữ liệu sai; không kiểm tra lần chạy thành công gần nhất.
+10. **Enable cả service lẫn timer** hoặc dùng timer với service còn active kéo dài: hiểu nhầm hành vi; với systemd, khi service đang chạy timer chỉ bỏ qua lần kích hoạt mới (mặc định).
+
+### Trả lời mẫu khi phỏng vấn
+
+Cron gồm daemon crond đọc lịch mỗi phút; 5 trường là phút, giờ, ngày trong tháng, tháng, thứ trong tuần; nếu cả ngày và thứ đều khác sao thì cron dùng OR chứ không phải AND. Lịch ở crontab user không có cột user, còn /etc/crontab và /etc/cron.d có cột user; file trong cron.d phải đúng tên/quyền/newline. Cron dùng múi giờ của daemon nên server UTC sẽ chạy lệnh ghi theo giờ Việt Nam lệch 7 tiếng; CRON_TZ chỉ cronie hỗ trợ, TZ không đổi giờ kích hoạt; tôi thường ghi rõ giờ UTC kèm comment giờ VN hoặc dùng systemd timer với OnCalendar có timezone. Cron không chống chồng lấn nên tôi dùng flock non-blocking, timeout, job idempotent theo watermark, hoặc chuyển sang systemd timer — timer mặc định không chạy chồng, có log journald, Persistent=true để chạy bù. Cuối cùng tôi luôn giám sát lần chạy thành công gần nhất và exit code, vì lỗi cron hay âm thầm.
+
+### Liên hệ phỏng vấn
+
+Interviewer hay hỏi tiếp: cách kiểm tra lịch chạy tiếp theo, OR giữa dom/dow, vì sao dùng systemd timer, xử lý cron trong Kubernetes, đảm bảo job chỉ chạy một node, và khi job bị chạy trùng bạn điều tra thế nào. Bài tập dưới đây yêu cầu tự viết bộ tính lần chạy kế tiếp cho biểu thức cron 5 trường để thấy rõ quy tắc OR và bước {{*/n}}.
+
+> Senior tip: Với job có ảnh hưởng tiền hoặc dữ liệu, hãy coi "job chạy được" và "job chạy đúng một lần" là hai yêu cầu riêng. Dùng systemd timer hoặc scheduler có distributed lock, luôn có log kết quả và cảnh báo dead man's switch (không chạy trong X giờ), và ghi rõ múi giờ ngay cạnh biểu thức lịch trong tài liệu vận hành.
+`,
+  exercises: [
+    {
+      title: 'CronSchedule.next: tính các lần chạy kế tiếp của biểu thức cron 5 trường',
+      prompt: `Viết {{CronSchedule.next(expression, from, count)}} trả về danh sách {{List<LocalDateTime>}} gồm {{count}} thời điểm chạy **kế tiếp** (tính từ {{from}}, KHÔNG tính chính {{from}}) theo thứ tự tăng dần cho một biểu thức cron gồm **5 trường** cách nhau bởi khoảng trắng: {{phút giờ ngày-trong-tháng tháng thứ-trong-tuần}}.
+
+Quy tắc:
+- Phút: 0–59; giờ: 0–23; ngày trong tháng: 1–31; tháng: 1–12; thứ trong tuần: 0–7 với **0 và 7 đều là Chủ nhật**, 1 là thứ Hai (dùng {{localDateTime.getDayOfWeek().getValue() % 7}} để đổi sang 0..6).
+- Mỗi trường hỗ trợ: {{*}}, số đơn, khoảng {{a-b}}, bước {{*/n}} (bắt đầu từ min, tăng n), khoảng có bước {{a-b/n}}, danh sách phân tách bởi dấu phẩy kết hợp các dạng trên (ví dụ {{1,15-17,*/30}}).
+- Một thời điểm khớp khi phút, giờ, tháng và thứ đều khớp, và với trường ngày/thứ: nếu **cả** ngày-trong-tháng **và** thứ-trong-tuần đều khác {{*}} thì khớp khi khớp **một trong hai** (OR); nếu chỉ một trường khác {{*}} thì trường đó phải khớp; nếu cả hai là {{*}} thì luôn khớp. Lưu ý {{*/2}} không phải {{*}} nên vẫn được coi là ràng buộc.
+- Lần chạy phải **sau {{from}}** (strictly after), không tính chính {{from}}; ví dụ {{from}} = 09:00:00 và lịch {{0 9 * * *}} thì lần kế tiếp là 09:00 ngày hôm sau.
+- {{count <= 0}} trả về danh sách rỗng. Giả sử luôn tìm thấy đủ lần chạy từ {{from}} trong vài năm tới.
+- Có thể duyệt từng phút từ {{from.truncatedTo(ChronoUnit.MINUTES).plusMinutes(1)}} và kiểm tra khớp; lưu ý kiểm tra đủ 5 trường và trường hợp không bao giờ khớp như {{0 0 31 2 *}} (bài tập không yêu cầu xử lý trường hợp này, giả sử input hợp lệ có lời giải).`,
+      starter: `import java.time.*;
+import java.time.temporal.ChronoUnit;
+import java.util.*;
+
+class CronSchedule {
+    static List<LocalDateTime> next(String expression, LocalDateTime from, int count) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.time.*;
+import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+
+    public static void main(String[] args) {
+        check("step every 15 minutes in hours 9-10", () -> {
+            List<LocalDateTime> r = CronSchedule.next("*/15 9-10 * * *", LocalDateTime.of(2025, 3, 3, 9, 30, 0), 4);
+            eq(List.of(
+                LocalDateTime.of(2025, 3, 3, 9, 45),
+                LocalDateTime.of(2025, 3, 3, 10, 0),
+                LocalDateTime.of(2025, 3, 3, 10, 15),
+                LocalDateTime.of(2025, 3, 3, 10, 30)
+            ), r);
+        });
+
+        check("list of hours", () -> {
+            List<LocalDateTime> r = CronSchedule.next("0 8,20 * * *", LocalDateTime.of(2025, 3, 3, 9, 0, 0), 2);
+            eq(List.of(
+                LocalDateTime.of(2025, 3, 3, 20, 0),
+                LocalDateTime.of(2025, 3, 4, 8, 0)
+            ), r);
+        });
+
+        check("range with step on minutes", () -> {
+            List<LocalDateTime> r = CronSchedule.next("10-30/10 6 * * *", LocalDateTime.of(2025, 3, 3, 6, 5, 0), 4);
+            eq(List.of(
+                LocalDateTime.of(2025, 3, 3, 6, 10),
+                LocalDateTime.of(2025, 3, 3, 6, 20),
+                LocalDateTime.of(2025, 3, 3, 6, 30),
+                LocalDateTime.of(2025, 3, 4, 6, 10)
+            ), r);
+        });
+
+        check("weekdays range", () -> {
+            List<LocalDateTime> r = CronSchedule.next("0 7 * * 1-5", LocalDateTime.of(2025, 3, 7, 8, 0, 0), 2);
+            eq(List.of(
+                LocalDateTime.of(2025, 3, 10, 7, 0),
+                LocalDateTime.of(2025, 3, 11, 7, 0)
+            ), r);
+        });
+
+        check("sunday as 7 and as 0", () -> {
+            List<LocalDateTime> r7 = CronSchedule.next("0 6 * * 7", LocalDateTime.of(2025, 3, 8, 0, 0, 0), 1);
+            List<LocalDateTime> r0 = CronSchedule.next("0 6 * * 0", LocalDateTime.of(2025, 3, 8, 0, 0, 0), 1);
+            eq(List.of(LocalDateTime.of(2025, 3, 9, 6, 0)), r7);
+            eq(List.of(LocalDateTime.of(2025, 3, 9, 6, 0)), r0);
+        });
+
+        check("dom and dow OR when both restricted", () -> {
+            List<LocalDateTime> r = CronSchedule.next("0 0 1 * 1", LocalDateTime.of(2025, 3, 25, 0, 0, 0), 2);
+            eq(List.of(
+                LocalDateTime.of(2025, 3, 31, 0, 0),
+                LocalDateTime.of(2025, 4, 1, 0, 0)
+            ), r);
+        });
+
+        check("yearly january 1st", () -> {
+            List<LocalDateTime> r = CronSchedule.next("0 1 1 1 *", LocalDateTime.of(2025, 3, 3, 0, 0, 0), 1);
+            eq(List.of(LocalDateTime.of(2026, 1, 1, 1, 0)), r);
+        });
+
+        check("strictly after from, not including from", () -> {
+            List<LocalDateTime> r = CronSchedule.next("0 9 * * *", LocalDateTime.of(2025, 3, 3, 9, 0, 0), 1);
+            eq(List.of(LocalDateTime.of(2025, 3, 4, 9, 0)), r);
+        });
+
+        check("count zero returns empty", () -> {
+            List<LocalDateTime> r = CronSchedule.next("0 9 * * *", LocalDateTime.of(2025, 3, 3, 9, 0, 0), 0);
+            eq(List.of(), r);
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.*;
+import java.time.temporal.ChronoUnit;
+import java.util.*;
+
+class CronSchedule {
+    static List<LocalDateTime> next(String expression, LocalDateTime from, int count) {
+        List<LocalDateTime> result = new ArrayList<>();
+        if (count <= 0) return result;
+        String[] f = expression.trim().split(" +");
+        if (f.length != 5) throw new IllegalArgumentException("need 5 fields");
+        Set<Integer> minutes = parseField(f[0], 0, 59);
+        Set<Integer> hours = parseField(f[1], 0, 23);
+        Set<Integer> doms = parseField(f[2], 1, 31);
+        Set<Integer> months = parseField(f[3], 1, 12);
+        Set<Integer> dows = parseField(f[4], 0, 7);
+        if (dows.contains(7)) { dows.remove(7); dows.add(0); }
+        boolean domStar = f[2].equals("*");
+        boolean dowStar = f[4].equals("*");
+
+        LocalDateTime t = from.truncatedTo(ChronoUnit.MINUTES).plusMinutes(1);
+        LocalDateTime limit = from.plusYears(5);
+        while (result.size() < count && !t.isAfter(limit)) {
+            if (matches(t, minutes, hours, doms, months, dows, domStar, dowStar)) {
+                result.add(t);
+            }
+            t = t.plusMinutes(1);
+        }
+        return result;
+    }
+
+    private static boolean matches(LocalDateTime t, Set<Integer> minutes, Set<Integer> hours,
+            Set<Integer> doms, Set<Integer> months, Set<Integer> dows,
+            boolean domStar, boolean dowStar) {
+        if (!minutes.contains(t.getMinute())) return false;
+        if (!hours.contains(t.getHour())) return false;
+        if (!months.contains(t.getMonthValue())) return false;
+        int dow = t.getDayOfWeek().getValue() % 7;
+        boolean domOk = doms.contains(t.getDayOfMonth());
+        boolean dowOk = dows.contains(dow);
+        if (domStar && dowStar) return true;
+        if (domStar) return dowOk;
+        if (dowStar) return domOk;
+        return domOk || dowOk;
+    }
+
+    private static Set<Integer> parseField(String spec, int min, int max) {
+        Set<Integer> values = new HashSet<>();
+        for (String part : spec.split(",")) {
+            int step = 1;
+            String rangePart = part;
+            int slash = part.indexOf('/');
+            if (slash >= 0) {
+                step = Integer.parseInt(part.substring(slash + 1));
+                rangePart = part.substring(0, slash);
+            }
+            int start;
+            int end;
+            if (rangePart.equals("*")) {
+                start = min;
+                end = max;
+            } else if (rangePart.contains("-")) {
+                int dash = rangePart.indexOf('-');
+                start = Integer.parseInt(rangePart.substring(0, dash));
+                end = Integer.parseInt(rangePart.substring(dash + 1));
+            } else {
+                start = Integer.parseInt(rangePart);
+                end = start;
+            }
+            for (int v = start; v <= end; v += step) {
+                values.add(v);
+            }
+        }
+        return values;
+    }
+}`,
+      hints: [
+        'Tách biểu thức theo khoảng trắng bằng expression.trim().split(" +") và viết một hàm parseField(spec, min, max) trả về Set<Integer> cho từng trường (hỗ trợ *, số, a-b, /n, danh sách phẩy).',
+        'Đổi thứ 7 thành 0 sau khi parse trường thứ; hàm kiểm tra ngày phải xử lý riêng ngày-tháng và thứ: nếu cả hai trường đều khác "*" thì OR, nếu một trường là "*" thì dùng trường còn lại.',
+        'Bắt đầu từ from.truncatedTo(ChronoUnit.MINUTES).plusMinutes(1) để không tính chính from; kiểm tra tháng/phút/giờ trước để thoát sớm; lặp tăng từng phút cho tới khi đủ count.'
+      ],
+      explain: `Cốt lõi là tách biểu thức thành **tập giá trị** cho mỗi trường rồi kiểm tra từng phút từ mốc sau {{from}}. Duyệt từng phút đơn giản và đúng với mọi biểu thức (kể cả {{0 1 1 1 *}} phải nhảy hơn 9 tháng, tối đa khoảng 5 năm là ~2.6 triệu vòng lặp, chấp nhận được trong bài tập, nhưng trong thực tế có thể nhảy theo ngày/giờ để nhanh hơn).
+
+Các lỗi hay gặp:
+- Quên ràng buộc **luôn sau {{from}}**: nếu bắt đầu từ chính {{from}}, {{0 9 * * *}} với {{from}} = 09:00 sẽ trả về 09:00 hôm nay thay vì hôm sau.
+- Nhầm quy tắc OR giữa ngày và thứ: nếu dùng AND cho {{0 0 1 * 1}} sẽ không tìm thấy lần chạy nào cho tới khi mùng 1 rơi đúng thứ Hai; đúng phải là mùng 1 HOẶC thứ Hai. Nhưng phải phân biệt {{*}} với {{*/2}}: cả hai đều khác chuỗi "*" nên đều bật quy tắc OR (với {{*/2}}, ngày chẵn hoặc thứ mới khớp theo phần đã cho).
+- Quên đưa 7 về 0 cho Chủ nhật.
+- Parse bước {{a-b/n}} sai: bắt đầu từ a, tăng n, không vượt b; {{*/n}} bắt đầu từ min của trường.
+- Để giây khác 0 khi so khớp: phải chuẩn hoá về phút (truncatedTo(ChronoUnit.MINUTES)) để lần chạy đúng là 09:00:00.
+- Dùng đúng regex có backslash trong code bài tập sẽ gây lỗi biên dịch/ghép file nếu escape sai; dùng {{split(" +")}} thay cho {{split("\\\\s+")}} cho gọn.`,
+    }
+  ],
+  check: [
+    {
+      q: 'Biểu thức cron "*/15 9-10 * * *" chạy vào những thời điểm nào sau mỗi ngày?',
+      options: [
+        'Mỗi 15 phút suốt cả ngày',
+        '09:00, 09:15, 09:45 và 10:00 mỗi ngày',
+        '09:00 và 10:00 mỗi ngày',
+        '09:00, 09:15, 09:30, 09:45, 10:00, 10:15, 10:30, 10:45 mỗi ngày'
+      ],
+      answer: 3,
+      explain: 'Phút* bước 15 là 0,15,30,45; giờ 9-10 là 9 hoặc 10; do đó 4 mốc mỗi giờ ở hai giờ = 8 lần mỗi ngày. Không phải cả ngày vì giờ bị giới hạn 9-10; và có cả 09:30, 10:15, 10:30, 10:45 nên các phương án khác thiếu.'
+    },
+    {
+      q: 'Server chạy timezone UTC, team muốn job chạy 02:30 giờ Việt Nam (UTC+7, không DST). Entry cron "30 2 * * *" trên server sẽ thực tế chạy khi nào?',
+      options: [
+        '09:30 giờ Việt Nam vì 02:30 UTC = 09:30 UTC+7',
+        '02:30 giờ Việt Nam vì cron tự lấy giờ người dùng',
+        '16:30 giờ Việt Nam',
+        'Không chạy vì thiếu biến CRON_TZ'
+      ],
+      answer: 0,
+      explain: 'Cron hiểu 5 trường theo múi giờ của crond (UTC), nên 02:30 UTC tương ứng 09:30 giờ Việt Nam. Muốn 02:30 VN phải viết 19:30 UTC hôm trước, đổi timezone hệ thống, dùng CRON_TZ (chỉ cronie) hoặc systemd timer với OnCalendar có timezone.'
+    },
+    {
+      q: 'Job chạy mỗi 5 phút đôi khi mất 8 phút và làm trùng dữ liệu. Cách xử lý nào đúng và đủ nhất ở tầng lịch chạy?',
+      options: [
+        'Tăng khoảng cách cron lên 10 phút là đủ',
+        'Bỏ cron, gọi job bằng tay',
+        'Dùng flock non-blocking (-n) để bỏ lần chạy nếu lần trước chưa xong (kèm timeout), và làm job idempotent hoặc chuyển systemd timer không chạy chồng',
+        'Thêm nhiều node chạy để chia tải'
+      ],
+      answer: 2,
+      explain: 'Cron không chống chồng lấn; flock -n + timeout ngăn hai tiến trình và tránh treo giữ lock, job idempotent/upsert bảo đảm an toàn khi chạy lại, systemd timer mặc định không chạy instance mới khi service còn active. Tăng khoảng cách chỉ trì hoãn sự cố, thêm node làm chạy trùng nhiều hơn.'
+    },
+    {
+      q: 'Server bị tắt qua đêm nên job nightly 23:30 không chạy. Dùng systemd timer, cấu hình nào giúp chạy bù khi server bật lại?',
+      options: [
+        'WantedBy=timers.target',
+        'Persistent=true trong [Timer]',
+        'RandomizedDelaySec=60',
+        'Type=oneshot trong [Service]'
+      ],
+      answer: 1,
+      explain: 'Persistent=true ghi nhớ lần kích hoạt gần nhất và chạy bù khi timer được khởi động lại nếu có mốc đã lỡ (tương tự anacron). WantedBy chỉ giúp enable theo target; RandomizedDelaySec thêm độ trễ ngẫu nhiên; Type=oneshot chỉ khai báo kiểu service.'
+    }
+  ],
+  related: ['devops-028', 'sysadmin-002', 'devops-080'],
+  tags: ['cron', 'crontab', 'systemd timer', 'flock', 'timezone', 'Linux'],
+  refs: [
+    {
+      type: 'doc',
+      title: 'crontab(5) — Linux manual page (man7.org)',
+      url: 'https://man7.org/linux/man-pages/man5/crontab.5.html'
+    },
+    {
+      type: 'doc',
+      title: 'cron(8) — Linux manual page (man7.org)',
+      url: 'https://man7.org/linux/man-pages/man8/cron.8.html'
+    },
+    {
+      type: 'doc',
+      title: 'systemd.timer — timer unit configuration',
+      url: 'https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html'
+    },
+    {
+      type: 'doc',
+      title: 'systemd.time — calendar event expressions',
+      url: 'https://www.freedesktop.org/software/systemd/man/latest/systemd.time.html'
+    }
+  ]
+},
 );
