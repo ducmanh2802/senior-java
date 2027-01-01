@@ -401,5 +401,143 @@
   options: ['có, hot-reload', 'không', 'ném exception', 'tùy cấu hình'],
   answer: 1,
   explain: 'Điều kiện @Conditional chỉ đánh giá một lần lúc khởi động.'
+},
+
+{
+  id: 'step-spring-035',
+  lesson: 'lesson-spring-017',
+  heading: 'NESTED: savepoint trong cùng connection',
+  type: 'predict',
+  prompt: 'NESTED rollback inner có rollback luôn outer không?',
+  code: 'public class Main { public static void main(String[] args) { System.out.println("khong, chi cuon ve savepoint"); } }',
+  options: ['có, rollback toàn bộ', 'không, chỉ cuộn về savepoint', 'ném exception', 'tùy DB'],
+  answer: 1,
+  explain: 'NESTED đặt savepoint trên cùng connection; inner rollback chỉ cuộn về savepoint, phần việc trước savepoint của outer vẫn còn. Outer commit sau đó vẫn commit phần còn lại.'
+},
+{
+  id: 'step-spring-036',
+  lesson: 'lesson-spring-017',
+  heading: 'REQUIRES_NEW: suspend và connection thứ hai',
+  type: 'order',
+  prompt: 'Sắp xếp cơ chế REQUIRES_NEW từ lúc gọi tới lúc resume.',
+  lines: [
+    'Suspend transaction ngoài, giữ connection của nó',
+    'doBegin lấy connection thứ hai, setAutoCommit(false)',
+    'Inner commit/rollback độc lập',
+    'Resume resource đã suspend, trả connection về pool'
+  ],
+  explain: 'REQUIRES_NEW suspend outer giữ connection rồi mở connection mới; inner commit độc lập; cuối cùng resume outer và trả connection.'
+},
+
+{
+  id: 'step-spring-037',
+  lesson: 'lesson-spring-018',
+  heading: '@Around và ProceedingJoinPoint',
+  type: 'tapline',
+  prompt: 'Dòng nào thừa sau proceed() làm code không chạy tới?',
+  code: 'public Object around(ProceedingJoinPoint pjp) throws Throwable {\n  System.out.println("before");\n  return pjp.proceed();\n  System.out.println("unreachable");\n}',
+  bad: [4],
+  explain: 'Dòng 4 unreachable sau return. proceed() bắt buộc để method gốc thực thi; bỏ proceed thì method gốc không chạy.'
+},
+{
+  id: 'step-spring-038',
+  lesson: 'lesson-spring-018',
+  heading: 'Proxy thủ công: Interceptor chain (mô phỏng Spring AOP)',
+  type: 'blank',
+  prompt: 'Điền method để gọi bước tiếp theo trong chain.',
+  code: 'return invocation.___();',
+  blanks: [['proceed']],
+  explain: 'MethodInvocation.proceed() gọi interceptor tiếp theo hoặc method đích. Thiếu lời gọi này chain dừng.'
+},
+{
+  id: 'step-spring-039',
+  lesson: 'lesson-spring-019',
+  heading: 'N+1 là gì và tại sao xảy ra',
+  type: 'predict',
+  prompt: 'Load 100 Order, mỗi Order lazy load Customer: số query?',
+  code: 'public class Main { public static void main(String[] args) { System.out.println(101); } }',
+  options: ['1', '2', '100', '101'],
+  answer: 3,
+  explain: '1 query cho danh sách Order + 100 query lazy load Customer = 101. Đây là N+1.'
+},
+{
+  id: 'step-spring-040',
+  lesson: 'lesson-spring-019',
+  heading: 'Fetch join trong @Query',
+  type: 'order',
+  prompt: 'Sắp xếp cách sửa N+1 bằng fetch join.',
+  lines: [
+    'Viết @Query với JOIN FETCH',
+    'Hibernate sinh một SQL JOIN',
+    'Kết quả trả về kèm association đã nạp',
+    'Không còn query lazy thêm'
+  ],
+  explain: 'Fetch join gộp association vào cùng query, Hibernate sinh một SQL JOIN, tránh N+1.'
+},
+{
+  id: 'step-spring-041',
+  lesson: 'lesson-spring-020',
+  heading: 'Vì sao self-invocation không có transaction',
+  type: 'predict',
+  prompt: 'Gọi this.innerTransactional() trong cùng bean có transaction không?',
+  code: 'public class Main { public static void main(String[] args) { System.out.println("khong"); } }',
+  options: ['có', 'không', 'ném exception', 'tùy'],
+  answer: 1,
+  explain: 'Self-invocation không đi qua proxy, interceptor không chạy nên không có transaction. Phải tách bean khác.'
+},
+{
+  id: 'step-spring-042',
+  lesson: 'lesson-spring-020',
+  heading: 'Proxy được tạo ở đâu, khi nào',
+  type: 'tapline',
+  prompt: 'Dòng nào mô tả sai về proxy?',
+  code: 'Bean created\nProxy wraps bean at startup\nSelf-call bypasses proxy',
+  bad: [1],
+  explain: 'Dòng 1 "Bean created" không phải proxy; proxy bọc bean lúc khởi động. Self-call bypass proxy là đúng.'
+},
+{
+  id: 'step-spring-043',
+  lesson: 'lesson-spring-021',
+  heading: 'Reactive Streams giải quyết bài toán nào',
+  type: 'blank',
+  prompt: 'Điền interface JDK đại diện Publisher.',
+  code: 'class MyPub implements ___ { }',
+  blanks: [['Flow.Publisher', 'Publisher']],
+  explain: 'JDK java.util.concurrent.Flow.Publisher là publisher chuẩn. Reactor Flux/Mono implement Publisher.'
+},
+{
+  id: 'step-spring-044',
+  lesson: 'lesson-spring-021',
+  heading: 'Hợp đồng (contract) mà cả hai bên phải tuân',
+  type: 'order',
+  prompt: 'Sắp xếp hợp đồng backpressure.',
+  lines: [
+    'Subscriber request(n)',
+    'Publisher emit tối đa n phần tử',
+    'Khi xong, gọi onComplete',
+    'Khi lỗi, gọi onError'
+  ],
+  explain: 'Backpressure: subscriber request n, publisher emit tối đa n; kết thúc bằng onComplete hoặc onError.'
+},
+{
+  id: 'step-spring-045',
+  lesson: 'lesson-spring-022',
+  heading: 'Hai quy tắc xác thực ranh giới',
+  type: 'predict',
+  prompt: 'Module A phụ thuộc trực tiếp class nội bộ của module B là gì?',
+  code: 'public class Main { public static void main(String[] args) { System.out.println("vi-pham-ranh-gioi"); } }',
+  options: ['đúng', 'không ảnh hưởng', 'vi phạm ranh giới', 'tùy build'],
+  answer: 2,
+  explain: 'Phụ thuộc vào class nội bộ vi phạm ranh giới module; chỉ nên phụ thuộc API public của module.'
+},
+{
+  id: 'step-spring-046',
+  lesson: 'lesson-spring-022',
+  heading: 'Spring Modulith làm gì khác',
+  type: 'blank',
+  prompt: 'Điền annotation khai báo module.',
+  code: '___ class OrderModule { }',
+  blanks: [['@ApplicationModule', '@Modulith']],
+  explain: 'Spring Modulith dùng @ApplicationModule để khai báo module và kiểm tra ranh giới lúc test.'
 }
 );

@@ -1,6 +1,6 @@
 # T4860 — Màn chơi thật: steps đợt 3 cho track spring (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-spring.js`
 
@@ -25,3 +25,5 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+- Thêm step-spring-035..046 (12 step): predict 3, order 3, tapline 2, blank 4. Mỗi bài lesson 017-022 có 2 step.
+Reviewed-by: verify-only (code/UI task)
