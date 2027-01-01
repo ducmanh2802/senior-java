@@ -1,6 +1,6 @@
 # T4888 — Màn chơi thật: steps đợt 4 cho track testing (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-testing.js`
 After: T4864
@@ -26,3 +26,30 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Đã thêm 16 step (id `step-testing-051` → `066`) vào `js/data/steps-testing.js`, chèn trước `);` cuối, không sửa step nào có sẵn. Cả 4 type có trong task.
+
+| Bài | predict | order | tapline | blank | Tổng |
+|---|---|---|---|---|---|
+| lesson-testing-015 | 1 (053) | 0 | 1 (051) | 1 (052) | 3 |
+| lesson-testing-016 | 1 (056) | 1 (054) | 0 | 1 (055) | 3 |
+| lesson-testing-017 | 0 | 1 (058) | 1 (057) | 1 (059) | 3 |
+| lesson-testing-018 | 1 (060) | 0 | 0 | 1 (061) | 2 |
+| lesson-testing-019 | 0 | 1 (062) | 1 (063) | 1 (064) | 3 |
+| lesson-testing-020 | 0 | 0 | 1 (066) | 1 (065) | 2 |
+| **Cả task** | **3** | **3** | **4** | **6** | **16** |
+
+Ghi chú kỹ thuật:
+- `step-testing-056` có code Java, đã biên dịch/chạy bằng JDK 17 (`java .tmp/Step056.java`) → output thật `2026-01-01T00:00:15Z`, khớp đáp án 00:00:15Z (1+2+4+8 giây).
+- 051/057/063/066 là tapline: `bad` trỏ đúng dòng có lỗi (sleep cố định; thiếu `return` sau khi gửi thành công; `commit` trong catch lỗi; `isAfter` thay cho `!isBefore` tại biên), không trỏ dòng trống.
+- 052/055/059/061/064/065 là blank: số `___` = `blanks.length`, mỗi ô một đáp án chấp nhận, không có 4 `_` liền nhau.
+- 054/058/062 là order 5 dòng, không dòng trùng; 060/053 predict 4 options không trùng.
+- Toàn bộ step gắn heading `###` có thật trong lesson (không mồ côi); không dùng backtick/`${`.
+
+Kết quả kiểm tra:
+- `node --check js/data/steps-testing.js` → pass
+- `node scripts/check-steps.js` → 0 lỗi, 0 cảnh báo cho step của bài 015–020 (các cảnh báo còn lại là dữ liệu cũ của file khác: `field-not-for-type` và `predict-spread` ở steps-db/spring/sysadmin/devops)
+- `node scripts/validate.js` → `OK — không có lỗi.`
+- `node scripts/check-owned.js tasks/T4888-steps-testing-4.md` → `check-owned: OK`
+- Không git commit/push, không sửa file ngoài `js/data/steps-testing.js` và file task này.
+Reviewed-by: verify-only (code/UI task)
