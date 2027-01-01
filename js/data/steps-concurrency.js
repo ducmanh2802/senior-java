@@ -781,5 +781,226 @@
     'Fair có throughput thấp hơn unfair'
   ],
   explain: 'Unfair cho throughput cao nhưng có thể có thread chờ lâu (starvation) khi tranh chấp mạnh. Fair FIFO tránh starvation nhưng throughput thấp hơn. Chọn theo yêu cầu fairness vs throughput.'
+},
+{
+  id: 'step-concurrency-073',
+  lesson: 'lesson-concurrency-025',
+  heading: 'Bulkhead',
+  type: 'predict',
+  prompt: 'Doan ket qua in ra.',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    java.util.concurrent.Semaphore s = new java.util.concurrent.Semaphore(1);\n    try { s.acquire(); System.out.println("got"); }\n    catch (Exception e) { System.out.println("err"); }\n    finally { s.release(); }\n    System.out.println("permits=" + s.availablePermits());\n  }\n}',
+  options: ['got\\npermits=0', 'got\\npermits=1', 'err\\npermits=1', 'khong in gi'],
+  answer: 1,
+  explain: 'acquire lay permit, release tra permit, availablePermits ve 1.'
+},
+{
+  id: 'step-concurrency-074',
+  lesson: 'lesson-concurrency-025',
+  heading: 'Load shedding vs queue',
+  type: 'order',
+  prompt: 'Sap xep tu yeu cau den phan hoi khi load shedding.',
+  lines: [
+    'Request den',
+    'tryAcquire timeout',
+    'Neu het permit tra 503',
+    'Neu con permit chay downstream',
+    'release trong finally'
+  ],
+  explain: 'Load shedding tu choi som thay vi xep hang; release trong finally tranh ro permit.'
+},
+{
+  id: 'step-concurrency-075',
+  lesson: 'lesson-concurrency-025',
+  heading: 'Lỗi hay gặp',
+  type: 'tapline',
+  prompt: 'Chon cac dong sai.',
+  code: 'Semaphore sem = new Semaphore(20);\nsem.acquire();\ntry {\n  return partnerClient.call();\n} catch (Exception e) {\n  throw e;\n}',
+  bad: [1, 4],
+  explain: 'Dong 2 (1-based) thieu try/finally release; dong 5 thieu release. Sua: release() trong finally.'
+},
+{
+  id: 'step-concurrency-076',
+  lesson: 'lesson-concurrency-025',
+  heading: 'Giám sát permit',
+  type: 'blank',
+  prompt: 'Dien tu khoa.',
+  code: 'if (!sem.tryAcquire(100, TimeUnit.___)) throw new ServiceUnavailable("busy");',
+  blanks: [['MILLISECONDS', 'milliseconds']],
+  explain: 'tryAcquire timeout dung MILLISECONDS.'
+},
+{
+  id: 'step-concurrency-077',
+  lesson: 'lesson-concurrency-026',
+  heading: 'Fan-out với timeout và hủy',
+  type: 'predict',
+  prompt: 'Doan ket qua.',
+  code: 'public class Main {\n  public static void main(String[] args) throws Exception {\n    java.util.concurrent.ExecutorService ex = java.util.concurrent.Executors.newSingleThreadExecutor();\n    java.util.concurrent.Future<Integer> f = ex.submit(() -> 42);\n    System.out.println(f.get(1, java.util.concurrent.TimeUnit.SECONDS));\n    ex.shutdownNow();\n  }\n}',
+  options: ['42', 'TimeoutException', 'ExecutionException', 'khong in gi'],
+  answer: 0,
+  explain: 'Task tra 42 va get timeout 1s nhan duoc 42.'
+},
+{
+  id: 'step-concurrency-078',
+  lesson: 'lesson-concurrency-026',
+  heading: 'Hủy khi một con lỗi',
+  type: 'order',
+  prompt: 'Sap xep xu ly fan-out khi mot con loi.',
+  lines: [
+    'Submit tat ca Future',
+    'get(timeout) tung Future',
+    'Mot Future nem exception',
+    'cancel(true) cac Future con lai',
+    'shutdownNow pool'
+  ],
+  explain: 'Huy cac con con lai de tranh thread ro.'
+},
+{
+  id: 'step-concurrency-079',
+  lesson: 'lesson-concurrency-026',
+  heading: 'Lỗi hay gặp',
+  type: 'blank',
+  prompt: 'Dien phuong thuc huy.',
+  code: 'for (Future<String> f : futures) f.___(true);',
+  blanks: [['cancel']],
+  explain: 'cancel(true) ngat thread dang chay.'
+},
+{
+  id: 'step-concurrency-080',
+  lesson: 'lesson-concurrency-027',
+  heading: 'Semaphore: giới hạn số tác vụ chạy đồng thời',
+  type: 'predict',
+  prompt: 'Doan ket qua.',
+  code: 'public class Main {\n  public static void main(String[] args) throws Exception {\n    java.util.concurrent.Semaphore s = new java.util.concurrent.Semaphore(1);\n    s.acquire();\n    boolean ok = s.tryAcquire();\n    System.out.println(ok);\n    s.release();\n  }\n}',
+  options: ['true', 'false', 'null', 'Exception'],
+  answer: 1,
+  explain: 'Permit da het, tryAcquire tra false.'
+},
+{
+  id: 'step-concurrency-081',
+  lesson: 'lesson-concurrency-027',
+  heading: 'Rate limiter: giới hạn số request mỗi giây',
+  type: 'tapline',
+  prompt: 'Chon dong sai.',
+  code: 'Semaphore sem = new Semaphore(20);\nsem.acquire();\nsem.acquire();\nsem.release();',
+  bad: [2],
+  explain: 'Dong 3 (1-based) acquire lan hai tren cung luong khong release giua hai lan -> deadlock vi Semaphore khong reentrant.'
+},
+{
+  id: 'step-concurrency-082',
+  lesson: 'lesson-concurrency-027',
+  heading: 'Lỗi production hay gặp',
+  type: 'order',
+  prompt: 'Sap xep bao ve doi tac.',
+  lines: [
+    'Semaphore rieng cho tung downstream',
+    'acquire/release trong finally',
+    'tryAcquire timeout de load shedding',
+    'theo doi availablePermits',
+    'ket hop circuit breaker'
+  ],
+  explain: 'Bulkhead + load shedding + giam sat.'
+},
+{
+  id: 'step-concurrency-083',
+  lesson: 'lesson-concurrency-028',
+  heading: 'Structured concurrency bằng ExecutorService + Future',
+  type: 'predict',
+  prompt: 'Doan ket qua.',
+  code: 'public class Main {\n  public static void main(String[] args) throws Exception {\n    java.util.concurrent.ExecutorService p = java.util.concurrent.Executors.newFixedThreadPool(2);\n    java.util.concurrent.Future<String> f = p.submit(() -> "hi");\n    System.out.println(f.get());\n    p.shutdownNow();\n  }\n}',
+  options: ['hi', 'null', 'ExecutionException', 'InterruptedException'],
+  answer: 0,
+  explain: 'submit tra ket qua "hi", get nhan duoc.'
+},
+{
+  id: 'step-concurrency-084',
+  lesson: 'lesson-concurrency-028',
+  heading: 'Sai lầm production hay gặp',
+  type: 'blank',
+  prompt: 'Dien phuong thuc dong pool.',
+  code: 'pool.___();',
+  blanks: [['shutdownNow']],
+  explain: 'shutdownNow huy task dang chay.'
+},
+{
+  id: 'step-concurrency-085',
+  lesson: 'lesson-concurrency-028',
+  heading: 'Ví dụ đời thực',
+  type: 'order',
+  prompt: 'Sap xep structured concurrency.',
+  lines: [
+    'Submit tat ca task con',
+    'get(timeout) tung Future',
+    'Mot con loi/timeout',
+    'cancel(true) con con lai',
+    'shutdownNow pool trong finally'
+  ],
+  explain: 'Rang buoc vong doi con voi cha.'
+},
+{
+  id: 'step-concurrency-086',
+  lesson: 'lesson-concurrency-029',
+  heading: 'Cách hoạt động',
+  type: 'predict',
+  prompt: 'Doan ket qua.',
+  code: 'public class Main {\n  public static void main(String[] args) throws Exception {\n    java.util.concurrent.Semaphore s = new java.util.concurrent.Semaphore(2);\n    s.acquire(); s.acquire();\n    System.out.println(s.availablePermits());\n    s.release(); s.release();\n  }\n}',
+  options: ['0', '1', '2', '-1'],
+  answer: 0,
+  explain: 'Hai acquire giam 2 permit xuong 0.'
+},
+{
+  id: 'step-concurrency-087',
+  lesson: 'lesson-concurrency-029',
+  heading: 'Lỗi hay gặp',
+  type: 'blank',
+  prompt: 'Dien phuong thuc lay permit co timeout.',
+  code: 'sem.___(100, TimeUnit.MILLISECONDS);',
+  blanks: [['tryAcquire']],
+  explain: 'tryAcquire timeout tra false neu het permit.'
+},
+{
+  id: 'step-concurrency-088',
+  lesson: 'lesson-concurrency-029',
+  heading: 'So sánh với các giải pháp khác',
+  type: 'tapline',
+  prompt: 'Chon dong sai.',
+  code: 'Semaphore sem = new Semaphore(1);\nsem.acquire();\n// bao ve bien dung chung accountBalance\naccountBalance++;\nsem.release();',
+  bad: [2],
+  explain: 'Dong 4 (1-based) dung Semaphore bao ve bien dung chung la sai cong cu; nen dung lock/Atomic.'
+},
+{
+  id: 'step-concurrency-089',
+  lesson: 'lesson-concurrency-030',
+  heading: 'Cách làm',
+  type: 'predict',
+  prompt: 'Doan ket qua.',
+  code: 'public class Main {\n  public static void main(String[] args) throws Exception {\n    java.util.concurrent.ExecutorService p = java.util.concurrent.Executors.newSingleThreadExecutor();\n    java.util.concurrent.Future<String> f = p.submit(() -> { throw new IllegalStateException("boom"); });\n    try { f.get(); } catch (java.util.concurrent.ExecutionException e) { System.out.println(e.getCause().getClass().getSimpleName()); }\n    p.shutdownNow();\n  }\n}',
+  options: ['IllegalStateException', 'ExecutionException', 'boom', 'null'],
+  answer: 0,
+  explain: 'ExecutionException boc IllegalStateException; getCause la IllegalStateException.'
+},
+{
+  id: 'step-concurrency-090',
+  lesson: 'lesson-concurrency-030',
+  heading: 'Lỗi hay gặp',
+  type: 'order',
+  prompt: 'Sap xep fan-out co deadline.',
+  lines: [
+    'Tinh deadline tong',
+    'Submit cac Future',
+    'get(timeout con lai)',
+    'Khi loi cancel(true) cac Future',
+    'shutdownNow trong finally'
+  ],
+  explain: 'Deadline tong gioi han tong thoi gian fan-out.'
+},
+{
+  id: 'step-concurrency-091',
+  lesson: 'lesson-concurrency-030',
+  heading: 'So sánh deadline tổng vs timeout từng con',
+  type: 'blank',
+  prompt: 'Dien phuong thuc cho.',
+  code: 'A a = fa.get(deadlineMs, TimeUnit.___);',
+  blanks: [['MILLISECONDS', 'milliseconds']],
+  explain: 'get(timeout, unit) tranh cho mai.'
 }
 );

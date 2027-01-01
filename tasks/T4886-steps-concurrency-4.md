@@ -1,6 +1,7 @@
 # T4886 — Màn chơi thật: steps đợt 4 cho track concurrency (6 bài)
 
-Status: TODO
+Status: DONE
+Notes: 6 bài (025-030), 19 step: predict 5, order 5, tapline 3, blank 6.
 Agent: kilo
 Owns: `js/data/steps-concurrency.js`
 After: T4862
@@ -26,3 +27,4 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)
