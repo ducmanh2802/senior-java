@@ -156,5 +156,259 @@
   code: 'String sql = "SELECT * FROM t ORDER BY " + column + " " + dir;',
   bad: [1],
   explain: 'Placeholder không dùng được cho identifier (column/table). Phải whitelist column/dir, không concatenate input trực tiếp.'
+},
+{
+  id: 'step-security-017',
+  lesson: 'lesson-security-009',
+  heading: 'Quy trình kiểm tra một URL, theo thứ tự',
+  type: 'order',
+  prompt: 'Thứ tự kiểm tra URL trong bài SSRF. Chọn đúng thứ tự.',
+  lines: [
+    'Parse bằng java.net.URI và từ chối nếu không absolute hoặc thiếu host',
+    'Cho chỉ http và https, từ chối file, gopher, jar',
+    'Kiểm định host: label hợp lệ, không label toàn chữ số, không IPv6 literal',
+    'Nếu có domain allowlist, so host đã chuẩn hoá trước khi resolve',
+    'Resolve và kiểm từng địa chỉ, từ chối nếu có IP nội bộ',
+    'Khi gọi: đặt timeout, giới hạn redirect và kiểm lại mỗi Location'
+  ],
+  explain: 'Đúng thứ tự: parse sớm loại URL không hợp lệ và userinfo giả (http://safe.com@evil.com) trước; allowlist scheme trước host; định dạng host là bước rẻ nhất để loại IP literal và IPv6; domain allowlist nên kiểm trước resolve vì rẻ; resolve và kiểm MỌI địa chỉ cuối vì DNS có thể trả nhiều IP và rebinding; timeout/redirect/giới hạn response ở cuối vì chỉ chạy khi sẵn sàng gọi. Các thứ tự khác sai vì chúng để redirect hay resolve đi qua lớp kiểm trước.'
+},
+{
+  id: 'step-security-018',
+  lesson: 'lesson-security-009',
+  heading: 'Redirect và DNS rebinding: hai lần kiểm tra có thể cho hai kết quả khác nhau',
+  type: 'predict',
+  prompt: 'App kiểm URL gốc không phải IP nội bộ rồi để HTTP client tự follow redirect. Dịch vụ trả 302 Location: http://169.254.169.254/latest/meta-data/iam/security-credentials/x. Điều gì xảy ra?',
+  options: ['Server follow redirect và lấy credential metadata của instance', 'Server không gọi vì URL gốc đã được kiểm', 'Redirect chỉ làm chậm request', 'Lỗi 302 khiến request tự dừng'],
+  answer: 0,
+  explain: 'Đúng vì lần kiểm áp cho URL gốc, còn redirect là lần request thứ hai không đi qua kiểm. Khi client tự follow, nó gọi metadata link-local và trả credential về cho attacker. Phương án sai: URL gốc được kiểm không bảo vệ bước redirect; redirect không chỉ chậm; 302 không tự dừng. Cách sửa: Redirect.NEVER, tự đọc Location và chạy lại toàn bộ kiểm cho mỗi bước, giới hạn số lần nhảy.'
+},
+{
+  id: 'step-security-019',
+  lesson: 'lesson-security-009',
+  heading: 'Những kiểu qua mặt mà bộ lọc naive bỏ sót',
+  type: 'tapline',
+  prompt: 'Bộ lọc blacklist chuỗi để chặn SSRF. Dòng nào là lỗi?',
+  code: 'String u = url.toLowerCase();\nif (u.contains("localhost")) return reject();\nif (u.contains("127.0.0.1")) return reject();\nreturn fetch(u);',
+  bad: [3],
+  explain: 'Dòng 3 chỉ chặn chuỗi đúng 127.0.0.1 nên 2130706433, 017700000001, 127.1 và [::1] đều trượt vì là cùng một loopback viết khác. Dòng 2 cũng naïve với localhost. Sửa: parse URI, từ chối host dạng số/IP literal, resolve rồi kiểm từng IP không thuộc dải nội bộ, không blacklist chuỗi.'
+},
+{
+  id: 'step-security-020',
+  lesson: 'lesson-security-010',
+  heading: 'Verify: thứ tự kiểm tra quyết định an toàn',
+  type: 'order',
+  prompt: 'Thứ tự verify JWT. Chọn đúng thứ tự.',
+  lines: [
+    'Tách token thành 3 phần bằng dấu chấm và từ chối nếu khác 3',
+    'Decode header và kiểm alg trước, chỉ chấp nhận HS256',
+    'Tính lại HMAC trên header.payload bằng khoá đúng loại',
+    'So sánh chữ ký bằng MessageDigest.isEqual constant-time',
+    'Chỉ sau khi chữ ký hợp lệ mới đọc exp, nbf, iss, aud',
+    'Từ chối nếu now >= exp hoặc now < nbf, có xử lý clock skew'
+  ],
+  explain: 'Đúng thứ tự: tách phần trước để có dữ liệu; kiểm alg trước HMAC để chống alg confusion; tính lại HMAC trên chính header.payload đã nhận; so constant-time để không rò rỉ thời gian; chỉ tin claim sau khi chữ ký hợp lệ; rồi kiểm thời gian theo quy tắc now >= exp là hết hạn và now < nbf là chưa có hiệu lực. Đảo bước 2 với 3 sẽ cho attacker cơ hội đổi alg; tin claim trước verify là ra quyết định trên dữ liệu chưa chứng thực.'
+},
+{
+  id: 'step-security-021',
+  lesson: 'lesson-security-010',
+  heading: 'Tại sao alg phải kiểm trước HMAC (chống alg confusion)',
+  type: 'predict',
+  prompt: 'Server verify RS256 bằng public key nhưng đọc alg từ token. Attacker đổi alg thành HS256 và ký bằng public key như secret. Kết quả?',
+  options: ['Chữ ký sai nên bị từ chối', 'Chỉ bị log, không thoát', 'Token giả được chấp nhận vì HMAC với public key khớp', 'Server tự đổi sang RS256'],
+  answer: 2,
+  explain: 'Đúng vì server tin alg và dùng public key làm khoá HMAC; attacker có public key nên ký được HMAC hợp lệ, token giả lọt. Phương án sai: nếu whitelist HS256 và RS256 thì server phải chọn khoá theo thuật toán mong đợi, không theo token; public key không phải secret HMAC. Cách chặn: danh sách trắng thuật toán, kiểm alg trước khi chọn khoá, không tin alg từ client.'
+},
+{
+  id: 'step-security-022',
+  lesson: 'lesson-security-010',
+  heading: 'Lỗi hay gặp trên production',
+  type: 'tapline',
+  prompt: 'Code kiểm tra hạn token. Dòng nào sai?',
+  code: 'if (now > exp) {\n    return userFrom(payload.get("sub"));\n}\nreturn null;',
+  bad: [1],
+  explain: 'Dòng 1 đảo logic: now > exp là token đã hết hạn nhưng lại trả user, còn hết hạn thì nên từ chối. RFC 7519 nói đúng thời điểm exp là hết hạn nên dùng now >= exp. Dòng 2 mới là chỗ từ chối. Sửa: if (now >= exp) return null; và kiểm nbf, iss, aud sau khi chữ ký hợp lệ.'
+},
+{
+  id: 'step-security-023',
+  lesson: 'lesson-security-011',
+  heading: 'Cơ chế từng bước (S256)',
+  type: 'order',
+  prompt: 'Thứ tự luồng PKCE S256. Chọn đúng thứ tự.',
+  lines: [
+    'Client sinh code_verifier ngẫu nhiên bằng SecureRandom',
+    'Client tính code_challenge = BASE64URL(SHA-256(verifier))',
+    'Client gửi authorize kèm challenge, method S256 và state',
+    'Server xác thực người dùng và phát code, lưu challenge theo code',
+    'Client gửi token request kèm code và code_verifier',
+    'Server băm verifier, so constant-time với challenge, cấp token và xoá code'
+  ],
+  explain: 'Đúng thứ tự: verifier trước để có đầu vào băm; challenge gửi đi trong authorize; server phát code và lưu challenge theo code; verifier chỉ đi kèm khi đổi token, không qua URL; server băm lại verifier và so constant-time, rồi xoá code để chống replay. Đảo bước 5 và 6 làm verifier có thể đi qua redirect; bỏ lưu challenge là không kiểm được verifier.'
+},
+{
+  id: 'step-security-024',
+  lesson: 'lesson-security-011',
+  heading: 'Ví dụ Java: sinh challenge và kiểm tra',
+  type: 'blank',
+  prompt: 'Điền tên hàm băm dùng cho S256.',
+  code: 'byte[] buf = new byte[32];\nnew SecureRandom().nextBytes(buf);\nString verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(buf);\nString challenge = Base64.getUrlEncoder().withoutPadding()\n    .encodeToString(MessageDigest.getInstance("___").digest(buf));',
+  blanks: [['SHA-256', 'SHA256', 'sha256']],
+  explain: 'Đáp án chấp nhận là SHA-256 (cùng dạng SHA256, không phân biệt hoa thường). S256 nghĩa là SHA-256 rồi base64url bỏ padding, nên challenge không phải verifier. Sai: MD5 hoặc SHA-1 yếu hơn và không phải S256; dùng HMAC thì sai vì đây là hash một chiều của verifier.'
+},
+{
+  id: 'step-security-025',
+  lesson: 'lesson-security-012',
+  heading: 'Vì sao không dùng SHA-256 trần?',
+  type: 'predict',
+  prompt: 'DB lộ bảng users, mỗi mật khẩu lưu SHA-256 trần, không salt. GPU tính hàng tỷ SHA-256 mỗi giây. Điều gì xảy ra với mật khẩu yếu?',
+  options: ['Không thể crack vì hash một chiều', 'Chỉ crack được mật khẩu dài hơn 72 byte', 'An toàn vì SHA-256 không thể đảo', 'Crack nhanh với dictionary hoặc rainbow table, nhiều mật khẩu bị lộ'],
+  answer: 3,
+  explain: 'Đúng vì SHA-256 rất nhanh và không salt nên cùng mật khẩu cho cùng hash; attacker dựng rainbow table hoặc dò dictionary với tốc độ GPU rất cao. Phương án sai: hash một chiều không nghĩa là không crack được, chỉ không đảo ngược; giới hạn 72 byte là của BCrypt không phải SHA-256. Cách chặn: bcrypt/argon2id có salt riêng và cost làm chậm.'
+},
+{
+  id: 'step-security-026',
+  lesson: 'lesson-security-012',
+  heading: 'Bẫy production hay gặp',
+  type: 'tapline',
+  prompt: 'Code lưu và kiểm tra hash mật khẩu. Dòng nào sai?',
+  code: 'String hash = sha256Hex(password);\nif (Arrays.equals(storedHash, hash)) {\n    login(user);\n}',
+  bad: [1],
+  explain: 'Dòng 1 dùng SHA-256 trần: không salt nên cùng mật khẩu cho cùng hash và quá nhanh để chống brute-force. Dòng 3 dùng Arrays.equals nên có thể rò rỉ thời gian; nên dùng MessageDigest.isEqual. Sửa: băm bằng bcrypt/argon2id với salt ngẫu nhiên và cost phù hợp, rồi verify bằng API của encoder hoặc constant-time.'
+},
+{
+  id: 'step-security-027',
+  lesson: 'lesson-security-012',
+  heading: 'BCrypt: salt + cost factor',
+  type: 'blank',
+  prompt: 'Điền kết quả khi tăng cost 10 lên 11.',
+  code: 'cost 10 -> cost 11: thời gian băm ___',
+  blanks: [['gấp đôi', 'x2', 'nhân 2']],
+  explain: 'Đáp án chấp nhận là gấp đôi (x2, nhân 2), vì mỗi tăng 1 là gấp đôi số vòng lặp 2^cost. Từ 10 lên 12 gấp bốn lần so với 10, nên cost 12 chậm hơn khoảng 4 lần. Sai: tăng thêm 1 lần hay tăng 10 giây không đúng công thức BCrypt.'
+},
+{
+  id: 'step-security-028',
+  lesson: 'lesson-security-013',
+  heading: 'Lỗi nghiêm trọng: {{alg: none}} và tin header từ client',
+  type: 'predict',
+  prompt: 'Thư viện JWT cũ lấy alg từ header. Attacker gửi token alg none với sub admin, không có chữ ký. Kết quả?',
+  options: ['Bị từ chối vì không có chữ ký', 'Chỉ nhận nếu secret đúng', 'Đăng nhập thành admin vì server bỏ qua verify', 'Chỉ nhận nếu có exp'],
+  answer: 2,
+  explain: 'Đúng vì khi alg là none thì theo hành vi lỗi của thư viện, server bỏ qua việc kiểm chữ ký và chỉ đọc payload, nên attacker tự đặt sub là admin. Phương án sai: không có chữ ký không tự nhiên bị từ chối nếu verify bị bỏ qua; exp không ngăn được payload giả; secret không áp dụng khi bỏ verify. Sửa: whitelist thuật toán, từ chối none, kiểm alg trước HMAC.'
+},
+{
+  id: 'step-security-029',
+  lesson: 'lesson-security-013',
+  heading: 'Lỗi nghiêm trọng: {{alg: none}} và tin header từ client',
+  type: 'tapline',
+  prompt: 'Cấu hình verify JWT. Dòng nào sai?',
+  code: 'allowedAlgorithms: [HS256, none]\nsecret: from env\nverify(token, secret)',
+  bad: [1],
+  explain: 'Dòng 1 cho phép none nên server có thể bỏ qua chữ ký; phải loại none và chỉ chấp nhận danh sách trắng như HS256, đồng thời kiểm tra alg khớp và loại khoá phù hợp. Dòng 2 và 3 không sai, nhưng verify vẫn phải dùng khoá theo thuật toán đã chọn, không dùng alg từ token.'
+},
+{
+  id: 'step-security-030',
+  lesson: 'lesson-security-013',
+  heading: 'Phải kiểm tra exp, iss, aud (không chỉ chữ ký đúng)',
+  type: 'blank',
+  prompt: 'Điền điều kiện token đã hết hạn theo RFC 7519.',
+  code: 'Theo RFC 7519, token hết hạn when ___',
+  blanks: [['now >= exp', 'now >= exp (epoch seconds)', 't >= exp']],
+  explain: 'Đáp án chấp nhận là now >= exp, vì đúng thời điểm exp là đã hết hạn. Iss và aud phải khớp kỳ vọng sau khi chữ ký hợp lệ; exp chỉ giải quyết thời hạn, không thay thế issuer/audience. Sai: now > exp để lỗ hổng trong 1 giây sát hạn, hoặc chỉ kiểm sub.'
+},
+{
+  id: 'step-security-031',
+  lesson: 'lesson-security-014',
+  heading: 'Làm sao để phòng chống?',
+  type: 'order',
+  prompt: 'Thứ tự các biện pháp chống IDOR. Chọn đúng thứ tự.',
+  lines: [
+    'Dùng UUID hoặc public id thay database id tăng dần',
+    'Lấy user hiện tại từ context sau khi authenticate',
+    'Truy đối tượng qua repository rồi kiểm owner hiện tại',
+    'Tập trung quy tắc vào AccessPolicy hoặc Service Layer',
+    'Đồng thời thêm điều kiện user_id vào mọi query',
+    'Viết test User A cố truy cập dữ liệu User B'
+  ],
+  explain: 'Đúng thứ tự: đổi khóa công khai để giảm đoán; lấy danh tính từ context thay vì tin id client; kiểm owner sau khi load đối tượng; tập trung policy để không rải rác và dễ audit; thêm điều kiện owner vào query như lớp phòng thủ thứ hai; test A/B để giữ hành vi. Đảo load và kiểm là kiểm trên dữ liệu chưa lấy; bỏ test thì tái phát IDOR không được phát hiện.'
+},
+{
+  id: 'step-security-032',
+  lesson: 'lesson-security-014',
+  heading: 'Authentication vs Authorization',
+  type: 'predict',
+  prompt: 'Alice đăng nhập thành công (AuthN). Alice gọi GET /api/accounts/1001 thuộc Bob. Server không kiểm tra owner. Đây là lỗi gì?',
+  options: ['Lỗi AuthN vì Alice không đúng người', 'Lỗi SQL injection vì query', 'Lỗi CSRF vì thiếu token', 'Lỗi AuthZ/IDOR vì không kiểm quyền sở hữu tài nguyên'],
+  answer: 3,
+  explain: 'Đúng vì Alice đã xác thực đúng nhưng không được ủy quyền truy cập tài nguyên của Bob; IDOR là lỗi Authorization. Phương án sai: AuthN đã thành công nên không phải lỗi danh tính; đây không phải SQL injection vì query có thể đúng cú pháp; CSRF liên quan request giả từ trình duyệt, không phải truy cập trực tiếp bằng session hợp lệ.'
+},
+{
+  id: 'step-security-033',
+  lesson: 'lesson-security-014',
+  heading: 'Bẫy thường gặp',
+  type: 'tapline',
+  prompt: 'Code tìm đơn hàng theo id từ request. Dòng nào sai?',
+  code: 'String sql = "SELECT * FROM orders WHERE id = ?";\nreturn repo.query(sql, orderId);',
+  bad: [1],
+  explain: 'Dòng 1 chỉ lọc theo id, thiếu điều kiện user_id, nên order của người khác vẫn trả về; dòng 2 chỉ truyền orderId và không có ngữ cảnh người dùng. Sửa: WHERE id = ? AND user_id = ? với user lấy từ context đã authenticate, đồng thời tập trung policy ở Service Layer và thêm test User A truy cập đơn của User B.'
+},
+{
+  id: 'step-security-034',
+  lesson: 'lesson-security-009',
+  heading: 'Vì sao nguy hiểm hơn một lỗi đọc dữ liệu thông thường',
+  type: 'predict',
+  prompt: 'SSRF đọc metadata cloud lấy credential tạm. Vì sao nguy hiểm hơn lỗi đọc một file cục bộ?',
+  options: ['Credential có thể dùng để gọi API cloud với quyền instance', 'File cục bộ luôn chứa mật khẩu', 'SSRF chỉ ảnh hưởng giao diện', 'Credential không thể bị dùng lại'],
+  answer: 0,
+  explain: 'Đúng vì credential tạm gắn IAM role của instance; attacker dùng nó từ bên ngoài để gọi API cloud với quyền đó. File cục bộ thường chỉ chứa dữ liệu đã có, không mang quyền mạng cloud. Phương án sai: không phải mọi file có mật khẩu; SSRF tác động tới server và những gì server gọi được; credential tạm vẫn dùng trong thời hạn.'
+},
+{
+  id: 'step-security-035',
+  lesson: 'lesson-security-010',
+  heading: 'Đồng hồ giả',
+  type: 'predict',
+  prompt: 'Verify nhận Clock giả có now = exp - 1. Token còn 1 giây, clock skew 60 giây. Kết quả?',
+  options: ['Từ chối vì thiếu nbf', 'Từ chối vì đã hết hạn', 'Chấp nhận vì còn 1 giây', 'Chấp nhận vì skew'],
+  answer: 2,
+  explain: 'Đúng vì now < exp nên token chưa hết hạn; skew 60 giây chỉ cho phép lệch đồng hồ, không làm now vượt exp. Phương án sai: thiếu nbf không nhất thiết từ chối nếu nbf hợp lệ; từ chối vì hết hạn sai khi now còn nhỏ hơn exp; skew không đổi giá trị now.'
+},
+{
+  id: 'step-security-036',
+  lesson: 'lesson-security-011',
+  heading: 'PKCE và state bổ sung cho nhau',
+  type: 'predict',
+  prompt: 'Client có PKCE nhưng không gửi state. Attacker có code và verifier của một flow riêng, rồi gắn code vào callback của victim. Điều gì xảy ra?',
+  options: ['Victim đổi được code của attacker nếu verifier khớp', 'PKCE thay thế state nên vẫn an toàn', 'Không: PKCE chống đánh cắp code, state chống CSRF; thiếu state cho phép gắn code vào phiên victim', 'Chỉ cần xác thực bằng mã OTP'],
+  answer: 2,
+  explain: 'Đúng vì PKCE bảo vệ code không bị dùng bởi người khác khi không có verifier, nhưng không chống login CSRF gắn code vào callback của nạn nhân; state là giá trị ngẫu nhiên đối chiếu để bảo đảm callback thuộc request của victim. Phương án sai: verifier của attacker là của flow riêng, không giúp victim đổi code; state không thể thay thế bằng OTP trong luồng này.'
+},
+{
+  id: 'step-security-037',
+  lesson: 'lesson-security-012',
+  heading: 'Ví dụ đời thực: DB lộ hash SHA-256 trần',
+  type: 'predict',
+  prompt: 'Trong ví dụ 2 triệu user, DB lộ SHA-256 trần và khoảng 90% mật khẩu dò ra trong 48 giờ. Yếu tố chính?',
+  options: ['Hash nhanh, không salt, nên dò dictionary/GPU rất hiệu quả', 'Mật khẩu dài quá 72 byte', 'DB không có bảng users', 'Mật khẩu luôn rỗng'],
+  answer: 0,
+  explain: 'Đúng vì SHA-256 trần rất nhanh và không salt nên cùng mật khẩu cho cùng hash; GPU dò dictionary/rainbow table trong vài giờ. Phương án sai: giới hạn 72 byte là của BCrypt; ví dụ có bảng users; mật khẩu không nhất thiết rỗng.'
+},
+{
+  id: 'step-security-038',
+  lesson: 'lesson-security-013',
+  heading: 'Cấu trúc JWT: header.payload.signature',
+  type: 'predict',
+  prompt: 'JWT có 3 phần base64url; attacker sửa payload thành sub admin nhưng giữ chữ ký cũ. Kết quả?',
+  options: ['Token vẫn hợp lệ vì payload chỉ base64url', 'Server đọc sub admin và cho vào', 'Chỉ cần đổi exp', 'Chữ ký không khớp, bị từ chối'],
+  answer: 3,
+  explain: 'Đúng vì chữ ký tính trên header.payload; sửa payload làm HMAC không còn khớp, nên bị từ chối. Phương án sai: base64url chỉ là biểu diễn, không bảo vệ toàn vẹn; server không được tin payload trước khi verify; đổi exp cũng làm chữ ký sai.'
+},
+{
+  id: 'step-security-039',
+  lesson: 'lesson-security-014',
+  heading: 'Tại sao lại xảy ra?',
+  type: 'predict',
+  prompt: 'Vì sao IDOR thường xảy ra khi dùng database id tăng dần?',
+  options: ['Vì database không có khóa chính', 'Vì URL luôn mã hóa', 'Vì id tăng dần dễ đoán/enumerate và server không kiểm owner', 'Vì user không đăng nhập'],
+  answer: 2,
+  explain: 'Đúng vì id nguyên tăng dần cho attacker cách 1 để quét, còn thiếu kiểm ownership là lỗ hổng trực tiếp. Phương án sai: database vẫn có khóa chính; URL không nhất thiết mã hóa; không đăng nhập là lỗi AuthN khác, IDOR cần đã xác thực.'
 }
 );

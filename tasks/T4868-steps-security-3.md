@@ -1,6 +1,6 @@
 # T4868 — Màn chơi thật: steps đợt 3 cho track security (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-security.js`
 
@@ -25,3 +25,19 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Đã thêm 23 step mới (017-039) vào `js/data/steps-security.js`, chỉ thêm trước `);`, không sửa step cũ.
+
+| Bài | Số step | Theo type |
+|---|---|---|
+| lesson-security-009 | 4 | order 1, predict 2, tapline 1 |
+| lesson-security-010 | 4 | order 1, predict 2, tapline 1 |
+| lesson-security-011 | 3 | order 1, blank 1, predict 1 |
+| lesson-security-012 | 4 | predict 2, tapline 1, blank 1 |
+| lesson-security-013 | 4 | predict 2, tapline 1, blank 1 |
+| lesson-security-014 | 4 | order 1, predict 2, tapline 1 |
+
+Cả task: 23 bước mới, đủ 4 type (predict 11, order 4, tapline 5, blank 3). Heading lấy nguyên văn `###`; id nối tiếp sau 016.
+
+Chạy: `node --check js/data/steps-security.js` → OK; `node scripts/check-steps.js` → 0 lỗi, không cảnh báo cho step mới; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4868-steps-security-3.md` → `check-owned: OK`. Không commit.
+Reviewed-by: verify-only (code/UI task)
