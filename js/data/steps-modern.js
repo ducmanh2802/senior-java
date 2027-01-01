@@ -711,4 +711,223 @@ options: ['2024-03-01 00:30', '2024-03-01 07:30', '2024-03-02 07:30', 'Ném Date
   bad: [2, 3],
   explain: '**Dòng 2** tạo errs bằng List.of() (immutable), **dòng 3** (và dòng 4 nếu có) gọi addAll lên nó và ném UnsupportedOperationException ngay khi có lỗi đầu tiên; nên cả hai Invalid không bao giờ được gộp. Sửa: {{java.util.List<String> errs = new java.util.ArrayList<>();}} rồi addAll; khi trả Invalid, nếu cần bất biến thì bọc List.copyOf(errs) (Java 10+). Lưu ý nếu errs rỗng và cả hai Valid thì cast sang Valid là an toàn; nếu một bên Invalid, errs không rỗng nên trả Invalid. Lỗi hay gặp khác: quên addAll bên phải, đảo thứ tự lỗi, dùng List.of cho lỗi rồi cố sửa, hoặc nhét lỗi kỹ thuật (DB timeout) vào Invalid — lỗi kỹ thuật nên exception/Result lỗi hệ thống để log/alert đúng chỗ. Với nhiều bước, combine lặp lại (fold) để gom mọi lỗi, giữ thứ tự ổn định.'
 },
+{
+  id: 'step-modern-966',
+  lesson: 'lesson-modern-017',
+  heading: 'identity và reduce một tham số',
+  type: 'tapline',
+  prompt: 'Tìm dòng gây NoSuchElementException khi stream rỗng.',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    java.util.Optional<Integer> none = java.util.stream.Stream.<Integer>empty().reduce((a, b) -> a + b);\n    System.out.println(none.get());\n  }\n}',
+  bad: [4],
+  explain: '**Dòng 4 là dòng sai:** {{reduce(accumulator)}} (hai tham số, không identity) trả về {{Optional<Integer>}}, không phải giá trị; với stream rỗng Optional không có phần tử nên {{Optional.get()}} ném {{NoSuchElementException: No value present}}. Dòng 3 chỉ tạo Optional rỗng, chưa lỗi. Sửa: dùng {{reduce(identity, accumulator)}} với identity 0 để luôn có giá trị, hoặc {{none.orElse(0)}} / {{none.orElseThrow(() -> new IllegalStateException("stream rỗng"))}} khi rỗng là lỗi thật. Nếu buộc dùng reduce một tham số, chắc chắn stream không rỗng (ví dụ có {{findFirst()}} trước) và xử lý Optional thay vì {{get()}}. Lỗi hay gặp: {{get()}} trên Optional rỗng, {{orElse(null)}} rồi dùng tiếp, hoặc tưởng reduce một tham số luôn trả giá trị. Nếu stream có ít nhất một phần tử thì không ném; lỗi chỉ xảy ra khi rỗng.'
+},
+{
+  id: 'step-modern-967',
+  lesson: 'lesson-modern-017',
+  heading: 'collect so với reduce',
+  type: 'predict',
+  prompt: 'Đoán output của đoạn pipeline này.',
+  code: 'import java.util.*;\nimport java.util.stream.*;\n\npublic class Main {\n  public static void main(String[] args) {\n    List<Integer> evens = IntStream.rangeClosed(1, 6)\n        .filter(n -> n % 2 == 0)\n        .boxed()\n        .collect(Collectors.toList());\n    System.out.println(evens);\n  }\n}',
+  options: [
+    '[2, 4, 6]',
+    '[2, 4]',
+    '[2, 4, 6, 8]',
+    'Ném IllegalArgumentException'
+  ],
+  answer: 0,
+  explain: '**Vì sao:** {{rangeClosed(1, 6)}} tạo 1..6; {{filter}} giữ 2, 4, 6 (6 là số chẵn, nên phương án [2, 4] sai); {{boxed()}} đổi IntStream thành Stream<Integer> vì {{IntStream}} không có {{collect(Collector)}}; {{collect(Collectors.toList())}} là terminal nên in ra [2, 4, 6] theo thứ tự đầu vào. Phương án [2, 4, 6, 8] sai vì rangeClosed kết thúc ở 6 (dùng {{range(1, 7)}} mới có 7). Phương án Ném IllegalArgumentException sai vì stream không bị tái sử dụng và {{collect}} là terminal hợp lệ; lỗi thường gặp là gọi terminal hai lần hoặc dùng {{Stream}} sau khi đã {{collect}}. Chi phí: {{filter}} là trung gian (chỉ đăng ký), {{collect}} chạy thực tế.'
+},
+{
+  id: 'step-modern-968',
+  lesson: 'lesson-modern-017',
+  heading: 'Khi nào parallel stream chậm hơn vòng for',
+  type: 'order',
+  prompt: 'Sắp xếp lại các nguyên nhân khiến parallel stream hại hiệu năng.',
+  lines: [
+    'Dữ liệu nhỏ: chi phí chia việc và gộp kết quả lớn hơn phần tiết kiệm',
+    'Nguồn chia kém: LinkedList, Stream.iterate, stream đọc từ Iterator',
+    'Tác vụ block: HTTP, DB, file giữ worker chờ trong ForkJoinPool.commonPool',
+    'Có state chia sẻ hoặc lock giữa các phần tử, ví dụ forEach cộng vào biến ngoài',
+    'Đo bằng JMH trên dữ liệu production-like, có warmup và Blackhole, không đo bằng một lần chạy lạnh'
+  ],
+  explain: '**Thứ tự đúng** bắt đầu từ các nguyên nhân làm parallel ít lợi: dữ liệu nhỏ (chi phí chia việc/gộp lớn hơn tiết kiệm), nguồn chia kém (LinkedList/Stream.iterate/Iterator không tách được nhiều phần), tác vụ block (HTTP/DB/file giữ worker chờ, làm nghẽn ForkJoinPool.commonPool dùng chung), rồi state chia sẻ/lock (nhiều luồng cùng sửa một biến hoặc khóa). Cuối cùng là cách đo: JMH trên dữ liệu production-like, có warmup và Blackhole, để kết luận có thật chứ không phải một lần chạy lạnh. Vì sao từng vị trí: chi phí và nguồn ảnh hưởng trực tiếp đến khả năng tải song song; block/lock làm hiệu suất sụp rõ rệt; đo là bước kiểm chứng sau khi đã biết nguyên nhân. Lỗi hay gặp: kết luận parallel nhanh hơn chỉ vì một benchmark nhỏ, hoặc quên rằng commonPool bị các parallel stream khác trong JVM dùng chung.'
+},
+{
+  id: 'step-modern-969',
+  lesson: 'lesson-modern-018',
+  heading: 'Trạng thái là một tập hữu hạn: sealed interface + record',
+  type: 'blank',
+  prompt: 'Điền danh sách trạng thái được phép trong permits.',
+  code: 'sealed interface OrderState permits ___ {}\nrecord Pending(String orderId, long amountCents) implements OrderState {}',
+  blanks: [
+    ['Pending, Paid, Shipped, Delivered, Cancelled', 'Pending | Paid | Shipped | Delivered | Cancelled']
+  ],
+  explain: '**Vì sao:** {{sealed interface}} khoá tập con bằng {{permits}}; mỗi record trong danh sách là một subtype trực tiếp và record ngầm định {{final}}, nên tập trạng thái hữu hạn và đóng. Danh sách phải đủ 5: Pending, Paid, Shipped, Delivered, Cancelled; thiếu một kiểu thì không thể khai báo nó implements OrderState, thêm một kiểu lạ thì compiler báo lỗi. Thứ tự trong permits không quan trọng, và nếu mọi subtype nằm cùng file có thể bỏ permits để compiler suy ra, nhưng liệt kê rõ giúp compiler và người đọc chắc chắn. Hai đáp án đã được chấp nhận: danh sách cách nhau bằng dấu phẩy và danh sách cách nhau bằng dấu ngang dọc. Lỗi hay gặp: quên một trạng thái, viết sai tên (ví dụ Shipped vs ShippedOrder), hoặc đặt subtype ở package khác mà không khai báo permits.'
+},
+{
+  id: 'step-modern-970',
+  lesson: 'lesson-modern-018',
+  heading: 'Sự kiện và kết quả chuyển',
+  type: 'order',
+  prompt: 'Sắp xếp lại các bước của hàm chuyển trạng thái.',
+  lines: [
+    'Không ném exception cho sự kiện sai: hàm trả Rejected với lý do',
+    'Kiểm tra state và event null trước, vì instanceof với null trả false',
+    'Đối chiếu state hiện tại với event theo bảng chuyển trạng thái',
+    'Khớp hợp lệ: tạo record trạng thái mới và trả Applied kèm trạng thái mới',
+    'Không khớp: trả Rejected, không sửa trạng thái cũ'
+  ],
+  explain: '**Thứ tự đúng** bắt đầu từ hợp đồng: không ném exception cho sự kiện sai vì đó là kết quả nghiệp vụ dự đoán được, và caller cần tường minh. Rồi chặn null trước: {{instanceof}} với null trả false, nên nếu không kiểm tra null, trạng thái rỗng sẽ rơi xuống nhánh cuối và báo lỗi sai. Tiếp theo đối chiếu bảng chuyển (Pending+Pay, Pending+Cancel, Paid+Ship, Paid+Cancel, Shipped+Deliver), rồi khi khớp hợp lệ tạo record trạng thái mới và trả {{Applied}}; không khớp trả {{Rejected}} kèm lý do và không sửa trạng thái cũ (trạng thái là value object, không phải đổi chỗ field). Vì sao vậy: Applied/Rejected là dữ liệu, nên caller không cần try/catch; thêm biến thể mới sẽ hiện ra ở compile-time nếu dùng switch pattern (Java 21). Lỗi hay gặp: quên null, quên nhánh Rejected, hoặc dùng class mutable và mutate trạng thái cũ làm bảng chuyển sai.'
+},
+{
+  id: 'step-modern-971',
+  lesson: 'lesson-modern-018',
+  heading: 'Hàm chuyển trạng thái',
+  type: 'predict',
+  prompt: 'Đoán output của đoạn hàm chuyển trạng thái này.',
+  code: 'public class Main {\n  static String transition(String state, String event) {\n    if (state.equals("Pending") && event.equals("Pay")) return "Paid";\n    if (state.equals("Pending") && event.equals("Cancel")) return "Cancelled";\n    if (state.equals("Paid") && event.equals("Ship")) return "Shipped";\n    if (state.equals("Shipped") && event.equals("Deliver")) return "Delivered";\n    return "Rejected";\n  }\n  public static void main(String[] args) {\n    System.out.println(transition("Paid", "Ship"));\n  }\n}',
+  options: [
+    'Rejected',
+    'Paid',
+    'Shipped',
+    'IllegalArgumentException'
+  ],
+  answer: 2,
+  explain: '**Vì sao:** bảng chuyển có Paid + Ship -> Shipped, nên hàm trả Shipped. Phương án Rejected sai vì đây là chuyển hợp lệ; Paid sai vì hàm trả trạng thái mới, không trạng thái cũ; IllegalArgumentException sai vì hàm không ném cho chuyển hợp lệ (nó chỉ Rejected khi không khớp). Nếu gọi transition(Pending, Ship) thì sẽ Rejected; nếu gọi transition(Unknown, Pay) cũng Rejected. Code minh hoạ dùng chuỗi để chỉ bảng logic, bài thật dùng sealed/record; logic giống hệt. Lỗi hay gặp: quên một dòng trong bảng, so sánh sai trạng thái/event, hoặc trả trạng thái cũ thay vì mới.'
+},
+{
+  id: 'step-modern-972',
+  lesson: 'lesson-modern-019',
+  heading: 'Bài toán đối soát',
+  type: 'blank',
+  prompt: 'Điền phép so sánh để dòng khớp khi hai số bằng nhau.',
+  code: 'boolean khop = txn.amountCents() ___ txn.expectedCents();',
+  blanks: [['==']],
+  explain: '**Vì sao:** hai số {{long}} là primitive nên {{==}} so sánh giá trị, đúng điều kiện khớp (amountCents == expectedCents). Phương án khác: {{!}} là lệch, {{>=}} chấp nhận lệch một chiều, {{instanceof}} không dùng cho số. Nếu amountCents/expectedCents là wrapper Long thì {{==}} so sánh reference (đối tượng) và có thể sai dù giá trị bằng; khi đó dùng {{Objects.equals}} hoặc tự unbox bằng {{longValue()}}. Với primitive long, == là đúng và rẻ; không cần boxing. Lỗi hay gặp: dùng == cho Double/BigDecimal (với BigDecimal phải dùng compareTo vì scale khác nhau có thể == sai), hoặc so sánh chuỗi thay vì số.'
+},
+{
+  id: 'step-modern-973',
+  lesson: 'lesson-modern-019',
+  heading: 'Số liệu minh hoạ',
+  type: 'predict',
+  prompt: 'Theo bảng số liệu 1 triệu phần tử, cách nào nhanh nhất và vì sao?',
+  options: [
+    'Stream groupingBy đơn giản, vì collector ít lớp hơn',
+    'Vòng for + HashMap một lượt, vì không boxing và không chuỗi Sink',
+    'Stream groupingBy + partitioningBy + teeing lồng, vì teeing giảm số lượt duyệt',
+    'Cả ba cách gần như bằng nhau vì cùng duyệt một lần'
+  ],
+  answer: 1,
+  explain: '**Vì sao:** bảng cho ~0.4 ms cho vòng for + HashMap, ~1.2 ms cho groupingBy đơn giản, ~2.8 ms cho ba collector lồng. Vòng for điền thẳng vào HashMap, dùng {{long[]}}/biến primitive, không boxing và không chuỗi Sink; stream lồng có nhiều lớp xử lý mỗi phần tử và {{summingLong}} trả {{Long}} (boxing), nên chậm hơn. Phương án 0 sai vì groupingBy đơn giản có ~1.2 ms, chưa phải nhanh nhất; phương án 2 sai vì teeing không giảm số lượt duyệt, nó vẫn một lượt nhưng thêm lớp Sink; phương án 3 sai vì bảng cho chênh lệch rõ và trong hot path gọi nhiều lần chênh lệch cộng dồn. Số liệu minh hoạ, máy/JDK khác có thể lệch, nhưng xu hướng (for primitive nhanh nhất, stream lồng chậm nhất) đúng khi đo trên dữ liệu lớn.'
+},
+{
+  id: 'step-modern-974',
+  lesson: 'lesson-modern-019',
+  heading: 'Khi nào stream, khi nào for',
+  type: 'order',
+  prompt: 'Sắp xếp lại các tình huống chọn stream hay vòng for.',
+  lines: [
+    'Báo cáo dữ liệu dưới ~100k cần đọc dễ: stream + Collectors một lượt',
+    'Hot path triệu dòng với collector lồng sâu: vòng for + HashMap một lượt',
+    'Chỉ cần tổng/đếm đơn giản trên primitive: vòng for trên int/long[]',
+    'Cần cả hai nhóm luôn có: partitioningBy hoặc for khởi tạo sẵn true và false'
+  ],
+  explain: '**Thứ tự đúng** đi từ nhu cầu dễ đọc đến hiệu năng và yêu cầu cấu trúc: báo cáo nhỏ cần đọc dễ nên ưu tiên stream + Collectors một lượt; hot path triệu dòng với collector lồng sâu nên chuyển vòng for + HashMap một lượt để tránh chuỗi Sink/boxing; chỉ cần tổng/đếm đơn giản trên primitive thì vòng for trên mảng là nhanh nhất; cuối cùng là yêu cầu cả hai nhóm luôn có, mà {{partitioningBy}} tự sinh true/false còn bản for phải khởi tạo sẵn. Vì sao vậy: chi phí cố định và boxing chỉ đáng lo khi dữ liệu lớn/gọi nhiều lần; yêu cầu hai key là bất biến kết quả, không phải câu chuyện hiệu năng. Lỗi hay gặp: luôn dùng stream cho mọi thứ, hoặc dùng groupingBy khi cần đúng hai key (groupingBy chỉ tạo key có phần tử).'
+},
+{
+  id: 'step-modern-975',
+  lesson: 'lesson-modern-020',
+  heading: 'Result là gì, nhắc lại trong 30 giây',
+  type: 'blank',
+  prompt: 'Điền biến thể Approved vào permits.',
+  code: 'sealed interface PaymentResult permits ___, Declined, InvalidInput {}\nrecord Approved(long chargedCents) implements PaymentResult {}',
+  blanks: [['Approved']],
+  explain: '**Vì sao:** {{permits}} liệt kê các subtype trực tiếp của {{PaymentResult}}; {{Approved}} là biến thể thành công mang {{chargedCents}}, {{Declined}} là từ chối kèm mã/retryable, {{InvalidInput}} là dữ liệu sai. Cần đủ cả ba, cách nhau bởi dấu phẩy; thiếu Approved thì record Approved không được implements, và switch/instanceof không có biến thể thành công. Thứ tự trong permits không quan trọng. Lỗi hay gặp: viết sai tên, quên dấu phẩy, hoặc thêm biến thể mà không cập nhật permits (khi đó compiler báo lỗi ở chỗ implements).'
+},
+{
+  id: 'step-modern-976',
+  lesson: 'lesson-modern-020',
+  heading: 'Hai cách ghép khi tách hàm nhỏ: map và flatMap',
+  type: 'predict',
+  prompt: 'Đoán output của đoạn ghép map và flatMap này.',
+  code: 'import java.util.function.Function;\n\npublic class Main {\n  record Result<T>(T value, String error) {}\n  static <T> Result<T> map(Result<T> r, Function<T, T> f) {\n    return r.error() == null ? new Result<>(f.apply(r.value()), null) : r;\n  }\n  static <T> Result<T> flatMap(Result<T> r, Function<T, Result<T>> f) {\n    return r.error() == null ? f.apply(r.value()) : r;\n  }\n  public static void main(String[] args) {\n    Result<Integer> a = map(new Result<>(4, null), x -> x * 2);\n    Result<Integer> b = flatMap(new Result<>(4, null), x -> new Result<>(x * 3, null));\n    System.out.println(a.value() + "," + b.value());\n  }\n}',
+  options: [
+    '8,4',
+    '12,4',
+    'Err,12',
+    '8,12'
+  ],
+  answer: 3,
+  explain: '**Vì sao:** {{map}} áp hàm lên giá trị khi Result là Ok và giữ nguyên Err; với 4 và hàm nhân 2 cho 8. {{flatMap}} nhận hàm trả Result, nên nó nối được bước tiếp theo cũng trả Result; với 4 và hàm nhân 3 rồi bọc Result mới cho 12. Ghép ra in "8,12". Phương án 8,4 sai vì flatMap không trả giá trị gốc 4; 12,4 sai vì map không trả 12; Err,12 sai vì không có lỗi nào xảy ra (error == null). Lưu ý generic: {{map}} dùng {{Function<T, T>}}, còn {{flatMap}} dùng {{Function<T, Result<T>>}}; nếu hàm con ném exception (DB timeout) thì cả hai không bắt được, đó là lỗi hạ tầng nên để exception chứ không gói vào Result.'
+},
+{
+  id: 'step-modern-977',
+  lesson: 'lesson-modern-021',
+  heading: 'Bối cảnh và dữ liệu',
+  type: 'blank',
+  prompt: 'Điền component (kiểu và tên) cờ hợp lệ của dòng import.',
+  code: 'record ImportLine(String channel, long amountCents, ___) {}',
+  blanks: [['boolean valid']],
+  explain: '**Vì sao:** {{ImportLine}} có ba component: {{channel}} (kênh), {{amountCents}} (số tiền), và cờ hợp lệ nên là {{boolean valid}}; component thứ ba tạo accessor {{valid()}} và dùng cho {{partitioningBy(ImportLine::valid)}}. Tên và thứ tự component quyết định constructor/accessor; thiếu component này thì method reference không biên dịch. Lỗi hay gặp: đặt cờ trước số tiền (đổi thứ tự constructor), dùng {{Integer}} thay vì {{boolean}} (autobox không cần), hoặc quên component khiến báo cáo không biết dòng nào hợp lệ.'
+},
+{
+  id: 'step-modern-978',
+  lesson: 'lesson-modern-021',
+  heading: 'Đo đúng thay vì đoán: JMH',
+  type: 'predict',
+  prompt: 'JMH dùng warmup và Blackhole để làm gì?',
+  options: [
+    'Chạy một lần lạnh cho kết quả chính xác nhất',
+    'Chạy đủ nhiều lần để JIT biên dịch và nuốt kết quả để JIT không tối ưu bỏ phép tính',
+    'Tăng số luồng để kết quả luôn nhanh hơn',
+    'Đo bằng System.nanoTime trong main là đủ chuẩn'
+  ],
+  answer: 1,
+  explain: '**Vì sao:** JMH chạy nhiều iteration/worker có warmup để JIT biên dịch code nóng, rồi dùng Blackhole (hoặc công cụ consume) để kết quả không bị dead-code elimination xoá; kết quả báo cáo là thời gian trung bình trên nhiều vòng, có phân phối/confidence interval. Phương án 0 sai vì một lần lạnh đo JIT chưa nóng, không phải thuật toán; phương án 2 sai vì tăng luồng không sửa chi phí cố định và có thể nghẽn bộ nhớ/cache; phương án 3 sai vì {{nanoTime}} trong main thiếu warmup/đo chuẩn nên dễ sai. Lỗi hay gặp: so sánh hai bản bằng một lần chạy, không đặt cùng tham số (độ lớn dữ liệu, loại source), hoặc để JIT bỏ qua phép tính không dùng kết quả.'
+},
+{
+  id: 'step-modern-979',
+  lesson: 'lesson-modern-021',
+  heading: 'Ví dụ đời thực',
+  type: 'order',
+  prompt: 'Sắp xếp lại các bước của ca import 50 nghìn dòng.',
+  lines: [
+    'Job import buổi sáng xử lý 50 nghìn dòng',
+    'Bản đầu viết ba lần duyệt stream riêng cho báo cáo tổng và mỗi lô 100 dòng',
+    'CPU job tăng vọt trong giờ cao điểm vì nhiều pipeline nhỏ',
+    'Rà soát: báo cáo cả file giữ một lần duyệt bằng partitioningBy/groupingBy/teeing',
+    'Phần tính nhanh trong vòng lặp theo lô chuyển sang vòng for với mảng long[] đếm tại chỗ',
+    'Thời gian job giảm ở phần lô nhỏ, báo cáo giữ định dạng và thứ tự kênh'
+  ],
+  explain: '**Thứ tự đúng** theo diễn biến sự cố: job import buổi sáng xử lý 50 nghìn dòng; bản đầu ba lần duyệt stream riêng cho báo cáo tổng và mỗi lô 100 dòng trong lúc ghi; CPU tăng vọt trong giờ cao điểm vì nhiều pipeline nhỏ; rà soát thì báo cáo cả file giữ một lần duyệt bằng {{partitioningBy}}/{{groupingBy}}/{{teeing}} (đúng một lượt, giữ thứ tự kênh), còn phần tính nhanh trong vòng lặp theo lô chuyển sang vòng for với mảng {{long[]}} đếm tại chỗ; kết quả thời gian job giảm ở phần lô nhỏ, báo cáo giữ định dạng và thứ tự kênh. Vì sao vậy: mỗi bước sửa đúng một điểm nghẽn (số lượt duyệt/báo cáo so với hot loop nhỏ), và thứ tự phản ánh nguyên nhân -> sửa -> kết quả. Lỗi hay gặp: đổi hết sang for và mất tính đọc dễ, hoặc giữ nhiều lượt duyệt vì tưởng cùng kết quả nên nhanh hơn (thực ra chậm hơn).'
+},
+{
+  id: 'step-modern-980',
+  lesson: 'lesson-modern-022',
+  heading: 'Thuật ngữ, nói một lần cho rõ',
+  type: 'order',
+  prompt: 'Sắp xếp lại các khái niệm theo thứ tự bài trình bày.',
+  lines: [
+    'Discriminant (tag): chuỗi ngắn phân biệt từng variant, ví dụ APPROVED, DECLINED, INVALID',
+    'Tuần tự hoá (serialization): biến object trong bộ nhớ thành chuỗi hoặc byte để lưu hoặc gửi, và ngược lại',
+    'Tương thích tiến (forward compatibility): bản cũ đọc được dữ liệu của bản mới mà không sập, dù chưa hiểu hết variant',
+    'Poison message (bản ghi độc): message không xử lý được, khiến partition chứa nó nghẽn và các message sau chậm lại'
+  ],
+  explain: '**Thứ tự đúng** theo cách bài trình bày: trước hết {{discriminant/tag}} là nhãn chuỗi phân biệt variant, vì DB/Kafka chỉ thấy chuỗi chứ không thấy class Java; sau đó {{tuần tự hoá/serialization}} là biến object thành chuỗi/byte để lưu hoặc gửi, và ngược lại; {{tương thích tiến/forward compatibility}} là yêu cầu bản cũ đọc được dữ liệu bản mới mà không sập; cuối cùng {{poison message}} là dạng hỏng khi consumer không xử lý được và khiến partition nghẽn. Vì sao vậy: tag là đầu vào, serialization là cơ chế, forward compatibility là quy tắc thiết kế, poison message là hệ quả nếu không tuân thủ. Lỗi hay gặp: đồng nhất discriminant với tên class, hoặc tưởng tag lạ là lỗi hệ thống phải ném (đó mới tạo poison message).'
+},
+{
+  id: 'step-modern-981',
+  lesson: 'lesson-modern-022',
+  heading: 'Ví dụ đời thực: poison message lúc hai giờ sáng',
+  type: 'predict',
+  prompt: 'Theo ví dụ poison message, partition chứa khoảng bao nhiêu message và Unknown phát sinh khoảng bao nhiêu dòng mỗi ngày?',
+  options: [
+    'Partition khoảng 4.000 message, Unknown khoảng 30 dòng mỗi ngày',
+    'Partition khoảng 400.000 message, Unknown khoảng 3.000 dòng mỗi ngày',
+    'Partition khoảng 40.000 message, Unknown khoảng 300 dòng mỗi ngày',
+    'Bài không đưa số liệu, chỉ nói partition nghẽn'
+  ],
+  answer: 2,
+  explain: '**Vì sao:** ví dụ nêu partition chứa khoảng 40.000 message và Unknown phát sinh khoảng 300 dòng mỗi ngày; các phương án khác làm tròn/scale sai (4.000/30 hoặc 400.000/3.000). Phương án không số liệu sai vì bài có số liệu minh hoạ. Con số chỉ để hiện quy mô và cho thấy Unknown nhỏ nhưng đều đặn; điều quan trọng là tag lạ phải thành {{UnknownResult}} giữ nguyên raw và đếm metric, không ném lỗi, để không tạo poison message nghẽn partition. Lỗi hay gặp: đọc số như đo chính xác tuyệt đối (đây là minh hoạ), hoặc tưởng Unknown phải tự map sang variant cũ.'
+},
 );

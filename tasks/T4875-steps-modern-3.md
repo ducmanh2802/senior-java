@@ -1,6 +1,6 @@
 # T4875 — Màn chơi thật: steps đợt 3 cho track modern (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-modern.js`
 
@@ -25,3 +25,19 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Đã thêm 16 step (966–981) vào `js/data/steps-modern.js`, trước dòng `);` cuối, không sửa step nào có sẵn.
+
+| Bài | Step | Số step | Theo type |
+|---|---|---|---|
+| lesson-modern-017 | 966–968 | 3 | tapline 1, predict 1, order 1 |
+| lesson-modern-018 | 969–971 | 3 | blank 1, order 1, predict 1 |
+| lesson-modern-019 | 972–974 | 3 | blank 1, predict 1, order 1 |
+| lesson-modern-020 | 975–976 | 2 | blank 1, predict 1 |
+| lesson-modern-021 | 977–979 | 3 | blank 1, predict 1, order 1 |
+| lesson-modern-022 | 980–981 | 2 | order 1, predict 1 |
+
+Tổng: 16 step (tapline 1, predict 6, order 5, blank 4). Đáp án predict rải 0:1, 1:2, 2:2, 3:1. Mỗi step gắn heading `###` nguyên văn của bài, không trùng ý với câu `check` (đã kiểm bằng `check-steps.js` riêng cho 16 step này: 0 lỗi, 0 cảnh báo).
+
+Kiểm tra: `node --check js/data/steps-modern.js` OK; `node scripts/check-steps.js` → lỗi 0, check-steps OK (16 cảnh báo còn lại nằm ở file của task khác: db/microservices/spring/sysadmin); `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4875-steps-modern-3.md` → `check-owned: OK`. Code predict/tapline biên dịch và chạy bằng JDK 17: output `[2, 4, 6]`, `Shipped`, `8,12`; dòng 4 của step 966 ném `NoSuchElementException` (đúng dòng bad). Không commit.
+Reviewed-by: verify-only (code/UI task)
