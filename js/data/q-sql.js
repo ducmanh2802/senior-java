@@ -16154,5 +16154,321 @@ Công ty hư cấu Minh An có 2,1 tỷ dòng stock_movements, 60 tháng, mỗi 
     'dbms_xplan', 'spill', 'etl', 'idempotency'
   ]
 },
+{
+  id: 'sql-193',
+  topic: 'sql',
+  level: 'lead',
+  q: 'Báo cáo chụp ảnh cuối ngày: cho mỗi tài khoản và mỗi ngày cần số dư đầu ngày, số dư cuối ngày, giao dịch đầu ngày, giao dịch cuối ngày và giao dịch mới nhất của ngày. Viết bằng window function (ROW_NUMBER, SUM OVER, FIRST_VALUE, LAST_VALUE), và giải thích bẫy frame mặc định của LAST_VALUE.',
+  a: `**Tóm tắt:** Mỗi ngày là một partition (theo account_id và ngày địa phương). Dùng {{ROW_NUMBER()}} lấy giao dịch mới nhất của ngày, {{SUM() OVER (... ROWS UNBOUNDED PRECEDING)}} tính số dư lũy kế cho đến cuối ngày (số dư cuối ngày), {{FIRST_VALUE()}} lấy giao dịch đầu ngày, còn {{LAST_VALUE()}} lấy giao dịch cuối ngày — **nhưng LAST_VALUE với mệnh đề frame mặc định trả về chính dòng hiện tại, không phải dòng cuối ngày**, nên phải ghi rõ frame {{ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING}}.
+
+### Hiểu nhanh
+Tưởng tượng sổ ghi chi tiêu một tháng: mỗi trang là một ngày. Để biết "số dư cuối ngày 15/6", bạn nhìn dòng cuối cùng trong trang 15/6. Để biết "giao dịch đầu ngày", bạn nhìn dòng đầu trang. Window function giống việc bạn gõ số thứ tự và gắn nhãn lên từng dòng trong sổ **không gộp sổ lại** (khác GROUP BY gộp toàn trang thành một dòng). Mỗi tài khoản có sổ riêng ({{PARTITION BY account_id}}), các ngày được cắt riêng (thêm ngày vào partition), và trong mỗi ngày bạn đánh số từ đầu và từ cuối.
+
+### Thuật ngữ (lần đầu xuất hiện)
+- **Window function (hàm cửa sổ)**: hàm tính trên một nhóm dòng liên quan nhưng vẫn giữ nguyên từng dòng trong kết quả.
+- **Partition (cửa sổ con)**: nhóm dữ liệu tính riêng, ví dụ mỗi tài khoản một nhóm.
+- **Frame (khung cửa sổ)**: tập dòng mà hàm nhìn thấy khi tính cho dòng hiện tại.
+- **Peer rows**: các dòng có cùng giá trị ORDER BY với dòng hiện tại.
+- **FIRST_VALUE / LAST_VALUE**: lấy giá trị đầu/cuối trong khung cửa sổ.
+- **ROW_NUMBER**: đánh số 1, 2, 3… không trùng trong mỗi nhóm.
+- **Running balance / số dư lũy kế**: tổng cộng dồn từ đầu đến dòng hiện tại.
+- **timestamptz**: kiểu PostgreSQL lưu thời điểm tuyệt đối (bên trong quy về UTC).
+- **Múi giờ / timezone**: vùng địa lý dùng đồng hồ khác UTC (Việt Nam là UTC+7).
+- **Partition pruning (cắt bớt phân vùng)**: planner loại bỏ các partition chắc chắn không có dữ liệu cần tìm.
+- **Tie-break (điểm phân định)**: cột thêm vào ORDER BY để thứ tự không đổi khi giá trị chính bằng nhau.
+
+### Cơ chế từng bước
+1. **Chuyển múi giờ và cắt ngày**: {{created_at}} lưu UTC; báo cáo kế toán theo ngày Việt Nam ⇒ {{(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date}} ra ngày địa phương. Vì sao: giao dịch 23:30 UTC ngày 14/6 là 06:30 sáng ngày 15/6 giờ Việt Nam, phải tính vào ngày 15/6.
+2. **Partition và đánh số**: {{PARTITION BY account_id, local_day}}; trong mỗi ngày đánh ROW_NUMBER tăng ({{ORDER BY created_at ASC, id}}) và giảm ({{ORDER BY created_at DESC, id DESC}}). Thêm {{id}} làm tie-break để hai giao dịch cùng giây vẫn có thứ tự cố định.
+3. **Số dư lũy kế**: {{SUM(delta) OVER (PARTITION BY account_id ORDER BY created_at, id ROWS UNBOUNDED PRECEDING)}} cộng từ giao dịch đầu tiên đến dòng hiện tại. Số dư cuối ngày = giá trị này trên giao dịch cuối ngày; số dư đầu ngày = số dư cuối ngày hôm trước (hoặc running_balance − delta của giao dịch đầu ngày).
+4. **Giao dịch đầu/cuối ngày**: {{FIRST_VALUE(created_at)}} trên frame toàn partition ngày trả giao dịch đầu; {{LAST_VALUE(created_at)}} cần frame {{ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING}} mới trả giao dịch thực sự cuối ngày.
+
+### Bẫy frame mặc định của LAST_VALUE
+PostgreSQL áp frame mặc định {{RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW}} (viết tắt {{RANGE UNBOUNDED PRECEDING}}) khi có ORDER BY mà bạn không ghi frame. Với LAST_VALUE, khung này chỉ mở rộng từ đầu partition **đến dòng hiện tại và các peer rows của nó**, nên "giá trị cuối" = dòng hiện tại (hoặc peer cuối cùng nếu ORDER BY có giá trị trùng) — không phải dòng cuối ngày. Đây là bug kinh điển: nếu lớp ngoài đọc LAST_VALUE(running_balance) ở dòng đầu ngày (rn_asc = 1), báo cáo hiển thị số dư cuối ngày bằng số dư sau giao dịch đầu ngày.
+- {{FIRST_VALUE}} với frame mặc định vẫn đúng (khung từ đầu đến dòng hiện tại, giá trị đầu không đổi khi chạy qua các dòng sau).
+- Luôn ghi rõ frame cho LAST_VALUE: {{ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING}}.
+
+### SQL mẫu
+~~~sql
+-- delta = +amount nếu IN, -amount nếu OUT (kiểu NUMERIC, không dùng FLOAT cho tiền)
+WITH tx AS (
+    SELECT t.*,
+           (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS local_day,
+           ROW_NUMBER() OVER (
+               PARTITION BY t.account_id, (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+               ORDER BY t.created_at ASC, t.id
+           ) AS rn_asc,
+           ROW_NUMBER() OVER (
+               PARTITION BY t.account_id, (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+               ORDER BY t.created_at DESC, t.id DESC
+           ) AS rn_desc,
+           SUM(t.delta) OVER (
+               PARTITION BY t.account_id
+               ORDER BY t.created_at, t.id
+               ROWS UNBOUNDED PRECEDING
+           ) AS running_balance
+    FROM transaction t
+    WHERE t.created_at >= TIMESTAMPTZ '2026-06-01 00:00:00+07'
+      AND t.created_at <  TIMESTAMPTZ '2026-07-01 00:00:00+07'  -- điều kiện partition key để prune
+),
+framed AS (
+    SELECT tx.*,
+           FIRST_VALUE(tx.created_at) OVER w_first  AS first_txn_of_day,
+           LAST_VALUE(tx.created_at)  OVER w_last   AS last_txn_of_day
+    FROM tx
+    WINDOW w_first AS (PARTITION BY account_id, local_day ORDER BY created_at ASC, id
+                       ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING),
+           w_last  AS (PARTITION BY account_id, local_day ORDER BY created_at ASC, id
+                       ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+)
+SELECT account_id,
+       local_day,
+       MAX(CASE WHEN rn_asc = 1 THEN running_balance - delta END) AS opening_balance,
+       MAX(CASE WHEN rn_desc = 1 THEN running_balance END)        AS closing_balance,
+       MAX(CASE WHEN rn_desc = 1 THEN id END)                     AS latest_txn_id,
+       MIN(first_txn_of_day)                                      AS first_txn_time,
+       MAX(last_txn_of_day)                                       AS last_txn_time
+FROM framed
+GROUP BY account_id, local_day
+ORDER BY account_id, local_day;
+~~~
+- WHERE trên {{created_at}} là **partition key** ⇒ PostgreSQL chỉ quét partition tháng 6 (partition pruning), không quét cả năm. Nếu ranh giới partition đặt theo nửa đêm UTC thì partition tháng 5 cũng bị quét, vì 00:00 +07 ngày 01/6 là 17:00 UTC ngày 31/5.
+- **Window function chạy sau WHERE**: running_balance chỉ cộng dồn các giao dịch tháng 6 và bắt đầu từ 0. Số dư thật = số dư chốt cuối ngày 31/5 (bảng snapshot, hoặc SUM(delta) của mọi giao dịch trước 01/6) + running_balance; thiếu bước này thì biến động trong ngày đúng nhưng opening/closing sai giá trị tuyệt đối.
+- Ngày không có giao dịch sẽ không có dòng nào trong kết quả. Nếu báo cáo cần đủ mọi ngày, sinh ngày bằng {{generate_series}} rồi LEFT JOIN và mang số dư cuối ngày trước sang.
+- Nếu cần chỉ giao dịch mới nhất của ngày: {{WHERE rn_desc = 1}} ở lớp ngoài (window function không được viết trực tiếp trong {{WHERE}}).
+
+### Hiệu năng & index
+Index {{(account_id, created_at, id)}} có ích khi báo cáo lọc theo một hoặc vài tài khoản: DB đọc đúng khoảng thời gian, dữ liệu đã theo thứ tự created_at, id nên có thể bớt một bước Sort. Khi chạy cho mọi tài khoản của cả tháng, planner thường Seq Scan partition rồi Sort: PARTITION BY theo biểu thức ngày địa phương và hai thứ tự ASC/DESC đều cần bước Sort riêng (planner không biết local_day tăng cùng created_at). Query chọn {{t.*}} nên không có index-only scan. Trên bảng hàng chục triệu dòng, tăng {{work_mem}} cho session báo cáo nếu EXPLAIN ANALYZE báo {{Sort Method: external merge}} (sort tràn ra đĩa).
+
+### Lỗi hay gặp / pitfall production
+1. **LAST_VALUE thiếu frame**. Triệu chứng: số dư cuối ngày sai (bằng số dư sau giao dịch đầu ngày), báo cáo lệch nhưng không báo lỗi. Cách tránh: ghi rõ frame {{ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING}}.
+2. **Quên id làm tie-break**. Triệu chứng: hai giao dịch cùng giây ⇒ thứ tự không xác định ⇒ giao dịch "cuối ngày" đổi mỗi lần chạy. Cách tránh: luôn thêm khóa duy nhất vào ORDER BY.
+3. **Báo cáo theo ngày UTC thay vì ngày địa phương**. Triệu chứng: giao dịch 06:30 sáng 15/6 giờ Việt Nam (23:30 UTC ngày 14/6) bị tính vào ngày 14/6 ⇒ số dư và doanh thu từng ngày lệch. {{created_at::date}} còn phụ thuộc tham số TimeZone của session, nên cùng câu SQL cho kết quả khác nhau giữa các server. Cách tránh: chuyển múi giờ trước khi cắt ngày, ghi rõ múi giờ trong câu SQL hoặc parameter.
+4. **Thiếu điều kiện partition key trên bảng đã partition**. Triệu chứng: báo cáo tháng 6 quét tất cả 12 partition thay vì 1. Cách tránh: luôn lọc theo {{created_at}} khoảng nửa-open.
+
+### Ví dụ đời thực
+Triệu chứng: ví điện tử (PostgreSQL 15, bảng {{transaction}} 40 triệu dòng, partition theo tháng) có màn hình "Sao kê ngày" cho đội chăm sóc; sau đợt khuyến mãi, 12% khách khiếu nại số dư cuối ngày hiển thị khác với số tiền thực. Lỗi xảy ra ở mọi ngày có từ hai giao dịch trở lên; riêng ngày có nhiều giao dịch cùng giây (nạp tiền hàng loạt) thì kết quả còn đổi giữa các lần chạy.
+Điều tra: chạy câu SQL trên một ngày bị lỗi và thấy LAST_VALUE(created_at) trả giờ của giao dịch **đầu** ngày chứ không phải cuối ⇒ closing_balance lấy running_balance của giao dịch đầu, chênh lệch lên đến 84.500.000 VND cho một tài khoản. EXPLAIN ANALYZE cho thấy WindowAgg xử lý 3,2 triệu dòng của partition tháng 6, các bước Sort tràn ra đĩa ({{Sort Method: external merge}}).
+Nguyên nhân gốc: dùng LAST_VALUE mà không ghi frame ⇒ frame mặc định RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW trả về dòng hiện tại (hoặc peer cuối của nó); đồng thời thiếu tie-break {{id}} ⇒ giao dịch cùng giây thứ tự không cố định.
+Cách xử lý: sửa LAST_VALUE thêm frame {{ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING}}, thêm {{t.id}} vào cả hai ORDER BY của ROW_NUMBER, giữ index {{(account_id, created_at, id)}}. Kết quả: 100% ngày trên mẫu 10.000 tài khoản khớp sổ sách kế toán, query một ngày chạy khoảng 400 ms; QA thêm case giao dịch cùng giây vào test hồi quy.
+
+### Trả lời mẫu khi phỏng vấn
+"Để chụp ảnh số dư cuối ngày, tôi chia sổ theo tài khoản và ngày địa phương (chuyển múi giờ từ UTC trước), rồi dùng ROW_NUMBER đánh số giao dịch của mỗi ngày theo thứ tự tăng và giảm dần, với id làm tie-break. Số dư cuối ngày là SUM OVER partition theo tài khoản sắp xếp theo thời gian, frame ROWS UNBOUNDED PRECEDING, lấy giá trị trên giao dịch cuối ngày. Giao dịch đầu ngày dùng FIRST_VALUE, giao dịch cuối ngày dùng LAST_VALUE — quan trọng: LAST_VALUE phải ghi rõ frame mở rộng đến hết partition, nếu không frame mặc định chỉ đến dòng hiện tại và trả về sai. Vì window function chạy sau WHERE, tôi cộng thêm số dư chốt cuối ngày trước kỳ báo cáo để ra số dư thật. Tôi lọc theo created_at khoảng nửa-open để partition pruning chỉ quét đúng partition tháng cần. Index (account_id, created_at, id) giúp khi lọc theo từng tài khoản; chạy cả tháng cho mọi tài khoản thì tôi đọc EXPLAIN ANALYZE và tăng work_mem nếu Sort tràn ra đĩa."
+> Senior tip: LAST_VALUE là bẫy kinh điển của window function — frame mặc định dừng ở dòng hiện tại, nên "cuối" chỉ là dòng hiện tại, không phải dòng cuối ngày. Khi phỏng vấn, hãy nhấn mạnh: "FIRST_VALUE mặc định đã đúng, LAST_VALUE phải tự mở rộng frame". Và nhớ: window function không thể nằm trực tiếp trong WHERE, phải bọc CTE rồi lọc ở lớp ngoài.`,
+
+follow: [
+  'Vì sao FIRST_VALUE với frame mặc định vẫn đúng mà LAST_VALUE lại sai?',
+  'Hai giao dịch cùng timestamp, bạn đảm bảo "giao dịch cuối ngày" deterministic như thế nào?'
+],
+tags: ['window function', 'FIRST_VALUE', 'LAST_VALUE', 'frame', 'ROW_NUMBER', 'running balance', 'partition pruning', 'timestamptz'],
+},
+{
+  id: 'sql-194',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Giao dịch cũ trên ledger bị ghi sai số tiền và được phát hiện vài tuần sau. Bạn không được xóa/sửa dòng cũ (luật kế toán). Hãy chạy số dư lũy kế lại từ giao dịch bị sửa mà không khóa toàn bảng, và giải thích áp dụng lại hiệu quả thế nào.',
+  a: `**Tóm tắt:** Ledger là bất biến: không DELETE/UPDATE giao dịch cũ, mà ghi thêm một **dòng điều chỉnh** (adjustment) có ngày giá trị (effective_from) là ngày giao dịch gốc và tham chiếu tới dòng bị sửa. Sau đó chạy lại số dư lũy kế bằng window function {{SUM() OVER}} chỉ trên khung thời gian bị ảnh hưởng (từ ngày giá trị của giao dịch bị sửa trở đi), cộng với số dư đã chốt ngay trước khung, rồi cập nhật bảng số dư đã lưu (denormalized) hoặc snapshot. Job chạy lại phải **idempotent** (chạy lại nhiều lần cho cùng kết quả) và chỉ khóa dòng account của đúng tài khoản đó (row lock bằng {{SELECT … FOR UPDATE}}), không khóa toàn bảng.
+
+### Hiểu nhanh
+Sổ sách kế toán thật không bao giờ tẩy xóa: sai thì viết dòng ghi chéo bên dưới. Nếu GD ngày 10/6 nạp 1 triệu bị ghi nhầm 100.000, vào ngày 25/6 kế toán ghi dòng điều chỉnh "+900.000" (ghi thiếu nên cộng bù) có ngày giá trị là 10/6. Số dư từ 10/6 về sau của tài khoản đó đều đổi ⇒ phải tính lại lũy kế từ 10/6 trở đi, chứ không tính lại từ ngày đầu tài khoản ra đời (tốn kém và khóa lâu).
+
+### Thuật ngữ (lần đầu xuất hiện)
+- **Ledger / sổ sách**: bảng lưu mọi giao dịch không bao giờ xóa, chỉ thêm mới.
+- **Bất biến (immutable)**: dữ liệu ghi rồi không sửa; sai thì ghi dòng mới chỉnh.
+- **Ngày giá trị (effective_from / value_date)**: ngày giao dịch thực sự xảy ra theo nghiệp vụ, khác ngày ghi vào DB (created_at).
+- **Dòng điều chỉnh (adjustment)**: dòng mới làm ngược hoặc sửa tác dụng của dòng cũ, giữ ngày giá trị gốc.
+- **Denormalized (phi chuẩn hóa)**: cột số dư lưu sẵn trên bảng tài khoản để đọc nhanh, phải cập nhật khi giao dịch thay đổi.
+- **Idempotent**: chạy một thao tác 1 lần hay 10 lần cho cùng kết quả.
+- **Row lock / khoá dòng**: DB khoá các dòng đang sửa để transaction khác chờ, tránh ghi đè nhau.
+- **Dead tuple**: phiên bản dòng cũ PostgreSQL giữ lại cho tới khi VACUUM dọn.
+
+### Cơ chế từng bước
+1. **Phát hiện giao dịch sai**: kiểm toán hoặc hệ thống đối soát tìm GD 10/6 nạp 1.000.000 bị ghi thành 100.000 (chênh 900.000).
+2. **Ghi dòng điều chỉnh**: INSERT dòng mới với amount = +900.000 (ghi thiếu nên cộng bù), effective_from = '2026-06-10', adjustment_ref = id của dòng sai, type = 'ADJ'. Không chạm dòng cũ.
+3. **Xác định khung ảnh hưởng**: mọi giao dịch của cùng tài khoản từ ngày 10/6 trở đi cần số dư mới.
+4. **Chạy lại lũy kế bằng window function**: số dư chốt cuối ngày 9/6 + SUM(delta) OVER (PARTITION BY account_id ORDER BY effective_from, created_at, id ROWS UNBOUNDED PRECEDING) lọc từ ngày 10/6, lấy running_balance mới cho mỗi dòng trong khung. Thiếu số dư đầu khung thì SUM bắt đầu từ 0 và số dư sai hoàn toàn.
+5. **Cập nhật số dư đã lưu**: ghi số dư cuối của khung vào cột balance của bảng account và ghi lại số dư chốt từng ngày trong bảng account_snapshot, trong cùng một transaction đã khóa dòng account.
+6. **Đối soát**: so tổng số dư tất cả tài khoản với sổ sách (general ledger) trước và sau.
+
+### SQL mẫu: tính lại lũy kế từ giao dịch điều chỉnh
+~~~sql
+-- Bảng ledger: id, account_id, amount NUMERIC, type (IN/OUT/ADJ), created_at, effective_from, adjustment_ref
+-- delta: IN +amount, OUT -amount, ADJ giữ nguyên amount (đã là số âm khi hoàn trừ)
+WITH opening AS (
+    SELECT balance AS opening_balance
+    FROM account_snapshot
+    WHERE account_id = 'ACC-123'
+      AND snapshot_date = DATE '2026-06-09'     -- số dư chốt cuối ngày ngay trước khung
+),
+signed AS (
+    SELECT id, account_id, created_at, effective_from,
+           CASE WHEN type IN ('IN','ADJ') THEN amount ELSE -amount END AS delta
+    FROM ledger
+    WHERE account_id = 'ACC-123'
+      AND effective_from >= DATE '2026-06-10'   -- khung ảnh hưởng từ ngày giá trị của giao dịch sai
+),
+recomputed AS (
+    SELECT s.*,
+           o.opening_balance + SUM(s.delta) OVER (
+               PARTITION BY s.account_id
+               ORDER BY s.effective_from, s.created_at, s.id
+               ROWS UNBOUNDED PRECEDING
+           ) AS new_running_balance          -- không cộng opening thì SUM bắt đầu từ 0
+    FROM signed s CROSS JOIN opening o
+)
+UPDATE account a
+SET balance = r.new_running_balance,
+    updated_at = now()
+FROM (
+    SELECT account_id, new_running_balance
+    FROM recomputed
+    ORDER BY effective_from DESC, created_at DESC, id DESC
+    LIMIT 1
+) r
+WHERE a.id = r.account_id
+  AND a.balance IS DISTINCT FROM r.new_running_balance;   -- chỉ viết khi thực sự đổi, tránh dead tuple không cần thiết
+~~~
+- ORDER BY {{effective_from, created_at, id}}: ngày giá trị là mốc chính, id làm tie-break.
+- {{LIMIT 1}} lấy dòng cuối cùng của khung ⇒ số dư mới nhất để cập nhật bảng account.
+- {{IS DISTINCT FROM}} tránh UPDATE khi số dư không đổi (giảm dead tuple và trigger).
+- {{opening}} là số dư đã chốt ngày 9/6 (trước giao dịch sai nên vẫn đúng). Window function chạy sau WHERE, nên phải cộng số dư này vào.
+- Số dư chốt từng ngày cũng phải ghi lại: lấy new_running_balance của dòng cuối mỗi effective_from rồi {{INSERT INTO account_snapshot … ON CONFLICT (account_id, snapshot_date) DO UPDATE SET balance = EXCLUDED.balance}}; ngày không có giao dịch mang số dư ngày trước sang. Ghi đè bằng giá trị tính ra (không phải {{balance + 900000}}) nên chạy lại bao nhiêu lần cũng cùng kết quả.
+
+### Java: job tính lại idempotent (gần 30 dòng)
+~~~java
+@Transactional   // khoá + tính lại + ghi trong một transaction; lỗi thì rollback toàn bộ
+public void recomputeBalance(String accountId, LocalDate fromDate) {
+    // 1. Khoá đúng một dòng account: giao dịch mới của tài khoản này phải chờ,
+    //    tài khoản khác không bị ảnh hưởng (không khoá bảng)
+    jdbc.queryForObject("SELECT id FROM account WHERE id = ? FOR UPDATE", String.class, accountId);
+    // 2. Số dư chốt ngay trước khung: điểm mốc cố định giữa các lần chạy
+    BigDecimal opening = jdbc.queryForObject(
+        "SELECT balance FROM account_snapshot WHERE account_id = ? AND snapshot_date = ?",
+        BigDecimal.class, accountId, fromDate.minusDays(1));
+    // 3. Tổng delta của khung (gồm cả dòng điều chỉnh): cùng dữ liệu => cùng kết quả
+    BigDecimal windowSum = jdbc.queryForObject(
+        "SELECT COALESCE(SUM(CASE WHEN type IN ('IN','ADJ') THEN amount ELSE -amount END), 0) "
+            + "FROM ledger WHERE account_id = ? AND effective_from >= ?",
+        BigDecimal.class, accountId, fromDate);
+    BigDecimal newBalance = opening.add(windowSum);
+    // 4. SET bằng giá trị tính ra (không phải balance + x) nên chạy lại không cộng dồn
+    jdbc.update("UPDATE account SET balance = ?, updated_at = now() WHERE id = ?", newBalance, accountId);
+    // (số dư chốt từng ngày: UPSERT account_snapshot như phần SQL ở trên)
+    jdbc.update("INSERT INTO recompute_job (account_id, from_date, processed_at, status) "
+        + "VALUES (?, ?, now(), 'DONE')", accountId, fromDate);
+}
+~~~
+- Job có thể chạy lại trùng: cùng fromDate và cùng dữ liệu ⇒ cùng số dư (idempotent).
+- Nếu cần recompute nhiều tài khoản: chia theo account_id, mỗi job một phạm vi, tránh hai job cùng sửa cùng tài khoản.
+
+### Tại sao không UPDATE dòng cũ
+PostgreSQL dùng MVCC: UPDATE tạo ra phiên bản dòng mới, phiên bản cũ thành dead tuple chờ VACUUM. UPDATE hàng triệu dòng lịch sử ⇒ bloat bảng lớn, VACUUM nặng, index chậm dần. Ghi thêm dòng điều chỉnh chỉ thêm một dòng, không đụng lịch sử.
+
+### Lỗi hay gặp / pitfall production
+1. **Chỉ sửa số dư cuối, không tính lại lịch sử**. Triệu chứng: báo cáo ngày 10–24/6 vẫn sai vì số dư các ngày giữa bị bỏ qua. Cách tránh: recompute toàn bộ khung từ giao dịch điều chỉnh trở đi.
+2. **Tính lại toàn bộ lịch sử từ ngày đầu**. Triệu chứng: job chạy hàng giờ, khóa bảng, không mở rộng được. Cách tránh: chỉ tính từ ngày giá trị của giao dịch bị sửa.
+3. **Hai job recompute chạy trùng trên cùng tài khoản**. Triệu chứng: race condition, số dư cuối phụ thuộc vào job chạy muộn. Cách tránh: khoá dòng account ({{SELECT … FOR UPDATE}}) trước khi đọc ledger, trong cùng transaction với lệnh ghi; chia job theo account_id không chồng lấp. Khoá này còn chặn giao dịch mới của chính tài khoản đó; thiếu nó, job có thể ghi đè số dư bằng giá trị tính từ dữ liệu cũ (lost update).
+4. **Ngày giá trị khác ngày ghi vào DB**. Triệu chứng: điều chỉnh ngày 10/6 được ghi created_at = 25/6, tính lại từ 25/6 ⇒ sai số dư 10–24/6. Cách tránh: luôn ORDER BY và lọc theo {{effective_from}} (ngày giá trị), không theo created_at.
+
+### Ví dụ đời thực
+Triệu chứng: ví điện tử (PostgreSQL 15, bảng {{ledger}} 22 triệu dòng) kiểm toán sáng 26/6 phát hiện GD ngày 10/6 nạp 1.000.000 VND bị ghi nhầm 100.000 VND (chênh 900.000). 47 giao dịch của tài khoản đó từ 10/6 đến 25/6 đã có số dư sai, và cột balance trên bảng account chênh 900.000. Khách hàng khiếu nại App hiển thị sai số dư.
+Điều tra: truy vấn ledger theo account_id và effective_from từ 10/6 thấy dòng sai; chạy query tính lại trên khung 10–25/6 cho ra chênh lệch đúng 900.000 tại mỗi ngày. Thời gian recompute 1 tài khoản khoảng 120 ms (index (account_id, effective_from, created_at, id)).
+Nguyên nhân gốc: nhập liệu sai tại quầy giao dịch và quy trình không có dòng điều chỉnh kèm ngày giá trị gốc.
+Cách xử lý: ghi dòng điều chỉnh +900.000 với effective_from = 10/6, chạy job recompute cho tài khoản đó, cập nhật cột balance và ghi log job. Kết quả: số dư sau cả 47 giao dịch và số dư chốt các ngày 10–25/6 khớp sổ sách, kiểm toán sạch, job recompute một tài khoản dưới 200 ms không ảnh hưởng giao dịch khác; quy trình mới bắt buộc mọi điều chỉnh phải có effective_from và adjustment_ref.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi coi ledger là bất biến: sai thì ghi thêm dòng điều chỉnh với ngày giá trị bằng ngày giao dịch gốc, không sửa dòng cũ. Sau đó tôi chạy lại số dư lũy kế bằng SUM OVER partition theo tài khoản, sắp xếp theo ngày giá trị và id, frame ROWS UNBOUNDED PRECEDING, nhưng chỉ trên khung từ ngày giá trị của giao dịch sai trở đi, cộng với số dư đã chốt ngay trước khung — không tính lại từ đầu lịch sử vì tốn kém và khóa lâu. Số dư cuối của khung được ghi vào bảng tài khoản, chỉ khi giá trị thực sự đổi (IS DISTINCT FROM) để giảm dead tuple. Job recompute phải idempotent và khóa dòng account bằng SELECT FOR UPDATE, nên chỉ chặn đúng một tài khoản chứ không khóa bảng. Cuối cùng tôi đối soát tổng số dư với sổ sách trước và sau khi chỉnh. Tôi từng xử lý trường hợp này trên production: recompute một tài khoản dưới 200 ms, không ảnh hưởng giao dịch khác."
+> Senior tip: Sửa giao dịch cũ trên ledger bằng UPDATE là vi phạm quy tắc kế toán và làm hỏng dấu vết kiểm tra (audit trail). Cách chuẩn là ghi dòng điều chỉnh kèm ngày giá trị gốc, tính lại lũy kế từ thời điểm đó, và giữ job tính lại idempotent để chạy lại an toàn khi cần.`,
+
+follow: [
+  'Vì sao phải dùng ngày giá trị (effective_from) chứ không dùng created_at khi tính lại lũy kế?',
+  'Hai job recompute cùng tài khoản xảy ra race condition như thế nào, và bạn khoá thế nào?'
+],
+tags: ['ledger', 'immutable', 'adjustment', 'running balance', 'SUM OVER', 'backdated', 'idempotent', 'MVCC'],
+},
+{
+  id: 'sql-195',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Bảng giao dịch 2 tỷ dòng đã partition theo tháng trên created_at. Đội gian lận tra cứu giao dịch theo mã đối tác (reference_code) KHÔNG có điều kiện created_at. Giải thích tại sao query chậm, PostgreSQL không có global index, local index giúp gì, và làm sao kiểm tra partition pruning thực sự hoạt động.',
+  a: `**Tóm tắt:** Khi bảng partition theo tháng, query **không có điều kiện trên created_at** (khóa partition) không thể cắt bớt partition ⇒ planner tạo node **Append** quét **tất cả** partition (ví dụ 84 partition tháng). PostgreSQL không có global index chia sẻ giữa nhiều partition, nên chỉ có local index trên mỗi partition; index đó giúp mỗi partition tự tìm nhanh khi quét, nhưng Append trên 84 partition vẫn tốn gấp nhiều lần so với quét 1 partition. Phải luôn thêm điều kiện created_at (khoảng nửa-open), hoặc tạo local index phù hợp, hoặc dùng bảng tra cứu riêng. Kiểm tra pruning bằng EXPLAIN: giá trị hằng số → partition bị loại vắng mặt trong plan; tham số prepared statement dùng generic plan → dòng {{Subplans Removed}} trong EXPLAIN ANALYZE.
+
+### Hiểu nhanh
+Tưởng tượng kho hàng được chia thành 84 phòng theo tháng. Yêu cầu "tìm tất cả hàng có mã A-123" mà **không biết tháng** ⇒ người kho phải mở hết 84 phòng, kiểm tra từng phòng. Còn nếu biết "mã A-123 đến trong tháng 3" ⇒ chỉ mở phòng tháng 3. Partition giúp khi bạn biết tháng; local index giống tách mục lục trong mỗi phòng để không phải lật từng trang. PostgreSQL không có "mục lục chung" cho toàn kho (global index) nên khi không biết tháng, không có cách nào trừ khi mở hết phòng.
+
+### Thuật ngữ (lần đầu xuất hiện)
+- **Partition (phân vùng)**: chia bảng lớn thành nhiều bảng con nhỏ theo giá trị cột khóa, PostgreSQL tự định tuyến mỗi dòng vào đúng partition.
+- **Partition key (khóa phân vùng)**: cột dùng để chia, ở đây là {{created_at}} (thời điểm giao dịch).
+- **Partition pruning (cắt bớt phân vùng)**: planner loại bỏ partition chắc chắn không chứa dữ liệu cần tìm trước khi chạy.
+- **Append / Merge Append**: nút kế hoạch nối kết quả từ nhiều partition. Append chạy lần lượt từng partition rồi nối lại; Merge Append chỉ xuất hiện khi cần giữ thứ tự (ORDER BY khớp index), trộn các luồng đã sắp xếp.
+- **Local index (chỉ mục cục bộ)**: index tạo trên bảng partitioned thì PostgreSQL tự tạo một subindex trên mỗi partition; mỗi subindex chỉ chứa dữ liệu của partition đó.
+- **Global index (chỉ mục toàn cục)**: một index duy nhất dùng cho nhiều partition — PostgreSQL **không hỗ trợ** trên partitioned table.
+- **DEFAULT partition**: partition hứng dữ liệu không khớp bất kỳ tháng nào (ví dụ năm 2030 do nhập nhầm), là lưới an toàn chứ không phải thùng rác.
+- **Premake**: tạo sẵn partition tháng tới trước ngày 1.
+- **Prepared statement / generic plan**: câu SQL chuẩn bị trước, tham số chỉ rõ lúc chạy; PostgreSQL có thể dùng chung kế hoạch cho nhiều tham số (generic plan). Khoảng 5 lần chạy đầu PostgreSQL thường lập custom plan với giá trị thật, sau đó mới cân nhắc chuyển sang generic plan.
+
+### Cơ chế từng bước khi query thiếu created_at
+1. Planner nhìn vào WHERE: chỉ có {{reference_code = 'REF-999'}}, không có {{created_at}} ⇒ không chứng minh được partition nào chứa dòng đó.
+2. Planner sinh kế hoạch **Append** với một nhánh cho mỗi partition tháng (ví dụ 84 nhánh).
+3. Mỗi nhánh chạy index scan trên subindex {{reference_code}} của partition đó (nếu có local index) hoặc seq scan toàn partition (nếu không).
+4. Kết quả 84 nhánh được gộp lại. Chi phí gần như gấp số partition so với query chỉ quét 1 partition.
+
+### SQL mẫu
+~~~sql
+-- SAI trên bảng partitioned: thiếu created_at, quét 84 partition
+SELECT * FROM transaction WHERE reference_code = 'REF-999';
+
+-- ĐÚNG: thêm khoảng nửa-open trên partition key nếu biết tháng
+SELECT * FROM transaction
+WHERE reference_code = 'REF-999'
+  AND created_at >= TIMESTAMPTZ '2026-05-01 00:00:00+07'
+  AND created_at <  TIMESTAMPTZ '2026-06-01 00:00:00+07';
+
+-- Local index: CREATE INDEX trên bảng partitioned tự tạo subindex trên mọi partition,
+-- nhưng KHÔNG hỗ trợ CONCURRENTLY và chặn ghi trên cả bảng trong lúc build.
+-- Cách không chặn ghi trên bảng 2 tỷ dòng:
+CREATE INDEX idx_txn_ref ON ONLY transaction (reference_code);   -- index cha, INVALID
+CREATE INDEX CONCURRENTLY idx_txn_ref_2026_05 ON transaction_2026_05 (reference_code);
+ALTER INDEX idx_txn_ref ATTACH PARTITION idx_txn_ref_2026_05;
+-- lặp cho từng partition; attach đủ mọi partition thì index cha tự thành VALID
+~~~
+- {{CREATE INDEX CONCURRENTLY}} không chạy trực tiếp trên bảng partitioned (PostgreSQL 15–17 báo lỗi). Quy trình chuẩn: tạo index cha bằng {{ON ONLY}} (chưa build gì, trạng thái invalid), build từng partition bằng CONCURRENTLY, rồi {{ALTER INDEX … ATTACH PARTITION}}. Khi index cha đã VALID, partition tạo mới sau đó tự có subindex.
+- Local index giúp mỗi partition tự tìm bằng index thay vì seq scan, nhưng mỗi INSERT vẫn phải cập nhật subindex của partition nhận dữ liệu (chỉ 1 partition, không phải tất cả) — chi phí chấp nhận được, không phải gấp số partition.
+
+### Làm sao kiểm tra pruning có thật sự xảy ra
+Dùng {{EXPLAIN (ANALYZE, BUFFERS)}} trên câu truy vấn thật:
+- **Giá trị hằng số** (ví dụ literal '2026-05-10'): prune xảy ra lúc lập kế hoạch ⇒ plan **không chứa** các partition bị loại (vắng mặt hẳn), chỉ đúng 1 partition còn lại, không có node Append hay chỉ có Append 1 nhánh.
+- **Tham số prepared statement** ({{$1}}) khi dùng generic plan, hoặc hàm STABLE như {{now()}}: lúc lập kế hoạch vẫn không biết tháng ⇒ plan chứa tất cả 84 partition; lúc bắt đầu chạy PostgreSQL loại các partition không khớp ⇒ dòng {{Subplans Removed: 83}} xuất hiện trong EXPLAIN ANALYZE. Pruning vẫn xảy ra (chỉ bỏ qua 83 partition khi chạy) nhưng plan lớn hơn và tốn thời gian lập kế hoạch/khoá. Muốn xem generic plan khi thử: {{SET plan_cache_mode = force_generic_plan}} rồi {{EXPLAIN (ANALYZE) EXECUTE …}}. Hàm VOLATILE (ví dụ {{random()}}) thì không prune được.
+~~~text
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM transaction
+WHERE created_at >= '2026-05-10' AND created_at < '2026-05-11';
+-- Plan chuẩn: chỉ có transaction_2026_05, 83 partition còn lại vắng mặt hẳn
+-- EXPLAIN ANALYZE với tham số: Subplans Removed: 83 (83 partition bị bỏ khi khởi chạy executor)
+~~~
+
+### Lỗi hay gặp / pitfall production
+1. **Quên điều kiện created_at**. Triệu chứng: query tra cứu theo mã đối tác quét 84 partition, chậm gấp hàng chục lần, CPU 100% trong khung giờ điều tra gian lận. Cách tránh: luôn bổ sung điều kiện created_at khoảng nửa-open khi có thể; nếu thực sự không biết tháng, chấp nhận Append qua mọi partition hoặc dùng bảng tra cứu nhỏ (reference_code → created_at) để suy ra tháng trước khi query.
+2. **Tưởng local index làm query thiếu partition key trở nên nhanh bằng query có partition key**. Triệu chứng: local index giúp mỗi partition tìm nhanh, nhưng Append trên 84 partition vẫn tốn hơn rất nhiều so với 1 partition. Cách tránh: đo EXPLAIN trên production, không đoán.
+3. **Quá nhiều partition (>100–1000)**. Triệu chứng: planner tốn nhiều thời gian lập kế hoạch, mỗi backend tốn thêm bộ nhớ cache metadata (relcache) cho từng partition, query chạm nhiều partition giữ rất nhiều lock (có thể báo "out of shared memory", phải tăng max_locks_per_transaction), câu query đơn giản cũng chờ kế hoạch. Cách tránh: partition theo tháng (không theo ngày), gộp partition cũ thành quý (tạo bảng quý, chép dữ liệu, DETACH các partition tháng rồi ATTACH bảng quý), theo dõi số partition.
+4. **DEFAULT partition chứa dữ liệu thường xuyên**. Triệu chứng: query không có điều kiện partition key buộc quét DEFAULT cộng mọi partition; dữ liệu nhập nhầm (năm 2030) ẩn trong DEFAULT làm báo cáo sai. Cách tránh: cron hàng tuần đếm {{SELECT count(*) FROM transaction_default}}, > 0 thì alert và sửa dữ liệu.
+5. **Quên premake partition tháng sau**. Triệu chứng: nếu không có DEFAULT partition, lúc 00:00 ngày 1 INSERT báo lỗi "no partition of relation "transaction" found for row"; nếu có DEFAULT (như pitfall 4), dữ liệu tháng mới dồn vào DEFAULT, và lệnh tạo partition tháng đó về sau bị lỗi vì DEFAULT đã chứa dòng thuộc khoảng này (phải chuyển dữ liệu ra trước). Cách tránh: script cron tạo sẵn 2 tháng tới (xem sql-145).
+
+### Ví dụ đời thực
+Triệu chứng: hệ thống ví điện tử (PostgreSQL 15, bảng {{transaction}} 2 tỷ dòng, 84 partition tháng) có màn hình tra cứu giao dịch của đội gian lận theo {{reference_code}} từ đối tác. Lần tra cứu đầu chậm 12 giây, sau đó cache làm nhanh, nhưng lần đầu mỗi ngày làm màn hình treo và IO wait của DB tăng vọt trong 2 phút.
+Điều tra: EXPLAIN (ANALYZE, BUFFERS) của câu tra cứu thấy Append với 84 nhánh, mỗi nhánh index scan trên subindex {{reference_code}} của một partition, tổng khoảng 11 giây, phần lớn là shared read (đọc đĩa) vì index và heap của các partition cũ không nằm trong cache; thêm điều kiện {{created_at}} tháng đã biết ⇒ chỉ 1 partition, 180 ms. Dùng tham số prepared statement (generic plan) thay vì literal ⇒ EXPLAIN ANALYZE ghi {{Subplans Removed: 83}} ⇒ pruning xảy ra lúc chạy chứ không phải lúc lập kế hoạch, plan còn lớn và tốn khoá lập kế hoạch.
+Nguyên nhân gốc: query tra cứu không có điều kiện partition key ⇒ không prune được; PostgreSQL không có global index trên partitioned table.
+Cách xử lý: chỉnh màn hình tra cứu thêm tháng (mặc định tháng hiện tại) ⇒ điều kiện created_at ⇒ query 180 ms; giữ local index {{(reference_code)}} (đã có) để mỗi partition dùng index scan; đặt cron kiểm tra DEFAULT partition rỗng và premake partition tháng sau. Kết quả: tra cứu theo mã đối tác từ 12s xuống 180ms, hết cảnh IO wait tăng vọt mỗi sáng.
+
+### Trả lời mẫu khi phỏng vấn
+"Partition theo tháng giúp archive và retention, nhưng code phải luôn nhớ khóa phân vùng: query không có điều kiện created_at không cắt bớt partition nào, planner tạo node Append quét tất cả partition (ví dụ 84 tháng) và không có global index để cứu lấy. Local index trên mỗi partition giúp mỗi partition tự tìm bằng index, nhưng vẫn chậm hơn rất nhiều so với quét một partition. Tôi luôn thêm điều kiện created_at khoảng nửa-open, và kiểm tra pruning bằng EXPLAIN — với literal partition bị loại vắng mặt khỏi plan, với tham số prepared statement dùng generic plan thì tìm dòng Subplans Removed trong EXPLAIN ANALYZE. DEFAULT partition chỉ là lưới an toàn, tôi có cron cảnh báo nếu DEFAULT có dòng; và premake partition tháng sau để dữ liệu tháng mới không rơi vào DEFAULT. Tôi từng giảm tra cứu mã đối tác từ 12 giây xuống 180 ms bằng cách thêm điều kiện tháng."
+> Senior tip: Trước khi partition một bảng lớn, liệt kê mọi query nóng và đánh dấu query nào không có partition key. Với tra cứu theo mã ({{reference_code}}, mã đối tác), giữ một bảng tra cứu nhỏ {{reference_code → created_at}} ghi cùng transaction với INSERT giao dịch, để luôn suy ra được tháng trước khi query. Đưa EXPLAIN của các query này vào checklist review: đếm số nhánh Append và giá trị Subplans Removed sau mỗi lần đổi code.`,
+
+follow: [
+  'Vì sao PostgreSQL không có global index trên bảng partitioned, và điều đó ảnh hưởng gì đến unique constraint?',
+  'EXPLAIN ANALYZE hiển thị Subplans Removed: 83 có nghĩa là gì, và pruning đã xảy ra chưa?'
+],
+tags: ['partitioning', 'partition pruning', 'Append', 'local index', 'global index', 'EXPLAIN', 'DEFAULT partition', 'premake'],
+},
 );
 

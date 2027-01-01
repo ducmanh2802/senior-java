@@ -1339,7 +1339,7 @@ Với {{allocationSize = 50}}, Hibernate lấy **một lần 50 giá trị** t�
 | Cần id phân tán nhiều node | {{UUID}} – nhưng id random làm phân mảnh index |
 
 ### Batch update và {{@Version}}
-Bản thân {{UPDATE}} với {{@Version}} cũng bị chia nhỏ nếu Hibernate không biết trước version → bật {{hibernate.jdbc.batch_versioned_data=true}} để gom được các {{UPDATE}} của cùng entity trong một batch.
+Bản thân {{UPDATE}} với {{@Version}} cũng cần được gom batch: để {{hibernate.jdbc.batch_versioned_data=true}} (mặc định Hibernate 6.x; Hibernate 7 bỏ khoá này) và chỉ đặt {{false}} nếu driver trả -2 để có row count thật.
 
 ### Pitfall production
 - Batch chỉ có ý nghĩa nếu **cùng loại statement** được gom liền nhau → bật {{order_inserts}} và {{order_updates}} để Hibernate sắp xếp theo loại.
@@ -1622,12 +1622,12 @@ public class Customer { /* ... */ }
 - Nếu dùng {{@Data}} trên entity có {{@OneToMany}}, {{equals}} sẽ gọi {{List.equals}} → so sánh từng phần tử → kích hoạt lazy → rất tệ.
 
 ### Ví dụ đời thực
-Entity {{Customer}} dùng Lombok {{@Data}} có quan hệ hai chiều với {{Address}}. Ba sự cố trong một tháng: (1) log {{customer.toString()}} gây {{StackOverflowError}} vì Customer in Address, Address in lại Customer; (2) {{toString}} trong log debug kích hoạt **lazy loading** hàng trăm query khi bật DEBUG trên production; (3) một {{HashSet<Customer>}} dùng để gom khách không trùng mất phần tử vì {{hashCode}} sinh từ mọi field (kể cả field thay đổi sau khi add). Sửa: bỏ {{@Data}} trên entity, chỉ dùng {{@Getter}}/{{@Setter}} cần thiết; {{equals}} theo id (khi khác null) hoặc business key, {{hashCode}} là hằng số theo class; {{toString}} tự viết chỉ in id; thêm ArchUnit rule cấm {{@Data}}/{{@EqualsAndHashCode}} trên class có {{@Entity}}.
+Entity {{Customer}} dùng Lombok {{@Data}} có quan hệ hai chiều với {{Address}}. Ba sự cố trong một tháng: (1) log {{customer.toString()}} gây {{StackOverflowError}} vì Customer in Address, Address in lại Customer; (2) {{toString}} trong log debug kích hoạt **lazy loading** hàng trăm query khi bật DEBUG trên production; (3) một {{HashSet<Customer>}} dùng để gom khách không trùng mất phần tử vì {{hashCode}} sinh từ mọi field (kể cả field thay đổi sau khi add). Sửa: bỏ {{@Data}} trên entity, chỉ dùng {{@Getter}}/{{@Setter}} cần thiết; {{equals}} theo id (khi khác null) hoặc business key, {{hashCode}} là hằng số theo class; {{toString}} tự viết chỉ in id. Để build chặn Lombok sinh equals/hashCode cho entity, đặt {{lombok.config}} trong thư mục package entity (cấu hình áp dụng cho thư mục đó và thư mục con) với {{lombok.data.flagUsage = error}} và {{lombok.equalsAndHashCode.flagUsage = error}}; hoặc kiểm tra ở mức source bằng Checkstyle/PMD riêng hoặc một test quét file .java. Không dùng ArchUnit để cấm annotation này: Lombok đánh dấu @Data/@EqualsAndHashCode ở mức SOURCE, ArchUnit chỉ đọc bytecode nên không thấy chúng.
 
 ### Trả lời mẫu khi phỏng vấn
-"equals và hashCode của entity phải ổn định qua cả vòng đời, kể cả khi id được sinh lúc persist và khi đối tượng là proxy của Hibernate. Tôi dùng business key bất biến nếu có; nếu không thì equals so id khi id khác null, hashCode là hằng số theo class. Lombok @Data rất rủi ro trên entity: nó sinh equals và hashCode từ mọi field, gồm cả field thay đổi và quan hệ, nên phá vỡ HashSet và có thể kích hoạt lazy loading; toString in mọi field nên gây lazy loading hàng loạt hoặc StackOverflowError với quan hệ hai chiều. Trên entity tôi chỉ dùng Getter, Setter có chọn lọc, tự viết equals, hashCode, toString, và đặt ArchUnit rule để cấm @Data trên entity."
+"equals và hashCode của entity phải ổn định qua cả vòng đời, kể cả khi id được sinh lúc persist và khi đối tượng là proxy của Hibernate. Tôi dùng business key bất biến nếu có; nếu không thì equals so id khi id khác null, hashCode là hằng số theo class. Lombok @Data rất rủi ro trên entity: nó sinh equals và hashCode từ mọi field, gồm cả field thay đổi và quan hệ, nên phá vỡ HashSet và có thể kích hoạt lazy loading; toString in mọi field nên gây lazy loading hàng loạt hoặc StackOverflowError với quan hệ hai chiều. Trên entity tôi chỉ dùng Getter, Setter có chọn lọc, tự viết equals, hashCode, toString, và dùng lombok.config để @Data/@EqualsAndHashCode là lỗi khi build; nếu muốn kiểm tra ở mức source thì có Checkstyle/PMD riêng hoặc test quét file .java, vì ArchUnit không thấy annotation Lombok (SOURCE)."
 
-Tôi cũng khuyên viết ArchUnit rule cấm @Data/@EqualsAndHashCode trên class @Entity, và luôn xem xét Hibernate proxy khi so sánh đối tượng trong collection.
+Tôi cũng khuyên dùng lombok.config để @Data/@EqualsAndHashCode là lỗi khi build (hoặc kiểm tra ở mức source bằng Checkstyle/PMD riêng hoặc test quét file .java), vì ArchUnit không thấy annotation Lombok ở mức SOURCE; và luôn xem xét Hibernate proxy khi so sánh đối tượng trong collection.
 > Senior tip: quy tắc đơn giản cho team: **entity dùng {{@Getter}} + {{@Setter}}, không dùng {{@Data}}**; {{equals}}/{{hashCode}} dựa trên business key nếu có, nếu không thì để Hibernate quản lý (identity) và tuyệt đối không đặt entity vào {{HashSet}} dựa trên {{equals}} tùy ý. Đồng thời luôn để {{@ToString}} chỉ in id và vài field an toàn.`,
   follow: [
     'Vì sao Hibernate khuyến nghị không override {{equals}}/{{hashCode}} theo quan hệ?',
@@ -3410,7 +3410,7 @@ Kết quả đo được: sau khi tách transaction, không còn đơn "sống d
   topic: 'jpa',
   level: 'senior',
   q: 'Nhập 1 triệu dòng lịch sử giao dịch từ CSV bằng Hibernate: bạn chọn {{jdbc.batch_size}}, {{StatelessSession}} hay bỏ JPA, và cấu hình/bẫy nào là bắt buộc?',
-  a: `**Tóm tắt:** Với 1 triệu dòng, mục tiêu là **giảm số round-trip** và **không để persistence context phình to**. Bộ cấu hình bắt buộc là {{hibernate.jdbc.batch_size}}, {{hibernate.order_inserts}} và {{hibernate.jdbc.batch_versioned_data}} (nếu entity có {{@Version}}), cộng {{flush()}} + {{clear()}} định kỳ. Với quy mô này, {{StatelessSession}} là lựa chọn tốt: nó **bỏ qua persistence context**, không dirty-check, không cascade. Nếu chỉ nạp dữ liệu thuần, không cần đọc lại dưới dạng entity, thì {{JdbcTemplate}} hoặc công cụ COPY của PostgreSQL còn nhanh hơn.
+  a: `**Tóm tắt:** Với 1 triệu dòng, mục tiêu là **giảm số round-trip** và **không để persistence context phình to**. Bộ cấu hình điển hình là {{hibernate.jdbc.batch_size}}, {{hibernate.order_inserts}} và {{hibernate.jdbc.batch_versioned_data}} (đã mặc định {{true}} ở Hibernate 6.x, chỉ đặt {{false}} nếu driver trả -2; Hibernate 7 bỏ khoá này), cộng {{flush()}} + {{clear()}} định kỳ. Với quy mô này, {{StatelessSession}} là lựa chọn tốt: nó **bỏ qua persistence context**, không dirty-check, không cascade. Nếu chỉ nạp dữ liệu thuần, không cần đọc lại dưới dạng entity, thì {{JdbcTemplate}} hoặc công cụ COPY của PostgreSQL còn nhanh hơn.
 
 ### So sánh các lựa chọn
 | Cách | Tốc độ | Bỏ qua persistence context | Ghi chú |
@@ -9266,7 +9266,7 @@ IDENTITY đơn giản cho DB nhưng khóa chặt thứ tự "phải insert mới
 
 ### Quan hệ cha-con và bẫy batch
 - **Thứ tự**: insert cha trước con; {{order_inserts=true}} giúp Hibernate nhóm theo entity type — nhưng đồ thị phức tạp vẫn cần kiểm tra.
-- **{{@Version}}**: update versioned cần {{hibernate.jdbc.batch_versioned_data=true}} để batch update hiệu quả hơn.
+- **{{@Version}}**: update versioned cần {{hibernate.jdbc.batch_versioned_data=true}} để batch update hiệu quả hơn (mặc định Hibernate 6.x đã là {{true}}; chỉ đặt {{false}} nếu driver trả -2, Hibernate 7 đã bỏ khoá này).
 - **{{IDENTITY}} trên MySQL**: nếu bắt buộc IDENTITY, chấp nhận không batch (PostgreSQL 10+ hỗ trợ {{INSERT ... RETURNING}} cho phép batch một phần) hoặc chuyển chiến lược (TABLE generator có chi phí lock; thường kém hơn SEQUENCE trên Postgres) — quyết định theo DB.
 - **{{merge()}}** trong batch lớn: có thể gây {{select}} thêm; ưu tiên {{persist()}} cho đối tượng mới.
 
@@ -16090,7 +16090,7 @@ Job import hoá đơn từ file CSV 200.000 dòng chạy trên pod heap 1 GB. Sa
   topic: 'jpa',
   level: 'senior',
   q: 'Cập nhật giá 300k sản phẩm bằng dirty checking, bật batch_size=100 nhưng log vẫn 300k UPDATE riêng lẻ. Vì sao batch không hoạt động, cấu hình nào để gộp thật?',
-  a: `**Tóm tắt:** batch của JDBC chỉ gộp được các câu **cùng một câu SQL** và **liền nhau** trong một lần gửi. Hibernate sinh UPDATE theo thứ tự entity bị dirty, nên các UPDATE xen kẽ (sản phẩm 1, 2, 1, 3...) làm câu SQL đổi qua lại và driver phải gửi từng câu. Bật {{hibernate.order_updates = true}} để Hibernate sắp xếp UPDATE theo câu SQL trước khi flush; với entity có {{@Version}} còn phải bật thêm {{hibernate.batch_versioned_data = true}}. Nếu nghiệp vụ không cần đọc lại từng dòng, một câu {{UPDATE}} JPQL là nhanh nhất.
+  a: `**Tóm tắt:** batch của JDBC chỉ gộp được các câu **cùng một câu SQL** và **liền nhau** trong một lần gửi. Hibernate sinh UPDATE theo thứ tự entity bị dirty, nên các UPDATE xen kẽ (sản phẩm 1, 2, 1, 3...) làm câu SQL đổi qua lại và driver phải gửi từng câu. Bật {{hibernate.order_updates = true}} để Hibernate sắp xếp UPDATE theo câu SQL trước khi flush; với entity có {{@Version}} thì giữ {{hibernate.jdbc.batch_versioned_data = true}} theo mặc định Hibernate 6.x (Hibernate 7 bỏ khoá này; chỉ đặt {{false}} nếu driver trả -2). Nếu nghiệp vụ không cần đọc lại từng dòng, một câu {{UPDATE}} JPQL là nhanh nhất.
 
 ### 1. Batch ở tầng JDBC nghĩa là gì
 Driver JDBC có API {{addBatch()}} và {{executeBatch()}}: bạn đưa nhiều bộ tham số cho **cùng một câu SQL đã prepare**, driver gửi một gói qua mạng và database thực thi lần lượt. Ví dụ 1.000 lần {{UPDATE product SET price = ? WHERE id = ?}} gộp thành một gói thay vì 1.000 vòng round-trip.
@@ -16106,10 +16106,10 @@ Ba cấu hình giải quyết:
 spring.jpa.properties.hibernate.jdbc.batch_size: 100
 spring.jpa.properties.hibernate.order_updates: true     # sắp UPDATE theo câu SQL
 spring.jpa.properties.hibernate.order_inserts: true     # tương tự cho INSERT
-spring.jpa.properties.hibernate.batch_versioned_data: true  # cho entity có @Version
+spring.jpa.properties.hibernate.jdbc.batch_versioned_data: true  # cho entity có @Version
 ~~~
 
-Vì sao cần {{batch_versioned_data}}? Với entity có {{@Version}}, Hibernate cần **số dòng bị ảnh hưởng** của từng UPDATE để phát hiện optimistic lock thất bại. Theo mặc định nó tắt batching cho loại này vì lo ngại driver không trả count chính xác. Nếu driver của bạn trả count đúng (PostgreSQL, MySQL, Oracle hiện đại đều đúng), bật cờ này để batch hoạt động; nếu driver sai, bạn sẽ mất khả năng phát hiện xung đột — phải test kỹ.
+Vì sao có {{batch_versioned_data}}? Với entity có {{@Version}}, Hibernate cần **số dòng bị ảnh hưởng** của từng UPDATE để phát hiện optimistic lock thất bại. Từ Hibernate 5 trở đi mặc định của nó là {{true}} (javadoc Hibernate 6: thường là true, có thể khác tuỳ Dialect), nên entity versioned đã được batch. Chỉ đặt {{false}} khi driver trả {{SUCCESS_NO_INFO}} (-2) cho mọi phần tử batch: lúc đó Hibernate không biết câu nào khớp và chỉ log debug, nên chạy từng câu để luôn có row count thật, đổi lại mỗi UPDATE một round-trip. Nếu driver trả count đúng (PostgreSQL, MySQL, Oracle hiện đại đều đúng), để {{true}}; nếu driver sai, bạn sẽ mất khả năng phát hiện xung đột — phải test kỹ. Hibernate 7 (Spring Boot 4.x) đã bỏ khoá này (HHH-18621), nên cấu hình {{batch_versioned_data: true}} trong file cũ chỉ bị bỏ qua, không báo lỗi; nếu vẫn gặp driver trả -2 thì phải tắt batch cho phần ghi đó hoặc nâng cấp driver.
 
 ### 3. Cấu hình kèm vòng lặp có kiểm soát
 ~~~java
@@ -16140,7 +16140,7 @@ Một câu UPDATE cho 300.000 dòng, nhanh hơn hàng chục lần. Đánh đổ
 | Nguyên nhân | Dấu hiệu trong log | Cách xử lý |
 |---|---|---|
 | Thiếu {{order_updates}} | UPDATE xen kẽ nhiều bảng | Bật cờ |
-| Entity có {{@Version}} | UPDATE đúng thứ tự nhưng vẫn lẻ | Bật {{batch_versioned_data}} |
+| Entity có {{@Version}} | UPDATE đúng thứ tự nhưng vẫn lẻ | Giữ {{batch_versioned_data: true}} (mặc định Hibernate 6.x); chỉ {{false}} nếu driver trả -2 |
 | Id {{IDENTITY}} | Mỗi INSERT kèm SELECT lấy id | Đổi sang SEQUENCE (xem câu về allocationSize) |
 | Dùng {{merge}} thay {{persist}} | Có SELECT trước mỗi INSERT | {{persist}} cho entity mới |
 | Lô không phải bội số batch_size | Batch cuối lẻ 1–99 câu | Chọn lô 500 với batch 100 |
@@ -16156,11 +16156,11 @@ Bật {{logging.level.org.hibernate.SQL=DEBUG}} chỉ để xem hình dạng, đ
 Job cập nhật bảng giá 300.000 sản phẩm chạy 26 phút mỗi đêm, giữ transaction mở suốt thời gian đó. Log SQL cho thấy 300.000 UPDATE lẻ và 300.000 SELECT. Đo bằng pg_stat_statements: câu UPDATE chiếm 71% tổng thời gian DB. Sửa theo ba bước: (1) đọc theo lô 500 bằng {{WHERE id > :lastId ORDER BY id LIMIT 500}} thay vì {{find}} từng id; (2) bật order_updates, batch_versioned_data, batch_size 100; (3) chia thành transaction 5.000 dòng thay vì một transaction khổng lồ. Kết quả: statements giảm từ hơn 600.000 xuống khoảng 3.600, thời gian 26 phút còn 3 phút 10, và vì transaction ngắn hơn nên khoá dòng nhả sớm, vacuum của PostgreSQL theo kịp, bloat không còn tăng 2 GB mỗi đêm.
 
 ### Trả lời mẫu khi phỏng vấn
-"batch_size chỉ là kích thước gói; điều kiện để gộp là các câu SQL giống nhau và liền nhau. Hibernate flush UPDATE theo thứ tự dirty nên các bảng khác nhau xen kẽ làm batch bị cắt. Tôi bật order_updates và order_inserts để nó sắp theo câu SQL, và với entity có @Version thì bật batch_versioned_data vì mặc định Hibernate tắt batch cho versioned update để còn kiểm tra số dòng ảnh hưởng. Tôi cũng kiểm tra các nguyên nhân phá batch khác: id IDENTITY, dùng merge thay persist, lô không phải bội số batch_size, và với MySQL thì thiếu rewriteBatchedStatements. Nhưng câu hỏi quan trọng hơn là có cần load entity không: nếu quy tắc cập nhật giống nhau cho cả lô thì một câu UPDATE JPQL nhanh hơn nhiều, chỉ mất tính năng callback và đồng bộ context. Cuối cùng tôi đo bằng prepareStatementCount hoặc datasource-proxy chứ không tin cảm giác, vì batch 'bật rồi' vẫn có thể không chạy."
+"batch_size chỉ là kích thước gói; điều kiện để gộp là các câu SQL giống nhau và liền nhau. Hibernate flush UPDATE theo thứ tự dirty nên các bảng khác nhau xen kẽ làm batch bị cắt. Tôi bật order_updates và order_inserts để nó sắp theo câu SQL, và với entity có {{@Version}} thì để {{batch_versioned_data}} theo mặc định ({{true}} ở Hibernate 6.x) để vẫn batch; chỉ đặt {{false}} nếu driver trả -2 để chạy từng câu và có row count thật, còn Hibernate 7 đã bỏ khoá này. Tôi cũng kiểm tra các nguyên nhân phá batch khác: id IDENTITY, dùng merge thay persist, lô không phải bội số batch_size, và với MySQL thì thiếu rewriteBatchedStatements. Nhưng câu hỏi quan trọng hơn là có cần load entity không: nếu quy tắc cập nhật giống nhau cho cả lô thì một câu UPDATE JPQL nhanh hơn nhiều, chỉ mất tính năng callback và đồng bộ context. Cuối cùng tôi đo bằng prepareStatementCount hoặc datasource-proxy chứ không tin cảm giác, vì batch 'bật rồi' vẫn có thể không chạy."
 
 > Senior tip: hãy kiểm tra bằng **số statement**, không bằng việc đã thêm dòng cấu hình. Rất nhiều đội tưởng đã bật batch vì {{batch_size}} có trong file yml, nhưng thực tế vẫn 100% statement lẻ do thiếu {{order_updates}} hoặc do id IDENTITY. Và nhớ: batch càng lớn thì transaction càng giữ khoá lâu — throughput tăng nhưng tranh chấp cũng tăng, nên luôn cân bằng với kích thước transaction, không chỉ kích thước batch.`,
   follow: [
-    'Vì sao {{hibernate.batch_versioned_data}} có thể làm mất khả năng phát hiện optimistic lock nếu driver trả số dòng sai?',
+    'Vì sao {{hibernate.jdbc.batch_versioned_data}} có thể làm mất khả năng phát hiện optimistic lock nếu driver trả số dòng sai?',
     'Nếu bảng đích có trigger ghi audit từng dòng, batch UPDATE còn lợi không, và bạn đo thế nào?',
     'Chia job thành nhiều transaction nhỏ ảnh hưởng gì tới tính nhất quán của báo cáo đọc giữa lúc chạy?'
   ],
@@ -20511,7 +20511,7 @@ try (StatelessSession session = factory.openStatelessSession()) {
 {{StatelessSession}} không có persistence context ⇒ không lazy loading, không dirty checking, không cascade tự động, không first-level cache ⇒ bộ nhớ ổn định nhất, nhưng bạn tự quản lý id, validation và mapping.
 
 ### {{@Version}} và cascade
-- {{@Version}} cập nhật cột version mỗi lần ghi. Với insert lần đầu version là null nên không ảnh hưởng batch insert; nếu bạn update bản vừa insert trong cùng job, hãy bật {{hibernate.jdbc.batch_versioned_data=true}} để các UPDATE có version vẫn gom batch.
+- {{@Version}} cập nhật cột version mỗi lần ghi. Với insert lần đầu version là null nên không ảnh hưởng batch insert; nếu bạn update bản vừa insert trong cùng job, để {{hibernate.jdbc.batch_versioned_data=true}} (mặc định Hibernate 6.x; chỉ đặt {{false}} nếu driver trả -2, Hibernate 7 bỏ khoá này) để các UPDATE có version vẫn gom batch.
 - {{cascade = PERSIST}} trên {{@ManyToOne}} có thể gây thêm SELECT kiểm tra entity liên kết đã tồn tại chưa, phá batch. Tối ưu: nạp danh sách liên kết (ví dụ product) một lần vào Map trước vòng lặp, gán tham chiếu đã có.
 
 ### Bảng so sánh
@@ -24400,18 +24400,18 @@ spring:
 ~~~
 - {{batch_size = 100}}: số câu lệnh tối đa trong một gói batch. Tăng dần và đo; 50-500 là điểm khởi đầu phổ biến; quá lớn giữ nhiều câu lệnh trong bộ nhớ.
 - {{order_inserts}} / {{order_updates}}: sắp xếp các câu lệnh cùng loại trước khi gửi ⇒ gom được nhiều lệnh giống nhau hơn.
-- {{batch_versioned_data = true}}: cần thiết nếu entity có {{@Version}}, nếu không các UPDATE có version không được gom batch.
+- {{batch_versioned_data = true}}: mặc định ở Hibernate 6.x, giữ nguyên nếu entity có {{@Version}}; đặt {{false}} thì các UPDATE có version chạy từng câu, không được gom batch (Hibernate 7 bỏ khoá này).
 - {{@DynamicInsert}}: câu INSERT chỉ chứa cột có giá trị ⇒ các bản ghi cùng hình dạng cột hơn ⇒ dễ gom batch.
 
 ### Vòng lặp ghi hàng loạt
 ~~~java
 try (var session = sessionFactory.openSession();
-     var tx = session.beginTransaction();
      var reader = Files.newBufferedReader(path)) {
+    var tx = session.beginTransaction();   // Transaction không phải AutoCloseable
     String line;
     int count = 0;
     while ((line = reader.readLine()) != null) {   // stream từng dòng, không load hết RAM
-        session.insert(mapper.toEntity(line));
+        session.persist(mapper.toEntity(line));
         if (++count % 1000 == 0) {
             session.flush();   // đẩy batch xuống DB
             session.clear();   // giải phóng persistence context (không dirty-check hàng trăm nghìn entity)
@@ -24422,8 +24422,8 @@ try (var session = sessionFactory.openSession();
 ~~~
 {{flush()}} đẩy các câu lệnh đã gom xuống DB, {{clear()}} xóa persistence context để Hibernate không phải theo dõi trạng thái của hàng trăm nghìn entity.
 
-### rewriteBatchedStatements (tối ưu thêm)
-Với PostgreSQL, hãy thêm {{rewriteBatchedStatements=true}} vào URL JDBC: Hibernate sẽ viết các câu INSERT nhiều dòng ({{INSERT INTO ... VALUES (...), (...), ...}}) thay vì nhiều câu riêng lẻ ⇒ giảm rõ round-trip. Với MySQL, tùy chọn tương tự cũng gộp thành multi-value INSERT. Đây là mức tối ưu **trên** batch_size, không thay thế nó.
+### reWriteBatchedInserts / rewriteBatchedStatements (tối ưu thêm)
+Với PostgreSQL, hãy thêm {{reWriteBatchedInserts=true}} vào URL JDBC: driver pgJDBC (không phải Hibernate) viết lại batch INSERT thành câu INSERT nhiều dòng ({{INSERT INTO ... VALUES (...), (...), ...}}) thay vì nhiều câu riêng lẻ ⇒ giảm rõ round-trip. Với MySQL, tham số tương ứng của Connector/J là {{rewriteBatchedStatements=true}}, cũng gộp thành multi-value INSERT. Đây là mức tối ưu **trên** batch_size, không thay thế nó.
 
 ### Chứng minh batching thực sự xảy ra
 1. Bật {{spring.jpa.properties.hibernate.generate_statistics=true}}: so sánh số câu lệnh chuẩn bị (prepare statement) với số lần thực thi batch. Nếu prepare statement gần bằng số dòng insert ⇒ batching chưa xảy ra.
@@ -24440,7 +24440,7 @@ Với PostgreSQL, hãy thêm {{rewriteBatchedStatements=true}} vào URL JDBC: Hi
 
 ### Pitfall production
 - {{batch_size}} chỉ có tác dụng khi nhiều câu lệnh **giống hệt nhau** được gom liền nhau. Insert xen kẽ nhiều loại entity làm hỏng batching; dùng {{order_inserts}} giúp sắp xếp theo loại để gom được nhiều lệnh giống nhau hơn.
-- Entity có {{@Version}} mà không bật {{batch_versioned_data}} ⇒ mỗi UPDATE một round-trip.
+- Entity có {{@Version}}: mặc định Hibernate 6.x đã bật {{batch_versioned_data}} nên vẫn batch; chỉ đặt {{false}} nếu driver trả -2 (lúc đó mỗi UPDATE một round-trip), còn Hibernate 7 đã bỏ khoá này.
 - Giao dịch quá dài (1 triệu dòng trong 1 transaction) làm undo log/WAL phình to, chặn vacuum, kéo dài commit. Hãy commit theo chunk (ví dụ 50.000 dòng) và thiết kế retry idempotent (upsert theo khoá nghiệp vụ hoặc bảng staging) vì job lỗi giữa chừng chạy lại không được tạo bản ghi trùng.
 - Index trên bảng đích: mỗi index là chi phí thêm cho từng dòng insert. Với lần nạp lớn vào bảng mới, có thể drop index phụ rồi tạo lại sau; nhưng giữ unique index cần cho upsert/chống trùng.
 - Bộ đệm batch trong Hibernate giữ các câu lệnh chưa gửi ⇒ batch_size quá lớn tốn bộ nhớ.
@@ -30075,7 +30075,7 @@ Self-invocation vẫn mất advice: AOT chỉ sinh sẵn proxy.
 
 ### Ba lỗi, ba nguyên nhân
 - **Cờ vô hiệu:** {{FraudV2Scorer}} có {{@ConditionalOnProperty(name = "fraud.v2.enabled")}}, CI build với false nên bean definition không được sinh. Tài liệu Spring Boot ghi rõ property quyết định việc tạo bean (như {{@ConditionalOnProperty}}, cờ {{.enabled}}) không được hỗ trợ, {{@Profile}} cũng bị giới hạn. **Giá trị** property ({{@Value}}, {{@ConfigurationProperties}}) vẫn đọc lúc chạy; chỉ sự tồn tại của bean bị chốt.
-- **JDK proxy:** GraalVM cần biết trước danh sách interface của mọi proxy. Thiếu khai báo thì chính {{Proxy.newProxyInstance}} ném {{UnsupportedFeatureError}} báo không tìm thấy proxy class cho {{PartnerClient}} (câu chữ tuỳ bản GraalVM). Proxy dựng bằng {{ProxyFactory}} của Spring thì khai báo qua {{AopProxyUtils.completeJdkProxyInterfaces(...)}} để gồm cả interface Spring tự thêm.
+- **JDK proxy:** GraalVM cần biết trước danh sách interface của mọi proxy. Thiếu khai báo thì chính {{Proxy.newProxyInstance}} ném {{UnsupportedFeatureError}} báo không tìm thấy proxy class cho {{PartnerClient}} (tên lỗi và câu chữ tuỳ bản GraalVM). Proxy dựng bằng {{ProxyFactory}} của Spring thì khai báo qua {{AopProxyUtils.completeJdkProxyInterfaces(...)}} để gồm cả interface Spring tự thêm.
 - **DTO:** {{PartnerResponse}} chỉ xuất hiện trong {{body(PartnerResponse.class)}} của RestClient, không trong chữ ký controller, nên Jackson thiếu metadata reflection.
 
 ~~~java

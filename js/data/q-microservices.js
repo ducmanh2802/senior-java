@@ -16470,5 +16470,214 @@ Tôi luôn tách bạch phạm vi của exactly-once trong Kafka. Nó gồm ba m
   `,
   follow: ['Transactional outbox pattern và Debezium', 'Idempotency key ở consumer cho side effect', 'Trade-off bật EOS: latency/throughput'],
   tags: ['Kafka', 'EOS', 'outbox', 'idempotency', 'isolation.level']
+},
+{
+  id: 'microservices-202',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'API Gateway của ngân hàng có 10 backend service. Một màn hình mobile cần dữ liệu từ 4 service. Bạn làm fan-out tại gateway hay tại BFF, và xử lý stale-while-revalidate, request coalescing, và mobile offline như thế nào để p99 màn hình dưới 800 ms?',
+  a: `**Tóm tắt:** Fan-out nên ở BFF, không ở gateway. Gateway chỉ route/auth/rate-limit; BFF aggregate theo màn hình, gọi song song với timeout riêng, cache ngắn hạn (stale-while-revalidate) và request coalescing để tránh stampede. Mobile offline dùng cache local với TTL và fallback snapshot.
+
+### Cơ chế từng bước
+1. Client gửi request kèm access token và X-Device-Type.
+2. Gateway terminate TLS, validate JWT, rate-limit, route sang BFF-mobile.
+3. BFF aggregate theo màn hình: gọi đồng thời 4 service với timeout 300–500 ms.
+4. Cache layer (Redis) lưu snapshot màn hình kèm thời điểm lấy: dưới 30 giây (soft TTL) là còn tươi; từ 30 giây đến 2 phút (hard TTL) vẫn trả bản cũ ngay và refresh async (stale-while-revalidate); quá 2 phút key hết hạn, request phải chờ một lần load mới.
+5. Request coalescing: nhiều request cùng key chỉ một request đi backend, các request còn lại chờ kết quả.
+6. Mobile offline: cache local (Room/Realm) với TTL; khi offline trả snapshot cũ kèm cờ stale.
+
+### Code (BFF aggregate + cache)
+~~~java
+@RestController
+class HomeBff {
+    private final Map<String, CompletableFuture<HomeDto>> inflight = new ConcurrentHashMap<>();
+
+    @GetMapping("/home")
+    public HomeDto home(@RequestHeader("X-User-Id") String userId) { // gateway gắn sau khi validate JWT
+        String key = "home:" + userId;
+        CachedHome c = redis.get(key);                  // hard TTL 2 phút, lưu kèm fetchedAt
+        if (c == null) return load(key, userId).join(); // miss: chờ một lần load chung
+        if (c.ageSeconds() > 30) load(key, userId);     // quá soft TTL 30s: refresh nền, không chờ
+        return c.dto();                                 // trả ngay bản đang có
+    }
+
+    CompletableFuture<HomeDto> load(String key, String userId) {
+        // coalescing: cùng key chỉ một lời gọi backend tại một thời điểm (trên instance này)
+        var f = inflight.computeIfAbsent(key, k -> fetch(key, userId));
+        f.whenComplete((dto, ex) -> inflight.remove(key, f));
+        return f;
+    }
+
+    CompletableFuture<HomeDto> fetch(String key, String userId) {
+        // gọi song song 4 service: p99 bằng service chậm nhất, không phải tổng
+        var bal    = supplyAsync(() -> accountClient.balance(userId), pool).orTimeout(300, MILLISECONDS);
+        var recent = supplyAsync(() -> txClient.recent(userId, 5), pool).orTimeout(400, MILLISECONDS);
+        var offers = supplyAsync(() -> offerClient.offers(userId), pool).completeOnTimeout(List.of(), 300, MILLISECONDS);
+        var alerts = supplyAsync(() -> alertClient.alerts(userId), pool).completeOnTimeout(List.of(), 300, MILLISECONDS);
+        return CompletableFuture.allOf(bal, recent, offers, alerts)
+            .thenApply(v -> new HomeDto(bal.join(), recent.join(), offers.join(), alerts.join()))
+            .whenComplete((dto, ex) -> { if (dto != null) redis.set(key, new CachedHome(dto, Instant.now()), Duration.ofMinutes(2)); });
+    }
+}
+~~~
+
+### Bảng trade-off
+| Tiêu chí | Fan-out tại gateway | Fan-out tại BFF |
+|---|---|---|
+| Payload | một payload cho tất cả | tối ưu theo kênh |
+| Cache | khó cache theo màn hình | cache snapshot màn hình |
+| Logic nghiệp vụ | dễ phình | chỉ aggregate |
+| Vận hành | đơn giản | thêm service BFF |
+
+### Pitfall thực tế
+- **Cache stampede**: nhiều request cùng lúc refresh backend. Cách tránh: request coalescing + lock ngắn.
+- **Stale data tài chính**: số dư cũ hiển thị khi có giao dịch mới. Cách tránh: TTL ngắn (30s) + invalidate khi có event giao dịch.
+- **Mobile offline hiển thị dữ liệu cũ quá lâu**: TTL local quá dài. Cách tránh: TTL 5 phút + cờ stale.
+
+### Ví dụ đời thực
+Ngân hàng số mobile có 4 service cho màn hình tổng quan. Trước: gọi tuần tự, p99 3,5s, 2% phiên thoát. Sau BFF aggregate song song + cache 30s + coalescing: p99 600ms, cache hit 70%, backend load giảm 60%. Mobile offline trả snapshot cũ kèm cờ stale, người dùng vẫn xem được số dư.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi đặt fan-out ở BFF, không ở gateway. Gateway chỉ làm việc chung cho mọi kênh: terminate TLS, validate JWT, rate-limit và route; nhồi logic aggregate vào gateway sẽ làm nó phình và khó deploy độc lập. BFF-mobile aggregate theo màn hình: gọi song song 4 service bằng CompletableFuture, mỗi lời gọi có timeout riêng khoảng 300 đến 400 ms, phần phụ như ưu đãi quá hạn thì trả rỗng, nên p99 bị chặn bởi service chậm nhất chứ không phải tổng thời gian. Tôi cache snapshot màn hình trên Redis với soft TTL 30 giây và hard TTL 2 phút: trong khoảng giữa trả bản cũ ngay và refresh nền, tức stale-while-revalidate. Request coalescing đảm bảo cùng một key chỉ có một lời gọi backend tại một thời điểm, tránh stampede khi cache hết hạn. Với số dư, tôi invalidate cache khi có event giao dịch để không hiển thị sai lâu. Mobile offline dùng cache local có TTL, trả snapshot cũ kèm cờ stale để UI hiện rõ thời điểm cập nhật. Ở dự án trước, cách này đưa p99 từ 3,5 giây xuống 600 ms và giảm 60% tải backend.
+
+> Senior tip: Cache snapshot màn hình là giải pháp hiệu quả cho mobile, nhưng phải cân nhắc tính nhất quán dữ liệu tài chính.
+`,
+  follow: [
+    'Stale-while-revalidate với dữ liệu số dư có an toàn không?',
+    'Request coalescing implement thế nào trong Spring?',
+    'Mobile offline cache có cần mã hóa không?'
+  ],
+  tags: ['API Gateway', 'BFF', 'cache', 'mobile', 'offline', 'fan-out']
+},
+{
+  id: 'microservices-203',
+  topic: 'microservices',
+  level: 'lead',
+  q: 'Hệ thống 15 service Java trên Kubernetes đang dùng Istio. Khi chuyển mTLS từ PERMISSIVE sang STRICT, payment-service (Java 11 cũ) không gọi được order-service. Bạn debug và xử lý thế nào, và khi nào nên bỏ Istio để dùng Resilience4j + NetworkPolicy?',
+  a: `**Tóm tắt:** Trong Istio, mTLS do sidecar Envoy làm, ứng dụng vẫn nói plaintext với sidecar của nó, nên Java 11 gần như không phải nguyên nhân. Root cause phổ biến nhất: payment-service không có sidecar (namespace thiếu label injection, Deployment có annotation {{sidecar.istio.io/inject: "false"}}, hoặc pod chưa restart sau khi bật injection) nên gửi plaintext và order-service ở STRICT từ chối; ít gặp hơn là DestinationRule đặt TLS mode DISABLE ghi đè auto mTLS, hoặc sidecar không lấy được chứng chỉ từ istiod. Xử lý: đặt PERMISSIVE riêng cho order-service để khôi phục traffic, inject sidecar cho payment-service, rồi chuyển STRICT lại từng namespace. Bỏ Istio khi sidecar OOM lặp, latency vượt SLO, hoặc team không có người vận hành mesh.
+
+### Cơ chế từng bước
+1. Kiểm tra sidecar injection ở cả hai phía: pod có container istio-proxy không ({{istioctl x describe pod <pod>}} hoặc {{kubectl describe pod}}), namespace có label injection không, Deployment có annotation tắt inject không.
+2. Nhận diện triệu chứng: client không có sidecar gửi plaintext tới order-service, sidecar phía nhận chỉ chấp nhận mTLS nên đóng kết nối; app thấy {{Connection reset by peer}}.
+3. Kiểm tra cấu hình: {{kubectl get peerauthentication -A}}, {{kubectl get destinationrule -A}} (tìm TLS mode DISABLE), {{istioctl analyze -n <ns>}} để phát hiện xung đột.
+4. Kiểm tra chứng chỉ workload: {{istioctl proxy-config secret <pod>}} xem cert còn hạn; {{istioctl proxy-status}} chỉ cho biết sidecar đã đồng bộ cấu hình (xDS) với istiod hay chưa, không kiểm tra cert.
+5. Khôi phục nhanh: PeerAuthentication PERMISSIVE riêng cho order-service (selector theo label), không rollback cả mesh. PeerAuthentication áp dụng cho phía nhận, nên ngoại lệ phải đặt ở order-service, không đặt ở payment-service.
+6. Sửa gốc: bật injection cho payment-service, {{kubectl rollout restart deployment/payment-service}}, xác nhận mTLS, rồi chuyển STRICT từng namespace; rà workload không có sidecar (CronJob, Job, pod hostNetwork) trước khi siết.
+
+### Code (NetworkPolicy thay mesh)
+~~~yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-payment-to-order
+spec:
+  podSelector:
+    matchLabels:
+      app: order-service
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: payment-service
+    ports:
+    - protocol: TCP
+      port: 8080
+~~~
+
+### Bảng trade-off
+| Tiêu chí | Istio mesh | Resilience4j + NetworkPolicy |
+|---|---|---|
+| mTLS không sửa code | Có | Cần cấu hình mỗi service |
+| Canary theo header | Có | Không |
+| RAM thêm | vài chục tới vài trăm MB/pod (tuỳ kích thước cấu hình mesh) | 0 |
+| Latency thêm | 1–3 ms/hop | 0 |
+| Vận hành | Phức tạp | Đơn giản |
+
+### Pitfall thực tế
+- **STRICT sớm**: workload không có sidecar bị từ chối. Cách tránh: PERMISSIVE trước, kiểm tra sidecar.
+- **Chứng chỉ hết hạn**: workload cert do istiod tự cấp và xoay (mặc định 24 giờ) nên hiếm khi hết hạn; rủi ro thật là root CA hoặc intermediate CA tự cắm (plug-in CA) hết hạn, hoặc sidecar mất kết nối istiod nên không xoay được cert. Cách tránh: monitoring hạn CA, alert trước khi hết hạn.
+- **Retry chồng chéo**: gateway + mesh + app retry. Cách tránh: retry chỉ một tầng.
+
+### Ví dụ đời thực
+Hệ thống 15 service, team 3 người. Cài Istio, bật STRICT toàn cụm (PeerAuthentication ở namespace gốc istio-system). payment-service Java 11 không gọi được order-service, giao dịch lỗi 503 trong 30 phút. Debug: pod payment-service chỉ có một container vì Deployment còn annotation {{sidecar.istio.io/inject: "false"}} từ một lần debug cũ; log app ghi {{java.net.SocketException: Connection reset}} khi gọi order-service, trong khi các service có sidecar vẫn gọi bình thường. Xử lý: đặt PeerAuthentication PERMISSIVE riêng cho order-service để khôi phục giao dịch, gỡ annotation, rollout restart payment-service, xác nhận mTLS bằng {{istioctl x describe pod}}, rồi chuyển STRICT lại từng namespace. Sau ổn định: sidecar 60 MB RAM × 15 = 900 MB thêm, mỗi request +3 ms. Kết luận: Istio đáng cài khi cần mTLS toàn cụm không sửa code hoặc canary theo header; không phải mặc định cho đội nhỏ.
+
+### Trả lời mẫu khi phỏng vấn
+Đầu tiên tôi loại trừ Java 11: trong Istio, mTLS do sidecar Envoy làm, ứng dụng vẫn nói plaintext với sidecar của nó, nên phiên bản JDK gần như không liên quan. Nghi phạm số một là payment-service không có sidecar, do namespace thiếu label injection, Deployment có annotation tắt inject, hoặc pod chưa restart sau khi bật injection. Khi đó nó gửi plaintext, còn order-service ở STRICT chỉ nhận mTLS nên reset kết nối. Tôi kiểm tra bằng istioctl x describe pod và istioctl analyze, xem DestinationRule có đặt TLS DISABLE không, và dùng istioctl proxy-config secret nếu nghi chứng chỉ. Để cầm máu, tôi đặt PeerAuthentication PERMISSIVE riêng cho order-service thay vì rollback cả mesh, vì PeerAuthentication áp dụng ở phía nhận. Sau đó inject sidecar cho payment-service, rollout restart, rồi bật STRICT lại từng namespace. Tôi cân nhắc bỏ Istio khi sidecar OOM lặp, latency vượt SLO, hoặc team không ai vận hành mesh. Khi đó dùng Resilience4j cho retry, timeout, circuit breaker, NetworkPolicy để giới hạn pod nào được gọi pod nào, và mTLS cấp ứng dụng bằng SSL bundle của Spring Boot 3.1 trở lên. Mesh là công cụ cho zero-trust và canary, không phải để giảm chi phí.
+
+> Senior tip: Không bao giờ triển khai mesh toàn cụm một lần; luôn pilot một namespace và đo chi phí thực.
+`,
+  follow: [
+    'Istio retry amplification xảy ra thế nào và cách tránh?',
+    'Cert-manager vs istiod cho chứng chỉ, bạn chọn gì?',
+    'NetworkPolicy có thay thế được mTLS không?'
+  ],
+  tags: ['Istio', 'mTLS', 'NetworkPolicy', 'Resilience4j', 'Kubernetes']
+},
+{
+  id: 'microservices-204',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Spring Boot 3 dùng Micrometer Tracing (bridge OpenTelemetry). Một request đi qua 3 service qua Kafka. Làm thế nào propagate trace qua Kafka producer/consumer, và sampling/head baggage xử lý ra sao để không mất trace khi consumer async?',
+  a: `**Tóm tắt:** Spring Boot 3 + Micrometer Tracing chỉ propagate trace qua Kafka khi bật observation cho KafkaTemplate và listener container ({{spring.kafka.template.observation-enabled=true}}, {{spring.kafka.listener.observation-enabled=true}}, mặc định tắt); khi đó producer inject traceparent vào Kafka header, consumer extract header và tạo child span cùng traceId. Sampling quyết định ở root (head-based, cờ sampled đi theo traceparent) hoặc tail-based ở collector. Baggage truyền context business (user id) qua header khi được khai báo là remote field. Consumer async phải propagate context thủ công nếu dùng @Async hoặc virtual thread.
+
+### Cơ chế từng bước
+1. Request vào service A: Micrometer Tracing extract traceparent nếu client đã gửi, không có thì tạo root span; khi A gọi ra ngoài qua RestClient/WebClient tạo từ builder của Boot, traceparent (W3C) được inject vào HTTP header.
+2. Service A gửi Kafka: KafkaTemplate đã bật observation inject traceparent (và baggage) vào Kafka record header. Nếu tự tạo bean KafkaTemplate thì phải gọi {{setObservationEnabled(true)}}.
+3. Kafka lưu header cùng message.
+4. Service B consumer: listener container đã bật observation extract traceparent từ header, tạo child span cùng traceId với trace gốc.
+5. Nếu service B dùng @Async hoặc virtual thread, context phải propagate thủ công (TaskDecorator / ContextSnapshot).
+6. Sampling: head-based (quyết định ở root, 1-10% production; Spring Boot mặc định {{management.tracing.sampling.probability=0.1}}) hoặc tail-based (app export 100%, collector giữ lại trace lỗi/chậm). Với head-based, cờ sampled nằm trong traceparent và service sau tuân theo quyết định của parent, nên consumer không tự quyết lại và trace không bị cắt giữa chừng.
+7. Baggage: khai báo {{management.tracing.baggage.remote-fields=user_id,tenant_id}} thì giá trị mới đi qua header baggage sang HTTP và Kafka; thêm {{management.tracing.baggage.correlation.fields}} nếu muốn đưa vào MDC.
+
+### Code (producer/consumer propagation)
+~~~java
+// Producer (Spring Boot 3)
+@Autowired KafkaTemplate<String, Event> kafkaTemplate;
+public void send(Event e) {
+    kafkaTemplate.send("orders", e); // cần spring.kafka.template.observation-enabled=true để inject traceparent
+}
+
+// Consumer
+@KafkaListener(topics = "orders")
+public void consume(Event e, @Header(KafkaHeaders.RECEIVED_KEY) String key) {
+    // cần spring.kafka.listener.observation-enabled=true để extract traceparent, tạo child span
+    log.info("processing order {}", e.id()); // traceId có trong MDC
+}
+
+// Async propagation (nếu dùng @Async), Spring Framework 6.1+ / Boot 3.2+
+@Bean
+public TaskDecorator contextPropagatingDecorator() {
+    return new ContextPropagatingTaskDecorator(); // copy trace context (ThreadLocal) sang thread mới
+}
+~~~
+
+### Bảng trade-off
+| Tiêu chí | Head-based sampling | Tail-based sampling |
+|---|---|---|
+| Quyết định | Ở root, trước khi gọi | Ở collector, sau khi trace xong |
+| Chi phí | Thấp (chỉ gửi trace được chọn) | Cao (gửi 100% rồi lọc) |
+| Giữ trace lỗi | Có thể bỏ sót | Giữ tất cả lỗi |
+| Phù hợp | Production traffic cao | Production cần giữ mọi trace lỗi/chậm (collector có state, gom đủ span của một trace) |
+
+### Pitfall thực tế
+- **Consumer async mất trace**: @Async hoặc virtual thread không propagate context. Cách tránh: TaskDecorator hoặc ContextSnapshot.
+- **Sampling quá thấp**: bỏ sót trace lỗi. Cách tránh: tail-based sampling ở collector cho các luồng quan trọng; mọi service trong luồng phải export 100%, vì với parent-based sampling service sau không ghi span khi root đã quyết định không sample.
+- **Baggage quá lớn**: header lớn làm Kafka message bloat. Cách tránh: chỉ truyền id quan trọng.
+- **Kafka header không propagate**: consumer tự sinh trace mới, trace bị đứt. Cách tránh: bật {{spring.kafka.template.observation-enabled}} và {{spring.kafka.listener.observation-enabled}}; nếu tự tạo KafkaTemplate hoặc container factory thì gọi {{setObservationEnabled(true)}} trên template và trên ContainerProperties.
+
+### Ví dụ đời thực
+Hệ thống 3 service gọi nhau qua Kafka. Trước: consumer tự sinh trace mới, khi incident xảy ra không thể nối trace từ API đến consumer. Sau khi bật observation cho KafkaTemplate và listener: producer inject traceparent, consumer extract, trace liên tục qua 3 service. Sampling: app export 100% ({{management.tracing.sampling.probability=1.0}}), OpenTelemetry Collector tail-based giữ 100% trace lỗi/chậm và 5% trace thường (nếu app đã head-sample 5% thì collector không còn 95% trace còn lại để chọn trace lỗi). Kết quả: thời gian điều tra incident giảm từ 30 phút xuống 5 phút.
+
+### Trả lời mẫu khi phỏng vấn
+Với Spring Boot 3 và Micrometer Tracing bridge OpenTelemetry, trace qua Kafka không tự có: tôi phải bật observation cho KafkaTemplate và listener container bằng hai property spring.kafka.template.observation-enabled và spring.kafka.listener.observation-enabled, vì mặc định chúng tắt. Khi bật, producer inject traceparent vào Kafka header, consumer extract và tạo child span cùng traceId, nên trace nối liền từ API qua ba service. Về sampling, quyết định head-based nằm trong cờ sampled của traceparent, các service sau tuân theo parent nên trace không bị cắt giữa chừng; mặc định Boot sample 10%. Nếu cần giữ mọi trace lỗi hoặc chậm, tôi để app export 100% và dùng tail-based sampling ở OpenTelemetry Collector, vì head-sample thấp ở app thì collector không còn gì để chọn. Baggage như tenant_id phải khai báo trong remote-fields mới đi qua header, và chỉ nên chứa id nhỏ, không chứa dữ liệu nhạy cảm. Chỗ hay mất trace nhất là consumer đẩy việc sang thread pool hoặc @Async: tôi gắn ContextPropagatingTaskDecorator để copy context sang thread mới. Kafka header chính là cầu nối trace giữa producer và consumer, nên tôi luôn kiểm tra trên Tempo hoặc Jaeger rằng một traceId đi hết cả chuỗi.
+
+> Senior tip: Luôn kiểm tra trace liên tục qua Kafka bằng Jaeger/Tempo trước khi deploy production.
+`,
+  follow: [
+    'Tail-based sampling implement thế nào với OpenTelemetry Collector?',
+    'Baggage có thể dùng để truyền dữ liệu nhạy cảm không?',
+    'Virtual thread có tự propagate context không?'
+  ],
+  tags: ['OpenTelemetry', 'Micrometer Tracing', 'Kafka', 'tracing', 'sampling', 'baggage']
 }
 );
