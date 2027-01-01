@@ -16068,13 +16068,18 @@ Service Spring Boot 3.3 xử lý thanh toán trên EKS (pod 2 vCPU, 4 GB, JDK 24
 // Ví dụ đăng ký RuntimeHints cho native image (Spring Framework 6)
 import org.springframework.aot.hint.RuntimeHints;
 import org.springframework.aot.hint.RuntimeHintsRegistrar;
-import org.springframework.aot.hint.predicate.HintsPredicates;
+import org.springframework.aot.hint.MemberCategory;
 
 public class MyHints implements RuntimeHintsRegistrar {
     @Override
     public void registerHints(RuntimeHints hints, ClassLoader classLoader) {
-        // Cho phép reflection trên tất cả class DTO dùng bởi JSON/XML
-        hints.reflection().registerType(HintsPredicates.onPackage("com.app.dto"));
+        // Khai báo từng class DTO dùng reflection (RuntimeHints không quét package trong registrar;
+        // Spring 6.2+ có @ReflectiveScan ở tầng config)
+        hints.reflection().registerType(OrderDto.class,
+                MemberCategory.INVOKE_DECLARED_CONSTRUCTORS,
+                MemberCategory.INVOKE_PUBLIC_METHODS);
+        // Nếu cần quét package mà không có @ReflectiveScan: tự quét class lúc build trong registrar
+        // (ví dụ ClassPathScanningCandidateComponentProvider) rồi đăng ký từng class.
         // Cho phép dynamic proxy cho interface đã biết
         hints.proxies().registerJdkProxy(PaymentService.class);
     }
