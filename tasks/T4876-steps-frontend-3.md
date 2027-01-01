@@ -1,6 +1,6 @@
 # T4876 — Màn chơi thật: steps đợt 3 cho track frontend (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-frontend.js`
 
@@ -25,3 +25,5 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+Notes: 6 bài x 3 step = 18 step; types predict 6, blank 6, order 3, tapline 3; predict answers phân bố 0-3.
+Reviewed-by: verify-only (code/UI task)
