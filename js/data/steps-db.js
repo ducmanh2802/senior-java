@@ -167,4 +167,130 @@
   blanks: [['visible', 'VISIBLE']],
   explain: 'Tuple visible nếu snapshot chứa nó.'
 }
+,
+{
+  id: 'step-db-017',
+  lesson: 'lesson-db-009',
+  heading: 'Hai quy tắc của write-ahead log',
+  type: 'predict',
+  prompt: 'Theo WAL, cái gì phải bền trước khi báo commit?',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    boolean logDurable = true;\n    boolean dataFlushed = false;\n    System.out.println(logDurable && !dataFlushed);\n  }\n}',
+  options: ['true', 'false', 'Exception', 'null'],
+  answer: 0,
+  explain: 'Chỉ cần log durable; data có thể flush sau.'
+},
+{
+  id: 'step-db-018',
+  lesson: 'lesson-db-009',
+  heading: '',
+  type: 'blank',
+  prompt: 'Điền từ khóa durability.',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println("___");\n  }\n}',
+  blanks: [['WAL', 'wal']],
+  explain: 'WAL đảm bảo durability trước commit.'
+},
+{
+  id: 'step-db-019',
+  lesson: 'lesson-db-010',
+  heading: 'Insert và tách node (split)',
+  type: 'order',
+  prompt: 'Sắp xếp bước split lá trong B+ tree.',
+  lines: ['Node đầy', 'Tạo node mới', 'Chia khóa', 'Cập nhật sibling pointer'],
+  answer: [0,1,2,3],
+  explain: 'Khi node đầy thì split: tạo node mới, chia khóa, nối sibling.'
+},
+{
+  id: 'step-db-020',
+  lesson: 'lesson-db-010',
+  heading: '',
+  type: 'tapline',
+  prompt: 'Tìm dòng sai trong mô tả index.',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println("B+ tree lưu dữ liệu ở lá");\n    System.out.println("Lá không nối chuỗi");\n  }\n}',
+  bad: [2],
+  explain: 'Lá phải nối chuỗi để range scan.'
+},
+{
+  id: 'step-db-021',
+  lesson: 'lesson-db-011',
+  heading: 'Crash xảy ra ở đâu?',
+  type: 'predict',
+  prompt: 'Crash sau COMMIT đã fsync thì recovery làm gì?',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    boolean committed = true;\n    System.out.println(committed ? "redo" : "skip");\n  }\n}',
+  options: ['skip', 'redo', 'abort', 'nothing'],
+  answer: 1,
+  explain: 'Đã commit durable thì phải redo.'
+},
+{
+  id: 'step-db-022',
+  lesson: 'lesson-db-011',
+  heading: '',
+  type: 'blank',
+  prompt: 'Điền từ khóa checkpoint.',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println("___");\n  }\n}',
+  blanks: [['checkpoint', 'CHECKPOINT']],
+  explain: 'Recovery bắt đầu từ checkpoint.'
+},
+{
+  id: 'step-db-023',
+  lesson: 'lesson-db-012',
+  heading: 'Leftmost prefix: quy tắc vàng',
+  type: 'predict',
+  prompt: 'Index (a,b,c) có hỗ trợ WHERE b = ? không?',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println("full scan");\n  }\n}',
+  options: ['seek', 'exact', 'full scan', 'error'],
+  answer: 2,
+  explain: 'b không phải tiền tố bên trái.'
+},
+{
+  id: 'step-db-024',
+  lesson: 'lesson-db-012',
+  heading: '',
+  type: 'order',
+  prompt: 'Sắp xếp thứ tự cột hợp lý.',
+  lines: ['Equality cột', 'Range cột', 'ORDER BY cột'],
+  answer: [0,1,2],
+  explain: 'Equality trước, range sau, ORDER BY cùng nhóm.'
+},
+{
+  id: 'step-db-025',
+  lesson: 'lesson-db-013',
+  heading: 'Lịch giao dịch (schedule) là gì',
+  type: 'predict',
+  prompt: 'Non-repeatable read là gì?',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    int first = 100;\n    int second = 80;\n    System.out.println(first != second);\n  }\n}',
+  options: ['false', 'null', 'Exception', 'true'],
+  answer: 3,
+  explain: 'Cùng hàng hai lần đọc ra giá trị khác nhau.'
+},
+{
+  id: 'step-db-026',
+  lesson: 'lesson-db-013',
+  heading: '',
+  type: 'blank',
+  prompt: 'Điền mức isolation chặn phantom bằng snapshot.',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println("___");\n  }\n}',
+  blanks: [['REPEATABLE READ', 'repeatable read']],
+  explain: 'REPEATABLE READ giữ snapshot.'
+},
+{
+  id: 'step-db-027',
+  lesson: 'lesson-db-014',
+  heading: 'B-tree hoạt động thế nào từ gốc',
+  type: 'predict',
+  prompt: 'Vì sao fanout lớn làm cây thấp?',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println("many keys per page");\n  }\n}',
+  options: ['few keys', 'many keys per page', 'no heap', 'random access'],
+  answer: 1,
+  explain: 'Mỗi page chứa nhiều khóa nên chiều cao thấp.'
+},
+{
+  id: 'step-db-028',
+  lesson: 'lesson-db-014',
+  heading: '',
+  type: 'tapline',
+  prompt: 'Tìm dòng sai trong mô tả index-only scan.',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println("Index-only scan không cần visibility map");\n    System.out.println("Cần đủ cột trong index");\n  }\n}',
+  bad: [1],
+  explain: 'Cần visibility map all-visible.'
+}
 );

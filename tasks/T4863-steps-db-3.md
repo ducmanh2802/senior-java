@@ -1,6 +1,7 @@
 # T4863 — Màn chơi thật: steps đợt 3 cho track db (6 bài)
 
-Status: TODO
+Status: DONE
+Notes: Thêm 12 step (step-db-017..028) cho lesson-db-009..014: predict 5, order 2, tapline 2, blank 3.
 Agent: kilo
 Owns: `js/data/steps-db.js`
 
@@ -25,3 +26,4 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)
