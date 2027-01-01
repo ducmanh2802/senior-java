@@ -1,6 +1,6 @@
 # T4855 — Màn chơi thật: steps đợt 3 cho track banking (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-banking.js`
 
@@ -25,3 +25,18 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Đã thêm 18 step mới (001–018) vào `js/data/steps-banking.js` (chèn trước `);`, không sửa step cũ; file lúc nhận job đang rỗng nên toàn bộ là step mới). 3 step/bài, đủ 4 type, predict rải 0/1/2/3.
+
+| Bài | predict | order | tapline | blank | Tổng |
+|---|---|---|---|---|---|
+| lesson-banking-001 | 001 | 003 | – | 002 | 3 |
+| lesson-banking-002 | – | 004 | 005 | 006 | 3 |
+| lesson-banking-003 | 007 | 008 | – | 009 | 3 |
+| lesson-banking-004 | 012 | 010 | 011 | – | 3 |
+| lesson-banking-005 | 013 | 015 | 014 | – | 3 |
+| lesson-banking-006 | 017 | 016 | 018 | – | 3 |
+| **Cộng** | **5** | **6** | **4** | **3** | **18** |
+
+Kiểm tra: `node --check` OK; `check-steps.js` 0 lỗi, 0 cảnh báo mồ côi cho step banking (17 cảnh báo còn lại là dữ liệu cũ của steps-db/microservices và predict-spread ở file khác, không thuộc task); đếm 3 step/bài; `validate.js` → `OK — không có lỗi.`; `check-owned` → `check-owned: OK`. Không commit.
+Reviewed-by: verify-only (code/UI task)
