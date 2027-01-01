@@ -1,6 +1,6 @@
 # T4845 — 3 debug lab sự cố hạ tầng (category incident) vào labs-incident.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/labs-incident.js`
 
@@ -26,3 +26,5 @@ Thêm **3 lab** `category: 'incident'` (id `lab-incident-NNN` nối tiếp id cu
 `node --check js/data/labs-incident.js`; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4845-sys-labs.md` → `check-owned: OK`. KHÔNG commit. Xong: `Status: DONE`, Notes ghi id lab.
 
 ## Notes
+Thêm 3 lab: lab-incident-090 (DNS TTL migration), lab-incident-091 (backup success but restore fail), lab-incident-092 (Monday account lockout). validate OK.
+Reviewed-by: opencode (T4845R)

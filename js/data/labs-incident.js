@@ -14840,6 +14840,268 @@ FROM pg_sequences WHERE last_value IS NOT NULL ORDER BY pct_used DESC LIMIT 20;
     'Phòng ngừa: alert theo % sequence và burn rate, kiểm tra kiểu cột, lint bigint cho PK, capacity review đo last_value thay vì số dòng, sửa job đối soát thành incremental và lọc trước khi INSERT.',
   ],
   tags: ['postgresql', 'sequence', 'integer-overflow', 'serial', 'bigint', 'on-conflict', 'online-migration', 'capacity-planning', 'ledger', 'fintech'],
-}
+},
+{
+  id: 'lab-incident-090',
+  category: 'incident',
+  title: 'Sau chuyển file server sang máy mới, một nửa nhân viên không mở được \\\\fs01',
+  level: 'mid',
+  scenario: `**Bối cảnh:** Công ty **Acme Corp** có file server **\\\\fs01** (Windows Server 2019, IP 10.0.10.5). Cuối tuần IT migrate sang máy mới (Windows Server 2022, IP 10.0.10.50) và cập nhật DNS bản ghi A trỏ fs01.acme.local → 10.0.10.50. Thứ Hai sáng: một nửa nhân viên mở được \\\\fs01, nửa còn lại báo "Không truy cập được đường dẫn \\\\fs01\\share".`,
+  artifacts: [
+    { name: 'nslookup-client-a.txt', lang: 'text', content: `C:\\> nslookup fs01.acme.local
+Server:  dc01.acme.local
+Address:  10.0.0.1
+
+Name:    fs01.acme.local
+Address:  10.0.10.50
+
+C:\\> ipconfig /displaydns | findstr fs01
+    fs01.acme.local
+    ----------------------------------------
+    Record Name . . . . . : fs01.acme.local
+    Record Type . . . . . : 1
+    Time To Live . . . . . : 82340
+    Data Length . . . . . : 4
+    Section . . . . . . . : Answer
+    A (Host) Record . . . : 10.0.10.5` },
+    { name: 'nslookup-client-b.txt', lang: 'text', content: `C:\\> nslookup fs01.acme.local
+Server:  dc01.acme.local
+Address:  10.0.0.1
+
+Name:    fs01.acme.local
+Address:  10.0.10.50
+
+C:\\> ipconfig /displaydns | findstr fs01
+    fs01.acme.local
+    ----------------------------------------
+    Record Name . . . . . : fs01.acme.local
+    Record Type . . . . . : 1
+    Time To Live . . . . . : 43200
+    Data Length . . . . . : 4
+    Section . . . . . . . : Answer
+    A (Host) Record . . . : 10.0.10.50` },
+    { name: 'dns-zone.txt', lang: 'text', content: `; zone acme.local
+fs01  IN  A  10.0.10.50   ; updated 2026-10-24 22:00
+; previous: fs01 IN A 10.0.10.5  TTL 86400
+; CNAME legacy: fileserver IN CNAME fs01.acme.local
+; note: TTL lowered to 300 before migration window
+; serial 2026102401` },
+    { name: 'hosts-client-a.txt', lang: 'text', content: `# C:\\Windows\\System32\\drivers\\etc\\hosts
+10.0.10.5  fs01.acme.local  fs01
+# end of hosts file
+# total lines 5
+# last modified 2026-10-20
+# note: this file overrides DNS for fs01.acme.local
+# remove after migration and flushdns` },
+  ],
+  questions: [
+    'Vì sao client A vẫn resolve fs01 về IP cũ 10.0.10.5 trong khi DNS server đã trả IP mới?',
+    'Làm sao phân biệt nguyên nhân cache DNS TTL với file hosts, và cách sửa ngắn hạn cho từng nhóm user?',
+    'Quy trình migrate file server chuẩn để tránh sự cố này (hạ TTL trước bao lâu, kiểm tra gì)?',
+  ],
+  hints: [
+    'So sánh TTL còn lại của client A (82340 giây) với TTL cũ 86400: client A chưa hết hạn cache.',
+    'Client B đã có IP mới nhưng TTL còn 43200 → còn cache bản mới; client A có dòng hosts trỏ IP cũ.',
+    'TTL cũ 86400 = 24 giờ, nên cache tồn tại đến hết thứ Hai nếu không flush.',
+  ],
+  answer: `**Tóm tắt:** Sự cố do TTL bản ghi A cũ là 86400 giây (24 giờ) và client A còn cache IP cũ 10.0.10.5; ngoài ra client A có dòng trong file hosts trỏ IP cũ nên không bao giờ hỏi DNS. Cách sửa ngắn hạn: flush DNS cache và gỡ dòng hosts; dài hạn: hạ TTL xuống 300 giây trước migrate ít nhất 48 giờ, kiểm tra hosts và DHCP DNS.
+
+### Dẫn chứng
+- Client A: TTL còn 82340 giây, A record trả 10.0.10.5 (IP cũ) → cache chưa hết hạn.
+- Client B: đã có IP mới 10.0.10.50 → DNS server trả đúng.
+- hosts-client-a: dòng {{10.0.10.5 fs01.acme.local fs01}} ghi đè DNS.
+- zone: bản ghi mới TTL mặc định (thường 3600) nhưng bản cũ từng có TTL 86400.
+
+### Cách sửa
+    - Ngắn hạn: trên client A chạy {{ipconfig /flushdns}}, gỡ dòng hosts, kiểm tra lại {{nslookup}} và {{\fs01}}.
+- Dài hạn: trước migrate 48 giờ hạ TTL bản ghi A xuống 300 giây; migrate xong giữ IP cũ redirect hoặc aliases; kiểm tra file hosts qua GPO; document migration runbook.
+
+### Phòng ngừa
+- Checklist migrate: hạ TTL, thông báo user, kiểm tra hosts, test từ nhiều subnet, rollback plan giữ IP cũ tạm thời.
+
+> Senior tip: DNS cache TTL dài là nguyên nhân #1 của sự cố migrate. Luôn hạ TTL trước khi đổi IP và kiểm tra file hosts vì chúng bỏ qua DNS hoàn toàn.`,
+  rubric: [
+    'Nhận ra TTL cũ 86400 giây khiến client A còn cache IP cũ.',
+    'Nhận ra file hosts ghi đè DNS trên client A.',
+    'Đề xuất flush DNS và gỡ hosts ngắn hạn.',
+    'Đề xuất hạ TTL trước migrate 48 giờ và quy trình kiểm tra.',
+  ],
+  tags: ['dns', 'ttl', 'hosts-file', 'migration', 'windows-server'],
+},
+{
+  id: 'lab-incident-091',
+  category: 'incident',
+  title: 'Job backup báo Success 3 tuần nhưng restore thất bại khi cần',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Hệ thống **VNBank core** chạy job backup hằng đêm lúc 02:00 bằng **Veeam Backup & Replication**, lưu bản backup vào repository. Dashboard luôn báo Success. Khi cần restore DB (sự cố phần cứng), restore báo lỗi: file backup không đầy đủ, thiếu datafile.`,
+  artifacts: [
+    { name: 'backup-job-log.txt', lang: 'text', content: `2026-10-01 02:00:00  Job "DB-Nightly" started
+2026-10-01 02:00:05  Backup size: 48.2 GB  status: Success
+2026-10-08 02:00:00  Job "DB-Nightly" started
+2026-10-08 02:00:05  Backup size: 48.1 GB  status: Success
+2026-10-15 02:00:00  Job "DB-Nightly" started
+2026-10-15 02:00:05  Backup size: 2.3 GB   status: Success   <- kích thước giảm đột ngột
+2026-10-22 02:00:00  Job "DB-Nightly" started
+2026-10-22 02:00:05  Backup size: 2.3 GB   status: Success` },
+    { name: 'job-config.txt', lang: 'text', content: `# Job "DB-Nightly" configuration
+# Source: \\\\db01\\data\\ (changed to \\\\db01\\data\\archive\\ on 2026-10-14 by admin)
+# Exclude: *.tmp, *.log, temp\\
+# Selection: "Selected folders" -> \\\\db01\\data\\archive\\
+# Warning threshold: none (size change not monitored)` },
+    { name: 'restore-log.txt', lang: 'text', content: `2026-10-23 14:00:00  Restore started from backup 2026-10-22
+2026-10-23 14:00:10  ERROR: datafile users.dbf missing
+2026-10-23 14:00:10  ERROR: restore incomplete: 1 of 4 datafiles restored
+2026-10-23 14:00:11  ERROR: missing files: users.dbf, orders.dbf, audit.dbf
+2026-10-23 14:00:12  INFO: only archive/ restored (2.3 GB of 48 GB)
+2026-10-23 14:00:13  INFO: job status still Success in dashboard` },
+  ],
+  questions: [
+    'Vì sao job báo Success nhưng bản backup chỉ 2.3 GB thay vì ~48 GB?',
+    'Tại sao job không cảnh báo khi kích thước giảm đột ngột, và cách phòng ngừa (3-2-1-1-0)?',
+    'Các bước xử lý restore hiện tại và cải tiến quy trình backup?',
+  ],
+  hints: [
+    'So sánh ngày 15/10: selection path đổi sang \\\\db01\\data\\archive\\, chỉ chứa dữ liệu nhỏ.',
+    'Job chỉ backup thư mục được chọn, không kiểm tra kích thước bất thường.',
+    '3-2-1-1-0: 3 bản, 2 media, 1 offsite, 1 offline/immutable, 0 lỗi khi test restore.',
+  ],
+  answer: `**Tóm tắt:** Đường dẫn selection của job đổi từ \\\\db01\\data\\ sang \\\\db01\\data\\archive\\ ngày 14/10, nhưng job vẫn báo Success vì thư mục archive nhỏ hơn nhiều. Không có cảnh báo theo kích thước bất thường. Cách sửa: sửa selection về đường dẫn đúng, thêm cảnh báo kích thước, test restore định kỳ và áp dụng 3-2-1-1-0.
+
+### Dẫn chứng
+- backup-job-log: kích thước giảm từ 48.2 GB xuống 2.3 GB ngày 15/10.
+- job-config: selection đổi sang \\\\db01\\data\\archive\\ ngày 14/10.
+- restore-log: thiếu users.dbf, restore không đầy đủ.
+
+### Cách sửa
+- Ngắn hạn: sửa selection về \\\\db01\\data\\, chạy backup thủ công, kiểm tra kích thước.
+- Dài hạn: thêm cảnh báo kích thước (giảm > 20%), test restore định kỳ (hàng tuần), áp dụng 3-2-1-1-0, immutable backup.
+
+### Phòng ngừa
+- Alert khi kích thước backup thay đổi > 20%.
+- Test restore hàng tuần tự động.
+- Document thay đổi selection và review.
+
+> Senior tip: Backup không có nghĩa là restore được. Luôn test restore định kỳ và giám sát kích thước bất thường.`,
+  rubric: [
+    'Nhận ra selection path đổi khiến backup thiếu dữ liệu.',
+    'Nhận ra không có cảnh báo kích thước.',
+    'Đề xuất sửa selection và thêm cảnh báo.',
+    'Đề xuất test restore định kỳ và 3-2-1-1-0.',
+  ],
+  tags: ['backup', 'restore', 'veeam', 'monitoring', '3-2-1-1-0'],
+},
+{
+  id: 'lab-incident-092',
+  category: 'incident',
+  title: 'Sáng thứ Hai hàng loạt tài khoản bị khoá',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Công ty **Acme Corp** dùng Active Directory. Chính sách lockout: 5 lần sai mật khẩu trong 30 phút → khoá 30 phút. Thứ Hai sáng, hàng chục user bị khoá tài khoản. Event Viewer trên DC ghi event 4740 (account locked) và 4625 (logon failed).`,
+  artifacts: [
+    { name: 'event-4740.txt', lang: 'text', content: `Log Name: Security
+Source: Microsoft-Windows-Security-Auditing
+Date: 2026-10-26 07:58:12
+Event ID: 4740
+Task Category: User Account Management
+Level: Information
+Keywords: Audit Success
+Description:
+A user account was locked out.
+
+Subject:
+    Security ID:  S-1-5-18
+    Account Name:  SYSTEM
+    Account Domain: ACME
+    Logon ID:  0x3E7
+
+Target Account:
+    Account Name:  jdoe
+    Account Domain: ACME
+
+Caller Computer Name: APPSRV01` },
+    { name: 'event-4625.txt', lang: 'text', content: `Log Name: Security
+Source: Microsoft-Windows-Security-Auditing
+Date: 2026-10-26 07:58:07
+Event ID: 4625
+Task Category: Logon
+Level: Information
+Keywords: Audit Failure
+Description:
+An account failed to log on.
+
+Subject:
+    Security ID:  S-1-0-0
+    Account Name:  -
+    Account Domain:  -
+
+Logon Type: 3 (Network)
+Account For Which Logon Failed:
+    Account Name: jdoe
+    Account Domain: ACME
+
+Failure Information:
+    Failure Reason: Unknown user name or bad password.
+    Status: 0xC000006D
+    Sub Status: 0xC000006A
+
+Network Information:
+    Workstation Name: APPSRV01
+    Source Network Address: 10.0.20.15
+    Source Port: 49812
+
+Caller Process Name: -` },
+    { name: 'scheduled-tasks.txt', lang: 'text', content: `Task Name: BackupDB
+Run as: ACME\\svc_backup
+Trigger: Daily 02:00
+Last run: 2026-10-26 02:00:00  Result: The operation completed successfully.
+Password last changed: 2026-10-24 (by admin, Saturday)
+
+Task Name: ReportJob
+Run as: ACME\\svc_report
+Trigger: Every 5 minutes
+Last run: 2026-10-26 07:55:00  Result: 0x1 (incorrect password)
+    Scheduled task failed: Logon failure: unknown user name or bad password.` },
+    { name: 'lockout-policy.txt', lang: 'text', content: `# GPO: Default Domain Policy
+Account lockout threshold: 5 invalid logon attempts
+Account lockout duration: 30 minutes
+Reset account lockout counter after: 30 minutes
+# Service account svc_report password changed Saturday 2026-10-24
+# Task ReportJob still uses old password, runs every 5 minutes` },
+  ],
+  questions: [
+    'Từ event 4740 và 4625, xác định nguồn gây lockout và user nào bị ảnh hưởng?',
+    'Vì sao service account đổi mật khẩu cuối tuần nhưng task vẫn dùng mật khẩu cũ, và làm sao tìm tất cả nguồn?',
+    'Cách sửa và phòng ngừa (gMSA, giám sát)?',
+  ],
+  hints: [
+    'Caller Computer Name trong event 4740 là APPSRV01; event 4625 lặp mỗi 5 phút khớp trigger task.',
+    'Task ReportJob chạy mỗi 5 phút với svc_report, mật khẩu đổi ngày 24/10 nhưng task chưa cập nhật.',
+    'gMSA tự quản lý mật khẩu, không cần lưu plaintext.',
+  ],
+  answer: `**Tóm tắt:** Service account {{svc_report}} đổi mật khẩu thứ Bảy nhưng scheduled task {{ReportJob}} trên APPSRV01 vẫn dùng mật khẩu cũ, chạy mỗi 5 phút → 12 lần thử/giờ → vượt ngưỡng 5 lần → khoá tài khoản. Cách sửa: cập nhật mật khẩu task hoặc chuyển sang gMSA; phòng ngừa: giám sát event 4625/4740 và dùng gMSA.
+
+### Dẫn chứng
+- event-4740: Caller Computer Name = APPSRV01, target jdoe.
+- event-4625: lặp mỗi 5 phút, workstation APPSRV01, status 0xC000006A (bad password).
+- scheduled-tasks: ReportJob chạy mỗi 5 phút, kết quả 0x1 (incorrect password).
+- lockout-policy: threshold 5, password changed Saturday.
+
+### Cách sửa
+- Ngắn hạn: cập nhật mật khẩu trong task, hoặc disable task tạm thời, unlock account.
+- Dài hạn: chuyển service account sang gMSA, giám sát event 4625/4740 bằng SIEM, alert khi > 3 lần sai/giờ.
+
+### Phòng ngừa
+- Dùng gMSA cho service account.
+- Giám sát failed logon event.
+- Quy trình đổi mật khẩu kèm cập nhật task/service.
+
+> Senior tip: Service account với mật khẩu tĩnh là nguồn gốc phổ biến của lockout hàng loạt. gMSA giải quyết vấn đề quản lý mật khẩu tự động.`,
+  rubric: [
+    'Nhận ra task ReportJob dùng mật khẩu cũ và chạy mỗi 5 phút.',
+    'Nhận ra event 4625/4740 chỉ ra nguồn APPSRV01.',
+    'Đề xuất cập nhật mật khẩu task và unlock account.',
+    'Đề xuất gMSA và giám sát event.',
+  ],
+  tags: ['active-directory', 'lockout', 'service-account', 'gmsa', 'event-4740'],
+},
 );
 
