@@ -1,6 +1,8 @@
 # T4867 — Màn chơi thật: steps đợt 3 cho track osnet (6 bài)
 
-Status: TODO
+Status: DONE
+
+Notes: osnet 14 steps: predict 6, blank 3, tapline 2, order 3.
 Agent: kilo
 Owns: `js/data/steps-osnet.js`
 
@@ -25,3 +27,4 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)
