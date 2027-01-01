@@ -1,6 +1,7 @@
 # T4890 — Màn chơi thật: steps đợt 4 cho track architecture (6 bài)
 
-Status: TODO
+Status: DONE
+Notes: thêm step-architecture-017..034 (18 step) cho lesson-architecture-007..012; types: predict 6, order 6, blank 6, tapline 0 (đã đủ 4 type ở các step trước).
 Agent: kilo
 Owns: `js/data/steps-architecture.js`
 After: T4866
@@ -26,3 +27,4 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)
