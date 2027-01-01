@@ -1,6 +1,6 @@
 # T4859 — Màn chơi thật: steps đợt 3 cho track design (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-design.js`
 
@@ -25,3 +25,19 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Đã thêm 20 step (`step-design-001`..`step-design-020`) cho 6 bài, mỗi bài 3–4 step và đủ 4 type.
+`node scripts/check-steps.js`: 0 lỗi, không cảnh báo mồ côi cho step design.
+`node scripts/validate.js`: `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4859-steps-design-3.md`: `check-owned: OK`.
+Không commit.
+
+| Bài | Số step | predict | order | tapline | blank |
+|---|---|---|---|---|---|
+| lesson-design-001 | 3 | 1 | 0 | 1 | 1 |
+| lesson-design-002 | 4 | 2 | 0 | 1 | 1 |
+| lesson-design-003 | 3 | 1 | 1 | 0 | 1 |
+| lesson-design-004 | 3 | 1 | 0 | 1 | 1 |
+| lesson-design-005 | 4 | 1 | 1 | 1 | 1 |
+| lesson-design-006 | 3 | 0 | 1 | 1 | 1 |
+| **Tổng** | **20** | **6** | **3** | **5** | **6** |
+Reviewed-by: verify-only (code/UI task)
