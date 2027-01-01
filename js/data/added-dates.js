@@ -63,5 +63,5 @@ window.ADDED = {
   "2026-12-27": "core-153 core-154 core-155 dataeng-030 dataeng-031 dataeng-032 dataeng-033",
   "2026-12-30": "autotest-046 autotest-047 autotest-048 autotest-049 patterns-029 patterns-030 patterns-031 patterns-032",
   "2026-12-31": "jvm-130 jvm-131 jvm-132 spring-200 spring-201 spring-202 security-172 aws-175 aws-176 aws-177 devops-314 devops-315 devops-316",
-  "2027-01-01": "sysadmin-001 sysadmin-002 sysadmin-003 sysadmin-004 sysadmin-005 sysadmin-006 sysadmin-007 sysadmin-008 sysadmin-009 sysadmin-010 sysadmin-011 sysadmin-012 sysadmin-013 sysadmin-014 sysadmin-015 sysadmin-016"
+  "2027-01-01": "sysadmin-001 sysadmin-002 sysadmin-003 sysadmin-004 sysadmin-005 sysadmin-006 sysadmin-007 sysadmin-008 sysadmin-009 sysadmin-010 sysadmin-011 sysadmin-012 sysadmin-013 sysadmin-014 sysadmin-015 sysadmin-016 sysadmin-017 sysadmin-018 sysadmin-019 sysadmin-020 sysadmin-021 sysadmin-022 sysadmin-023 sysadmin-024"
 };

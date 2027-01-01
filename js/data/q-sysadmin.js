@@ -1455,4 +1455,605 @@ L4 cân bằng theo IP/port, L7 theo HTTP. HAProxy làm LB; keepalived + VRRP cu
   ],
   tags: ['load balancing', 'HAProxy', 'keepalived', 'VRRP', 'HA', 'split-brain']
 },
+{
+  id: 'sysadmin-017',
+  topic: 'sysadmin',
+  level: 'mid',
+  q: 'Công ty HƯ CẤU chạy Active Directory Domain Services (AD DS) với nhiều domain controller (DC). Bạn cần giải thích cho ban lãnh đạo và team vận hành: domain, forest, OU, group (security vs distribution; domain local/global/universal) và 5 vai trò FSMO. Một DC chết thì chuyện gì xảy ra; khi nào transfer và khi nào seize FSMO; cleanup như thế nào?',
+  a: `**Tóm tắt:** AD DS là dịch vụ danh mục (directory service) trên Windows Server, lưu user, group, computer và object khác trong database, rồi đồng bộ (replication) giữa nhiều DC. Domain là ranh giới bảo mật/kinh doanh và đơn vị replication chính; forest là hệ thống con gốc chia sẻ schema và cấu hình; OU (Organizational Unit) là container logic trong domain để nhóm object và gắn GPO, không phải ranh giới bảo mật. Group security dùng để cấp quyền; group distribution chỉ để gửi mail. Scope group: domain local (dùng để phân quyền, thành viên có thể lấy từ nhiều domain), global (thành viên cùng domain, thường được nhúng vào domain local/universal), universal (thành viên mọi domain trong forest, bản sang Global Catalog). 5 vai trò FSMO (Flexible Single Master Operation) là 5 vai trò "một máy chủ giữ vai trò nhất định" để tránh xung đột: Schema master, Domain naming master, RID master, PDC emulator và Infrastructure master. Schema master là forest-wide; 4 còn lại theo domain (domain naming master riêng từng domain). DC chết: AD là multi-master, client tìm DC qua DNS SRV và DC locator; nếu còn DC khác trong site/subnet thì đăng nhập thường vẫn chạy, nhưng vai trò FSMO cụ thể có thể làm một số tác vụ chậm/lỗi. Transfer là chuyển vai trò graceful khi DC nguồn còn online và lành; seize là giả định DC đã mất vĩnh viễn và vẫn giữ vai trò, chỉ dùng khi thật sự không thể khôi phục, và chỉ seize vai trò cần thiết.
+
+### Hiểu nhanh
+AD giống một "sổ đăng ký khối lập pháp" của công ty: mỗi người (user), máy (computer) và nhóm (group) là một mục (object). Domain giống "tổ chức" có lãnh đạo riêng và database riêng nhưng cùng schema; forest là "liên minh các tổ chức" chia sẻ quy chế chung (schema). OU giống "phòng ban/campus" trong một tổ chức: bạn đặt mục vào đây để quản lý và áp dụng chính sách (GPO), nhưng việc xâm phạm vào OU không tự động xâm phạm tổ chức khác. Group giống "thẻ quyền": security group là thẻ được dùng để mở cửa (quền thể quyền), distribution group là danh sách gửi thư, không mang quyền. FSMO giống "một người ký duy nhất" cho một số việc dễ tranh chấp: nếu hai máy cùng làm, có thể tạo mâu thuẫn, nên chọn một máy chủ làm đầu mối.
+
+### Thuật ngữ (giải thích từ gốc)
+- **DC (Domain Controller)**: máy chạy AD DS và phục vụ đăng nhập, truy vấn directory, replication. Một domain có nhiều DC; mỗi DC có database AD riêng (thường file NTDS.dit) và nhánh SYSVOL.
+- **Domain**: ranh giới bảo mật và replication cơ bản; có namespace (ví dụ hucau.local), schema, policy và cây OU riêng.
+- **Forest**: tập các domain cùng schema, cấu hình và namespace gốc; forest là ranh giới bảo mật cao nhất của AD.
+- **Tree**: nhóm domain chia sẻ namespace gốc; forest là một hoặc nhiều tree.
+- **OU**: container logic trong domain, không phải security boundary; dùng để tổ chức object và link GPO. Một object thuộc một OU (hoặc container khác), không thuộc nhiều OU.
+- **Group security**: group có thể được dùng trong quyền NTFS/share, GPO, ACL; thành viên có thể là user/computer/group. **Group distribution**: chỉ dùng cho mail distribution (Exchange/email), không dùng cho quyền.
+- **Domain local group**: thường tạo trong domain chứa resource; thành viên có thể là user/group từ nhiều domain trong forest; quyền gán cho group này. **Global group**: thường tạo trong domain người dùng; thành viên cùng domain (user/group/computer cùng domain); có thể là member của domain local/universal trong domain khác. **Universal group**: thành viên từ mọi domain trong forest; được ghi vào Global Catalog; dùng cho các trường hợp cần xuyên domain, nhưng tăng tải GC và có hạn chế về nesting.
+- **GC (Global Catalog)**: DC chứa bản sao phần tử phổ biến của forest (và có thể toàn bộ object tùy cấu hình), giúp tra cứu universal group và cross-domain. GC là dịch vụ/vai trò trên DC, không phải một trong 5 FSMO.
+- **FSMO**: 5 vai trò single-master. **Schema master**: sửa schema (định nghĩa object/atribut). **Domain naming master**: thêm/loại domain, một số thao tác đặt tên/chuyển object giữa domain. **RID master**: cấp RID (số phân giới hạn object) cho DC trong domain; hết pool có thể tạo account lỗi. **PDC emulator**: đầu mối thời gian, một số tác vụ mật khẩu/khóa, trust và DC locator theo hành vi lịch sử; nhiều thao tác vẫn chấp nhận trên DC khác nhưng PDC là điểm chuẩn. **Infrastructure master**: cập nhật thông tin object/xuất hiện group cross-domain; trong single-domain mà tất cả DC là GC, vai trò này ít quan trọng và đôi khi không nên đặt trên GC.
+- **Transfer**: chuyển vai trò từ DC này sang DC khác khi cả hai khỏe, có handshake, không mất role. **Seize**: assume vai trò khi DC nguồn mất, không có handshake; rủi ro nếu nguồn thực sự còn online. **Metadata cleanup**: xoá metadata của DC không còn (computer object, connection replication, DNS nếu cần) để không còn tham chiếu sai.
+- **Replication**: AD dùng multi-master, replication theo tính bền (USN, replication vector), DC khác nhau nhận update; không phải lúc nào cũng tức thời. **USN** là marker update; **repadmin** (Adminpak/RSAT) kiểm tra replication.
+
+### Bước 1: hiểu hiện trạng trước khi nói "DC chết"
+Kiểm tra AD và mạng trước khi kết luận:
+~~~text
+netdom query fsmo
+Get-ADForest | Format-List SchemaMaster, DomainNamingMaster
+Get-ADDomain | Format-List PDCEmulator, RIDMaster, InfrastructureMaster
+Get-ADDomainController -Filter * | Select-Object Name, Site, IsGlobalCatalog
+dcdiag /v
+repadmin /showrepl
+repadmin /replsummary
+~~~
+{{netdom query fsmo}} (hoặc AD Sites and Services / AD Domains and Trusts) liệt kê DC giữ từng role. {{Get-ADDomainController}} cho thấy DC, site và GC. {{dcdiag /v}} kiểm tra sức khỏe DC (replication, advertising, DNS, services); {{repadmin /showrepl}} cho thấy lỗi replication giữa cặp DC; {{/replsummary}} tóm tắt. Nếu chỉ một DC down nhưng còn DC khác trong site, nhiều chức năng vẫn chạy; nếu DC đó là GC duy nhất hoặc site chỉ có một DC, có thể chậm/lỗi đăng nhập cho nhóm người dùng đó.
+
+### Bước 2: một DC chết thì chuyện gì?
+AD là multi-master: update được ghi trên nhiều DC và lan ra. Client dùng DNS SRV (ví dụ _ldap._tcp.dc._msdcs...) và DC locator để chọn DC; nếu DC chọn bị down, client thử DC khác (có thời gian chờ/retry). Vì vậy "một DC chết" không đồng nghĩa "mọi người không đăng nhập". Nhưng:
+- Nếu DC đó giữ **PDC emulator** và là DC duy nhất cho một site/domain, các tác vụ phụ thuộc PDC (một số thay đổi policy mật khẩu/khóa, thời gian, một số thao tác trust, hành vi DC locator) có thể chậm hoặc lỗi; đăng nhập thường vẫn dùng DC khác nếu có.
+- Nếu DC đó là **GC duy nhất** của forest, tra cứu universal group/cross-domain có thể chậm/lỗi; nếu single-domain và tất cả DC là GC, mất một GC thường không làm sập nếu còn GC khác.
+- Nếu **RID master** mất, tạo account mới có thể lỗi khi RID pool cạn (pool thường lớn, tức thời ít nhiều); nếu **domain naming master** mất, thêm/loại domain hoặc một số thao tác đặt tên/chuyển object giữa domain có thể lỗi; nếu **schema master** mất, sửa schema có thể lỗi; nếu **Infrastructure master** mất, một số cập nhật cross-domain có thể chậm.
+- Nếu DC đó là máy duy nhất trong site và site không có DC khác, người dùng trong site có thể không đăng nhập được (trừ cache credential trên device, nhưng không phải cơ chế cho mọi trường hợp).
+- Nếu DC chết là do ổ/disk lỗi, database có thể hỏng; cần khôi phục từ system state backup hoặc restore; không chạy seize ngay khi chưa biết.
+
+### Bước 3: xử lý: xác định chết tạm hay vĩnh viễn
+1. Xác minh: kiểm tra nguồn điện/RAID/network/service ({{Get-Service NTDS}}, {{Get-Service Netlogon}}, event log System/Directory Service), thử ping/port 389/88/445 nếu còn truy cập, {{dcdiag /s:<dc>}}, {{repadmin /showrepl}}. Nếu chỉ service chết hoặc network chập chờn, khắc phục rồi chờ replication ổn định; không seize.
+2. Nếu DC tạm thời down: ưu tiên khôi phục DC gốc (nếu có dữ liệu chưa replicate) thay vì chuyển vai trò; sau khi về, kiểm tra replication và FSMO (role có thể vẫn nằm đó).
+3. Nếu DC mất vĩnh viễn (hỏng hardware không khôi phục, smoke, quyết định thay): backup system state nếu còn khả năng, sau đó:
+   - **Transfer** khi DC nguồn còn online và lành (ví dụ thay DC khỏe sang vị trí, hoặc chuẩn bị demote): dùng công cụ chuyển role có handshake, ví dụ {{Move-ADDirectoryServerOperationMasterRole -Identity DC02 -OperationMasterRole PDCEmulator}} (kiểm tra cú pháp theo module/phiên bản với {{Get-Help}}) hoặc AD DC snap-in. Transfer an toàn hơn vì có giao tiếp; nguồn sẽ không giữ role.
+   - **Seize** khi DC nguồn đã mất vĩnh viễn và không thể khôi phục: chỉ seize role cần thiết, không seize cả 5 nếu không cần; ví dụ {{ntdsutil}} hoặc công cụ FSMO để assume. Sau seize: kiểm tra replication, chạy metadata cleanup cho DC cũ (ntdsutil metadata cleanup hoặc {{repadmin /cleanupmetadata}}), xoá computer object nếu DC thật sự không còn (cẩn thận nếu chỉ tạm offline), kiểm tra DNS SRV/records, kiểm tra GPO và dịch vụ. Nếu DC cũ quay lại, không kết nối tự động; xử lý theo quy trình (có thể demote/cleanup hoặc restore), vì hai DC cùng nghĩ mình giữ role gây split-brain.
+4. Sau khi xử lý: chạy {{dcdiag /v}}, {{repadmin /replsummary}}, kiểm tra FSMO, kiểm tra đăng nhập/tài khoản, kiểm tra GPO/backup; ghi runbook và thời gian. Với DC mất dữ liệu, cân nhắc restore DC mới từ backup thay vì giữ database lỗi; không copy NTDS.dit giữa các phiên bản AD không tương thích.
+
+### Sơ đồ cây AD
+~~~flow
+title: Cây Active Directory
+dir: TB
+forest[Forest chứa schema] -> root[Domain goc hucau.local]
+root -> child[Domain con hucau.vn]
+root -> ou1[OU Nhan vien]
+root -> ou2[OU Khach lieu]
+ou1 -> grp1[Group VN-Nhan-vien-All]
+~~~
+
+### Lỗi hay gặp
+1. Seize khi DC chỉ tạm offline hoặc còn online: tạo hai DC giữ cùng role, split-brain; sau đó replication/GPO gây lỗi khó sửa.
+2. Seize cả 5 role khi chỉ 1 role cần: tăng rủi ro và làm mất điểm chuẩn; hãy theo danh sách tác vụ đang chờ.
+3. Không cleanup metadata/DNS: DC cũ vẫn xuất hiện, client thử máy chết, replication báo lỗi.
+4. Coi OU là ranh giới bảo mật: OU không ngăn admin ở domain khác; cần group/scope/permission đúng.
+5. Dùng universal group cho mọi thứ: tải GC và hạn chế nesting; hãy ưu tiên domain local cho phân quyền resource, global cho nhóm người dùng, universal khi thật cần xuyên domain.
+6. Không kiểm tra GC/site: mất GC duy nhất hoặc DC duy nhất trong site có thể gây lỗi đăng nhập có chọn lọc.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU có 4 DC ở 2 site; DC tại chi nhánh B mất điện, nhưng người dùng HQ vẫn đăng nhập. Điều tra: {{netdom query fsmo}} cho thấy PDC emulator nằm trên DC B; {{dcdiag}} DC B không trả lời, {{repadmin /showrepl}} giữa A và B có lỗi vì B chết, không phải lỗi replication hai chiều. Nhân viên đã seize PDC trên DC A trước khi xác nhận B mất vĩnh viễn; vài giờ sau B khởi động lại (UPS/RAID còn sống) và hai DC cùng nghĩ mình là PDC, lỗi logon và replication. Xử lý: tạm thời ưu tiên DC A, kiểm tra/đưa B về trạng thái an toàn, sau đó cleanup metadata và chuyển lại role đúng; ghi nhận lỗi quy trình. Kết quả: khôi phục trong nhiều giờ, có lỗi đăng nhập tạm, nhưng không mất user data; sau đó thêm runbook "chỉ seize sau khi xác nhận 2 lần/72h hoặc quyết định chính thức" và kiểm tra UPS/RAID. Bài học: seize là quyết định hạ tầng, không phải thao tác sudo; cần bằng chứng DC mất vĩnh viễn.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi sẽ phân biệt domain, forest, OU và group trước: domain là ranh giới bảo mật/replication, forest chia sẻ schema/cấu hình, OU chỉ để tổ chức và gắn GPO, không phải security boundary; group security dùng cho quyền, distribution cho mail. Về scope, tôi dùng domain local để phân quyền resource, global để nhóm người dùng, universal khi cần xuyên domain và hiểu tải GC. Năm FSMO là schema, domain naming, RID, PDC emulator và infrastructure; schema forest-wide, các cái khác theo domain. Nếu một DC chết, tôi kiểm tra còn DC khác trong site/subnet và role nào nằm trên DC đó; đăng nhập thường vẫn chạy nếu có DC khác, nhưng PDC/GC/RID có thể gây lỗi chọn lọc. Nếu DC chỉ tạm offline, tôi khôi phục và không seize; nếu mất vĩnh viễn, tôi transfer khi nguồn còn online, seize chỉ role cần khi chắc chắn mất, rồi cleanup metadata/DNS và kiểm tra replication. Tôi không seize tất cả và không seize khi chưa xác minh.
+
+> Senior tip: FSMO là điểm điều phối, không phải "máy chủ quan trọng nhất" cho mọi đăng nhập. Quy trình seize cần bằng chứng và thời gian chờ; một DC sống lại sau seize là thủ phạm hay nhất của split-brain AD. Ghi runbook với tiêu chí "mất vĩnh viễn" và người có quyền quyết định.
+`,
+  follow: [
+    'Khác nhau thế nào giữa transfer và seize, và làm sao kiểm tra DC đã thật sự mất?',
+    'Vì sao Infrastructure master đôi khi không nên đặt trên Global Catalog?',
+    'Làm sao sắp xếp group scope trong một domain nhiều site và nhiều miền?'
+  ],
+  tags: ['Active Directory', 'FSMO', 'domain controller', 'replication', 'OU', 'group scope']
+},
+{
+  id: 'sysadmin-018',
+  topic: 'sysadmin',
+  level: 'mid',
+  q: 'Trong domain AD, nhiều GPO được link vào site/domain/OU nhưng user hoặc computer không nhận policy. Bạn giải thích cơ chế áp dụng GPO theo thứ tự LSDOU, enforced/block inheritance, security filtering, WMI filter và loopback; khi GPO "không ăn" thì điều tra bằng gpresult /r, gpupdate /force và Event Viewer thế nào?',
+  a: `**Tóm tắt:** GPO (Group Policy Object) là tập cấu hình cho computer/user, được link vào site, domain hoặc OU. Client xử lý GPO theo thứ tự LSDOU: Local (trên máy), Site, Domain, rồi OU từ cha xuống con; khi hai setting xung đột, cái được xử lý sau thắng (trừ Enforced/Block và ngữ cảnh cụ thể). Enforced trên GPO cao hơn chặn kế thừa từ GPO thấp hơn và không bị block; Block Inheritance trên OU chặn kế thừa từ phía trên (nhưng Enforced vẫn áp). Security filtering quyết định ai được áp (mặc định thường là Authenticated Users, cần quyền Apply group policy); WMI filter quyết định GPO có phù hợp với máy/user không (query WMI); loopback quyết định user policy được lấy từ OU của máy hay OU của user khi user đăng nhập máy không thuộc OU của họ. GPO không ăn thường do link tắt, sai OU, bị filter/block, không có Apply policy, lỗi replication/SYSVOL, hoặc kiểm tra sai scope (computer vs user); dùng gpresult /r /h, gpupdate /force, Event Viewer GroupPolicy và so sánh policy xấp xỉ.
+
+### Hiểu nhanh
+Hãy tưởng tượng GPO như "thẻ quy định" dán vào tầng/căn hộ: Site là tòa nhà, Domain là khu, OU là căn hộ. Mỗi tầng có quy định; khi hai tầng quy định khác nhau, tầng thấp hơn (được xử lý sau) thường thắng, trừ khi có "không được cho phép chồng chéo" (Enforced) hoặc "cắt kế thừa" (Block). Security filtering là "ai được xem thẻ"; WMI filter là "thẻ này có đúng với máy này không"; loopback là "khi nhân viên vào văn phòng A, quy định về người ở văn phòng A hay quy định của nhân viên đó áp?". Computer policy thường xử lý khi boot/logon và định kỳ; user policy khi logon/định kỳ. GPO không "ăn" có thể vì thẻ không đúng người, sai tầng, hoặc máy không đọc được nguồn (SYSVOL/replication).
+
+### Thuật ngữ (giải thích từ gốc)
+- **GPO**: đối tượng chứa setting, gồm máy và user; mỗi GPO có version và file trong SYSVOL (dịch vụ phân tán để chia sẻ policy).
+- **Link**: vị trí (site/domain/OU) mà GPO được gắn; một OU có nhiều GPO, một GPO có nhiều link.
+- **LSDOU**: Local, Site, Domain, OU (từ trên xuống/cha đến con); thứ tự xử lý quyết định override cho setting xung đột. Local setting là trong registry của máy, thường yếu/chi tiết hơn; GPO có thể ghi đè.
+- **Enforced**: cờ trên link/GPO làm GPO đó có ưu tiên không thể bị block bởi GPO dưới; dùng khi policy bắt buộc (security/regulatory).
+- **Block Inheritance**: cờ trên OU chặn các GPO kế thừa từ phía trên; Enforced vẫn áp (vì nó vượt block). Chỉ dùng thận trọng, dễ gây rối.
+- **Security filtering**: lọc tài khoản/máy (group hoặc user) được áp; mặc định thường Authenticated Users (và Domain Computers/Computers cho computer policy). Nếu thiếu "Apply group policy" hoặc chỉ lọc sai group, GPO không áp.
+- **WMI filter**: query WMI (ví dụ OS, version, model) để GPO chỉ áp khi điều kiện đúng; lỗi query/cấu hình làm GPO không áp.
+- **Loopback processing**: khi computer config có loopback, user policy được xử lý theo OU của máy thay vì/ngoài ra OU của user; Merge (gộp, máy ưu tiên khi xung đột) vs Replace (chỉ dùng OU máy). Dùng cho kiosks/RDP/shared desktop.
+- **gpresult**: báo cáo policy resultant (policy thực tế áp cho user/computer); {{/r}} tóm tắt, {{/h}} HTML, {{/scope:computer}} hoặc {{/scope:user}}; {{gpupdate /force}} cập nhật ngay (không sửa lỗi cấu hình, chỉ ép xử lý).
+- **Event Viewer**: log GroupPolicy/Operational và System/Application cho lỗi apply, mạng, SYSVOL, quyền; cùng Event ID theo phiên bản nên nên đọc message, không chỉ số.
+
+### Bước 1: xác định policy của ai, ở đâu
+~~~text
+gpresult /r
+gpresult /r /scope:computer
+gpresult /r /scope:user
+gpresult /h C:/Temp/gpo-report.html
+~~~
+{{/r}} cho thấy GPO đã áp/deny/not applied và có nguồn nào; {{/h}} báo cáo chi tiết (xem tab Details/policy). Nếu máy/user không vào được command line, dùng {{Get-GPResultantSetOfPolicy}} trong PowerShell (tùy module) hoặc AD GPMC "Group Policy Results". Kiểm tra GPO link: GPMC → Site/Domain/OU → Links; xem Enabled, Enforced, Block Inheritance của OU con, và security filtering/WMI filter của từng GPO. Kiểm tra vị trí object: computer/user có đúng OU không (di chuyển OU có thể làm policy đổi, có thời gian chờ).
+
+### Bước 2: theo dõi xử lý và lỗi thường gặp
+~~~text
+gpupdate /force
+gpupdate /computer /force
+gpupdate /user /force
+~~~
+{{/force}} ép refresh; nó không sửa lỗi link/permission. Computer policy refresh khi boot/logon và định kỳ (mặc định khoảng 90 phút ±30 phút, có thể thay đổi); user policy tương tự. Với slow link/offline, policy có thể không cập nhật ngay; kiểm tra link/site/subnet và cấu hình. Sau khi sửa, reboot/logon lại hoặc gpupdate, rồi {{gpresult}} lại để so sánh. Event Viewer: Applications and Services Logs → Microsoft → Windows → GroupPolicy (Operational) và System; tìm lỗi apply, "could not apply", lỗi network/SYSVOL, lỗi ACL/WMI. Đọc message cụ thể; đừng chỉ dựa vào event ID vì ID có thể khác theo phiên bản.
+
+### Bước 3: kiểm tra các lớp lỗi
+1. Link/OU: GPO có link đúng OU không? Link bị disable? OU con có Block Inheritance? GPO cao hơn có Enforced? Object có đúng OU không (chứ không ở domain root)?
+2. Security filtering: GPO có chỉ lọc group/user/máy đúng không? Nhóm có "Apply group policy" không? Có group "Deny" áp policy? (Deny ACE có thể thắng.) Computer policy cần máy trong group; user policy cần user (hoặc group chứa user) tùy thiết kế.
+3. WMI filter: query có đúng không? Máy/user có trả về đúng? WMI service có chạy? Lỗi query có làm GPO không apply.
+4. Replication/SYSVOL: GPO mới có phân tán đến DC client dùng không? SYSVOL/DFS-R có lỗi? DC client có thể đang dùng GPO cũ; kiểm tra version/time, {{dfsrmig}} (chỉ khi liên quan), {{repadmin}}/DFS management. Nếu client chọn DC lạ, policy có thể khác.
+5. Cấu hình: setting có bị policy khác/registry/local override? "All settings" filter, GPO status (computer/user disabled), loopback, security groups, user/computer configuration khác nhau. Đọc gpresult chi tiết theo setting.
+6. Mạng/time: clock lệch có ảnh hưởng Kerberos/GPO? SYSVOL access/firewall, VPN/slow link, DNS SRV.
+
+### Sơ đồ kiểm tra GPO
+~~~flow
+title: Nơi GPO được áp dụng
+dir: TB
+gpo[GPO linked] -> link{Link enabled?}
+link -> loc{Sai OU/site/domain?}
+loc -> sec{Security filter đủ?}
+sec -> wmi{WMI filter khớp?}
+wmi -> apply[Áp dụng cho object]
+~~~
+
+### Lỗi hay gặp
+1. Đừng sửa bằng gpupdate /force khi lỗi là link/OU/security; đó chỉ ép xử lý, không tạo policy.
+2. Bỏ qua Enforced/Block: tưởng sửa OU con nhưng GPO Enforced vẫn thắng hoặc Block chặn GPO cần.
+3. Lọc security theo group người dùng cho computer policy (hoặc ngược lại), dẫn đến không áp.
+4. WMI filter query sai/đúng nhưng phiên bản OS khác; GPO không áp trên máy test.
+5. Giả định policy áp ngay sau khi sửa; cần logon/refresh và replication, có thể vài phút đến lâu hơn.
+6. Dùng Block Inheritance cho "tiện": có thể ngăn policy bảo mật cần thiết; hãy ưu tiên link/filter đúng thay vì block.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU cấu hình GPO để map ổ mạng cho nhân viên trong OU Nhan vien; sau khi tái tổ chức OU, một nhóm nhân viên không thấy ổ. Điều tra: {{gpresult /r}} cho thấy GPO không được apply; GPMC cho thấy GPO link vào OU cũ và security filtering chỉ có group cũ; một máy test nằm ở OU mới nhưng group không thuộc. Xử lý: tạo OU/link hoặc cập nhật security filtering, thêm group đúng, kiểm tra Enforced/Block, {{gpupdate /force}}, {{gpresult}} lại; máy test boot/logon lại. Kết quả: ổ hiện sau khoảng 10 phút, nhóm được cập nhật; sau đó thêm checklist kiểm tra OU/security khi tái tổ chức và báo cáo GPO change. Bài học: "không ăn" thường là dữ liệu phân loại/phân quyền, không phải engine GPO hỏng.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi sẽ hỏi rõ policy cho computer hay user, object nằm OU nào, và GPO nào link ở đâu. Tôi giải thích LSDOU: Local, Site, Domain, OU cha đến con, xử lý sau thắng trừ Enforced/Block; security filtering và WMI filter quyết định ai/khi nào áp; loopback cho máy chia sẻ/kiosk. Khi GPO không ăn, tôi dùng gpresult /r và /h để xem policy thực tế, gpupdate /force để ép refresh, rồi Event Viewer GroupPolicy/System cho lỗi apply/mạng/SYSVOL. Tôi kiểm tra link/OU, Enforced/Block, security filtering, WMI filter, replication/SYSVOL, và vị trí object; sau khi sửa tôi so sánh gpresult trước/sau và ghi lại. Tôi không chạy force và coi là xong nếu nguyên nhân là filter/link.
+
+> Senior tip: gpresult là nguồn sự thật cho "policy thực tế", không phải "GPO có tồn tại". Khi tái tổ chức OU, hãy kiểm tra cả computer và user, security filtering và Enforced/Block; GPO đúng nhưng không đúng người/máy thì vẫn là không ăn.
+`,
+  follow: [
+    'Enforced và Block Inheritance khác nhau thế nào, khi nào dùng mỗi cái?',
+    'Loopback merge vs replace ảnh hưởng gì tới user policy trên máy RDP/kiosk?',
+    'Bạn kiểm tra GPO trên nhiều DC như thế nào để đảm bảo replication/SYSVOL đủ mới?'
+  ],
+  tags: ['Group Policy', 'GPO', 'LSDOU', 'security filtering', 'WMI filter', 'loopback']
+},
+{
+  id: 'sysadmin-019',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Một user bị khoá tài khoản lặp lại mỗi sáng, không phải do họ nhập sai. Bạn tìm nguồn khóa (event 4740 trên PDC emulator, 4625), xác định thiết bị/credential cũ (điện thoại, ổ mạng map, service, scheduled task), và thiết kế chính sách lockout hợp lý thay vì chỉ unlock?',
+  a: `**Tóm tắt:** Lockout xảy ra khi số lần đăng nhập sai vượt ngưỡng trong cửa sổ; tài khoản bị khóa và cần reset/unlock, nhưng nếu không tìm nguồn thì sẽ khóa lại. Event 4740 (account locked out) thường ghi trên PDC emulator (nó tổng hợp sự kiện khóa) và có caller computer; 4625 (failed logon) ghi trên máy/một nơi và cho thấy workstation/source, logon type, status/substatus. Trước hết xác nhận tài khoản thật sự khóa và unlock, rồi dò nguồn: điện thoại/Outlook/Teams lưu mật khẩu, ổ mạng map có credential lưu, service chạy bằng user account, scheduled task, RDP session cũ, VPN/email agent, backup/monitoring, máy không patch. Chính sách lockout nên cân bằng an toàn/độ trải nghiệm: ngưỡng 5–10 lần, thời gian khóa 15–30 phút hoặc tới khi admin unlock, reset counter theo cấu hình; dùng gMSA cho service, fine-grained policy nếu cần, giám sát/cảnh báo, tránh ngưỡng quá thấp (tấn công có thể cố khoá tài khoản).
+
+### Hiểu nhanh
+Tài khoản như chìa khóa: sai quá nhiều lần thì khoá cửa (lockout) để ngừng thử. Unlock là mở cửa, nhưng nếu kẻ tấn công/điện thoại cũ vẫn đang thử, cửa sẽ khoá lại. Vì vậy phải tìm "ai đang bấm sai" (nguồn) trước. 4740 là "cửa bị khoá, ai gọi/khi nào"; 4625 là "lần thử sai, từ máy nào, loại đăng nhập gì". 4625 có nhiều loại logon: 2 interactive (bàn phím), 3 network (share), 4 batch, 5 service, 7 unlock, 10 RDP. Logon type 5/service và 3/network thường cho thấy ứng dụng/ổ map, không phải người gõ bàn phím. Caller computer trong 4740 hữu ích nhưng có thể không phải nguồn duy nhất (IP/NAT, proxy, dịch vụ chạy trên máy khác).
+
+### Thuật ngữ (giải thích từ gốc)
+- **Lockout policy**: chính sách trong domain (hoặc fine-grained) đặt ngưỡng (threshold), thời gian khóa (duration) và reset counter; vượt ngưỡng trong cửa sổ thì khóa.
+- **4740**: event "A user account was locked out"; thường có account, domain, caller computer. PDC emulator là nơi nhiều sự kiện khóa được ghi/tổng hợp theo hành vi AD; vẫn nên xem 4625 ở nguồn để biết máy/nguồn.
+- **4625**: "An account failed to log on"; có account, workstation name/source IP, logon type, status/substatus, thời gian. Đây là bằng chứng thử sai; 4740 là bằng chứng khóa.
+- **Logon type**: 2 interactive, 3 network, 4 batch, 5 service, 7 unlock, 10 RDP, 11 cached interactive. Loại 5/3 thường ứng dụng/service, không phải người dùng gõ.
+- **gMSA (Group Managed Service Account)**: service account mật khẩu do AD quản lý, tự rotate, tránh lưu mật khẩu user/service cũ.
+- **Fine-grained password policy (PSO)**: policy riêng theo user/group (mật khẩu, có thể lockout) cho nhóm đặc biệt.
+- **Smart lockout**: cơ chế bảo vệ khóa linh hoạt (thường ở Entra/cloud), phân biệt thử sai từ nguồn khác; cấu hình on-prem khác, đừng đồng nhất.
+- **Credential manager/cmdkey**: lưu credential cho ổ mạng/RDP/app; {{cmdkey /list}} xem trên máy; lưu trễ/đúng user có thể gửi password cũ.
+- **WEF (Windows Event Forwarding)**: thu log 4625/4740 từ nhiều máy về một nơi để dò theo tài khoản/thời gian.
+
+### Bước 1: xác nhận và khóa nguồn (an toàn trước)
+~~~text
+Get-ADUser <user> -Properties LockedOut, BadLogonCount, LastLogonDate
+Unlock-ADAccount -Identity <user>
+~~~
+Nếu tài khoản bị nghi ngờ bị chiếm/đạo cụ, reset password (không chỉ unlock) và review sessions/tokens; nếu là admin/privileged, xử lý theo quy trình khẩn cấp. Ghi log/time/ticket. Sau đó dò nguồn; đừng chỉ unlock lặp lại. Nếu nhiều tài khoản bị khóa cùng lúc, nghi tấn công/brute force hoặc lỗi dịch vụ, xử lý theo incident và xem xét chặn nguồn.
+
+### Bước 2: dò 4740 và 4625
+~~~text
+Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4740} -MaxEvents 200 |
+  Where-Object { $_.Message -match '<user>' } | Format-List TimeCreated, Message
+~~~
+Trên PDC emulator (hoặc collector WEF), tìm 4740 theo user/time; xem caller computer. Rồi 4625 theo tài khoản:
+~~~text
+Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4625} -MaxEvents 500 |
+  Where-Object { $_.Message -match '<user>' } |
+  Select-Object TimeCreated, @{n='Msg';e={$_.Message}}
+~~~
+Nếu không có log cục bộ đủ, dùng WEF/SIEM hoặc query event log trên máy nghi ngờ. Xem logon type, workstation/source IP, status/substatus, thời gian so với 4740. Nếu 4740 caller là PC A nhưng 4625 source là PC B, có thể PC A chạy dịch vụ/ứng dụng gọi tới B hoặc NAT/proxy; tìm cả hai. Nếu 4625 logon type 5 (service) hoặc 3 (network), nghi service/ổ map/application. Nếu logon type 2/10, nghi người/device.
+
+### Bước 3: kiểm tra nguồn thường gặp
+- Điện thoại/email/Teams: app lưu credential (Outlook/Teams/OWA mobile); đổi password trên máy có thể app vẫn dùng token/mật khẩu cũ. Kiểm tra device/MFA, remove account, revoke tokens/sessions, sau đó login lại.
+- Ổ mạng map: {{cmdkey /list}} trên máy; credential lưu có thể là user/password cũ; bỏ saved credential, map lại hoặc dùng gMSA/domain credentials đúng.
+- Service: tìm service chạy bằng user account với PowerShell (lọc Win32_Service theo StartName, hoặc đọc service configuration), vì mật khẩu thường được lưu trong cấu hình service. Chuyển sang gMSA hoặc service account riêng, không dùng user hàng ngày.
+- Scheduled task: lọc ScheduledTask theo Principal.UserId (hoặc xem tác vụ có chạy bằng user/khách), cập nhật credential hoặc dùng gMSA; kiểm tra cả task trên server/máy khác.
+- RDP/session: session cũ vẫn đăng nhập, hoặc RDP client lưu credential; logoff/reset, xóa credential.
+- VPN/email/backup/monitoring/agent: ứng dụng chạy background với user credentials; kiểm tra service/agent, cổng, schedule.
+- Máy cũ/điện thoại chưa patch, app cũ, shared mailbox, kiosk; tài khoản dùng chung.
+- Nếu user đổi password ở máy này, máy kia/credential cũ vẫn thử; kiểm tra các thiết bị có saved credential.
+
+### Bước 4: thiết kế chính sách lockout hợp lý
+- Cân bằng: ngưỡng quá thấp dễ DoS (kẻ tấn công có thể khoá người dùng thật); quá cao dễ thử mạnh. Thường 5–10 lần trong cửa sổ ngắn, khóa 15–30 phút hoặc admin unlock; reset counter sau duration; tuỳ môi trường.
+- Dùng gMSA cho service, không dùng user account cho service; fine-grained policy cho nhóm nguy hiểm/nhân viên văn phòng; tránh áp lockout harsh cho tài khoản dùng chung/quyền hạn chế.
+- Giám sát 4740/4625, cảnh báo theo user/source, alert khi nhiều tài khoản/khoá lặp; phân biệt user vs attack; có runbook unlock/reset và escalation.
+- Educate: không dùng chung password, MFA, revocable sessions; password change tự động/revoke tokens; nếu hợp pháp, smart lockout/Entra protections nếu có.
+- Test trên staging, ghi ngưỡng/duration, rà soát định kỳ; không đặt reset lockout counter ngắn hơn duration một cách mơ hồ; hiểu hành vi domain/PSO.
+
+### Lỗi hay gặp
+1. Unlock nhiều lần mà không tìm nguồn → khóa lại, mất niềm tin.
+2. Chỉ xem 4740, không xem 4625/logon type → không biết là người gõ hay service/network.
+3. Bỏ qua credential lưu trên điện thoại/ổ map → nguồn vẫn hoạt động.
+4. Dùng mật khẩu user cho service/scheduled task → rủi ro và dễ khóa.
+5. Đặt ngưỡng quá thấp → DoS dễ; quá cao → bảo mật kém.
+6. Không revoke tokens/sessions sau password reset → app/device có thể vẫn dùng session/token cũ.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU user bị khóa mỗi 7:30 sáng, nhân viên gọi helpdesk. Điều tra: 4740 trên PDC có caller computer OLD-NB01; 4625 trên OLD-NB01 logon type 3 (network) vào file share, nhiều lần trong vài phút; user nói máy mới không sai. Tìm {{cmdkey /list}} có credential cũ cho share, và Android phone có Outlook lưu mật khẩu cũ; user vừa đổi password. Xử lý: reset/unlock, xóa saved credential trên máy, remove account/revoke tokens trên điện thoại, hướng dẫn login lại; kiểm tra service/task không dùng user này. Kết quả: không còn khóa sau 2 ngày; helpdesk giảm ~30% ticket lockout; thêm cảnh báo 4740 theo caller và checklist credential cũ khi user đổi password. Nếu 4740 caller khác 4625 source, sẽ mở rộng điều tra WEF/SIEM thay vì chỉ máy một.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi sẽ xác nhận tài khoản bị khóa, reset/unlock an toàn (reset nếu nghi bị chiếm), rồi dò 4740 trên PDC và 4625 để tìm source/logon type/workstation. Nếu là logon type 3/5, nghi ổ map/service/scheduled task; nếu 2/10, nghi người/device; tôi sẽ xem cmdkey, service, scheduled task, app mobile và session/token. Sau đó tôi sẽ sửa nguồn, revoke tokens, chuyển service sang gMSA, và thiết kế lockout cân bằng (ngưỡng 5–10, khóa 15–30 phút, giám sát/cảnh báo), tránh ngưỡng quá thấp gây DoS. Tôi cũng sẽ tự động hóa/ghi bằng chứng và rà soát định kỳ, không chỉ unlock.
+
+> Senior tip: lockout thường là triệu chứng, không phải bệnh; giá trị thật nằm ở việc tìm credential cũ/đơn vị chạy nền. Khi nhiều tài khoản khóa cùng lúc, hãy chuyển sang mô hình tấn công/DoS và chặn nguồn thay vì unlock từng người.
+`,
+  follow: [
+    '4740 và 4625 khác nhau thế nào, và khi nào 4740 caller computer không phải nguồn thật?',
+    'Làm sao dùng gMSA cho service/scheduled task và lợi ích so với mật khẩu user lưu cứng?',
+    'Chính sách lockout nào vừa an toàn vừa ít gây DoS, và cách theo dõi/đo lường?'
+  ],
+  tags: ['Active Directory', 'account lockout', 'event 4740', 'event 4625', 'gMSA', 'security']
+},
+{
+  id: 'sysadmin-020',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Bạn cần giải thích Kerberos vs NTLM trong AD: luồng AS/TGS, ticket, lỗi do lệch giờ > 5 phút, SPN trùng, khi nào hệ thống rơi về NTLM, và lộ trình hạn chế NTLM an toàn (audit trước).',
+  a: `**Tóm tắt:** Kerberos là cơ chế xác thực dựa trên ticket, dùng KDC (thường là DC trong AD) và SPN để hai bên xác thực lẫn nhau mà không gửi mật khẩu qua mạng. Client lấy TGT qua AS-REQ/AS-REP, rồi lấy service ticket qua TGS-REQ/TGS-REP cho dịch vụ cụ thể; service kiểm tra ticket và session key. NTLM là challenge-response không dùng ticket, dựa trên hash mật khẩu và không cung cấp mutual auth mặc định, nên dễ bị pass-the-hash/relay. Kerberos rơi về NTLM khi SPN sai/thiếu, lệch giờ vượt ngưỡng mặc định 5 phút, client/app không hỗ trợ Kerberos, hoặc negotiation chọn NTLM; SPN trùng gây lỗi "target principal name is incorrect". Hạn chế NTLM phải audit trước (event 4776/4624/4768/4769/4771, klist), sửa SPN/ giờ, thử giới hạn NTLM theo GPO/registry, pilot, theo dõi, rồi mới siết; không tắt NTLM vội vì app legacy sẽ hỏng.
+
+### Hiểu nhanh
+Kerberos giống "vé vào cổng": bạn lấy thẻ thành viên (TGT) tại quầy thông tin (KDC), rồi khi vào cửa cụ thể (file server, web) bạn làm thêm thẻ dịch vụ (service ticket) và đưa cho cửa. Cửa kiểm tra thẻ và phân công nội bộ, không cần bạn kể lại mật khẩu. NTLM giống "xác thực bằng câu hỏi-trả lời": server đưa thử thách, client trả lời bằng cách xử lý mật khẩu/hash, server kiểm tra; không có vé chung và không chứng minh client là chính tuyệt đối theo mô hình Kerberos. Vì vậy Kerberos được ưu tiên khi hỗ trợ; NTLM còn hữu ích cho app/protocol cũ.
+
+### Thuật ngữ (giải thích từ gốc)
+- **KDC (Key Distribution Center)**: dịch vụ phát ticket, thường chạy trên DC AD; contains keys for accounts/services.
+- **AS-REQ/AS-REP**: Authentication Service request/response; client chứng minh danh tính (mật khẩu, smart card, gì đó khác) và nhận TGT (Ticket Granting Ticket).
+- **TGT**: vé cho phép client xin ticket dịch vụ, có thời hạn (mặc định thường ~10 giờ, có thể gia hạn tùy cấu hình).
+- **TGS-REQ/TGS-REP**: Ticket Granting Service request/response; client xin service ticket cho một SPN.
+- **SPN (Service Principal Name)**: tên định danh dịch vụ, dạng host/service (ví dụ cifs/fileserver, HTTP/web, MSSQLSvc/server). Service đăng ký SPN trên account chạy service; client dùng SPN để xin ticket đúng.
+- **Service ticket**: ticket cho một dịch vụ cụ thể, mã hoá bằng key của service account; service giải mã và dùng session key.
+- **Mutual authentication**: cả hai bên kiểm tra danh tính; Kerberos thường hỗ trợ tốt hơn NTLM.
+- **NTLM**: NTLMv1/v2 challenge-response; server challenge, client response; server kiểm tra bằng hash/secret; không có ticket. NTLMv1 yếu hơn; NTLMv2 phổ biến.
+- **Pass-the-hash**: tấn công dùng hash mật khẩu thay mật khẩu để xác thực NTLM; Kerberos giảm rủi ro này nhưng không hết (vì có key service/account).
+- **Relay**: người tấn công bắt auth và chuyển sang hệ thống khác; Kerberos/HTTP/transport protection và signing/encryption quan trọng.
+- **Clock skew**: lệch giờ giữa client/server/KDC; Kerberos có tolerance mặc định thường 5 phút (MaxClockSkew), vượt quá là lỗi (KRB_AP_ERR_SKEW).
+- **Delegation**: cho service gọi service khác với danh tính user; unconstrained/constrained/rconstrained; Kerberos cần cấu hình, NTLM không delegation như Kerberos (và không an toàn).
+- **Event 4768/4769**: TGT/service ticket; 4771 pre-auth failed; 4776 NTLM credential validation; 4624 logon với Authentication Package (Kerberos/NTLM).
+
+### Bước 1: hiểu luồng Kerberos
+~~~seq
+title: Kerberos lấy ticket và truy cập file share
+actors: User | KDC | File Server
+User -> KDC: AS-REQ: credentials
+KDC --> User: TGT
+User -> KDC: TGS-REQ: SPN cifs/fileserver
+KDC --> User: service ticket
+User -> File Server: request + ticket
+File Server --> User: access granted
+~~~
+Giải thích: (1) User logon, Windows gửi credentials tới KDC (DC) qua AS-REQ; KDC kiểm tra và trả TGT. (2) Khi truy cập \\fileserver\share, client xin service ticket cho SPN cifs/fileserver qua TGS-REQ, kèm TGT; KDC trả service ticket. (3) Client gửi request tới file server kèm ticket; file server kiểm tra ticket (mã hoá bằng key của nó) và cho phép. Ticket thường được cache (klist), tái dùng trong thời hạn; không gửi mật khẩu.
+
+### Bước 2: lỗi giờ, SPN và NTLM fallback
+- **Lệch giờ**: tất cả máy phải sync NTP/chrony/w32time; kiểm tra {{w32tm /query /status}} trên Windows, {{chronyc tracking}} trên Linux, và so sánh với DC/time source. Nếu lệch > ngưỡng (thường 5 phút), Kerberos fail; client có thể rơi NTLM. Sửa giờ, kiểm tra VM/domain hierarchy, snapshot/offline clock; sau đó test klist/access.
+- **SPN trùng/thiếu**: {{setspn -L <account>}} xem SPN của account; {{setspn -X}} tìm duplicate; {{setspn -S <SPN> <account>}} thêm nếu đúng (kiểm tra cú pháp). Dấu hiệu: "target principal name is incorrect", "Kerberos validation failed", không có ticket Kerberos, rơi NTLM. Sai thường: register SPN trên computer account khi service chạy bằng user account (hoặc ngược lại), duplicate SPN, sai host/alias, nhiều name cho một service. Sửa: gỡ duplicate/đăng ký đúng, restart service, test với {{klist}} và {{klist purge}} (xóa ticket cache) để lấy lại.
+- **Khi nào rơi NTLM**: thiếu SPN, SPN sai/duplicate, clock skew, client/app/protocol không hỗ trợ Kerberos, service chạy dưới account không đúng, delegation/constraint issue, hoặc policy/negotiation. Xem 4624 Authentication Package = NTLM, 4776, 4768/4769 (nếu không có 4769 cho service đó, nghi không xin ticket Kerberos); dùng {{klist}} để thấy ticket, {{nltest}} / event logs. Đừng kết luận chỉ từ một event; kiểm tra cả máy/dịch vụ/time.
+
+### Bước 3: audit trước khi hạn chế NTLM
+Thu thập: 4776 (NTLM validation), 4624 (Authentication Package NTLM), 4768/4769 (Kerberos), 4771 (Kerberos pre-auth failed), app logs, inventory app/protocol (SMB, IIS/HTTP, SQL, older client), service accounts, SPNs. Dùng Event Viewer/PowerShell/SIEM; thống kê theo host/account/app/time. Xác định app nào bắt buộc NTLM và vì sao (không hỗ trợ Kerberos, SPN chưa đúng, protocol cũ). Ưu tiên sửa Kerberos cho app quan trọng; NTLMv1 tắt; sau đó thử giới hạn NTLM:
+- GPO/registry "Network security: Restrict NTLM" (outgoing/incoming/server) theo mức, nhưng đọc tài liệu phiên bản và pilot; không nhập giá trị tuỳ tiện.
+- Bật auditing/nhật ký NTLM, alert khi tăng bất thường; có danh sách ngoại lệ và owner.
+- Pilot trên nhóm nhỏ/ô test, theo dõi app/công việc, rollback plan; sau đó mở rộng.
+- Giới hạn NTLM không có nghĩa xóa tất cả; mục tiêu là giảm attack surface (pass-the-hash/relay) và buộc Kerberos/other modern auth nơi có thể.
+
+### Lỗi hay gặp
+1. Coi NTLM là "xấu tuyệt đối" và tắt ngay → app legacy hỏng; phải audit/giải thích.
+2. Chỉ xem 4624, không xem 4776/4768/4769 → không phân biệt được NTLM vs Kerberos vs pre-auth fail.
+3. SPN trùng vì nhiều account/name; không gỡ/duyệt lại → lỗi lặp lại.
+4. Lệch giờ do VM/NTP, sửa một máy nhưng DC/client vẫn lệch → Kerberos vẫn fail.
+5. Kết luận "Kerberos" từ 4769 nhưng service vẫn dùng NTLM cho một host/alias khác → cần theo SPN/host.
+6. Sau khi sửa SPN/giờ, không purge ticket cache/không test lại → vẫn thấy lỗi cũ.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU user báo không mở \\fileserver\share, lỗi "target principal name is incorrect"; một số máy khác OK. Điều tra: {{setspn -X}} tìm duplicate SPN cho cifs/fileserver trên hai account; {{klist}} không có ticket Kerberos; 4624 cho thấy NTLM. Xử lý: gỡ duplicate/đăng ký đúng, restart service, {{klist purge}}, test share; máy hết lỗi. Sau đó phát hiện một VM lệch giờ 12 phút so với DC (hỏng sync), sửa w32tm, kiểm tra lại; Kerberos tăng, NTLM giảm trên host đó. Kết quả: share ổn định, hỗ trợ ticket; thêm check SPN/clock vào change checklist. Nếu không audit trước, tắt NTLM có thể làm hỏng app cũ; vì vậy chỉ giới hạn sau khi biết ai đang dùng.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi sẽ giải thích Kerberos: KDC phát TGT qua AS, client xin service ticket qua TGS cho SPN, service kiểm tra ticket; không gửi mật khẩu. NTLM là challenge-response dựa hash, không ticket, mutual auth yếu hơn, dễ pass-the-hash/relay. Lỗi thường do lệch giờ vượt ngưỡng 5 phút, SPN sai/trùng, hoặc app/client không hỗ trợ Kerberos; tôi kiểm tra w32tm/chrony, setspn -X/-L, klist, event 4768/4769/4776/4624. Lộ trình hạn chế NTLM: audit trước, định vị app/protocol, sửa SPN/giờ, tắt NTLMv1, thử giới hạn theo GPO/registry trên pilot, theo dõi và có rollback; không tắt vội. Tôi cũng nhấn mạnh delegation/relay/signging theo ngữ cảnh.
+
+> Senior tip: Kerberos chỉ mạnh khi SPN, giờ và account khớp; "target principal name is incorrect" thường là dữ liệu cấu hình, không phải mật khẩu. Audit NTLM trước 2–4 tuần để có danh sách app/owner, sau đó siết theo đợt và giữ rollback.
+`,
+  follow: [
+    'AS-REQ/AS-REP và TGS-REQ/TGS-REP khác nhau gì, TGT dùng để làm gì?',
+    'SPN trùng gây lỗi thế nào, và setspn -X/-S dùng ra sao?',
+    'Audit NTLM bằng event 4776/4624/4768/4769/4771 như thế nào và chỉ số nào theo dõi?'
+  ],
+  tags: ['Kerberos', 'NTLM', 'AD', 'SPN', 'ticket', 'authentication']
+},
+{
+  id: 'sysadmin-021',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Bạn cần thiết kế phân quyền cho một hệ thống nội bộ: least privilege, RBAC, mô hình AGDLP, phân biệt share permission và NTFS permission (quyền hiệu lực), quy trình cấp/thu hồi có phê duyệt và review quyền định kỳ. Làm thế nào?',
+  a: `**Tóm tắt:** Phân quyền quyết định danh tính đã xác thực được làm gì; least privilege chỉ cấp tối thiểu cần cho nhiệm vụ. RBAC gom quyền thành role/group, người dùng được gán role; AGDLP (Accounts → Global groups → Domain local groups → Permissions) giảm gán quyền trực tiếp và giữ ACL ổn định. Share permission áp cho truy cập mạng SMB (Read/Change/Full Control), NTFS áp cho object/file/directory; quyền hiệu lực thường là phần giao nhau/giới hạn chặt hơn (share và NTFS; NTFS cũng áp local). Quy trình cấp/thu hồi cần yêu cầu, phê duyệt owner/security, gán nhóm, thời hạn khi cần, thu hồi khi đổi vai trò/nghỉ, review định kỳ và bằng chứng.
+
+### Hiểu nhanh
+RBAC giống "chức danh" trong công ty: "Kế toán" có quyền xem/hạch toán, "Giám đốc" có quyền duyệt; bạn không cấp quyền từng người cho từng file, mà gán vào nhóm chức danh. AGDLP là cách xếp lớp: người dùng (Accounts) vào nhóm global theo phòng/chức vụ; nhóm global được nhúng vào nhóm domain local đại diện cho quyền trên tài nguyên; quyền ACL gán vào nhóm domain local. Nhờ vậy ACL ít thay đổi khi nhân viên thay đổi, và audit dễ: "ai thuộc nhóm nào, nhóm đó có quyền gì". Share vs NTFS giống "cổng vào nhà" (share) và "cửa/kho trong nhà" (NTFS); cần cả hai, và quyền thực tế là chặt hơn trong hai lớp.
+
+### Thuật ngữ (giải thích từ gốc)
+- **Least privilege**: chỉ quyền tối thiểu để làm việc; tạm thời/khẩn cấp thì giới hạn thời gian.
+- **RBAC**: Role-Based Access Control; role là tập quyền, user được gán role/group; có thể ABAC (theo attribute/bối cảnh) bổ sung.
+- **AGDLP**: Accounts (user) → Global groups (theo domain/phòng) → Domain local groups (quyền resource) → Permissions. Trong nhiều domain/forest có thể dùng AGUDLP/AGDLP biến thể; mục tiêu giảm ACL trực tiếp.
+- **Global group**: nhóm theo domain, thành viên thường cùng domain; dùng để gom người dùng/điện thoại.
+- **Domain local group**: nhóm trong domain resource, thường được gán quyền; thành viên có thể gồm global/group từ nhiều domain.
+- **Share permission**: Read/Change/Full Control cho SMB qua mạng; không áp local console (chỉ NTFS áp cả hai); chỉ một mức cho share.
+- **NTFS permission**: Read/Write/Modify/Full Control và các chi tiết; explicit/inherited, allow/deny; áp cho file/folder và cả local.
+- **Effective access**: kết quả share + NTFS, thường là giới hạn chặt hơn; ví dụ share Full Control nhưng NTFS Read → Read; share Read nhưng NTFS Modify → Read. Deny explicit có thể thắng allow theo quy tắc NTFS; đừng dựa vào "chắc chắn" mà hãy dùng Effective Access/access check.
+- **ACL/ACE**: Access Control List/Entry; danh sách quyền cho principal; inherit (kế thừa) và explicit (thường mạnh hơn theo quy tắc).
+- **Access review**: rà soát định kỳ quyền so với kỳ vọng, gỡ thừa/legacy, có người xác nhận (data owner), ghi bằng chứng.
+
+### Bước 1: thiết kế mô hình
+~~~flow
+title: Mô hình AGDLP
+dir: LR
+users[(User)] -> fg[FG-Phong-ban]
+fg -> dl[DL-Quyen-Tai-lieu]
+dl -> perm[ACL resource]
+~~~
+Đặt user vào global group theo phòng/chức vụ; global group nhúng vào domain local group cho resource; ACL gán domain local group. Tránh gán quyền trực tiếp cho user/group lẻ, tránh lồng group quá sâu, và dùng nhóm cho từng phạm vi (file share, app, database). Với nhiều domain/resource, xác định domain resource và global groups tương ứng; dùng nhóm domain local trong domain chứa resource. Với app/DB, RBAC trong ứng dụng có thể khác; vẫn tách "xem/modify/admin" và duyệt thay đổi.
+
+### Bước 2: share vs NTFS và quyền hiệu lực
+- Share permission: Full Control/Change/Read; cho phép/ hạn chế truy cập mạng SMB; không phân biệt file/folder chi tiết; áp cả user/computer? Share ACL dùng account/group.
+- NTFS: Read & Execute, Write, Modify, Full Control; các quyền chi tiết (traverse, list, read data, write data, delete, etc.) tùy cần; explicit/inherited; deny/allow.
+- Quyền hiệu lực: thường tính share trước/giữa với NTFS, lấy mức chặt hơn (intersection); share Full Control + NTFS Read = Read; share Read + NTFS Modify = Read. Local logon không qua share có thể chỉ chịu NTFS (và policy khác), nên đừng giả định share áp local.
+- Deny: NTFS có quy tắc ưu tiên cụ thể (explicit deny thường thắng allow explicit; inherited deny vs allow theo quy tắc); hãy dùng Effective Access hoặc kiểm tra thực tế, không đoán. Tránh Deny lan rộng vì khó hiểu/audit; ưu tiên allow theo nhóm và gỡ thừa.
+- Share + NTFS cần đồng bộ: nếu share cho Change nhưng NTFS Read, người dùng không sửa được; nếu NTFS Full nhưng share Read, họ không đổi qua mạng (nhưng có thể local). Kiểm tra cả hai khi yêu cầu "sửa được".
+
+### Bước 3: quy trình cấp/thu hồi có phê duyệt
+- Request: nêu danh tính, resource, quyền cần, thời gian, mục đích, người chịu trách nhiệm; ưu tiên role/group có sẵn thay vì quyền lẻ.
+- Phê duyệt: resource/data owner + security/compliance theo mức nhạy cảm; phân công nhiệm vụ (requestor không tự duyệt); ghi ticket/ý duyệt.
+- Provision: gán nhóm/domain local, không gán ACL trực tiếp; nếu tạm thời, đặt hạn kết thúc (JIT/workflow) và tự động thu hồi; kiểm tra ít quyền nhất.
+- Revoke/mover: khi đổi vai trò, gỡ nhóm/quyền không còn; khi nghỉ, disable account + gỡ nhóm + thu hồi token/session; audit trail với timestamp/actor/ticket; khi khẩn cấp, break-glass và review sau.
+- Periodic review: theo nhịp (quý/năm) cho nhạy cảm/quyền đặc biệt; so sánh danh sách kỳ vọng vs thực, gỡ stale/orphan, xác nhận với owner; métricas (số quyền trực tiếp, số group lồng, thời gian thu hồi); báo cáo và hành động.
+
+### Lỗi hay gặp
+1. Gán NTFS/share trực tiếp cho từng user → ACL bẩn, khó audit, thay đổi nhân viên gây sai.
+2. Chỉ cấu hình share, quên NTFS (hoặc ngược lại) → không sửa được hoặc quá quyền.
+3. Dùng Deny cho mọi thứ → khó hiểu, có thể chặn nhầm; prefer allow + nhóm, review deny.
+4. Không review → access creep, group lồng sâu, tài khoản cũ vẫn active.
+5. Gán quyền admin/quyền hạn chế cho user hàng ngày; không tách admin/daily.
+6. Thu hồi chưa gỡ nhóm/token/session → account disabled nhưng app/token vẫn dùng.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU thư mục finance có 40 user gán NTFS trực tiếp, không rõ ai cần gì; audit tìm 12 stale/2 quá quyền. Xử lý: tạo FG-Finance (global), DL-Finance-Share (domain local), gán Modify NTFS cho DL-Finance-Share; share Change; chuyển 40 user sang FG-Finance; gỡ ACL trực tiếp; review với owner gỡ 3 stale và hạ 2 xuống Read. Kết quả: ACL gọn, audit nhanh; sau đó thêm review quý và công thức so sánh danh sách group/expected. Bài học: mô hình group/ACL không chỉ "sạch" mà giúp thu hồi khi nghỉ/đổi vai trò và chứng minh least privilege.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi sẽ bắt đầu từ least privilege và RBAC: gom quyền theo role/group, gán người dùng vào nhóm, tránh quyền trực tiếp. AGDLP: user vào global theo phòng, global vào domain local cho resource, ACL gán domain local; với nhiều domain/forest điều chỉnh cho phù hợp. Share permission cho SMB (Read/Change/Full) và NTFS cho object; quyền hiệu lực thường chặt hơn, nên kiểm tra cả hai và dùng Effective Access. Quy trình: request/justification, phê duyệt owner/security, gán nhóm, hạn khi cần, thu hồi khi đổi vai trò/nghỉ, review định kỳ với bằng chứng. Tôi cũng sẽ tách admin/daily và giám sát quyền đặc biệt.
+
+> Senior tip: ACL bẩn thường là hệ quả của "cho nhanh" không có owner; hãy đặt nguyên tắc nhóm + review + thu hồi tự động. Đo lường số quyền trực tiếp và thời gian thu hồi để chứng minh mô hình đang hoạt động, không chỉ vẽ diagram.
+`,
+  follow: [
+    'AGDLP khác AGUDLP/thêm domain thế nào, và khi nào cần nhóm universal?',
+    'Quyền hiệu lực share + NTFS được tính ra sao, và vì sao Deny có thể gây bất ngờ?',
+    'Thiết kế access review cho quyền đặc biệt/service account như thế nào để có bằng chứng?'
+  ],
+  tags: ['authorization', 'least privilege', 'RBAC', 'AGDLP', 'NTFS', 'share permissions', 'access review']
+},
+{
+  id: 'sysadmin-022',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Nhân viên nghỉ việc: bạn cần checklist thu hồi quyền (AD, email, VPN, SaaS, MFA, thiết bị, mật khẩu dùng chung) và tự động hoá bằng PowerShell theo dữ liệu HR, có bằng chứng audit. Thiết kế quy trình/script?',
+  a: `**Tóm tắt:** Offboarding là vòng đời định danh (joiner-mover-leaver): khi nhân viên nghỉ, phải vô hiệu hóa/ thu hồi quyền theo thứ tự an toàn, giữ dữ liệu theo policy, xoay secrets dùng chung, thu hồi thiết bị/MFA/tokens, và có bằng chứng audit. Quy trình: HR/manager trigger → xác định accounts/apps/devices → disable/revoke AD và SaaS (qua SSO/SCIM nếu có) → reset password/revoke sessions/tokens → gỡ nhóm/license/email/VPN → thu hồi MFA/device → xoay shared secrets/keys → bàn giao dữ liệu theo policy → kiểm tra đăng nhập không thể → ghi log/ticket/before-after. Tự động hoá: HR system of record → feed/API → PowerShell (AD/Exchange/Graph/SaaS APIs) → log/alert/approval; idempotent, dry-run, least-privilege service account, chạy theo lịch/sự kiện, xử lý lỗi và ngoại lệ; không xoá ngay nếu có legal hold.
+
+### Hiểu nhanh
+Hãy tưởng tượng nhân viên mang "chìa khóa" nhiều nơi: thẻ cửa (badge), laptop, email, VPN, app SaaS, MFA. Nghỉ việc phải thu hồi mọi chìa khóa và giữ lại dữ liệu cần thiết (như thu hồi thẻ nhưng vẫn lấy tài liệu). Nếu chỉ tắt AD, app SaaS dùng account riêng/token vẫn có thể vào; nếu xoá mailbox ngay, mất dữ liệu/legal. Vì vậy cần checklist theo lớp: identity (AD), communication (email/Teams), remote (VPN), application (SaaS), strong authentication (MFA/tokens), device, shared secrets, physical. Automation giống "công việc lặp lại có quy trình": HR cho biết ai/ngày; script làm theo thứ tự, ghi log, và dừng/alert khi lỗi để không bỏ sót.
+
+### Thuật ngữ (giải thích từ gốc)
+- **JML**: Joiner-Mover-Leaver; quy trình life-cycle identity. **Provision/deprovision**: tạo/cho quyền và thu hồi/ vô hiệu hóa.
+- **SSO**: Single Sign-On; một lần đăng nhập, app dựa trên token/Entra. **SCIM**: hệ thống tự đồng bộ user/group từ hệ thống nguồn (HR/IdP) sang app; giúp deprovision qua app.
+- **Token/refresh token**: credential tạm thời cho app/session; sau password/disable, cần revoke/revoke sessions để token cũ không dùng tiếp (nếu app/IdP hỗ trợ).
+- **MFA**: nhiều yếu tố; thu hồi method/device/registered authenticator; revoke sessions.
+- **Conditional Access**: policy Entra theo app/device/location/risk; có thể chặn sign-in, yêu cầu compliant device/MFA.
+- **Legal hold**: giữ dữ liệu/mailbox theo quy định; không xoá ngay; export/retention theo policy.
+- **gMSA**: service account quản lý mật khẩu; dùng cho automation/integration thay vì mật khẩu user lưu cứng.
+- **Idempotent**: chạy nhiều lần vẫn cùng kết quả (không tạo lỗi/trùng). **Dry-run**: chạy mô phỏng, in hành động không thực hiện.
+
+### Bước 1: checklist leaver theo lớp (thứ tự an toàn)
+1. Trigger/approval: HR/manager xác nhận ngày nghỉ, vai trò, dữ liệu/legal hold; phân công owner; theo dõi SLA (ví dụ ngay khi hiệu lực).
+2. Identity AD: disable account (hoặc blocked sign-in), move to disabled OU, reset password (nếu cần), remove from privileged/app groups (giữ nhóm cần cho email/legal?), revoke sessions/tokens, update manager/delegation; không xoá ngay nếu retention.
+3. Email/collaboration: disable mailbox sign-in (hoặc block), chuyển/forward theo policy (cẩn thận privacy), remove from Teams/SharePoint/SharePoint site permissions, license/release sau khi giữ data; mailbox giữ cho legal/successor.
+4. Remote/VPN: disable VPN account/certificate, revoke certificate/tokens, remove from VPN groups; check remote desktop/SSH keys if any.
+5. SaaS: deprovision via SSO/SCIM/API; disable account, revoke sessions/tokens, remove from apps/roles; third-party apps with direct credentials (not SSO) cần riêng.
+6. MFA/devices: revoke MFA methods/registered devices, remove authenticator; wipe/return corporate device, revoke device certificates/tokens; disable VPN/email profile on phone.
+7. Shared secrets/keys: rotate Wi-Fi/VPN/service accounts/API keys/certificates shared with leaver; rotate passwords for shared accounts they knew; review integrations/apps using their credentials.
+8. Data/physical: transfer mailbox/files per policy, export/legal hold, return laptop/phone/badge/keys, disable badge/physical access, wipe device, document.
+9. Verify: test sign-in should fail; check AD disabled, login logs, SaaS/SCIM status, token revocation; remove from distribution/roles; confirm no residual access; close ticket with evidence.
+10. Documentation/retention: ticket ID, timestamps, actor, before/after, approvals, exceptions; retain per policy; report missed/dead-letter.
+
+### Bước 2: tự động hoá bằng PowerShell theo HR data
+Design: HR system of record (CSV/API/HR platform) with employee ID, account/sam, termination date, manager, data owner, legal flag. Daily/rare job: filter accounts whose termination date reached and status still active; for each, run steps in order, log to CSV/SIEM, continue or stop on error depending on policy; idempotent checks (account exists, disabled?); dry-run first; approval/exception workflow; run as least-privilege service account (not Domain Admin), use delegated AD/Exchange/Graph permissions; schedule and alerting; test with dummy accounts; rollback plan (re-enable with approval) and manual override.
+~~~text
+# Ví dụ khung (điền tham số, không chạy thô trên production):
+Import-Csv .\leavers.csv | ForEach-Object {
+  $sam = $_.SamAccountName
+  $u = Get-ADUser -Identity $sam -ErrorAction SilentlyContinue
+  if (-not $u) { continue }
+  if ($u.Enabled) {
+    Disable-ADAccount -Identity $sam
+    Move-ADObject -Identity $u.DistinguishedName -TargetPath 'OU=Disabled,DC=hucau,DC=local'
+    # Gỡ nhóm ứng dụng cụ thể, không xóa domain group mặc định nếu chưa xác nhận
+    # Revoke sessions/tokens bằng Graph/Exchange theo chính sách
+    # Export evidence before/after
+  }
+}
+~~~
+Lưu ý: script minh hoạ; trên production cần xử lý lỗi, log, approva, không xóa dữ liệu, và dùng cmdlet/phiên bản đúng (ActiveDirectory/Exchange/Graph). Với SaaS/SSO, dùng API/SCIM/IdP deprovision; PowerShell có thể gọi REST/Graph, nhưng không nhồi mọi thứ vào một script. Nếu HR data không đáng tin, dùng approval/verification; không tự động xoá khi thiếu dữ liệu.
+
+### Bước 3: onboarding (ngược lại) và move
+Onboarding: create account/UPN, groups/licenses, MFA, manager/delegation, VPN/SaaS, device; verify. Mover: review access change, remove old, add new, time-bound; không copy quyền toàn bộ. Dùng cùng pipeline/log để so sánh JML. Audit evidence: HR ticket, timestamp, actor, commands/actions, before/after, approval, results, exceptions; lưu theo retention; SIEM/search.
+
+### Lỗi hay gặp
+1. Chỉ disable AD, quên SaaS/VPN/MFA/token → vẫn vào bằng app/token.
+2. Xoá mailbox/device/data ngay khi chưa legal hold/bàn giao → mất dữ liệu.
+3. Không revoke sessions/tokens → token cũ còn hiệu lực.
+4. Dùng account admin/người dùng cho script → rủi ro; dùng least privilege/gMSA.
+5. Script chạy trùng/ít idempotent → lỗi/trùng log/ghi đè; cần dry-run và check trạng thái.
+6. Không có bằng chứng/approval → khó audit/đối chiếu.
+7. Chờ hết ngày nghỉ quá lâu hoặc tự động quá sớm (nghỉ chưa hiệu lực) → dùng ngày hiệu lực/HR approval.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU offboarding thủ công 1–2 giờ/người; một SaaS/VPN vẫn còn truy cập sau khi nghỉ, audit phát hiện. Xử lý: dựng feed HR + script AD/Exchange/Graph/SCIM (dry-run), checklist MFA/device/shared secrets, log/ticket; pilot với nhóm nhỏ, sau đó mở rộng. Kết quả: thời gian thu hồi giảm còn ~15 phút/người (trừ ngoại lệ), phát hiện 3 tài khoản orphan/2 token cũ, thêm cảnh báo khi HR/IT lệch; audit có before/after/approval. Bài học: automation phải có kiểm soát (approval, legal hold, dry-run, alert), không chỉ "script xoá".
+
+### Trả lời mẫu khi phỏng vấn
+Tôi sẽ dùng JML: HR/manager trigger với ngày hiệu lực, xác định accounts/apps/devices/legal hold, rồi disable AD, reset/revoke tokens, gỡ nhóm/license, email/Teams, VPN, SaaS qua SSO/SCIM, revoke MFA/device, thu hồi thiết bị/badge, xoay shared secrets/keys, bàn giao dữ liệu theo policy, kiểm tra đăng nhập thất bại, và ghi bằng chứng. Tự động hoá: HR feed → PowerShell/API với dry-run, idempotent, least-privilege service account, log/alert/approval, xử lý lỗi/ngoại lệ; không xoá ngay nếu legal hold. Tôi sẽ test với dummy và có rollback/manual override; onboarding/move dùng pipeline tương tự.
+
+> Senior tip: Offboarding hay thất bại ở chỗ "còn access rời rạc" (SaaS trực tiếp, token, key, shared password), không chỉ AD. Hãy đo số tài khoản/token/secrets còn sau leaver và đặt SLA; automation phải có kiểm soát và bằng chứng, không phải chỉ một script xoá.
+`,
+  follow: [
+    'JML và SSO/SCIM giúp deprovision thế nào, giới hạn của SCIM là gì?',
+    'Vì sao cần revoke refresh tokens/sessions sau disable/reset, và làm sao kiểm tra?',
+    'Làm sao thiết kế audit evidence cho offboarding (before/after, approval, retention) mà không lộ dữ liệu nhạy cảm?'
+  ],
+  tags: ['offboarding', 'identity lifecycle', 'PowerShell', 'AD', 'SSO', 'SCIM', 'MFA', 'audit']
+},
+{
+  id: 'sysadmin-023',
+  topic: 'sysadmin',
+  level: 'lead',
+  q: 'Bạn cần thiết kế mô hình tài khoản đặc quyền cho doanh nghiệp: tiered admin model (tier 0/1/2), Windows LAPS, break-glass, PAM (JIT, ghi phiên), tách tài khoản admin khỏi tài khoản dùng hằng ngày. Làm thế nào?',
+  a: `**Tóm tắt:** Tài khoản đặc quyền là mục tiêu cao nhất vì nó có thể kiểm soát nhiều hệ thống; mô hình tiered admin tách admin theo phạm vi (tier 0: AD/forest/DC/PKI/CA; tier 1: server/app; tier 2: workstation/user) và tách tài khoản admin khỏi tài khoản dùng hằng ngày. Mỗi tier chỉ dùng credential/đăng nhập trong phạm vi phù hợp (tier 0 trên PAW/DC, tier 1 trên tier 1, tier 2 cho người dùng thường), không dùng domain admin ở máy tính cá nhân. LAPS tự quản lý/rotate mật khẩu local admin; break-glass là tài khoản khẩn cấp có kiểm soát/giám sát; PAM cung cấp vault, elevation chỉ định (JIT), phê duyệt, thời hạn, ghi phiên và tách nhiệm vụ. Mục tiêu: compromise một máy/user không dẫn thẳng tới AD/forest.
+
+### Hiểu nhanh
+Hãy tưởng tượng một tòa nhà: tier 0 là "tủ điện căn cứ" (AD/DC/PKI), tier 1 là "tầng server/service", tier 2 là "tầng nhân viên". Chìa khóa quản lý tầng 0 không nên cầm ở tầng 2; nếu một nhân viên lừa lấy chìa khóa, họ không mở được tủ điện cấp cao. Admin account là thẻ quản lý, user account là thẻ làm việc thường; dùng chung/thuộc nhau tạo rủi ro. LAPS là "đồng hồ tự đổi mật khẩu cho chìa khóa local"; break-glass là "chìa khóa khẩn cấp trong ca" có camera/ghi log; PAM là "mượn chìa khóa có phê duyệt, hẹn giờ, camera".
+
+### Thuật ngữ (giải thích từ gốc)
+- **Privileged access management (PAM)**: hệ thống quản lý secret/tài khoản đặc quyền, vault, checkout, phê duyệt, thời hạn, ghi phiên, rotation.
+- **Just-in-time (JIT)**: cấp quyền/admin chỉ khi cần, trong thời gian ngắn, có phê duyệt; giảm standing access (quyền luôn có).
+- **PAW (Privileged Access Workstation)**: máy chuyên dụng/cách ly cho việc admin, ít app/người dùng, hardened; dùng để đăng nhập hệ thống đặc quyền.
+- **Tiered administration**: chia admin theo tier/scope; hạn chế lan truyền credential từ tier thấp lên cao.
+- **LAPS**: Local Administrator Password Solution; tự sinh/rotate mật khẩu local admin, lưu/lấy có kiểm soát. Có LAPS cũ (MSI/GPO) và Windows LAPS tích hợp (tính năng/namings theo phiên bản; kiểm tra tài liệu hiện hành).
+- **Break-glass**: tài khoản khẩn cấp để không khóa vào hệ thống khi IdP/AD/PAM lỗi; thường 2 tài khoản, mật khẩu dài/ngẫu nhiên, lưu an toàn, giới hạn đăng nhập, giám sát, test định kỳ.
+- **Standing access**: quyền/admin luôn sẵn; JIT là phản biện. **Session recording**: ghi phiên/lệnh để audit; **vault**: chỗ lưu secret đã mã hoá; **separation of duties**: người cấp/quản lý/người dùng tách.
+- **Credential Guard/Protected Users**: các cơ chế bảo vệ credential/cấu hình đăng nhập (theo phiên bản/khung); dùng như lớp bổ sung, không thay thế thiết kế tier.
+
+### Bước 1: inventory và phân loại
+Liệt kê tài khoản/group/role đặc quyền: domain/enterprise/schema admin, DC admin, server admin, app admin, cloud admin (ví dụ Entra Global Admin, role M365), local admin, service accounts, shared accounts, break-glass. Gắn tier theo hệ thống/scope, dữ liệu, mức ảnh hưởng; xác định owner, số lượng, cách dùng (daily/jit/emergency), credential hiện tại. Ưu tiên giảm số lượng standing admin, tách admin/daily, xóa account/group thừa, dùng group thay vì account cá nhân nếu phù hợp (nhưng admin thường cần account riêng để audit). Lập bảng: account, tier, system, purpose, approval, rotation, monitoring.
+
+### Bước 2: thiết kế tier và tài khoản
+- Tier 0: AD forest/domain, DC, CA/PKI, cấp quyền AD; chỉ admin tier 0 trên PAW/DC/console được duyệt; không đăng nhập tier 0 từ workstation tier 2; hạn chế số account; logging/alert mạnh.
+- Tier 1: server/app/admin; admin tier 1 trên PAW/tier 1; không dùng account tier 0 để quản lý server (trừ khi chính sách đặc biệt và có giám sát).
+- Tier 2: workstation/user; user account hàng ngày, local admin chỉ khi cần (và LAPS), không domain admin; admin tier 2 nếu cần.
+- Tách admin account (dedicated, tên rõ, không dùng cho email/office) và user account; không shared admin; nếu buộc dùng shared, có kiểm soát/audit và hạn chế.
+- Logon/location restrictions: chỉ cho admin account đăng nhập trên PAW/tier phù hợp; RDP/jump host; firewall; no direct DC RDP from user PC; MFA cho admin (và CA), conditional access.
+- Dùng LAPS cho local admin; remove unnecessary local admin; admin account per tier/task; review membership; least privilege; emergency accounts riêng.
+- Bảng tier | hệ thống | admin account | nơi đăng nhập | ghi chú.
+
+### Bước 3: LAPS
+- Mục tiêu: local admin password khác nhau, ngẫu nhiên, rotate định kỳ, chỉ người có quyền retrieve xem; giảm pass-the-hash/local admin reuse.
+- Legacy LAPS: bộ công cụ/GPO, lưu password trong AD/Entra tùy cấu hình; Windows LAPS tích hợp sẵn trên các bản hiện hành (kiểm tra phiên bản/chính sách); cấu hình qua GPO/Intune, scope, rotation schedule, retrieval authorization, audit.
+- Triển khai: pilot, xác định local admin account/scope, test retrieve/rotation, monitor failures, integrate with PAM/SIEM nếu cần; không dùng chung password; đảm bảo recovery/escape plan nếu LAPS lỗi; kiểm tra bản Windows/phiên bản và tài liệu.
+- Lưu ý: LAPS giải quyết local admin, không thay thế tier 0/PAM/AD protection; local admin trên DC cần cân nhắc đặc biệt (không dùng local admin thay cho domain admin).
+
+### Bước 4: break-glass và PAM
+- Break-glass: 2 tài khoản (cloud/on-prem theo hệ thống), mật khẩu dài/ngẫu nhiên, lưu physical safe/secret manager, hạn chế đăng nhập (chỉ PAW/console/trusted network), bật alert/ghi log, test định kỳ, không dùng daily, có quy trình khôi phục nếu lockout; cân nhắc exclusion từ CA/MFA nhưng phải bù bằng kiểm soát mạnh/monitoring (đừng để tài khoản vô danh/tấn công được).
+- PAM: vault secrets, checkout yêu cầu/phê duyệt, JIT/time-bound, session recording/isolation, rotation, separation of duties; Entra PIM cho cloud admin role (eligible/active, phê duyệt, MFA, thời hạn) nếu dùng; on-prem PAM cho AD/server; tích hợp AD/Entra, SIEM; không để admin standing; audit/alert.
+- PAW/hardening: máy admin ít phần mềm, updated, no internet/email unless allowed, Credential Guard/Protected Users nếu phù hợp, separate management network; kiểm tra theo mô hình tổ chức.
+
+### Lỗi hay gặp
+1. Domain/enterprise admin trên workstation/user daily → compromise endpoint lan sang AD.
+2. Shared admin account, không audit/tách user → không biết ai làm.
+3. LAPS không rotate/retrieval không kiểm soát, hoặc local admin giống nhau → giảm lợi ích.
+4. Break-glass không test/được dùng daily, hoặc mật khẩu lưu công khai → rủi ro khóa vào hoặc rò rỉ.
+5. PAM standing access/JIT không có thời hạn/ghi phiên → không giảm rủi ro.
+6. Không có PAW/segmentation, admin login từ mạng nhiễm mật.
+7. Chỉ tập trung AD, bỏ cloud admin/Entra roles → rò rỉ qua cloud.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU có ~300 domain admin/account admin, contractor dùng admin hằng ngày, local admin giống nhau trên nhiều máy; audit/compliance lo ngại. Xử lý: inventory/tiering, giảm standing admin, tách admin/daily, LAPS cho local admin, 2 break-glass có lưu/giám sát/test, PAM JIT + ghi phiên cho admin/server, PAW cho tier 0/1; pilot group, sau đó mở rộng. Kết quả: giảm đáng kể số admin standing, local admin random/rotate, log/alert tăng, thời gian cấp quyền JIT có phê duyệt; có vài ngoại lệ được đánh giá. Bài học: tiering là quá trình dữ liệu/quy trình, không chỉ mua PAM; cần owner, review, đo lường và xử lý legacy.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi sẽ inventory tài khoản/role đặc quyền, phân tier: tier 0 AD/forest/DC/PKI/CA, tier 1 server/app, tier 2 workstation/user; tách admin account khỏi daily account, hạn chế standing admin, dùng group/least privilege và logon/location restriction. LAPS tự sinh/rotate local admin, retrieval có kiểm soát; break-glass 2 tài khoản khẩn cấp lưu an toàn, giới hạn đăng nhập, giám sát/test; PAM vault/JIT/phê duyệt/thời hạn/ghi phiên, PIM cho cloud nếu phù hợp, PAW cho admin. Tôi sẽ đo số admin standing, thời gian JIT, alert, và có rollback/ngoại lệ. Tôi cũng nhấn mạnh bảo vệ cloud admin/Entra, không chỉ AD.
+
+> Senior tip: Tiering chỉ có nghĩa nếu credential và logon được "đóng kín" theo tier; nếu admin vẫn login từ máy user, mô hình chỉ là nhãn. Đo số tài khoản admin trên máy sai cấp và số standing admin; đó là chỉ số hành động.
+`,
+  follow: [
+    'Tier 0/1/2 khác nhau thế nào, và admin account nào được đăng nhập ở đâu?',
+    'LAPS cũ vs Windows LAPS khác gì, và cần kiểm tra gì trước khi triển khai?',
+    'Break-glass và JIT/PAM bổ sung nhau ra sao, rủi ro của exclusion MFA/CA là gì?'
+  ],
+  tags: ['privileged access', 'tier 0 1 2', 'LAPS', 'break-glass', 'PAM', 'JIT', 'security']
+},
+{
+  id: 'sysadmin-024',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Doanh nghiệp có AD on-prem và Microsoft 365/Entra ID. Bạn giải thích hybrid identity: Entra Connect Sync, PHS vs PTA vs federation, SSO, MFA, Conditional Access, và rủi ro khi sync lỗi. Làm thế nào triển khai và giám sát?',
+  a: `**Tóm tắt:** Hybrid identity giữ AD on-prem làm nguồn sự thật cho identity on-prem và đồng bộ sang Microsoft Entra ID (trước là Azure AD) qua Microsoft Entra Connect Sync (hoặc Cloud Sync). Xác thực cloud có thể là PHS (password hash sync), PTA (pass-through authentication bằng agent on-prem) hoặc federation (AD FS/third-party phát token); user đăng nhập một lần dùng SSO cho cloud app, MFA và Conditional Access thêm policy. Sync lỗi có thể làm new/changed object không lên cloud, password/attribute không đồng bộ, duplicate/soft-match, và trên PTA/federation outage thì cloud sign-in có thể lỗi; cần monitor connector/agent/health, staging, alert và kế hoạch rollback. Thường PHS/PTA được ưu tiên hơn federation vì ít thành phần/cert, nhưng lựa chọn tuỳ yêu cầu tuân thủ/legacy.
+
+### Hiểu nhanh
+Hãy tưởng tượng AD on-prem là "nhà máy đăng ký" của công ty, Entra Connect là "cầu nối" sang Entra ID (quầy dịch vụ cloud), và Entra ID là "quầy phát thẻ" cho app cloud. PHS: nhà máy gửi một bản hash mật khẩu sang cloud (không plaintext), cloud xác thực trực tiếp; PTA: cloud hỏi agent trên nhà máy để kiểm tra mật khẩu, cloud không lưu hash; federation: có một "ngân hàng phát token" (AD FS/third-party) và cloud tin token đó. SSO: một lần đăng nhập, app nhận token/thông tin, không hỏi lại. MFA/Conditional Access là "cửa kiểm soát" theo yếu tố/người/device/vị trí/risk.
+
+### Thuật ngữ (giải thích từ gốc)
+- **Entra ID**: nền tảng identity cloud (Microsoft 365/Entra); **Entra Connect Sync**: công cụ đồng bộ on-prem → cloud; **Cloud Sync**: phương pháp đồng bộ nhẹ, có thể cloud-first, tuỳ yêu cầu.
+- **PHS (Password Hash Sync)**: đồng bộ hash mật khẩu (đã hash/bảo vệ, không plaintext) sang cloud; cloud xác thực password. **PTA (Pass-through Authentication)**: agent on-prem nhận credential và xác thực với AD; cloud không lưu hash. **Federation**: AD FS/third-party phát security token; Entra tin token; nhiều thành phần/cert.
+- **SSO**: Single Sign-On; **Seamless SSO**: tự đăng nhập cho device/domain-joined trong một số kịch bản (tùy cấu hình), không phải thay CA/MFA.
+- **UPN/source anchor/immutable ID**: định danh ổn định để khớp user giữa on-prem/cloud; **soft match/duplicate**: khớp theo UPN/email và xử lý trùng; cần hiểu trước khi sync.
+- **Writeback**: ghi đáp án từ cloud về on-prem (ví dụ password writeback cho self-service reset, group/device writeback tuỳ cấu hình); không phải mọi thuộc tính đều writeback.
+- **Sync cycle**: khoảng 30 phút mặc định (có thể thay đổi); **staging mode**: server đồng bộ chờ, dùng cho upgrade/test; **connector/agent**: thành phần đồng bộ/xác thực; **Conditional Access**: policy Entra theo app/device/location/risk/yếu tố; **MFA**: nhiều yếu tố.
+- **Break-glass**: tài khoản khẩn cấp cloud/on-prem, có kiểm soát/giám sát, tránh bị CA/MFA khóa.
+
+### Bước 1: thiết kế hybrid identity
+Xác định nguồn sự thật, UPN/routing, phạm vi sync (OU/filter), thuộc tính, cấp license, MFA/CA, break-glass, pilot. So sánh PHS/PTA/federation (bảng):
+| Phương pháp | Cách hoạt động | Ưu | Nhược/rủi ro |
+|---|---|---|---|
+| PHS | Hash mật khẩu sync, cloud xác thực | Đơn giản, bền, không cần agent cho auth; password change sync | Cloud giữ hash (bảo vệ), phụ thuộc sync; on-prem outage không chặn cloud auth (PHS) |
+| PTA | Agent on-prem xác thực, cloud hỏi agent | Không lưu hash cloud, latency thấp | Phụ thuộc agent/outbound; outage agent có thể chặn cloud auth; cần nhiều agent |
+| Federation | AD FS/third-party phát token, Entra tin | Kiểm soát on-prem mạnh, tuỳ yêu cầu | Nhiều thành phần/cert, phức tạp; outage có thể chặn cloud auth; bảo trì cert |
+Với đa số doanh nghiệp hiện đại, PHS hoặc PTA thường phù hợp hơn federation trừ khi bắt buộc tuân thủ/legacy. Xem xét Cloud Sync nếu phù hợp; không chạy hai connector active cùng lúc; staging mode cho upgrade.
+
+### Bước 2: triển khai và đồng bộ
+- Chuẩn bị: tài khoản sync/connector least privilege, service account, network/outbound, thời gian, DNS, TLS, license, thiết kế UPN/source anchor; kiểm tra duplicate/soft match trước; backup/export cấu hình.
+- Cài đặt/Connect: chọn auth method, scoping/OU/filter, sync cycle, writeback nếu cần (SSPR password writeback, group/device theo nhu cầu), staging mode nếu upgrade; test với nhóm nhỏ/OU pilot; kiểm tra object count/attribute/errors.
+- Đồng bộ: sync cycle, monitor errors, quarantine/soft match, hành vi disabled/deleted, group/license; không sửa trực tiếp cloud nếu AD là source of truth trừ khi có chính sách; tránh duplicate account/UPN conflict.
+- SSO/MFA/CA: SSO cho app cloud; on-prem app dùng Kerberos/Windows auth; Seamless SSO tuỳ cấu hình; MFA per user/CA; CA yêu cầu MFA/compliant device/trusted location/app/risk; break-glass exclusion có kiểm soát; báo cáo/cảnh báo.
+- Giám sát: connector/agent status, sync errors/delay, Entra Connect Health/SIEM, alert khi sync dừng/lệch, độ trễ, lỗi attribute, quota/quyền; test định kỳ; document/runbook; backup/export; kế hoạch rollback/migration (Cloud Sync).
+
+### Bước 3: rủi ro khi sync lỗi
+- Sync dừng: new hires/changes không lên cloud; tài khoản on-prem mới không có license/app; disabled/removed on-prem có thể chưa bị vô hiệu hóa cloud (tuỳ thiết kế/hành vi); password/attribute không đồng bộ.
+- PHS: nếu sync dừng, cloud có thể vẫn dùng hash cuối cùng; password change on-prem có thể không lên cloud; existing cloud auth có thể tiếp tục với credential cũ — không đồng nghĩa an toàn.
+- PTA/federation: agent/server outage có thể chặn cloud sign-in (không có fallback ngầm cho mọi trường hợp); cần nhiều agent/HA như thể lệ; federation cert/CA lỗi nghiêm trọng.
+- Duplicate/soft match/attribute conflict: có thể tạo account trùng, gán quyền nhầm, UPN lỗi; xử lý có quy trình, không xóa vội.
+- Giải pháp: monitor/alert, staging, test, runbook, backup, least privilege, review sync errors, định kỳ kiểm tra sample, có kế hoạch khôi phục/migration; đừng để sync lỗi im lặng.
+
+### Lỗi hay gặp
+1. Chọn federation không cần thiết → phức tạp/cert/legacy; hoặc chọn PTA mà không có agent/HA.
+2. Không xử lý duplicate/soft match/UPN trước khi sync → account lỗi/quyền sai.
+3. Sync lỗi không alert → phát hiện muộn, onboarding/offboarding chậm.
+4. Sửa trực tiếp cloud/UPN gây conflict; không theo source of truth.
+5. Quên break-glass/CA exclusion đúng cách → khóa vào hệ thống khi IdP lỗi.
+6. Không staging/upgrade, hoặc chạy hai connector active.
+7. Coi SSO là thay thế MFA/CA; cần policy riêng.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU mới tuyển nhưng không vào được M365; một số password change on-prem không phản ánh trên cloud; sync report có lỗi/độ trễ. Điều tra: connector/agent status, sync error (quyền/attribute/duplicate), staging/UPN; phát hiện service account permission/attribute lỗi và một duplicate/soft-match. Xử lý: sửa quyền/attribute, xử lý duplicate theo quy trình, chạy sync/test, kiểm tra license/group; dùng staging cho upgrade và thêm alert sync delay. Kết quả: onboarding trở lại, password sync ổn định, monitor cảnh báo sớm; có tài liệu runbook. Bài học: sync lỗi thường do dữ liệu/quyền, không chỉ mạng; cần đo lường/alert và quy trình duplicate.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi sẽ xác định nguồn sự thật, UPN/source anchor, phạm vi sync, rồi chọn PHS/PTA/federation theo yêu cầu; PHS đơn giản/bền, PTA không lưu hash cloud nhưng phụ thuộc agent/HA, federation phức tạp hơn. Entra Connect Sync đồng bộ user/group/attribute; SSO cho app cloud, on-prem app dùng Kerberos/Windows auth; MFA/Conditional Access theo yếu tố/device/location/risk, có break-glass. Triển khai: chuẩn bị/least privilege, scoping, pilot/staging, monitor connector/agent/sync errors/health, alert/rollback. Sync lỗi có thể làm mới/changed object không lên cloud, password/attribute lệch, duplicate; PTA/federation outage có thể chặn cloud sign-in; cần alert/staging/runbook/migration.
+
+> Senior tip: Hybrid identity là hệ thống liên tục, không phải "cài một lần"; sync lỗi im lặng gây onboarding/offboarding sai. Đo độ trễ/lỗi/đếm object, test định kỳ, và giữ break-glass có kiểm soát; lựa chọn auth method theo rủi ro/tuân thủ, không theo trend.
+`,
+  follow: [
+    'PHS, PTA và federation khác nhau thế nào, và khi nào chọn mỗi cái?',
+    'Entra Connect Sync staging mode và Cloud Sync dùng khi nào, khác gì?',
+    'Sync lỗi gây ra các loại rủi ro nào, và cách monitor/alert/rollback?'
+  ],
+  tags: ['hybrid identity', 'Entra Connect', 'PHS', 'PTA', 'federation', 'SSO', 'Conditional Access']
+},
 );

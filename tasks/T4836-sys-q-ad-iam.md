@@ -1,6 +1,6 @@
 # T4836 — 8 câu sysadmin (Windows Server, AD, IAM) vào q-sysadmin.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-sysadmin.js`
 After: T4835
@@ -34,3 +34,8 @@ Mỗi câu theo AGENTS.md mục 4–6: `q` kiểu phỏng vấn thật (tình hu
 Xong: sửa dòng `Status:` thành `Status: DONE`, Notes ghi id đã thêm + góc đã đổi (nếu có).
 
 ## Notes
+Đã thêm sysadmin-017 → sysadmin-024 (8 câu) vào `js/data/q-sysadmin.js`; id nối tiếp sau sysadmin-016, không sửa mục cũ.
+Góc: 017 AD/FSMO (domain/forest/OU/group scope, transfer vs seize, metadata cleanup); 018 GPO (LSDOU, Enforced/Block, security/WMI filter, loopback, gpresult/gpupdate/Event Viewer); 019 lockout lặp lại (4740/4625, logon type, credential cũ, gMSA, chính sách); 020 Kerberos vs NTLM (AS/TGS, SPN, clock skew 5 phút, fallback, lộ trình audit/giới hạn NTLM); 021 phân quyền (least privilege/RBAC/AGDLP, share vs NTFS/effective access, phê duyệt/review); 022 offboarding (checklist AD/email/VPN/SaaS/MFA/device/shared secret, PowerShell theo HR, audit evidence); 023 privileged (tier 0/1/2, LAPS, break-glass, PAM/JIT/ghi phiên, tách admin/daily); 024 hybrid identity (Entra Connect, PHS/PTA/federation, SSO/MFA/Conditional Access, rủi ro sync lỗi).
+Đáp án viết chi tiết giải thích từ gốc (khoảng 7.000–12.400 ký tự/câu, dài hơn khoảng 5000 để phù hợp yêu cầu hướng dẫn người mới; không dùng backtick/`${` trong template literal; có ~~~flow/~~~seq hợp lệ).
+Kiểm tra: `node --check js/data/q-sysadmin.js`, `node scripts/build-light-index.js`, `node scripts/validate.js` → `OK — không có lỗi.`, `node scripts/check-owned.js tasks/T4836-sys-q-ad-iam.md` → `check-owned: OK`. Không commit/kill theo tên/mở trình duyệt.
+Reviewed-by: opencode (T4836R)
