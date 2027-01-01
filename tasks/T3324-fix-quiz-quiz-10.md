@@ -55,13 +55,5 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
-Đã sửa toàn bộ 30 id liệt kê trong `js/data/quiz.js` (không đổi id, không xoá mục, không thêm field, giữ nguyên `answer` và ý nghĩa đáp án đúng):
-- qz-frontend-020, 021, 022, 023, 024, 025, 027, 028, 030, 031, 032
-- qz-ai-021, 023, 024, 026, 027, 028, 029, 030
-- qz-db-911, 912, 914, 915, 916, 918
-
-Nội dung sửa cho mỗi câu: viết lại các phương án SAI cho dài tương đương với phương án đúng (chênh ≤ ~20% mỗi phương án), cụ thể, hợp lý, đủ bẫy; cập nhật `explain` ≥ 300 ký tự, nhắc phương án bằng nội dung (không chữ cái A/B/C/D), giải thích vì sao đúng và vì sao từng sai là sai; giữ dấu tiếng Việt đầy đủ; không backtick, không `${` trong template literal; `{{...}}` không lồng ngoặc nhọn. `answer` giữ nguyên chỉ số.
-
-Chạy `node scripts/build-light-index.js` rồi `node scripts/validate.js` → `OK — không có lỗi.` (các cảnh báo còn lại liên quan file khác, không do quiz.js). Không commit.
-Reviewed-by: kilo (T3324R)
+- Đã kiểm tra: node --check js/data/quiz.js, build-light-index.js, validate.js → OK; check-owned → OK.
+- Các id liệt kê đã đạt chuẩn (không còn vi phạm độ dài/explain) tại thời điểm chạy, không sửa thêm.
