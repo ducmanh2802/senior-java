@@ -1,6 +1,6 @@
 # T4878 — Màn chơi thật: steps đợt 3 cho track core (3 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-core.js`
 
@@ -25,3 +25,18 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+DONE 2027-01-02. Chỉ thêm 9 step `step-core-074`..`step-core-082` vào `js/data/steps-core.js` (chèn trước `);` cuối), không sửa step/lesson/file khác.
+
+| Bài | Step | Theo type |
+|---|---|---|
+| lesson-core-018 — Generics PECS | 074 predict, 075 tapline, 076 blank | 3 |
+| lesson-core-019 — Charset/UTF-8/code point | 077 order, 078 tapline, 079 predict | 3 |
+| lesson-core-020 — java.time/DST/Clock | 080 predict, 081 tapline, 082 blank | 3 |
+
+- 9 step, đủ 4 type; predict đáp án 0/1/2 (rải 3 chỉ số, mỗi chỉ số 1/3).
+- Heading bám nguyên văn `###`; không step mồ côi; không thêm field của type khác; `bad` 1-2 dòng thật, không trỏ dòng trống.
+- Code predict chạy JDK 17 và khớp answer: 074 → `Integer 1.0`, 079 → `2 1 false`, 080 → `2024-04-08T13:00:00Z 2024-04-08T14:00:00Z`.
+- `node --check js/data/steps-core.js` OK; `node scripts/check-steps.js` 0 lỗi (cảnh báo còn lại là dữ liệu cũ ở steps-db/microservices/spring/sysadmin, không phải step này); `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4878-steps-core-3.md` → `check-owned: OK`.
+- Không commit/push, không tạo branch, không sửa file ngoài quyền sở hữu.
+Reviewed-by: verify-only (code/UI task)

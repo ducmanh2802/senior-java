@@ -853,5 +853,121 @@
   ],
   answer: 1,
   explain: '**Đáp án đúng: false 1 [vip, new].** Record tự sinh hashCode từ component; list thay đổi nên hash của {{t}} đổi, {{contains}} tìm theo hash mới và không gặp entry vẫn nằm theo hash cũ. Set vẫn có 1 phần tử (entry không mất, chỉ bị "lạc"), và {{t.values()}} thấy luôn "new" vì record giữ cùng tham chiếu với {{src}}. Phương án **true** nghĩ record tự bảo vệ dữ liệu; **[vip]** nghĩ record tự copy list. Sửa bằng {{values = List.copyOf(values)}} trong compact constructor.'
-}
+},
+  {
+    id: 'step-core-074',
+    lesson: 'lesson-core-018',
+    heading: 'PECS từng bước',
+    type: 'predict',
+    prompt: 'Bạn có một danh sách nguồn kiểu List<? extends Number> chứa một Integer, một Double và một Long. Đoán kết quả in ra.',
+    code: 'import java.util.*;\npublic class Main {\n  public static void main(String[] args) {\n    List<? extends Number> src = new ArrayList<>(List.of(1, 2.0, 3L));\n    Number first = src.get(0);\n    System.out.println(first.getClass().getSimpleName() + " " + first.doubleValue());\n  }\n}',
+    options: [
+      'Integer 1.0',
+      'Number 1.0',
+      'Object 1.0',
+      'không biên dịch: ? extends Number không cho add'
+    ],
+    answer: 0,
+    explain: '**Đáp án đúng: Integer 1.0.** Kiểm tra biên dịch chỉ cho biết phần tử đọc ra có kiểu tĩnh Number, nhưng giá trị thật vẫn là Integer đầu tiên trong list, nên getClass().getSimpleName() in Integer và doubleValue() in 1.0. Number và Object là kiểu tĩnh của biến first, không phải lớp runtime. Phương án cuối sai vì ? extends Number chặn ghi (src.add(...) không biên dịch), không chặn đọc. Đây là chỗ PECS phân biệt: nguồn extends chỉ đọc, đích super chỉ ghi.'
+  },
+  {
+    id: 'step-core-075',
+    lesson: 'lesson-core-018',
+    heading: 'Lỗi hay gặp',
+    type: 'tapline',
+    prompt: 'Chạm vào dòng tạo ra danh sách kiểu Integer từ một List raw (lỗi unchecked, gốc rễ của ClassCastException), không phải dòng nổ khi chạy.',
+    code: 'import java.util.*;\npublic class Main {\n  public static void main(String[] args) {\n    List raw = new ArrayList();\n    raw.add("text");\n    List<Integer> ints = raw;\n    Integer n = ints.get(0);\n    System.out.println(n);\n  }\n}',
+    bad: [6],
+    explain: '**Dòng 6 là gốc rễ.** List raw không tham số tắt kiểm tra kiểu, và dòng 6 ép nó thành List<Integer> mà compiler chỉ đưa cảnh báo unchecked, không chặn. Khi dòng 7 gọi get, JVM chèn cast sang Integer và gặp "text" nên ném ClassCastException: class java.lang.String cannot be cast to class java.lang.Integer (đã chạy thử). Dòng 5 thêm "text" là dữ liệu đi vào qua raw, dòng 7 là chỗ lỗi lộ ra; sửa bằng không dùng raw type, ví dụ List<String> raw = new ArrayList<>(); để compiler kiểm tra từ đầu.'
+  },
+  {
+    id: 'step-core-076',
+    lesson: 'lesson-core-018',
+    heading: 'Hạn chế: type erasure',
+    type: 'blank',
+    prompt: 'Điền method của java.lang.reflect.Array để tạo mảng kiểu T từ Class<T>, vì Java không cho new T[n].',
+    code: 'import java.lang.reflect.Array;\nclass ArrayMaker {\n    @SuppressWarnings("unchecked")\n    static <T> T[] empty(Class<T> type, int n) {\n        return (T[]) Array.___(type, n);\n    }\n}',
+    blanks: [
+      ['newInstance']
+    ],
+    explain: '**Đáp án: newInstance.** Vì type erasure, ký hiệu T không tồn tại ở runtime nên không thể viết new T[n] hay T[] arr = new T[n] (lỗi biên dịch). Array.newInstance(type, n) dùng lớp runtime thật từ Class<T> để tạo mảng đúng kiểu và trả về Object, nên phải cast về T[]; @SuppressWarnings("unchecked") che cast này. Cách khác là trả List<T> thay vì mảng, hoặc nhận IntFunction<T[]> generator để người gọi tự chọn cách tạo. Class không có method newArray public trong JDK 17, nên Array.newInstance là lựa chọn phổ biến trong code hay gặp.'
+  },
+  {
+    id: 'step-core-077',
+    lesson: 'lesson-core-019',
+    heading: 'Cắt chuỗi an toàn theo code point',
+    type: 'order',
+    prompt: 'Sắp xếp các bước của một hàm cắt chuỗi theo giới hạn số code point, không đứt surrogate pair.',
+    lines: [
+      'Đếm code point bằng s.codePointCount(0, s.length())',
+      'Nếu số code point đã <= maxCodePoints thì trả s nguyên',
+      'Tìm ranh giới code point cuối bằng s.offsetByCodePoints(0, maxCodePoints)',
+      'Trả s.substring(0, end) với end là ranh giới vừa tìm'
+    ],
+    explain: '**Thứ tự đúng:** đếm trước, so sánh với giới hạn, tìm ranh giới code point, rồi cắt. Không thể gọi substring(0, maxCodePoints) trước khi biết end vì tham số thứ hai của substring tính theo code unit, không phải code point. Nếu s chỉ có BMP thì hai cách cho cùng kết quả, nhưng với emoji ngoài BMP thì substring(0, 1) có thể để lại nửa surrogate pair. offsetByCodePoints luôn trả chỉ số code unit ở ranh giới code point, nên cắt bằng chỉ số đó là an toàn. Trả s nguyên khi đã đủ cũng tránh làm phẳng chuỗi và giữ độ phức tạp O(n) thay vì cắt rồi đếm lại.'
+  },
+  {
+    id: 'step-core-078',
+    lesson: 'lesson-core-019',
+    heading: 'Lỗi hay gặp trên production',
+    type: 'tapline',
+    prompt: 'Chạm vào dòng cố sửa mojibake bằng cách đổi qua ISO-8859-1 rồi UTF-8; đó là mẹo làm hỏng cả chuỗi vốn đã đúng.',
+    code: 'import java.nio.charset.StandardCharsets;\npublic class Repair {\n    static String fix(String s) {\n        return new String(s.getBytes(StandardCharsets.ISO_8859_1), StandardCharsets.UTF_8);\n    }\n}',
+    bad: [4],
+    explain: '**Dòng 4 là mẹo nguy hiểm.** new String(s.getBytes(ISO_8859_1), UTF_8) chỉ có thể khôi phục khi dữ liệu là mojibake do UTF-8 bị đọc bằng ISO-8859-1 và chuỗi chỉ có ký tự trong Latin-1. Với "Nguyễn", ễ U+1EC5 không có trong ISO-8859-1 nên getBytes thay bằng dấu hỏi, ra "Nguy??n"; với mojibake do Windows-1252 (0x80-0x9F khác Latin-1) kết quả cũng không trở lại nguyên bản. Đã chạy thử: fix("Nguyễn") = "Nguy??n" và không equals bản gốc. Sửa đúng là không đảo charset mù quáng: nhập lại từ nguồn, hoặc nếu biết cặp charset đã định nghĩa thì chuyển ở cấp byte và validate; dữ liệu quan trọng nên fail thay vì thay thế.'
+  },
+  {
+    id: 'step-core-079',
+    lesson: 'lesson-core-019',
+    heading: 'Chuẩn hoá Unicode: NFC, NFD và NFKC',
+    type: 'predict',
+    prompt: 'Chuỗi ligature "fi" (U+FB01) được chuẩn hoá NFKC rồi NFC, sau đó in ra độ dài hai kết quả và kết quả so sánh. Đoán ba phần tử in ra.',
+    code: 'import java.text.Normalizer;\nimport java.util.Locale;\npublic class Main {\n  public static void main(String[] args) {\n    String ligature = "\\uFB01";\n    String nfkc = Normalizer.normalize(ligature, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);\n    String nfc = Normalizer.normalize(ligature, Normalizer.Form.NFC).toLowerCase(Locale.ROOT);\n    System.out.println(nfkc.length() + " " + nfc.length() + " " + nfkc.equals(nfc));\n  }\n}',
+    options: [
+      '1 1 false',
+      '2 1 false',
+      '2 2 true',
+      '2 1 true'
+    ],
+    answer: 1,
+    explain: '**Đáp án đúng: 2 1 false.** U+FB01 là ligature "fi" là ký tự compatibility: NFKC phá nó thành hai code point "f" và "i" (độ dài 2), còn NFC chỉ gộp/canon hoá và giữ nguyên một code point U+FB01 (độ dài 1), nên hai chuỗi không bằng nhau. Phương án 1 1 false nghĩ NFKC giữ nguyên ligature; 2 2 true nghĩ NFC cũng phá ligature; 2 1 true nghĩ hai form cho cùng kết quả. Khác với NFC/NFD cho dấu tiếng Việt ở bài trước, ở đây câu hỏi là compatibility (NFKC) so với canonical (NFC): NFKC đổi biểu diễn, NFC không đổi khi không có dấu kết hợp.'
+  },
+  {
+    id: 'step-core-080',
+    lesson: 'lesson-core-020',
+    heading: 'Hết hạn theo lịch hay theo thời lượng',
+    type: 'predict',
+    prompt: 'So sánh hai cách tính hạn 30 ngày cho mốc 2024-03-09T14:00Z ở America/New_York: ngày lịch giờ 09:00 và đúng 30 ngày 24 giờ. Đoán hai mốc in ra theo thứ tự đó.',
+    code: 'import java.time.*;\npublic class Main {\n  public static void main(String[] args) {\n    Instant start = Instant.parse("2024-03-09T14:00:00Z");\n    ZoneId ny = ZoneId.of("America/New_York");\n    Instant byDay = start.atZone(ny).toLocalDate().plusDays(30).atTime(9, 0).atZone(ny).toInstant();\n    Instant byDuration = start.plus(Duration.ofDays(30));\n    System.out.println(byDay + " " + byDuration);\n  }\n}',
+    options: [
+      '2024-04-08T14:00:00Z 2024-04-08T13:00:00Z',
+      '2024-04-08T14:00:00Z 2024-04-08T14:00:00Z',
+      '2024-04-08T13:00:00Z 2024-04-08T14:00:00Z',
+      '2024-04-09T13:00:00Z 2024-04-09T14:00:00Z'
+    ],
+    answer: 2,
+    explain: '**Đáp án đúng: 2024-04-08T13:00:00Z 2024-04-08T14:00:00Z.** Mốc 2024-03-09T14:00Z là 09:00 EST; cộng 30 ngày lịch rồi đặt 09:00 cho ra 2024-04-08, nhưng ngày đó đã sau chuyển giờ mùa xuân nên 09:00 là EDT, tức 13:00Z. Cộng Duration.ofDays(30) giữ đúng 720 giờ nên ra 14:00Z, giờ tường 10:00 EDT. Phương án đảo hai mốc sai vì hai công thức khác nhau; phương án trùng cả hai nghĩ không có DST trong khoảng này; phương án ngày 09 là cộng nhầm một ngày. Đây là lý do phải chốt hợp đồng là thời lượng hay ranh giới lịch, và test cả hai mùa.'
+  },
+  {
+    id: 'step-core-081',
+    lesson: 'lesson-core-020',
+    heading: 'Ví dụ đời thực: gia hạn gói dịch vụ xuyên DST',
+    type: 'tapline',
+    prompt: 'Chạm vào dòng tính hạn bằng Duration.ofDays(30) nên qua DST giờ tường lệch 1 giờ; hợp đồng muốn 09:00 giờ địa phương sau 30 ngày lịch.',
+    code: 'import java.time.*;\npublic class Renewal {\n    private final Instant activatedAt;\n\n    Renewal(Instant activatedAt) {\n        this.activatedAt = activatedAt;\n    }\n\n    Instant expiresAt() {\n        return activatedAt.plus(Duration.ofDays(30));\n    }\n}',
+    bad: [10],
+    explain: '**Dòng 10 là lỗi.** 2024-03-09T14:00Z cộng đúng 720 giờ ra 2024-04-08T14:00Z, tức 10:00 EDT, nhưng hợp đồng muốn 09:00 giờ địa phương (13:00Z). Vào mùa thu, cùng công thức cho 08:00 EST thay vì 09:00 EST. Lỗi không nằm ở phép cộng mà ở chỗ dùng thời lượng tuyệt đối cho một mốc lịch theo zone; sửa bằng lấy ngày trong zone của khách, cộng 30 ngày, đặt 09:00 rồi atZone(zone).toInstant(), và quy tắc rõ cho gap/overlap. Hàm lõi nhận Clock để test cố định; bộ test phủ cả hai mùa và năm nhuận.'
+  },
+  {
+    id: 'step-core-082',
+    lesson: 'lesson-core-020',
+    heading: 'Clock: nguồn thời gian duy nhất để test',
+    type: 'blank',
+    prompt: 'Điền method tĩnh của Clock để tạo đồng hồ khóa ở một mốc thời gian cho test.',
+    code: 'ZonedDateTime now = Clock.___(Instant.parse("2024-03-10T07:30:00Z"), ZoneOffset.UTC).atZone(ZoneId.of("Asia/Ho_Chi_Minh"));\nSystem.out.println(now.toLocalDateTime());',
+    blanks: [
+      ['fixed']
+    ],
+    explain: '**Đáp án: fixed.** Clock.fixed(Instant, ZoneId) trả về Clock mà instant() luôn là mốc đã cho và zone là múi giờ đã cho; dùng nó trong test để gọi code đang nhận Clock mà không phụ thuộc đồng hồ thật. Clock.offset(base, Duration) mô phỏng trôi thời gian, clock.withZone(zone) đổi zone báo cáo nhưng không đổi Instant, và Clock.systemUTC() là mặc định an toàn cho production. Đừng TimeZone.setDefault hay -Duser.timezone trong test: đó là trạng thái toàn cục, dễ làm hỏng test song song và che bug giữa dev và container.'
+  }
 );
