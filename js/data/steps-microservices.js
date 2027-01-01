@@ -639,5 +639,255 @@
   ],
   answer: 0,
   explain: '**Vì sao đáp án đúng:** at-least-once có thể giao lại sau crash trước commit offset; code không dedup nên lần thứ hai cộng thêm 100k. Cách sửa là inbox table unique key (consumer_name, message_id) cùng transaction với UPDATE balance (hoặc dedup store bền), đảm bảo messageId chỉ được apply một lần; test chaos kill consumer giữa chừng phải giữ balance đúng.\n\n**Vì sao các phương án khác sai:** giao lại do Kafka là đúng thiết kế at-least-once, không phải lỗi cần "tránh" bằng cách tắt; restart không tự rollback DB đã commit (nếu đã commit thì mất 100k), và nếu chưa commit thì transaction rollback đã đảm bảo không có tác dụng phụ; tăng replica không sửa idempotency, thậm chí nhiều instance cùng xử lý làm tăng khả năng trùng nếu không có khóa chung.'
+},
+{
+  id: 'step-microservices-052',
+  lesson: 'lesson-microservices-015',
+  heading: 'Minh họa luồng',
+  type: 'order',
+  prompt: 'Điền đúng thứ tự các mốc trong sơ đồ Minh họa luồng của bài circuit breaker, từ lúc caller gọi canCall cho tới khi về lại CLOSED.',
+  lines: [
+    'Caller gọi canCall() và nhận true trong trạng thái CLOSED, rồi gửi request tới downstream',
+    'Downstream trả lỗi; caller ghi nhận failure (failureCount tăng)',
+    'failureCount đạt failureThreshold (5) thì breaker chuyển OPEN và ghi openedAt = now',
+    'Caller gọi canCall() tiếp theo nhận false (fail fast) và không gọi downstream trong lúc OPEN',
+    'Sau resetTimeoutMs (30 giây) canCall() chuyển sang HALF_OPEN và cho phép probe',
+    'Probe thành công đủ successThreshold (2) thì về CLOSED và reset bộ đếm; một probe lỗi thì quay lại OPEN'
+  ],
+  explain: '**Vì sao thứ tự này đúng:** breaker chỉ chuyển OPEN sau khi đủ ngưỡng lỗi, không sau lỗi đầu tiên; OPEN phải là fail fast để giải phóng thread; chỉ sau resetTimeoutMs mới cho probe, để không dồn request vào dependency vừa hồi phục; HALF_OPEN phải giới hạn số probe và chỉ về CLOSED khi đủ successThreshold. Nếu đảo thứ tự (mở ngay sau 1 lỗi, hoặc quay CLOSED ngay khi hết timeout) thì breaker vừa không bảo vệ được, vừa có thể dồn request vào dependency còn down.\n\n**Lưu ý:** bản rút gọn trong bài coi một probe lỗi trong HALF_OPEN là mở lại ngay (OPEN, openedAt = mới); Resilience4j thường chờ đủ permittedNumberOfCallsInHalfOpenState probe rồi mới so tỉ lệ lỗi, nên một probe lỗi đơn lẻ chưa mở mạch ngay. Cả hai cách đều đúng về bản chất: HALF_OPEN phải xác nhận dependency đã hồi phục trước khi nhận toàn bộ traffic.'
+},
+{
+  id: 'step-microservices-053',
+  lesson: 'lesson-microservices-015',
+  heading: 'Tham số quan trọng',
+  type: 'blank',
+  prompt: 'Điền hai tham số vào đoạn code circuit breaker rút gọn (đơn vị: lỗi liên tiếp và millisecond).',
+  code: 'class CircuitBreaker {\n  // Ví dụ cấu hình: 5 lỗi liên tiếp, chờ 30 giây ở OPEN\n  private final int failureThreshold = ___;\n  private final long resetTimeoutMs = ___;\n\n  boolean canCall() {\n    if (state == State.OPEN && clock.millis() - openedAt >= resetTimeoutMs) {\n      state = State.HALF_OPEN;\n      return true;\n    }\n    return state != State.OPEN;\n  }\n}',
+  blanks: [
+    ['5'],
+    ['30000', '30_000']
+  ],
+  explain: '**Đáp án chấp nhận:** 5 và 30000 (hoặc 30_000, literal Java có gạch nối để dễ đọc). failureThreshold = 5 là số lỗi LIÊN TIẾP trong CLOSED mới bật OPEN; một success giữa đường reset về 0 (đây là lý do breaker đếm liên tiếp dễ pha loãng với lỗi rải rác). resetTimeoutMs = 30000 là thời gian ở OPEN trước khi chuyển HALF_OPEN; nó phải lớn hơn ước lượng thời gian dependency hồi phục, nếu quá ngắn thì HALF_OPEN gọi khi dependency vẫn down và mở lại liên tục. Đừng nhầm resetTimeoutMs với timeout của từng request: cái này là thời gian chờ ở trạng thái OPEN.'
+},
+{
+  id: 'step-microservices-054',
+  lesson: 'lesson-microservices-015',
+  heading: 'Tại sao cần circuit breaker',
+  type: 'predict',
+  prompt: 'Payment down 2 phút, caller có timeout 30 giây và 100 request/giây, chưa có circuit breaker. Điều gì xảy ra với thread pool của caller?',
+  options: [
+    'Thread pool caller đầy (thread starvation): request mới chờ hoặc bị từ chối, lỗi lan thành cascade failure và app có thể sập toàn bộ',
+    'Hệ thống tự tăng timeout để payment kịp trả lời, nên không có gì xấu',
+    'Payment down không ảnh hưởng vì HTTP client mặc định không có timeout',
+    'Chỉ request của payment bị chậm; các request khác hoàn toàn không bị ảnh hưởng'
+  ],
+  answer: 0,
+  explain: '**Vì sao đáp án đúng:** khi payment không trả lời trong 30 giây, 100 request/giây giữ thread pool bận 30 giây mỗi request; trong khoảng 30 giây đó có tới 3000 request đang chờ (100 x 30), tùy kích thước pool thread pool sẽ đầy, request mới chờ hoặc bị từ chối. Đây là thread starvation (mọi luồng xử lý đang bận chờ, không còn luồng rảnh), và lỗi lan sang các module khác dùng chung thread pool = cascade failure. Circuit breaker chặn gọi khi đã có nhiều lỗi, fail fast trả lỗi ngay để thread giải phóng.\n\n**Vì sao các phương án khác sai:** (1) timeout là tham số do caller cấu hình, hệ thống không tự tăng; (2) thiếu timeout chỉ làm treo lâu hơn, không có nghĩa là an toàn, và nhiều HTTP client có mặc định timeout nhưng vẫn giữ thread trong 30 giây; (3) thread pool là chung cho mọi request, không tách riêng payment, nên chỉ request payment chậm nhưng nghẽn cả app.'
+},
+{
+  id: 'step-microservices-055',
+  lesson: 'lesson-microservices-016',
+  heading: 'Cửa sổ trượt: count-based và time-based',
+  type: 'blank',
+  prompt: 'Điền tham số cửa sổ trong cấu hình breaker tỉ lệ lỗi.',
+  code: '// Cửa sổ đếm: giữ 100 kết quả gần nhất, không quan tâm thời gian\nint slidingWindowSize = ___;              // số call\nWindowType slidingWindowType = ___;       // COUNT_BASED',
+  blanks: [
+    ['100'],
+    ['COUNT_BASED', 'CountBased']
+  ],
+  explain: '**Đáp án chấp nhận:** 100 và COUNT_BASED (CountBased cũng chấp nhận vì không phân biệt hoa/thường). Count-based giữ N kết quả gần nhất; bộ nhớ cố định nhưng khi traffic thấp, N call có thể trải dài nhiều giờ nên phản ánh quá khứ cũ. Time-based giữ các call trong T giây (ví dụ 10 giây), phản ánh hiện tại hơn nhưng tốn bộ nhớ hơn và cần chia bucket theo thời gian. slidingWindowSize là kích thước cửa sổ, không phải minimumNumberOfCalls; minimumNumberOfCalls là ngưỡng tối thiểu số call để bắt đầu tính tỉ lệ (ví dụ 20), tránh mở oan lúc chỉ có 1-2 call.'
+},
+{
+  id: 'step-microservices-056',
+  lesson: 'lesson-microservices-016',
+  heading: 'Lỗi hay gặp',
+  type: 'predict',
+  prompt: 'Breaker tỉ lệ lỗi (cửa sổ 100, ngưỡng 50%) mở mạch khi có 90 lỗi/100. Code quên xóa cửa sổ khi vào OPEN, và khi về CLOSED cửa sổ vẫn còn 90 lỗi cũ đó; sau đó 10 call mới đều thành công. Điều gì xảy ra?',
+  options: [
+    '9/100 = 9% vẫn dưới ngưỡng 50% nên breaker về CLOSED bình thường',
+    'Tỉ lệ lỗi tự về 0% vì cửa sổ được reset mỗi lần có call thành công',
+    '80/100 = 80% vượt ngưỡng 50% nên breaker mở lại ngay dù dependency đã hồi phục',
+    'Lỗi biên dịch vì không được reuse cửa sổ sau khi mở mạch'
+  ],
+  answer: 2,
+  explain: '**Vì sao đáp án đúng:** cửa sổ 100 vẫn chứa 90 lỗi cũ; 10 call mới thành công đẩy 10 lỗi cũ ra khỏi cửa sổ (nếu cửa sổ không bị xóa), còn 80 lỗi/100 = 80% vượt ngưỡng 50% nên breaker mở lại ngay. Đây là bug điển hình: phải xóa cửa sổ khi vào OPEN để lần đo sau không lẫn kết quả thời điểm down; nếu không, breaker có thể mở lại liên tục hoặc mở muộn tùy thời điểm.\n\n**Vì sao các phương án khác sai:** (0) 9/100 không phải tỉ lệ đúng vì 90 lỗi cũ vẫn còn và 10 thành công mới không xoá hết; (2) cửa sổ không tự reset về 0, chỉ clear khi code chủ động làm; (3) không có lỗi biên dịch, đây là lỗi logic/runtime.'
+},
+{
+  id: 'step-microservices-057',
+  lesson: 'lesson-microservices-016',
+  heading: 'Cơ chế từng bước',
+  type: 'order',
+  prompt: 'Sắp xếp đúng thứ tự các bước của breaker tỉ lệ lỗi, từ CLOSED qua OPEN, HALF_OPEN rồi về CLOSED.',
+  lines: [
+    'Ghi kết quả mỗi call vào cửa sổ (thành công/lỗi), giữ tối đa slidingWindowSize kết quả',
+    'Khi cửa sổ có ít nhất minimumNumberOfCalls kết quả, tính tỉ lệ lỗi = số lỗi / tổng kết quả',
+    'Nếu tỉ lệ lỗi >= failureRateThreshold thì chuyển OPEN, ghi openedAt = now và xóa cửa sổ để đo lại từ đầu',
+    'Khi OPEN và now - openedAt >= openMs thì chuyển HALF_OPEN, đặt bộ đếm probe = 0',
+    'Trong HALF_OPEN chỉ cho tối đa permittedNumberOfCallsInHalfOpenState probe; đủ halfOpenSuccessThreshold probe thành công thì về CLOSED',
+    'Trong HALF_OPEN một probe lỗi thì quay lại OPEN và ghi openedAt = mới (bản rút gọn trong bài)'
+  ],
+  explain: '**Vì sao thứ tự này đúng:** phải có đủ mẫu (minimumNumberOfCalls) mới tin vào tỉ lệ, nếu không 1 lỗi trên 1 call = 100% sẽ mở oan lúc traffic thấp; mở mạch phải xóa cửa sổ để lần đo sau không gộp quá khứ; chỉ sau openMs mới thử lại, và HALF_OPEN phải giới hạn số probe để dependency vừa hồi phục không bị dồn. Bản rút gọn coi một probe lỗi là mở lại ngay, còn Resilience4j chờ đủ số probe rồi so tỉ lệ lỗi với ngưỡng, nên một probe lỗi đơn lẻ chưa mở mạch ngay; cả hai đều minh hoạ việc HALF_OPEN phải xác nhận hồi phục trước khi nhận lại traffic.'
+},
+{
+  id: 'step-microservices-058',
+  lesson: 'lesson-microservices-017',
+  heading: 'Registry và cấu hình theo SLA',
+  type: 'blank',
+  prompt: 'Điền phần còn thiếu của registry: cách tạo breaker lười khi gặp dependency mới.',
+  code: 'private final Map<String, Breaker> breakers = new HashMap<>();\n\nBreaker breakerFor(String dependencyName) {\n    return breakers.computeIfAbsent(___, k -> new Breaker(cfg));\n}',
+  blanks: [
+    ['dependencyName', 'dependency', 'name']
+  ],
+  explain: '**Đáp án chấp nhận:** dependencyName (hoặc dependency/name nếu tên biến khác, miễn là key đúng tên dependency). computeIfAbsent(key, mappingFunction) trả về breaker có sẵn nếu key đã có, nếu không thì tạo mới bằng mappingFunction và đưa vào map; đây là cách lazy init. HashMap không thread-safe, production nên dùng ConcurrentHashMap hoặc khóa. Key là TÊN dependency (payment, inventory), không phải một key chung; nếu dùng key chung thì mọi dependency chia một breaker và lỗi một cái mở mạch tất cả, đúng lỗi một breaker chung mà bài này tránh. Không pre-create cho tất cả service cũng là lựa chọn tốt hơn để tránh tạo breaker cho dependency chưa dùng.'
+},
+{
+  id: 'step-microservices-059',
+  lesson: 'lesson-microservices-017',
+  heading: 'Chọn loại fallback',
+  type: 'predict',
+  prompt: 'Thao tác thanh toán, breaker của payment đang OPEN. Chọn cách fallback đúng nhất?',
+  options: [
+    'Phân biệt rõ: thao tác bắt buộc fail fast hoặc trả lỗi rõ ràng, không giả mạo thành công; dữ liệu đọc mới dùng fallback như cache cũ có ghi tuổi hoặc giá trị mặc định có nhãn',
+    'Trả 200 kèm thành công và danh sách rỗng để UI không báo đỏ',
+    'Luôn dùng cache cũ cho mọi thao tác, kể cả trừ tiền và thanh toán, vì luôn nhanh hơn',
+    'Bỏ fallback và gọi downstream trong mọi trường hợp để tránh lỗi logic'
+  ],
+  answer: 0,
+  explain: '**Vì sao đáp án đúng:** fallback không được giả mạo thành công cho thao tác quan trọng; với thanh toán/trừ kho, phải fail fast hoặc trả lỗi rõ ràng (kèm mã để client biết cần thử lại), còn dữ liệu đọc thì fallback hợp lệ nhưng phải nói rõ có thể cũ (cache có tuổi) hoặc dùng giá trị mặc định có nhãn.\n\n**Vì sao các phương án khác sai:** (0) trả 200 rỗng cho thanh toán làm người dùng tưởng đã trừ tiền, lỗi nghiệp vụ nặng hơn lỗi downtime; (2) cache cũ cho trừ tiền/thanh toán có thể trừ hai lần hoặc trừ trên số dư sai; (3) gọi tiếp khi OPEN là nguyên nhân quá tải và cascade, fallback chính là để giảm tải.'
+},
+{
+  id: 'step-microservices-060',
+  lesson: 'lesson-microservices-017',
+  heading: 'Lỗi hay gặp',
+  type: 'tapline',
+  prompt: 'Đoạn code cấu hình fallback dưới đây có một dòng sai. Dòng nào là lỗi và nên sửa thế nào?',
+  code: 'if (name.equals("payment")) {\n    return fallback.get();          // trả 200 rỗng, UI tưởng đã thanh toán\n}\nif (name.equals("inventory")) {\n    return cache.get(name);         // dữ liệu đọc, có nhãn có thể cũ\n}',
+  bad: [2],
+  explain: '**Dòng sai là dòng 2:** với payment (thao tác bắt buộc), fallback trả về một kết quả thành công rỗng, tức là giả mạo thành công, người dùng tưởng tiền đã trừ nhưng thực tế không có gì xảy ra. Sửa: với thao tác bắt buộc, ném lỗi rõ ràng hoặc trả lỗi có mã (ví dụ 503/409 kèm thông báo không thể xác nhận thanh toán, hãy thử lại), không được trả 200. Dòng 4 có thể chấp nhận nếu inventory là thao tác đọc và cache có nhãn có thể cũ/tuổi dữ liệu; nếu cache cũ không ghi tuổi hoặc dùng cho trừ tiền thì cũng sai. Nguyên tắc: fallback phải tuỳ loại thao tác và loại dữ liệu, và phải phân biệt degraded với success.'
+},
+{
+  id: 'step-microservices-061',
+  lesson: 'lesson-microservices-018',
+  heading: 'Vì sao chuyển tiền cần saga',
+  type: 'order',
+  prompt: 'Sắp xếp đúng thứ tự lập luận cho việc chuyển tiền qua hai service cần saga thay vì một transaction ACID.',
+  lines: [
+    'Chuyển 500.000đ từ A sang B cần ít nhất trừ tiền ở DB A và cộng tiền ở DB B, hai database khác nhau',
+    'Hai database không có chung một transaction ACID; không thể COMMIT cùng lúc bằng lệnh SQL thường',
+    '2PC (Two-Phase Commit) cố gắng làm điều đó nhưng khóa tài nguyên lâu, dễ treo khi coordinator chết và không phải hệ thống nào cũng hỗ trợ',
+    'Saga chấp nhận mỗi bước là local transaction commit riêng: debit A rồi credit B',
+    'Nếu bước sau thất bại, orchestrator chạy compensation theo thứ tự ngược các bước đã thành công (refund debit)',
+    'Kết quả: nhất quán cuối cùng (eventual consistency) với trạng thái trung gian, không phải atomic toàn cục'
+  ],
+  explain: '**Vì sao thứ tự này đúng:** vấn đề gốc là hai DB không cùng transaction; 2PC là giải pháp khóa lâu và coordinator dễ treo, không thực dụng trong đa số kiến trúc microservices; saga đổi mô hình: mỗi bước commit cục bộ, lỗi thì bù trừ ngược. Thứ tự bù trừ phải ngược vì bước sau phụ thuộc bước trước (credit chỉ có ý nghĩa sau debit), và chỉ bù những bước đã thành công. Kết quả chấp nhận trạng thái trung gian và nhất quán cuối cùng, không phải atomic toàn cục.\n\n**Lưu ý:** 2PC không sai tuyệt đối, nó dùng được trong vài hệ thống hỗ trợ tốt; nhưng với microservice nhiều hệ thống, saga linh hoạt hơn và dễ audit hơn khi dùng orchestration.'
+},
+{
+  id: 'step-microservices-062',
+  lesson: 'lesson-microservices-018',
+  heading: 'Orchestration: bộ điều phối trung tâm',
+  type: 'blank',
+  prompt: 'Điền trạng thái khởi tạo của saga trong code orchestrator.',
+  code: 'class TransferSaga {\n    private SagaState state = SagaState.___;   // chưa thực hiện bước nào\n\n    SagaState run(String sagaId, AccountService svc) {\n        if (!svc.debit(sagaId)) {\n            state = SagaState.FAILED;\n            return state;\n        }\n        state = SagaState.DEBITED;\n        ...\n    }\n}',
+  blanks: [
+    ['STARTED']
+  ],
+  explain: '**Đáp án chấp nhận:** STARTED (hoặc một enum khởi tạo bằng STARTED; nếu code dùng tên khác như INIT thì phải khớp enum thật của bài). Saga mới tạo chưa làm bước nào nên phải ở trạng thái ban đầu rõ ràng; sau debit thành công chuyển DEBITED, sau credit thành công COMPLETED, credit lỗi COMPENSATING rồi COMPENSATED, debit lỗi ngay FAILED. Đừng khởi tạo bằng DEBITED hoặc COMPLETED vì orchestrator sẽ tưởng đã làm bước chưa làm, dẫn tới không gọi debit hoặc bù trừ sai. Lưu trạng thái này vào DB bền vững trước/sau mỗi bước để restart không làm mất tiến trình.'
+},
+{
+  id: 'step-microservices-063',
+  lesson: 'lesson-microservices-018',
+  heading: 'Ví dụ: orchestrator chuyển tiền (rút gọn)',
+  type: 'predict',
+  prompt: 'Ví dụ rút gọn trong bài gọi refund khi credit lỗi rồi ngay lập tức đặt COMPENSATED. Điểm yếu của cách viết này là gì?',
+  options: [
+    'Nó refund cả debit và credit nên sẽ thừa một lần hoàn tiền',
+    'Nó không có log nên không debug được, nhưng nghiệp vụ vẫn đúng',
+    'Nó dùng sagaId sai nên debit không bao giờ áp dụng',
+    'Nó gọi refund nhưng không kiểm tra hoặc không retry kết quả rồi vẫn báo COMPENSATED: nếu refund lỗi, tiền A vẫn bị trừ và saga bị đánh dấu đã bù, nên tiền có thể mất'
+  ],
+  answer: 3,
+  explain: '**Vì sao đáp án đúng:** compensation cũng có thể thất bại (mạng, DB down). Nếu code fire-and-forget refund rồi gán COMPENSATED, trạng thái nói đã bù nhưng tiền A vẫn bị trừ; người nhận cũng không có tiền. Saga thật phải làm refund idempotent theo sagaId, retry có giới hạn và backoff, và nếu vẫn lỗi thì chuyển sang trạng thái cần can thiệp (manual/alert) chứ không coi là xong.\n\n**Vì sao các phương án khác sai:** (0) credit thất bại nên không có hiệu ứng credit để bù; chỉ refund debit; (2) thiếu log là vấn đề vận hành nhưng không phải lỗi nghiệp vụ chính; (3) ví dụ dùng sagaId đúng, lỗi là thiếu kiểm tra kết quả refund, không phải sai key.'
+},
+{
+  id: 'step-microservices-064',
+  lesson: 'lesson-microservices-019',
+  heading: 'Bài toán: cập nhật DB và gửi Kafka cùng lúc',
+  type: 'tapline',
+  prompt: 'Đoạn code tạo đơn hàng dưới đây có một dòng sai về thứ tự. Dòng nào là lỗi và tại sao?',
+  code: 'void createOrder(OrderRequest req, Connection db) {\n    db.setAutoCommit(false);\n    insertOrder(db, req);\n    publishOrderCreated(req);\n    db.commit();\n}',
+  bad: [4],
+  explain: '**Dòng sai là dòng 4:** publish lên Kafka trước khi commit DB. Nếu commit sau đó fail hoặc rollback, consumer đã nhận OrderCreated nhưng đơn hàng không tồn tại, tức sự kiện rác; hoặc process chết sau publish trước commit thì DB rollback nhưng Kafka vẫn có event. Đúng ra phải ghi cả order và outbox (event_id, aggregate_id, type, payload) trong CÙNG transaction DB, commit, rồi relay mới publish và sau ACK mới cập nhật sent_at. Nhờ vậy hai việc cùng commit hoặc cùng rollback; publish nằm ngoài transaction DB nên không thể atomic với Kafka, bù lại bằng at-least-once và consumer idempotent.'
+},
+{
+  id: 'step-microservices-065',
+  lesson: 'lesson-microservices-019',
+  heading: 'Cơ chế từng bước (tạo đơn hàng từ đầu đến cuối)',
+  type: 'order',
+  prompt: 'Sắp xếp đúng thứ tự luồng tạo đơn hàng với transactional outbox, từ request tới consumer xử lý.',
+  lines: [
+    'Nhận request và mở transaction database (mọi thao tác DB hoặc tất cả thành công hoặc rollback)',
+    'INSERT vào bảng orders (state nghiệp vụ) trong transaction đó',
+    'INSERT vào bảng outbox (event_id, aggregate_id, event_type, payload) cùng transaction',
+    'COMMIT: cả đơn hàng và dòng outbox cùng bền vững; lúc này Kafka chưa nhận message nào',
+    'Relay quét các dòng outbox chưa gửi (sent_at IS NULL) và publish payload lên Kafka topic',
+    'Broker trả ACK; relay mới cập nhật sent_at cho dòng đó',
+    'Consumer nhận event (có thể nhận lại) và xử lý idempotent theo event_id, sau đó commit offset sau database commit'
+  ],
+  explain: '**Vì sao thứ tự này đúng:** outbox tồn tại để không có dual-write không nguyên tử: ghi orders và outbox trong cùng transaction DB nên không có trạng thái có đơn mà không có event hay ngược lại; publish phải sau commit và sau ACK mới đánh dấu sent_at, vì đánh dấu trước rồi publish lỗi là mất event; cửa sổ crash giữa publish và đánh dấu cho ra gửi lặp (at-least-once), nên consumer phải idempotent theo event_id. Commit offset sau database commit để không mất hiệu ứng khi DB lỗi (nếu commit offset trước mà DB lỗi, broker nghĩ đã xong và không giao lại).',
+},
+{
+  id: 'step-microservices-066',
+  lesson: 'lesson-microservices-019',
+  heading: 'Lỗi hay gặp trên production',
+  type: 'predict',
+  prompt: 'Bảng outbox chỉ insert và không có job dọn. Sau nhiều tháng, bảng phình lên hàng chục triệu dòng, query chậm, disk đầy. Nguyên nhân và cách xử lý đúng nhất?',
+  options: [
+    'Đây là lỗi Kafka; cần xóa topic để outbox giảm',
+    'Outbox phải ghi đè lên bảng orders thay vì bảng riêng để không phình',
+    'Thiếu purge hoặc archiver các dòng đã gửi (sent_at cũ hơn cửa sổ giữ, ví dụ 3-7 ngày), dọn theo batch nhỏ và theo dõi tuổi backlog; thêm index và đo tốc độ insert',
+    'Nên tăng số relay consumer để xử lý nhanh hơn và tự hết'
+  ],
+  answer: 2,
+  explain: '**Vì sao đáp án đúng:** dòng outbox đã gửi vẫn nằm trong bảng nếu không có cơ chế dọn; backlog phình theo thời gian, query và disk tốn, và relay quét càng chậm. Cách đúng: job purge hoặc archiver dọn sent_at cũ hơn cửa sổ giữ (phải lớn hơn max retention plus thời gian điều tra và replay), dọn theo batch, có index, theo dõi số backlog và tuổi dòng cũ nhất. (0) sai vì outbox là bảng DB, không phải topic Kafka; (2) sai vì phải giữ event riêng để relay biết cần gửi gì, không thể đẩy vào orders mà mất ngữ cảnh event và vô hiệu hóa cơ chế; (3) sai vì tăng relay không giải phóng được dòng cũ và có thể làm tốn thêm tài nguyên.'
+},
+{
+  id: 'step-microservices-067',
+  lesson: 'lesson-microservices-020',
+  heading: 'Phân biệt event và command',
+  type: 'blank',
+  prompt: 'Điền từ đúng cho mỗi loại thông báo.',
+  code: '// Thông báo đơn hàng vừa được tạo mô tả điều đã xảy ra -> ___\n// Lệnh hủy đơn này yêu cầu một hành động -> ___',
+  blanks: [
+    ['event', 'sự kiện'],
+    ['command', 'lệnh']
+  ],
+  explain: '**Đáp án chấp nhận:** event hoặc sự kiện cho dòng đầu, command hoặc lệnh cho dòng sau. Event mô tả điều đã xảy ra (không nói ai phải làm gì), thường được nhiều consumer lắng nghe; command yêu cầu hành động cụ thể và thường có người nhận/đích rõ. Không nên bỏ command khác id chỉ vì payload giống nhau (hai lệnh huỷ có thể cùng số tiền nhưng khác giao dịch), và idempotency key nên do nguồn tạo, ổn định qua retry; với HTTP API nên lưu key, request fingerprint và kết quả để lần gọi lại trả cùng kết quả.'
+},
+{
+  id: 'step-microservices-068',
+  lesson: 'lesson-microservices-020',
+  heading: 'Cơ chế từng bước',
+  type: 'order',
+  prompt: 'Sắp xếp đúng thứ tự các bước của idempotent consumer khi nhận message, từ lúc nhận tới khi commit offset.',
+  lines: [
+    'Consumer nhận message kèm message_id ổn định và version (nếu event thay thế state)',
+    'Mở transaction database cục bộ trên projection/state store của consumer',
+    'INSERT vào bảng inbox với unique (consumer_name, message_id); nếu vi phạm unique thì trùng nên rollback hoặc return, không side effect',
+    'Kiểm tra version: với event snapshot, chỉ áp khi incoming.version > current.version; cũ hơn hoặc bằng thì bỏ qua phần áp dụng',
+    'Áp dụng side effect nghiệp vụ (update projection/bảng state) hoặc hành động nghiệp vụ',
+    'COMMIT transaction: inbox row và state change cùng bền vững',
+    'Commit offset SAU database commit để broker không coi là xong khi DB lỗi'
+  ],
+  explain: '**Vì sao thứ tự này đúng:** inbox và side effect phải cùng transaction để crash giữa hai bước không tạo ra đã apply nhưng chưa ghi nhận; unique constraint là trọng tài giữa các replica (check-then-act bằng Set cục bộ không nguyên tử và mỗi replica có Set riêng); version chỉ dùng cho event thay thế state và phải lớn hơn current.version, không dùng timestamp do clock skew; commit offset sau DB commit đổi mô hình thành at-least-once (có thể trùng) nhưng tránh mất hiệu ứng, và dedup xử lý phần trùng.'
+},
+{
+  id: 'step-microservices-069',
+  lesson: 'lesson-microservices-020',
+  heading: 'Lỗi hay gặp trên production',
+  type: 'tapline',
+  prompt: 'Đoạn code xử lý event state dưới đây có một dòng sai. Dòng nào là lỗi và nên sửa thế nào?',
+  code: 'if (msg.version() >= current.version()) {\n    applyState(msg);\n}\ndb.commit();',
+  bad: [1],
+  explain: '**Dòng sai là dòng 1:** dùng >= nên event version bằng vẫn áp đè state; với event thay thế state, chỉ nên áp khi incoming version LỚN HƠN current.version, còn bằng hoặc cũ thì bỏ qua phần áp dụng (vẫn nên ghi message_id vào inbox để lần replay không xử lý lại). Sửa thành so sánh incoming.version > current.version, không dùng >=. Ngoài ra bug phổ biến hơn là dedup bằng HashSet trong RAM: mất khi restart và mỗi replica có Set riêng, nên phải dùng inbox unique cùng transaction với side effect.'
 }
 );

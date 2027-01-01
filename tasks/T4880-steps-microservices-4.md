@@ -1,6 +1,6 @@
 # T4880 — Màn chơi thật: steps đợt 4 cho track microservices (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-microservices.js`
 After: T4856
@@ -26,3 +26,19 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Đã thêm 18 step `step-microservices-052` → `069`, 3 step/bài, chỉ THÊM vào `js/data/steps-microservices.js` (không sửa step/lesson cũ, không file khác).
+
+| Bài | Step | predict | order | tapline | blank |
+|---|---|---|---|---|---|
+| lesson-microservices-015 | 052-054 | 054 | 052 | - | 053 |
+| lesson-microservices-016 | 055-057 | 056 | 057 | - | 055 |
+| lesson-microservices-017 | 058-060 | 059 | - | 060 | 058 |
+| lesson-microservices-018 | 061-063 | 063 | 061 | - | 062 |
+| lesson-microservices-019 | 064-066 | 066 | 065 | 064 | - |
+| lesson-microservices-020 | 067-069 | - | 068 | 069 | 067 |
+
+Tổng 18 step: predict 5 (054, 056, 059, 063, 066), order 5 (052, 057, 061, 065, 068), tapline 3 (060, 064, 069), blank 5 (053, 055, 058, 062, 067). Đáp án predict rải 0/2/0/3/2 (không chỉ số nào > 40%).
+
+Kiểm tra: `node --check` OK; `node scripts/check-steps.js` → 0 lỗi (cảnh báo `field-not-for-type` chỉ còn 8 step cũ 001-027 có `code: ''`; step mới không cảnh báo, không step mồ côi); `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4880-steps-microservices-4.md` → `check-owned: OK`. Không commit.
+Reviewed-by: verify-only (code/UI task)
