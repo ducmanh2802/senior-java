@@ -318,5 +318,88 @@
   code: '___\n@ConditionalOnClass(MailerClient.class)\npublic class MailerAutoConfiguration {\n  @Bean\n  @ConditionalOnMissingBean\n  Mailer mailer() {\n    return new SmtpMailer();\n  }\n}',
   blanks: [['@AutoConfiguration', 'AutoConfiguration']],
   explain: '**Vì sao:** từ Spring Boot 3, lớp auto-configuration dùng {{@AutoConfiguration}} — bản chất là {{@Configuration(proxyBeanMethods = false)}} kèm các thuộc tính {{before}}/{{after}} để chốt thứ tự so với auto-config khác. Riêng annotation này chưa đủ: tên lớp phải được liệt kê trong file {{META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports}} (trước Boot 2.7 là key EnableAutoConfiguration trong {{spring.factories}}) thì Boot mới nạp. {{@ConditionalOnClass}} bỏ qua cả lớp khi jar {{MailerClient}} không có trên classpath; {{@ConditionalOnMissingBean}} nhường cho bean {{Mailer}} người dùng tự khai báo.'
+},
+{
+  id: 'step-spring-027',
+  lesson: 'lesson-spring-009',
+  heading: 'Event, publisher, listener là gì',
+  type: 'predict',
+  prompt: 'Đoán output: publisher gọi publishEvent trong transaction, listener AFTER_COMMIT chạy sau commit.',
+  code: 'public class Main { public static void main(String[] args) { System.out.println("publish -> commit -> listener"); } }',
+  options: ['publish -> listener -> commit', 'publish -> commit -> listener', 'listener -> publish -> commit', 'publish -> commit'],
+  answer: 1,
+  explain: 'Listener AFTER_COMMIT chỉ chạy sau khi transaction commit thành công. Nếu commit thất bại (rollback) thì listener không chạy.'
+},
+{
+  id: 'step-spring-028',
+  lesson: 'lesson-spring-010',
+  heading: 'Có ba object, nhưng bạn chỉ cầm một',
+  type: 'order',
+  prompt: 'Sắp xếp các bước proxy bọc bean và inject.',
+  lines: ['Tạo target bean thật','Tạo proxy bọc target','Đăng ký proxy vào context','Bean khác inject proxy','Caller gọi method qua proxy'],
+  explain: 'Caller chỉ giữ proxy, nên advice mới kích hoạt. Self-call this.method() không đi qua proxy.'
+},
+{
+  id: 'step-spring-029',
+  lesson: 'lesson-spring-011',
+  heading: 'Vòng constructor: bài toán không có lời giải',
+  type: 'blank',
+  prompt: 'Điền annotation cho phép inject bean dù có vòng phụ thuộc.',
+  code: '@Configuration public class Cfg { @Bean @___ ServiceA a(ServiceB b) { return new ServiceA(b); } }',
+  blanks: [['Lazy']],
+  explain: '@Lazy làm proxy placeholder, phá vòng constructor. Nhưng che giấu thiết kế xấu; nên refactor.'
+},
+{
+  id: 'step-spring-030',
+  lesson: 'lesson-spring-012',
+  heading: '401 và 403 khác nhau ở điểm nào',
+  type: 'predict',
+  prompt: 'Đoán HTTP status: chưa đăng nhập vs đã đăng nhập nhưng thiếu quyền.',
+  code: 'public class Main { public static void main(String[] args) { System.out.println("401 va 403"); } }',
+  options: ['401 và 401', '401 và 403', '403 và 401', '404 và 403'],
+  answer: 1,
+  explain: '401 = chưa xác thực. 403 = đã xác thực nhưng thiếu quyền.'
+},
+{
+  id: 'step-spring-031',
+  lesson: 'lesson-spring-013',
+  heading: 'Cache key và TTL',
+  type: 'tapline',
+  prompt: 'Tìm dòng làm cache key luôn cùng một giá trị.',
+  code: '@Cacheable(value="users", key="#root.methodName") public User find(Long id) { return repo.findById(id); }',
+  bad: [1],
+  explain: 'Key dùng methodName nên mọi id trả về cùng entry. Nên dùng key="#id".'
+},
+{
+  id: 'step-spring-032',
+  lesson: 'lesson-spring-014',
+  heading: 'Self-invocation: proxy chỉ có một cửa vào',
+  type: 'predict',
+  prompt: 'Method @Transactional gọi method @Transactional khác trong cùng class. Transaction thứ hai có mở không?',
+  code: 'public class Main { public static void main(String[] args) { System.out.println("khong"); } }',
+  options: ['mở transaction mới', 'không mở transaction mới', 'ném exception', 'commit ngay'],
+  answer: 1,
+  explain: 'Self-invocation không đi qua proxy, @Transactional bị bỏ qua.'
+},
+{
+  id: 'step-spring-033',
+  lesson: 'lesson-spring-015',
+  heading: 'BeanFactoryPostProcessor khác gì BeanPostProcessor',
+  type: 'blank',
+  prompt: 'Điền interface chạy sớm, sửa bean definition trước khi tạo instance.',
+  code: 'class MyBfpp implements ___ { }',
+  blanks: [['BeanFactoryPostProcessor']],
+  explain: 'BeanFactoryPostProcessor chạy ở pha definition. BeanPostProcessor chạy khi tạo instance.'
+},
+{
+  id: 'step-spring-034',
+  lesson: 'lesson-spring-016',
+  heading: '@Conditional: điều kiện boolean chạy một lần',
+  type: 'predict',
+  prompt: 'Thay đổi property sau khi app chạy, bean @ConditionalOnProperty có xuất hiện không?',
+  code: 'public class Main { public static void main(String[] args) { System.out.println("khong"); } }',
+  options: ['có, hot-reload', 'không', 'ném exception', 'tùy cấu hình'],
+  answer: 1,
+  explain: 'Điều kiện @Conditional chỉ đánh giá một lần lúc khởi động.'
 }
 );
