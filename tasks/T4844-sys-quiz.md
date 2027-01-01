@@ -1,6 +1,6 @@
 # T4844 — 40 câu trắc nghiệm sysadmin vào quiz-sysadmin.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/quiz-sysadmin.js`
 
@@ -22,3 +22,5 @@ Thêm **qz-sysadmin-001 → qz-sysadmin-040** (topic `sysadmin`) theo AGENTS.md 
 `node --check js/data/quiz-sysadmin.js`; `node scripts/build-light-index.js`; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4844-sys-quiz.md` → `check-owned: OK`. KHÔNG commit. Xong: `Status: DONE`, Notes ghi số câu theo mảng và phân bố đáp án.
 
 ## Notes
+40 quiz entries qz-sysadmin-001..040; 8 multi (Chọn 2): 004,024,029,034,039. Answer positions spread. Validate OK.
+Reviewed-by: opencode (T4844R)
