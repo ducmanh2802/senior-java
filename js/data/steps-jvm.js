@@ -1087,6 +1087,270 @@ Vì sao khác sai:
   options: ['Tăng tốc thời gian thực', 'Kiểm soát thời điểm TTL trơn tru để test xác định', 'Xoá cache luôn', 'Bỏ TTL'],
   answer: 1,
   explain: 'Clock giả lập cho phép nhảy thời gian mà không chờ 5 phút, test TTL/không chờ TTL xác định. Không xoá cache hay bỏ TTL.'
+},
+{
+  id: 'step-jvm-065',
+  lesson: 'lesson-jvm-023',
+  heading: '3) Phát hiện pinning trong thread dump',
+  type: 'predict',
+  prompt: 'Dump 5000 virtual thread, 4800 có - locked <0x...>. Bước phát hiện pinning hợp lý nhất?',
+  options: [
+    'Đếm số virtual thread có - locked/native và chia tổng số virtual thread; tỷ lệ >10% đáng chú ý',
+    'Đếm số thread BLOCKED',
+    'Mở heap dump và tìm retained size',
+    'Tăng -Xmx'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: đếm tỷ lệ virtual thread có dấu pinning (- locked hoặc native call) và so với tổng số virtual thread.** Quy trình: lọc virtual thread (nid=0x0), tìm - locked <0x...> hoặc native method trong stack, đếm số đang pinning; tỷ lệ >10% thường là vấn đề. Muốn biết carrier nào chạy chúng, xem platform thread có stack chứa VirtualThread.run/Continuation.yield.
+
+Vì sao phương án khác sai: BLOCKED không dùng cho virtual thread (nó không block trên monitor OS), nên đếm BLOCKED không phát hiện pinning; heap dump cho retained size/heap, không cho trạng thái pinning; tăng -Xmx không sửa contention carrier.`
+},
+{
+  id: 'step-jvm-066',
+  lesson: 'lesson-jvm-023',
+  heading: '5) So sánh: khi nào dùng virtual thread, khi nào dùng platform thread',
+  type: 'blank',
+  prompt: 'Công việc CPU-bound nặng, không I/O blocking. Điền từ chỉ loại thread phù hợp (không phải virtual thread).',
+  code: '// CPU-bound: cần ___ thread, không dùng virtual thread',
+  blanks: [['platform', 'Java platform', 'operating-system']],
+  explain: `**Đáp án: platform thread (thread của OS).** Công việc CPU-bound phải chạy trên thread thật của hệ điều hành; số luồng nên theo số core. Virtual thread không thêm tính toán song song hơn core, và nếu code vừa CPU-bound vừa có synchronized/native thì còn nguy cơ pinning, nên không giúp gì.
+
+Vì sao đáp án khác sai: 'virtual thread' sai vì virtual thread được thiết kế cho việc chờ I/O, không phải giải quyết CPU-bound; 'running' không phải loại thread; 'green' là khái niệm của coroutine/runtime khác, không phải thread của JVM.`
+},
+{
+  id: 'step-jvm-067',
+  lesson: 'lesson-jvm-023',
+  heading: '6) Ví dụ đời thực',
+  type: 'predict',
+  prompt: '200k rps, deploy thư viện cũ dùng synchronized: dump 5000 virtual thread, 4800 đang - locked trên PaymentGateway.lock, carrier pool = số core bị chèn ép. Nguyên nhân chính?',
+  options: [
+    'Pinning: virtual thread vào synchronized bị ghim carrier, carrier pool chật nên throughput giảm',
+    'GC full do heap đầy',
+    'Deadlock giữa hai virtual thread',
+    'Mất kết nối đến database'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: pinning do synchronized.** Dòng - locked <0x...> trong stack virtual thread là dấu hiệu virtual thread vào monitor và bị ghim vào carrier thread; carrier pool (mặc định bằng số core) không thể chạy virtual thread khác, nên 4800/5000 thread pinning làm throughput tụt và p99 nhảy. Đây là contention, không phải deadlock (không có chu kỳ giữ-chờ) và không phải GC/network.
+
+Vì sao phương án khác sai: GC full không giải thích việc 4800 thread có - locked; deadlock cần chu kỳ thread giữ-chờ khoá, còn đây là mọi thread cùng chiếm carrier; mất kết nối DB sẽ hiện stack socket/JDBC, không phải - locked trên PaymentGateway.lock.`
+},
+{
+  id: 'step-jvm-068',
+  lesson: 'lesson-jvm-024',
+  heading: '4) Kết hợp TTL + maxWeight + LRU — thứ tự ưu tiên dọn',
+  type: 'order',
+  prompt: 'Sắp xếp thứ tự dọn entry khi cache áp lực hoặc cần chèn entry mới.',
+  lines: [
+    'Entry hết hạn TTL: dọn trước, miễn phí và dữ liệu đã cũ',
+    'Entry LRU theo weight: đuổi entry ít dùng gần nhất, ưu tiên entry lớn nếu cần giải phóng nhanh',
+    'Entry fresh nhưng weight lớn: chỉ dọn khi thực sự cần chỗ'
+  ],
+  explain: `**Thứ tự đúng:** (1) entry hết hạn TTL vì dọn là tự động, dữ liệu đã cũ và không làm mất hit rate của dữ liệu còn fresh; (2) entry LRU theo weight vì đây là chi phí thấp và giữ được entry hot; khi muốn giải phóng nhanh thì ưu tiên entry lớn nhưng vẫn là LRU theo weight; (3) entry fresh nhưng weight lớn chỉ dọn khi thực sự cần chỗ, vì đuổi chúng làm mất dữ liệu còn dùng được.
+
+Vì sao thứ tự khác sai: dọn entry fresh lớn trước hết là đánh đổi tệ (mất hit rate chỉ để nhường chỗ cho entry nhỏ); dọn TTL sau LRU là không tối ưu (TTL hết hạn vẫn là rác); bỏ bước LRU thì không có cơ chế giữ entry hot khi vượt maxWeight.`
+},
+{
+  id: 'step-jvm-069',
+  lesson: 'lesson-jvm-024',
+  heading: '6) Đo retained size thực tế của cache',
+  type: 'tapline',
+  prompt: 'Code dùng để đo cache; dòng nào đo heap của toàn process chứ không phải retained size của cache (1-based)?',
+  code: 'long retained = GraphLayout.parseInstance(cache).totalSize();\nlong heapUsed = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();\nlong entries = cache.size();',
+  bad: [2],
+  explain: `**Dòng 2 là heap của toàn process, không phải retained size của cache.** totalMemory() - freeMemory() là heap đang dùng của JVM, gồm mọi object; nó không tách riêng cache và thay đổi theo mọi hoạt động. Dòng 1 dùng JOL GraphLayout.parseInstance(cache).totalSize() ước tính kích thước object cache (shallow + referenced, chưa tính shared); dòng 3 là số entry, hữu ích nhưng là count không phải byte.
+
+Vì sao dòng 1/3 không phải lỗi: dòng 1 đúng cho retained size ước tính (chính xác hơn bằng heap dump/MAT); dòng 3 chỉ số entry, cần đọc cùng byte để thấy entry lớn.`
+},
+{
+  id: 'step-jvm-070',
+  lesson: 'lesson-jvm-024',
+  heading: '7) Ví dụ đời thực',
+  type: 'predict',
+  prompt: 'Pricing cache: RequestContext mutable giữ HttpServletRequest; sau 1 tuần heap 6GB, full GC 30s, MAT thấy ConcurrentHashMap$Node retained 4.2GB. Sau khi đổi key thành record PricingKey và Caffeine maximumWeight 200MB + weigher + expireAfterWrite 5m, kết quả?',
+  options: [
+    'Heap 400MB, full GC biến mất, p99 15ms',
+    'Heap 6GB nhưng full GC nhanh hơn',
+    'Heap 400MB nhưng p99 tăng vì TTL 5m',
+    'Vẫn 4.2GB vì maxSize không theo weight'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: heap 400MB, full GC biến mất, p99 15ms.** Sửa cả hai lỗi: key immutable chỉ chứa identifier (record PricingKey) nên không còn entry kẹt bucket và không giữ HttpServletRequest; Caffeine maximumWeight 200MB + weigher giới hạn theo byte và evict theo W-TinyLFU, TTL 5m chặn dữ liệu cũ. Kết quả trong bài: heap 400MB, full GC biến mất, p99 15ms.
+
+Vì sao phương án khác sai: heap 6GB vẫn là nguyên nhân chưa sửa; p99 tăng vì TTL 5m không phải hệ quả (TTL làm data mới hơn, không làm chậm); 4.2GB không thể còn nếu key và weight đã sửa vì entry không còn giữ object graph lớn.`
+},
+{
+  id: 'step-jvm-071',
+  lesson: 'lesson-jvm-025',
+  heading: '1) Giải phẫu một entry trong dump',
+  type: 'predict',
+  prompt: 'ReentrantLock do thread X giữ; dump thấy X có Locked ownable synchronizers: - <0xB> (ReentrantLock$NonfairSync). Dòng nào cho biết X giữ khoá?',
+  options: [
+    '- locked <0xB> (a java.lang.Object)',
+    '- waiting to lock <0xB>',
+    'Locked ownable synchronizers: - <0xB> (ReentrantLock$NonfairSync)',
+    'Thread.State: NEW'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: mục Locked ownable synchronizers.** ReentrantLock/Semaphore/Condition là ownable synchronizer, không phải monitor, nên không xuất hiện ở - locked hay - waiting to lock; holder của ReentrantLock được liệt kê ở Locked ownable synchronizers. - locked chỉ là monitor của synchronized; - waiting to lock là thread đang chờ khoá; NEW là trạng thái thread vừa tạo, chưa chạy.`
+},
+{
+  id: 'step-jvm-072',
+  lesson: 'lesson-jvm-025',
+  heading: '4) Bốn trạng thái hay gặp và bẫy RUNNABLE',
+  type: 'predict',
+  prompt: 'Thread hiển thị RUNNABLE nhưng stack ở java.net.SocketInputStream.socketRead0, CPU pod chỉ 30%. Hiểu đúng nhất?',
+  options: [
+    'Thread đang blocked trên monitor',
+    'RUNNABLE cũng nghĩa là đang chặn ở tầng OS; đây là chờ downstream, không phải CPU-bound',
+    'Thread đã chết, chỉ còn zombie',
+    'Thread đang đốt CPU nhưng chỉ chiếm 30%'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: RUNNABLE bao gồm cả việc đang chặn ở tầng OS; đây là chờ downstream.** RUNNABLE nghĩa là thread chạy hoặc sẵn sàng chạy; nó có thể đang block trong native read (socketRead0, JDBC) khi OS chưa cho CPU. CPU thấp + socketRead0 là chờ database/API khác, không phải CPU-bound và không phải deadlock (trừ khi thread đó giữ khoá xuyên I/O).
+
+Vì sao phương án khác sai: BLOCKED là chờ monitor, không phải socketRead0; zombie/TERMINATED không còn chạy; đốt CPU 30% mâu thuẫn với stack đang chờ I/O.`
+},
+{
+  id: 'step-jvm-073',
+  lesson: 'lesson-jvm-026',
+  heading: '5) Ví dụ đời thực',
+  type: 'predict',
+  prompt: 'Auth service: static ConcurrentHashMap tokenId+timestamp, 2.4M entry, retained 1.8GB, full GC mỗi 3 phút mỗi lần 18s, pod OOMKilled. Sau khi Caffeine maximumWeight 200MB, expireAfterWrite 15 phút, recordStats(), kết quả đo được?',
+  options: [
+    'Heap tăng tiếp, full GC mỗi 3 phút',
+    'Heap ổn định 700MB, full GC biến mất, p99 420ms → 85ms, hit rate 90%',
+    'Heap ổn định nhưng p99 tăng vì TTL 15 phút',
+    'Live set tăng tiếp vì Caffeine không evict'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: heap ổn định 700MB, full GC biến mất, p99 420ms → 85ms, hit rate 90%.** Caffeine maximumWeight 200MB giới hạn tổng byte, expireAfterWrite 15 phút tự dọn entry cũ, recordStats() cho metric; live set đi ngang nên full GC hết. Đây là kết quả đo trong bài, không phải suy đoán.
+
+Vì sao phương án khác sai: heap tăng tiếp và full GC mỗi 3 phút là triệu chứng của map không giới hạn chưa sửa; p99 tăng vì TTL 15 phút là sai (TTL làm data tươi, không làm chậm); live set tăng tiếp mâu thuẫn với eviction LRU/weight của Caffeine.`
+},
+{
+  id: 'step-jvm-074',
+  lesson: 'lesson-jvm-026',
+  heading: 'Liên hệ phỏng vấn',
+  type: 'predict',
+  prompt: 'Bạn bị hỏi "cache của bạn nổ heap, 5 phút đầu làm gì?". Trả lời tốt nhất?',
+  options: [
+    'Tăng -Xmx và restart pod',
+    'Lấy live set sau full GC, heap dump/MAT dominator tree theo retained size và path to GC roots tìm trường static',
+    'Tắt GC cho nhanh',
+    'Xoá toàn bộ cache và chờ'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: đo live set sau full GC và dùng heap dump/MAT theo retained size + path to GC roots.** Đường đi từ GC root tới trường static giữ map cho thấy chính xác thứ phải sửa (thêm bound/TTL/LRU, hoặc loại reference); restart chỉ che tạm, -Xmx làm full GC đắt hơn và giấu lỗi.
+
+Vì sao phương án khác sai: tăng -Xmx trì hoãn OOM nhưng không sửa leak; tắt GC là vô lý và làm process chết nhanh; xoá cache có thể xóa dữ liệu cần mà không tìm được root, và leak có thể từ root khác.`
+},
+{
+  id: 'step-jvm-075',
+  lesson: 'lesson-jvm-026',
+  heading: '2) Đo kích thước cache trước khi sửa',
+  type: 'blank',
+  prompt: 'Mỗi đợt request thêm 1000 entry, mỗi entry ước tính 400 byte. Sau 5 đợt, điền tổng entry và tổng byte ước tính.',
+  code: '// Mỗi đợt thêm 1000 entry, mỗi entry ước tính 400 byte.\n// Sau 5 đợt: tổng entry = ___, tổng byte ước tính = ___',
+  blanks: [['5000'], ['2000000', '2000000L']],
+  explain: `**Đáp án: 5000 entry và 2000000 byte (≈ 1,9 MiB).** 5 đợt × 1000 entry = 5000; 5000 × 400 byte = 2.000.000 byte. Đây là đường tăng tuyến tính, đúng biểu hiện live set rò rỉ khi cache không giới hạn.
+
+Vì sao đáp án khác sai: 1000/2000 là sau 1/2 đợt, không phải 5; 2.000.000 là byte, không phải KB/MB; nếu chia 1024 thì ≈ 1,95 MiB nhưng đề hỏi byte ước tính.`
+},
+{
+  id: 'step-jvm-076',
+  lesson: 'lesson-jvm-027',
+  heading: 'Đọc trạng thái thread trong dump',
+  type: 'predict',
+  prompt: 'Thread hiển thị RUNNABLE. Điều gì đúng?',
+  options: [
+    'Có thể đang chạy hoặc đang sẵn sàng chạy; chưa chắc đang ăn CPU ngay',
+    'Luôn đang ăn CPU 100%',
+    'Luôn đang chờ khoá',
+    'Luôn đã chết'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: RUNNABLE là running hoặc runnable/sẵn sàng, chưa chắc đang chiếm CPU tại khoảnh khắc.** Thread có thể đang block trong native read (socketRead0) và vẫn là RUNNABLE; việc đang ăn CPU thật được suy ra từ RUNNABLE lặp lại ở cùng frame qua nhiều dump.
+
+Vì sao phương án khác sai: 100% CPU không phải định nghĩa RUNNABLE; BLOCKED là chờ monitor; TERMINATED/dead là thread đã kết thúc.`
+},
+{
+  id: 'step-jvm-077',
+  lesson: 'lesson-jvm-027',
+  heading: 'Ba thủ phạm đốt CPU hay gặp',
+  type: 'predict',
+  prompt: 'Thread RUNNABLE CPU cao, heap ổn định, không regex lặp lại. Khả năng nào nhất?',
+  options: [
+    'Thuật toán O(n^2) hoặc boxing trên tập lớn',
+    'Deadlock giữa hai thread',
+    'GC full do heap đầy',
+    'Thread đang chờ I/O'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: thuật toán O(n^2) hoặc boxing trên tập lớn.** Ba thủ phạm đốt CPU thường gặp là vòng lặp vô hạn/điều kiện dừng sai, ReDoS (regex backtracking) và thuật toán O(n^2)/boxing. Khi không regex lặp và heap ổn định, vòng lặp lồng nhau hoặc tự wrap boxed (Integer/Long) trong chu kỳ lớn là nghi ngờ đầu tiên; thread vẫn RUNNABLE và frame lặp ở cùng chỗ.
+
+Vì sao phương án khác sai: deadlock cần chu kỳ giữ-chờ khoá và CPU thấp, không phải RUNNABLE 100%; GC full do heap đầy thì heap tăng/live set tăng và thường có full GC, không chỉ CPU cao; chờ I/O là BLOCKED/WAITING/TIMED_WAITING và CPU thấp.`
+},
+{
+  id: 'step-jvm-078',
+  lesson: 'lesson-jvm-027',
+  heading: 'Liên hệ phỏng vấn',
+  type: 'order',
+  prompt: 'Sắp xếp thứ tự trả lời phỏng vấn khi hỏi "hệ thống chậm, CPU cao, bạn chẩn đoán thế nào?".',
+  lines: [
+    'Phân biệt treo: CPU thấp, nhiều WAITING/BLOCKED và có Found one Java-level deadlock',
+    'Phân biệt đốt CPU: CPU cao, một thread RUNNABLE lặp lại ở cùng frame qua nhiều dump',
+    'Khớp TID của top -H với nid hex để xác nhận thread thật sự ăn CPU',
+    'Sửa tận gốc tại frame nóng: vòng lặp, regex an toàn hoặc thuật toán tuyến tính'
+  ],
+  explain: `**Thứ tự đúng:** (1) nêu hai hướng treo vs đốt CPU và dấu hiệu của mỗi hướng để interviewer thấy bạn phân biệt được; (2) chỉ ra đốt CPU khi CPU cao và một thread RUNNABLE lặp frame qua nhiều dump; (3) khớp TID hệ điều hành với nid hex để xác nhận thread đó thật sự ăn CPU; (4) đề xuất sửa tận gốc tại frame nóng thay vì tăng CPU/restart.
+
+Vì sao thứ tự khác sai: sửa trước khi chẩn đoán là đoán mò; nhảy thẳng top -H mà chưa biết hướng treo/đốt CPU thì khó giải thích; bỏ bước khớp nid thì kết luận thread còn mơ hồ.`
+},
+{
+  id: 'step-jvm-079',
+  lesson: 'lesson-jvm-028',
+  heading: 'Đo kích thước: nhìn số entry theo số miss',
+  type: 'predict',
+  prompt: 'Theo dõi cache theo thời gian. Kết quả nào là negative leak?',
+  options: [
+    'Số entry giảm khi số miss tăng',
+    'Số entry và số miss đều 0',
+    'Số entry tăng song song với số miss và không bao giờ giảm',
+    'Số entry tăng theo số hit'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: số entry tăng song song với số miss và không bao giờ giảm.** Negative leak xảy ra khi mỗi miss là một key mới (bot, ID sai) và cache không giới hạn/static là GC root, nên entry null tích lũy; số hit không quyết định kích thước. Bounded cache sẽ đi ngang ở maxSize, không tăng mãi.
+
+Vì sao phương án khác sai: entry giảm khi miss tăng là hệ quả eviction hợp lý; cả 0 không có cache hoạt động; tăng theo hit là positive entry, không phải negative leak.`
+},
+{
+  id: 'step-jvm-080',
+  lesson: 'lesson-jvm-028',
+  heading: 'Ví dụ đời thực',
+  type: 'predict',
+  prompt: 'Shop dùng ConcurrentHashMap cache-aside, put cả khi db.load trả null. Bot crawl: heap 4GB đầy sau 6h, class_histogram ConcurrentHashMap$Node tăng 0.5M→8M, value chủ yếu null, live set tăng đều. Kết luận?',
+  options: [
+    'Cache positive bình thường, chỉ cần tăng maxSize',
+    'Deadlock vì bot giữ lock',
+    'CPU bound do bot tính toán',
+    'Negative caching: mỗi miss là key mới, null vẫn được giữ vì static map là GC root → rò bộ nhớ'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: negative caching gây rò bộ nhớ.** Bot tạo nhiều key không tồn tại; mỗi miss là một entry mới, và vì map là field sống (GC root), value null vẫn được giữ; class_histogram Node tăng 0.5M→8M và live set tăng đều là dấu hiệu leak, không phải cache positive hợp lệ.
+
+Vì sao phương án khác sai: tăng maxSize chỉ trì hoãn OOM và vẫn giữ entry rác; deadlock không giải thích Node tăng và live set đều; CPU bound không phải triệu chứng của bot crawl với null.`
+},
+{
+  id: 'step-jvm-081',
+  lesson: 'lesson-jvm-028',
+  heading: 'Positive vs negative entry',
+  type: 'blank',
+  prompt: 'Dùng sentinel thay vì null để cache negative. Điền giá trị ghi vào cache.',
+  code: 'static final Optional<Product> NOT_FOUND = Optional.empty();\n\nvoid putNegative(String id) {\n    cache.put(id, ___);\n}',
+  blanks: [['NOT_FOUND', 'Optional.empty()']],
+  explain: `**Đáp án: NOT_FOUND hoặc Optional.empty().** Negative entry nên là sentinel rõ ràng (Optional.empty() hoặc hằng số NOT_FOUND), không phải null: null vừa mơ hồ với "chưa cache" vừa có thể gây NPE khi gọi method. Vì cần phân biệt "chưa cache" (miss) với "đã cache nhưng không có" (negative), sentinel giúp trả về đúng nghĩa mà không phải query lại.
+
+Vì sao đáp án khác sai: dùng null lại là negative caching kiểu cũ, dễ nhầm với miss và có thể NPE; để trống value không phải sentinel; bỏ cache thì không còn negative cache. Sentinel chỉ giải quyết cách biểu diễn; vẫn cần bound + TTL ở bước sửa tiếp theo.`
 }
 
 );

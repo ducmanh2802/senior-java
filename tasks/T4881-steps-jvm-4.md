@@ -1,6 +1,6 @@
 # T4881 — Màn chơi thật: steps đợt 4 cho track jvm (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-jvm.js`
 After: T4857
@@ -26,3 +26,18 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+| Bài | Step | predict | order | tapline | blank |
+|---|---|---|---|---|---|
+| lesson-jvm-023 | 3 | 2 | 0 | 0 | 1 |
+| lesson-jvm-024 | 3 | 1 | 1 | 1 | 0 |
+| lesson-jvm-025 | 2 | 2 | 0 | 0 | 0 |
+| lesson-jvm-026 | 3 | 2 | 0 | 0 | 1 |
+| lesson-jvm-027 | 3 | 2 | 1 | 0 | 0 |
+| lesson-jvm-028 | 3 | 2 | 0 | 0 | 1 |
+| Tổng | 17 | 11 | 2 | 1 | 3 |
+
+- Thêm `step-jvm-065` → `step-jvm-081` vào `js/data/steps-jvm.js` (chỉ chèn trước `);`, không sửa step/lesson nào); không sửa file khác, không commit.
+- Gắn vào heading có sẵn, không trùng ý check: 023 → 3/5/6; 024 → 4/6/7; 025 → 1/4; 026 → 5/7/2; 027 → 3/4/7; 028 → 4/6/2.
+- Kiểm tra: `node --check` OK; `check-steps` 0 lỗi, không warning mồ côi/spread cho step này; `node scripts/test-steps.js` 100 passed; `validate.js` → OK — không có lỗi.; `check-owned` → OK.
+Reviewed-by: verify-only (code/UI task)
