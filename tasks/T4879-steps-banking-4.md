@@ -1,6 +1,6 @@
 # T4879 — Màn chơi thật: steps đợt 4 cho track banking (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-banking.js`
 After: T4855
@@ -26,3 +26,18 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Đã thêm 20 step (`step-banking-019` → `step-banking-038`) cho 6 bài; file chỉ bị thêm (258 dòng `+`, 0 dòng `-`), không sửa step cũ.
+
+| Bài | Tổng | predict | order | tapline | blank |
+|---|---:|---:|---:|---:|---:|
+| lesson-banking-007 (hold/BigDecimal) | 3 | 0 | 1 | 1 | 1 |
+| lesson-banking-008 (race/hạn mức) | 3 | 0 | 1 | 1 | 1 |
+| lesson-banking-009 (EOD batch) | 4 | 1 | 1 | 1 | 1 |
+| lesson-banking-010 (QR/IPN/HMAC) | 3 | 0 | 1 | 1 | 1 |
+| lesson-banking-011 (card lifecycle) | 3 | 0 | 1 | 1 | 1 |
+| lesson-banking-012 (eKYC) | 4 | 1 | 1 | 1 | 1 |
+| **Tổng mới** | **20** | **2** | **6** | **6** | **6** |
+
+Kiểm tra: `node --check js/data/steps-banking.js` OK; `node scripts/check-steps.js` 0 lỗi (cảnh báo còn lại thuộc file khác, không có bước mồ côi của task); `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4879-steps-banking-4.md` → `check-owned: OK`. Predict trong file: 7, phân bố 0:2 1:2 2:2 3:1 (≤ 40%). Không commit.
+Reviewed-by: verify-only (code/UI task)

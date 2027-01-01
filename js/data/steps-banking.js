@@ -222,5 +222,263 @@
   code: 'void onCallback(Callback c) {\n  ledger.post(newTxId(), entriesFor(c));\n  applyStatus(c.txnId, c.status);\n  notifyCustomer(c.txnId);\n}',
   bad: [2],
   explain: 'Dòng 2 sai: mỗi callback tạo một txId mới và ghi sổ, nên callback retried (hoặc trùng qua callback lẫn inquiry) sẽ cộng/ghi tiền hai lần. Đúng: dùng txId của sự kiện làm khóa idempotency; nếu sự kiện đã áp dụng thì no-op (không đổi trạng thái, không ghi lịch sử, không nhắn lại); chỉ ghi một lần, và mâu thuẫn thật (đã SUCCESS mà nhận FAILED) mới ném {{IllegalStateException}} để con người xử lý. Dòng 3 và 4 chỉ là hậu quả cần chặn cùng chỗ, không phải nguồn tạo giao dịch mới.'
+},
+{
+  id: 'step-banking-019',
+  lesson: 'lesson-banking-007',
+  heading: 'Vòng đời một khoản giữ tiền (hold)',
+  type: 'order',
+  prompt: 'Sắp lại các bước của vòng đời một khoản giữ tiền (hold) từ lúc tạo hold đến khi tiền được chốt hoặc nhả.',
+  lines: [
+    'authorise(H1, CA/lan, 4.000.000): sổ cái 12.000.000, khả dụng 8.000.000',
+    'Lan mua sách 200.000 (trừ ngay): sổ cái 11.800.000, hold 4.000.000, khả dụng 7.800.000',
+    'capture(H1, 3.000.000): sổ cái 8.800.000, đóng H1, nhả 1.000.000, khả dụng 8.800.000',
+    'Nếu không capture và hết hạn: release 4.000.000, sổ cái vẫn 11.800.000, khả dụng 11.800.000'
+  ],
+  explain: 'Đúng thứ tự: authorise chỉ khoá tiền, không đổi số dư sổ cái, nên khả dụng giảm ngay còn sổ cái giữ nguyên (12.000.000 - 4.000.000 = 8.000.000). Sau đó chi 200.000 cho sách, sổ cái thành 11.800.000 và khả dụng 7.800.000. Capture chốt số THẬT (3.000.000, không phải 4.000.000), ghi sổ cái 11.800.000 - 3.000.000 = 8.800.000, đóng hold và nhả phần chênh 1.000.000, nên khả dụng cũng 8.800.000. Hết hạn mà không capture thì release toàn bộ 4.000.000: sổ cái vẫn 11.800.000, khả dụng 11.800.000. Sai thứ tự thường gặp: đặt capture trước authorise (không có hold để chốt), sau capture vẫn giữ nguyên hold (phần chênh bị khoá vĩnh viễn), hoặc ghi sổ cái 4.000.000 thay vì 3.000.000 (thu sai tiền khách). Đây cũng là minh hoạ cho bốn bất biến: không chi phần đã giữ, chốt không vượt số đã hứa, mỗi holdId chỉ đóng một lần, và khả dụng luôn suy ra từ sổ cái trừ hold.'
+},
+{
+  id: 'step-banking-020',
+  lesson: 'lesson-banking-007',
+  heading: 'Bốn bất biến của sổ giữ tiền',
+  type: 'tapline',
+  prompt: 'Code capture của HoldLedger. Chạm vào dòng làm sai bất biến "chốt không được vượt số đã hứa" và có thể làm mất tiền.',
+  code: 'public boolean capture(String holdId, BigDecimal actual) {\n  Hold h = holds.get(holdId);\n  if (h == null || h.closed) return false;\n  ledger.add(-actual);\n  if (actual.compareTo(h.amount) > 0) return false;\n  h.closed = true;\n  return true;\n}',
+  bad: [4],
+  explain: 'Dòng 4 sai: nó trừ sổ cái TRƯỚC khi kiểm tra actual có vượt số đang giữ. Nếu actual = 5.000.000 với hold 4.000.000 thì hệ thống đã trừ 5.000.000, rồi mới return false ở dòng 5: khách bị trừ tiền nhưng giao dịch bị từ chối, sổ cái âm/vượt hạn mức. Đúng: kiểm tra actual.compareTo(h.amount) <= 0 trước, rồi mới ghi sổ, đóng hold và nhả h.amount.subtract(actual) cho khả dụng; capture thứ hai cùng holdId phải no-op trả false (dòng 3 đã đảm bảo khi h.closed). Dòng 5 chỉ là điều kiện chặn, không phải hành động ghi sổ; dòng 6-7 chỉ đóng hold và trả kết quả sau khi mọi thứ đã kiểm tra.'
+},
+{
+  id: 'step-banking-021',
+  lesson: 'lesson-banking-007',
+  heading: 'Chuyện thật: "tài khoản còn 12 triệu mà sao tiêu hết 8 triệu"',
+  type: 'blank',
+  prompt: 'Điền số tiền phải ghi trong SMS sau khi khách sạn chốt 3.000.000 từ hold 4.000.000.',
+  code: '// Khách sạn giữ 4.000.000đ, sau đó chốt thật 3.000.000đ.\n// SMS cho khách gửi số tiền ĐÃ CHỐT, không phải số đã giữ:\nString sms = "Khách sạn đã chốt " + ___ + "đ";',
+  blanks: [
+    ['3000000', '3.000.000']
+  ],
+  explain: 'Đúng: sau capture 3.000.000, số đã chốt là 3.000.000; phần chênh 1.000.000 không được ghi vào SMS như thể đã thu. Nếu điền 4.000.000 thì SMS báo khách đã thanh toán 4.000.000 trong khi sổ cái chỉ trừ 3.000.000, gây lệch đối soát và khiếu nại "bị thu nhiều". Ô chấp nhận 3000000 hoặc 3.000.000 (cùng số, khác cách viết); gõ thêm "đ" thì không khớp vì ô chỉ so chuỗi sau khi bỏ khoảng trắng và không phân biệt hoa thường, nên hãy gõ đúng số.'
+},
+{
+  id: 'step-banking-022',
+  lesson: 'lesson-banking-008',
+  heading: 'Xem bằng sơ đồ xen kẽ',
+  type: 'order',
+  prompt: 'Sắp lại các bước của sơ đồ xen kẽ hai thread đọc/ghi spent để thấy vì sao ra 98 thay vì 101.',
+  lines: [
+    'Thread A đọc spent = 95',
+    'Thread B đọc spent = 95',
+    'Thread A tính 95 + 3 <= 100 và thấy còn đủ',
+    'Thread B tính 95 + 3 <= 100 và thấy còn đủ',
+    'Thread A ghi spent = 98',
+    'Thread B ghi spent = 98, nên lần cộng thứ hai bị mất'
+  ],
+  explain: 'Đúng thứ tự xen kẽ: cả hai đọc cùng snapshot 95, cả hai thấy 95+3 <= 100, rồi A ghi 98 và B ghi 98; ghi cuối của B làm mất phép cộng của A, tổng vẫn 98 thay vì 101. Nếu A đọc-sửa-ghi xong rồi B mới đọc (nhận 98) và cộng tiếp thì mới ra 101 đúng, nhưng đó là khác tuần tự, không phải race. Sai thứ tự: cho một thread chạy hết khối read-so-ghi trước khi cho thread kia vào thì không còn tranh chấp; hoặc B đọc trước A ghi thì cả hai cùng thấy 95 và vẫn ra 98.'
+},
+{
+  id: 'step-banking-023',
+  lesson: 'lesson-banking-008',
+  heading: 'Reset theo ngày và "ngày" lấy từ đâu',
+  type: 'tapline',
+  prompt: 'Code kiểm tra ngày mới cho hạn mức. Chạm vào dòng làm hạn mức reset sai múi giờ.',
+  code: 'public boolean isNewDay(ZoneId zone) {\n  LocalDate today = LocalDate.now(ZoneOffset.UTC);\n  if (!today.equals(lastDay)) { lastDay = today; dailyTotal = 0; }\n  return true;\n}',
+  bad: [2],
+  explain: 'Dòng 2 sai: dùng ZoneOffset.UTC thay vì tham số zone (Asia/Ho_Chi_Minh). UTC 00:30 là 07:30 giờ VN, nên hạn mức reset lúc 7h sáng thay vì 0h, khách bị chặn cả buổi sáng theo giờ VN. Đúng: LocalDate.now(zone), và nên inject Clock để test được mốc chuyển ngày mà không đợi thật; dữ liệu nên theo bucket LocalDate (map ngày -> đã chi) để giữ số liệu hôm qua thay vì ghi đè spent = 0. Dòng 1 chỉ khai báo tham số, dòng 3-4 mới là phần reset và trả true, không phải lỗi múi giờ.'
+},
+{
+  id: 'step-banking-024',
+  lesson: 'lesson-banking-008',
+  heading: 'So sánh các chiến lược khoá (flowchart)',
+  type: 'blank',
+  prompt: 'Điền từ khóa mô tả việc một câu UPDATE hoặc script Lua đảm bảo cho nhiều instance.',
+  code: '-- Cách 4 cho nhiều instance: một câu UPDATE hoặc script Lua là ___ :\n-- điều kiện kiểm tra và cộng tiền nằm cùng một phép ở server DB/Redis',
+  blanks: [
+    ['phép nguyên tử', 'atomic']
+  ],
+  explain: 'Đúng: cả UPDATE có điều kiện lẫn script Lua trên Redis là một phép nguyên tử (atomic) ở server dữ liệu: cơ sở dữ liệu/Redis thực hiện nó không cho thread/instance khác chen giữa, nên điều kiện spent_today + amount <= limit và cộng tiền cùng lúc. Sai nếu điền "truy vấn" hay "đọc": GET rồi SET qua hai lượt gọi mạng vẫn là check-then-act và vẫn vượt hạn mức khi nhiều instance. Ô chấp nhận "phép nguyên tử" hoặc "atomic"; "atomic operation" cũng đúng về nghĩa nhưng nếu ô chỉ so chuỗi thì hãy dùng đúng một trong các đáp án đã liệt kê.'
+},
+{
+  id: 'step-banking-025',
+  lesson: 'lesson-banking-009',
+  heading: 'Chuyện thật: job chạy 6 tiếng, chết ở tiếng thứ 5',
+  type: 'order',
+  prompt: 'Sắp lại các bước của tình huống job EOD OOM ở tiếng thứ 5 và cách xử lý an toàn.',
+  lines: [
+    'Node OOM lúc khoảng 03:00, pod bị khởi động lại và job dừng giữa chừng',
+    'Ops hỏi: chạy lại từ đầu hay tiếp tục từ checkpoint?',
+    'Chọn tiếp tục từ checkpoint A050000, job tự lấy tài khoản kế tiếp',
+    'Kiểm tra bằng đếm tài khoản có bản ghi lãi 05/11 chia tổng tài khoản hợp lệ',
+    'Nếu chưa kịp: chạy nốt trên node khác theo dải khác, phần chồng lấn là no-op'
+  ],
+  explain: 'Đúng thứ tự: sự cố OOM → đánh giá hai hướng (chạy lại từ đầu hay resume) → chọn resume vì checkpoint và chìa khoá (account, valueDate) cho an toàn → kiểm tra bằng số liệu đếm, không tin log → nếu sát giờ core banking, chạy nốt trên node khác với dải tài khoản không giao nhau. Sai nếu chạy lại từ đầu khi chưa có idempotency (ghi lãi hai lần cho 600.000 tài khoản đã ghi) hoặc coi checkpoint là tấm bảo vệ tiền (checkpoint chỉ tối ưu, cái bảo vệ tiền là khóa tự nhiên trên bản ghi). Bước 4 là bằng chứng kiểm chứng, không phải tuỳ chọn thẩm mỹ.'
+},
+{
+  id: 'step-banking-026',
+  lesson: 'lesson-banking-009',
+  heading: 'Hai node cùng chạy một đêm',
+  type: 'predict',
+  prompt: 'Hai node cùng chạy job EOD lãi cho 05/11, và bản ghi lãi có ràng buộc UNIQUE trên (account, valueDate). Điều gì còn đúng cần làm?',
+  options: [
+    'Không ghi lãi hai lần, nhưng hai node vẫn chạy song song và chiếm tài nguyên',
+    'Không ghi lãi hai lần và tự động chỉ một node chạy',
+    'Vẫn ghi lãi hai lần nếu checkpoint đã mất',
+    'Không ghi trùng và phải dừng cả hai node ngay'
+  ],
+  answer: 0,
+  explain: 'Đúng (0): chìa khoá (account, valueDate) với UNIQUE ngăn ghi trùng, nên chạy hai lần vẫn an toàn về tiền. Nhưng nó không ngăn hai node chạy song song: cả hai vẫn quét tài nguyên, tranh I/O và có thể hai lần side-effect ngoài ledger (email, báo cáo). Vì vậy cần lease (UPDATE có điều kiện theo job+ngày+owner+expires_at) hoặc shard dải tài khoản. Sai (1): UNIQUE không tự chọn một node. Sai (2): chìa khoá chặn ghi trùng kể cả khi mất checkpoint. Sai (3): không cần dừng cả hai; chỉ cần chặn chạy trùng hoặc chia shard.'
+},
+{
+  id: 'step-banking-027',
+  lesson: 'lesson-banking-009',
+  heading: 'Hai node cùng chạy một đêm',
+  type: 'tapline',
+  prompt: 'Code giành lease để một node chạy EOD. Chạm vào dòng làm hai node có thể chạy song song.',
+  code: 'String sql = "UPDATE job_run SET owner=? WHERE job=? AND run_date=?"\n  + " AND (owner IS NULL OR expires_at < ?)";\nint claimed = jdbc.update(sql, node, "EOD_INTEREST", day, now);\nif (claimed != 1) { /* node khác đang chạy */ run(); }',
+  bad: [4],
+  explain: 'Dòng 4 sai: khi claimed != 1 (đã có node khác giữ lease) code vẫn gọi run() → hai node chạy song song. Chìa khoá (account, day) sẽ chặn ghi trùng trong ledger, nhưng vẫn lãng phí tài nguyên và có thể gây hai lần side-effect ngoài ledger (email, báo cáo, tích lũy). Đúng: nếu claimed != 1 thì skip/return (hoặc chờ lease hết hạn rồi thử lại); chỉ node giành được lease mới chạy. Ba dòng trên là phần claim có điều kiện (owner trống hoặc lease hết hạn), dòng 4 là quyết định chạy hay không — cần sửa đúng chỗ này.'
+},
+{
+  id: 'step-banking-028',
+  lesson: 'lesson-banking-009',
+  heading: 'Những chỗ hay sai nhất',
+  type: 'blank',
+  prompt: 'Điền nơi lưu trạng thái "đã chạy ngày đó" để nó sống qua restart.',
+  code: 'Map<String, Boolean> inMemory = new HashMap<>();\nif (inMemory.getOrDefault(day, false)) return;   // sai: mất khi restart\n// Đúng: kiểm tra ___ trong DB theo (job, run_date)',
+  blanks: [
+    ['job run table', 'job_run', 'bảng trạng thái job']
+  ],
+  explain: 'Đúng: trạng thái "đã chạy ngày đó" phải nằm ở bảng job run (hoặc bảng lease/trạng thái job) trong DB, khóa theo (job, run_date), nên cả restart và node khác đều thấy. Sai nếu điền biến trong bộ nhớ (isRunning, processedCount): nó mất khi process restart và node khác không nhìn thấy, chính là cách sự cố tiền hai lần xảy ra. Ô chấp nhận "job run table", "job_run" hoặc "bảng trạng thái job"; gõ "checkpoint" là sai vì checkpoint chỉ biết đã xử lý tới đâu, không thay cho bảng chạy/lease.'
+},
+{
+  id: 'step-banking-029',
+  lesson: 'lesson-banking-010',
+  heading: 'Các bên và luồng',
+  type: 'order',
+  prompt: 'Sắp lại các bước của luồng thanh toán QR qua cổng, từ lúc khách bấm đến khi merchant chắc đơn đã trả.',
+  lines: [
+    'Khách bấm thanh toán; Merchant tạo đơn và yêu cầu cổng tạo phiên thanh toán',
+    'Gateway trả link/QR cho Merchant, Merchant hiển thị cho Khách',
+    'Khách quét QR và xác nhận trả tiền tại Bank',
+    'Bank ghi nhận tiền vào phiên; Gateway redirect trình duyệt về Merchant',
+    'Gateway gọi IPN server-to-server cho Merchant kèm chữ ký HMAC',
+    'Merchant kiểm chữ ký, đối chiếu đơn và số tiền, xử lý idempotent theo txnRef',
+    'Merchant đổi trạng thái đơn PENDING -> PAID (hoặc FAILED) và giao hàng',
+    'Nếu mất IPN: Merchant chủ động query trạng thái và đối soát cuối ngày'
+  ],
+  explain: 'Đúng thứ tự: khách yêu cầu → merchant tạo đơn/phiên → gateway trả QR/link → khách quét và trả tại bank → bank ghi nhận, gateway redirect trình duyệt → gateway gửi IPN server-to-server kèm HMAC → merchant kiểm chữ ký/đối chiếu/đổi trạng thái → nếu mất IPN thì query chủ động và đối soát. Sai thứ tự thường gặp: coi redirect là bằng chứng thanh toán, ghi đơn PAID trước khi kiểm chữ ký, hoặc chỉ dựa vào IPN mà không có cơ chế query/đối soát khi mất.'
+},
+{
+  id: 'step-banking-030',
+  lesson: 'lesson-banking-010',
+  heading: 'Hệ thống backend xử lý ra sao',
+  type: 'tapline',
+  prompt: 'Handler xử lý IPN. Chạm vào dòng làm gán PAID dù số tiền không khớp đơn.',
+  code: 'String data = txnRef + "|" + orderId + "|" + amount + "|" + status;\nString expected = hmacSha256(secret, data);\nif (!expected.equals(receivedSig)) return;\nTxn t = find(orderId);\nif (t.amount != amount) markPaid(t);\nif (seen(txnRef)) return;\nmarkPaid(t);',
+  bad: [5],
+  explain: 'Dòng 5 sai: nếu số tiền callback khác số tiền đơn thì vẫn markPaid, trong khi đúng phải từ chối cập nhật PAID, đánh dấu cần kiểm tra thủ công và không giao hàng (khác biệt tiền có thể là gán nhầm đơn hoặc lỗi cổng). Thứ tự đúng: kiểm chữ ký → tìm đơn → so tiền → idempotent theo txnRef → chuyển trạng thái. Dòng 6 chỉ chặn trùng, dòng 7 là hành động của phép cập nhật; cả hai chỉ đúng khi dòng 4-5 đã xác định đơn và số tiền hợp lệ.'
+},
+{
+  id: 'step-banking-031',
+  lesson: 'lesson-banking-010',
+  heading: 'Các bên và luồng',
+  type: 'blank',
+  prompt: 'Điền tên thứ Merchant và Gateway dùng chung để tính/chữ ký HMAC.',
+  code: '// Merchant và Gateway dùng cùng một ___ bí mật để tính và kiểm tra HMAC-SHA256',
+  blanks: [
+    ['khóa', 'secret', 'khóa bí mật']
+  ],
+  explain: 'Đúng: cả hai dùng cùng một khóa bí mật (secret) để tính HMAC-SHA256 trên cùng canonical string; Merchant tính lại và so với chữ ký nhận được. Sai nếu điền "salt": salt dùng cho hashing mật khẩu để làm phức tạp tấn công, không phải khóa chia sẻ cho HMAC; "algorithm" là thuật toán (SHA-256), không phải bí mật. Ô chấp nhận "khóa", "secret" hoặc "khóa bí mật"; phải là thứ hai bên cùng dùng, không phải chuỗi công khai.'
+},
+{
+  id: 'step-banking-032',
+  lesson: 'lesson-banking-011',
+  heading: 'Luồng toàn cảnh (sequence)',
+  type: 'order',
+  prompt: 'Sắp lại các bước của vòng đời một giao dịch thẻ từ lúc quẹt đến khi chargeback (nếu có).',
+  lines: [
+    'Lan quẹt thẻ 500.000; POS gửi auth request tới Acquirer',
+    'Acquirer gửi auth qua Scheme (Visa) tới Issuer để kiểm tra hạn mức',
+    'Issuer approve và giữ 500.000 (hold), trả approval code cho Acquirer/POS',
+    'Cuối ngày Acquirer gửi clearing file; Scheme tính interchange/scheme fee',
+    'T+1 Scheme settlement net: Issuer -> Acquirer -> Merchant (trừ MDR)',
+    'Sổ cái thay đổi: issuer giảm 500.000, merchant tăng; hold đóng',
+    'Lan khiếu nại: Issuer mở dispute qua Scheme',
+    'Merchant có ~30 ngày representment; thua thì chargeback + fee'
+  ],
+  explain: 'Đúng thứ tự: quẹt/auth qua acquirer lên scheme rồi issuer giữ tiền và trả approval code; cuối ngày clearing chỉ truyền dữ liệu và tính phí; T+1 settlement net chuyển tiền issuer→acquirer→merchant (trừ MDR) và sổ cái thay đổi, hold đóng; sau đó chargeback/dispute nếu khách khiếu nại, merchant có ~30 ngày representment, thua thì mất tiền + phí. Sai thứ tự: coi auth là đã chuyển tiền, đặt settlement trước clearing, hoặc tạo refund/chargeback khi giao dịch chưa SETTLED. Ba pha auth/clearing/settlement phải giữ đúng thứ tự và thời điểm.'
+},
+{
+  id: 'step-banking-033',
+  lesson: 'lesson-banking-011',
+  heading: 'Vì sao refund KHÔNG phải "xóa authorization"',
+  type: 'tapline',
+  prompt: 'Code xử lý hoàn tiền theo cờ đã-settled. Chạm vào dòng làm mất dữ liệu hoặc sai luồng.',
+  code: 'void handle(Auth a, boolean settled) {\n  if (!settled) { voidReversal(a.authCode); return; }\n  a.authId = null;\n  refund(a.merchant, a.amount);\n}',
+  bad: [3],
+  explain: 'Dòng 3 sai: authorization đã đóng khi settled, không còn gì để xóa; gán a.authId = null là làm mất đối tượng cần cho đối soát/refund, và refund phải là giao dịch mới ngược chiều (merchant→acquirer→scheme→issuer→cardholder), đi clearing/settlement riêng, MDR thường không hoàn. Đúng: nếu chưa settled thì void/reversal (bỏ hold, không có dòng tiền ngược); nếu đã settled thì tạo refund mới với refund ID riêng và idempotency. Dòng 2 chỉ là nhánh chưa settled, đúng; dòng 4 là hành động refund, không phải chỗ xóa authorization.'
+},
+{
+  id: 'step-banking-034',
+  lesson: 'lesson-banking-011',
+  heading: 'Chargeback: khi chủ thẻ nói "tôi không làm giao dịch này"',
+  type: 'blank',
+  prompt: 'Điền số ngày Merchant có để gửi representment sau khi issuer mở dispute.',
+  code: '// Merchant có ___ ngày kể từ khi issuer mở dispute để gửi representment (bằng chứng)',
+  blanks: [
+    ['30', '30 ngày']
+  ],
+  explain: 'Đúng: merchant thường có khoảng 30 ngày kể từ khi issuer mở dispute để gửi representment (invoice, proof of delivery, AVS/CVC, 3DS...). Hết hạn mà không phản hồi thì thường thua tự động, mất tiền và phí phạt 15-50 USD. Sai nếu điền 3 hoặc 7: quá ngắn so với thời hạn phổ biến của scheme và dễ mất cơ hội phản hồi. Ô chấp nhận "30" hoặc "30 ngày"; con số chính xác có thể khác theo scheme/rules, nên bài dùng 30 như con số minh hoạ phổ biến.'
+},
+{
+  id: 'step-banking-035',
+  lesson: 'lesson-banking-012',
+  heading: 'Máy trạng thái (state machine) của hồ sơ mở tài khoản',
+  type: 'order',
+  prompt: 'Sắp lại các chuyển trạng thái hợp lệ của hồ sơ eKYC, gồm nhánh FAILED và trạng thái cuối.',
+  lines: [
+    'Tạo hồ sơ ở NEW; khách chưa làm gì',
+    'submitDoc(true) -> DOC_OK; submitDoc(false) -> FAILED',
+    'submitSelfie(true) -> SELFIE_OK; selfie sai quá max -> FAILED',
+    'runAml(true) -> DONE (đã tạo CIF và mở tài khoản); AML fail -> FAILED',
+    'Sau DONE/FAILED, mọi thao tác tiếp theo đều no-op (trạng thái cuối)'
+  ],
+  explain: 'Đúng thứ tự: NEW -> DOC_OK (phải có giấy tờ hợp lệ) -> SELFIE_OK (phải qua liveness) -> DONE (qua AML, tạo CIF/mở tài khoản), với nhánh FAILED ở bất kỳ bước nào; DONE/FAILED là trạng thái cuối nên gọi lại không đổi gì. Sai thứ tự: chạy AML khi chưa DOC_OK/SELFIE_OK, cho quay lại DOC_OK sau FAILED, hoặc coi DONE có thể ghi đè bằng submitDoc lại. Nguyên tắc: không nhảy trạng thái và trạng thái cuối là bất biến.'
+},
+{
+  id: 'step-banking-036',
+  lesson: 'lesson-banking-012',
+  heading: 'Lỗi hay gặp khi phỏng vấn',
+  type: 'tapline',
+  prompt: 'Code xử lý selfie. Chạm vào dòng cho phép thử lại sau FAILED, vi phạm trạng thái cuối.',
+  code: 'void submitSelfie(boolean ok) {\n  if (state == FAILED) { tries = 0; }\n  if (ok) { state = SELFIE_OK; return; }\n  tries++;\n  if (tries >= max) { state = FAILED; }\n}',
+  bad: [2],
+  explain: 'Dòng 2 sai: sau FAILED (trạng thái cuối) không được đặt tries = 0 để cho thử lại; điều đó mở đường brute force nhiều ảnh và vi phạm nguyên tắc terminal state. Đúng: nếu state == FAILED (hoặc DONE) thì mọi thao tác đều return không đổi; chỉ tăng tries khi hồ sơ còn ở trạng thái chờ selfie và dùng tries >= max. Dòng 3-5 là luồng đúng: selfie đúng -> SELFIE_OK; sai -> tăng tries và FAILED khi đạt max. Không reset tries ở FAILED, và không cho quay lại NEW.'
+},
+{
+  id: 'step-banking-037',
+  lesson: 'lesson-banking-012',
+  heading: 'Lỗi hay gặp khi phỏng vấn',
+  type: 'blank',
+  prompt: 'Điền hành vi đúng khi khách bấm lại một yêu cầu đã FAILED (không reset tries).',
+  code: 'void submitSelfie(OnboardingFlow f, boolean ok) {\n  if (ok) { f.state = SELFIE_OK; return; }\n  f.tries = f.tries + 1;\n  if (f.tries >= f.max) { f.state = FAILED; }\n  // Nếu khách bấm lại khi hồ sơ đã FAILED, hệ thống phải ___ (không reset tries)\n}',
+  blanks: [
+    ['bỏ qua', 'no-op', 'không làm gì', 'không thay đổi gì']
+  ],
+  explain: 'Đúng: khi hồ sơ đã FAILED, yêu cầu mới là no-op — không reset tries, không quay lại NEW/SELFIE_OK, không tạo tài khoản hay hồ sơ trùng; chỉ trả kết quả cũ. Sai nếu điền "reset" hoặc "cho thử lại": đó là lỗi brute force và vi phạm trạng thái cuối. Ô chấp nhận "bỏ qua", "no-op", "không làm gì" hoặc "không thay đổi gì"; quan trọng là không có tác dụng side-effect.'
+},
+{
+  id: 'step-banking-038',
+  lesson: 'lesson-banking-012',
+  heading: 'eKYC là gì, và tại sao ngân hàng lại dùng',
+  type: 'predict',
+  prompt: 'Ngân hàng cho biết chi phí mở tài khoản qua chi nhánh khoảng 45.000đ/khách và qua eKYC khoảng 1.200đ/khách. Với 2.000 khách/tháng, chênh lệch chi phí mỗi tháng là bao nhiêu?',
+  options: [
+    '90.000.000đ',
+    '43.800.000đ',
+    '87.600.000đ',
+    '8.760.000đ'
+  ],
+  answer: 2,
+  explain: 'Đúng (2): 45.000 - 1.200 = 43.800đ/khách; nhân 2.000 khách/tháng = 87.600.000đ. Sai (0): 90.000.000 là 45.000 × 2.000, chưa trừ chi phí eKYC. Sai (1): 43.800.000 là chênh lệch cho 1.000 khách, không phải 2.000. Sai (3): 8.760.000 là 43.800 × 200, sai hệ thức. Việc tính này cho thấy eKYC tiết kiệm chi phí dù tỷ lệ bỏ dở cao; chi phí thực tế còn gồm OCR/liveness/third-party nên con số cuối phải gồm các khoản đó.'
 }
 );
