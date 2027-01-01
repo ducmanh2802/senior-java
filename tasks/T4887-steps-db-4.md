@@ -1,7 +1,6 @@
 # T4887 — Màn chơi thật: steps đợt 4 cho track db (6 bài)
 
-Status: TODO
-Agent: kilo
+Status: DONE
 Owns: `js/data/steps-db.js`
 After: T4863
 
@@ -26,3 +25,14 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Đã thêm step-db-029..043 (14 step) cho lesson-db-015..020. Bảng bài → step theo type:
+- lesson-db-015: 3 step — predict 029, order 030, tapline 031
+- lesson-db-016: 3 step — predict 032, order 033, blank 034
+- lesson-db-017: 3 step — predict 035, order 036, tapline 037
+- lesson-db-018: 2 step — predict 038, blank 039
+- lesson-db-019: 2 step — predict 040, order 041
+- lesson-db-020: 2 step — predict 042, blank 043
+
+Tổng: 14 step (predict 6, order 3, tapline 2, blank 3). check-steps: 0 lỗi; validate: OK — không có lỗi.; check-owned: OK.
+Reviewed-by: verify-only (code/UI task)
