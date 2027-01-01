@@ -1,6 +1,6 @@
 # T4846 — Chặng "IT System & Hạ tầng" trong window.PATH (path.js)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/path.js`
 After: T4843
@@ -26,3 +26,4 @@ Sau T4840–T4843, track sysadmin có 12 bài (kiểm id thật trong `js/data/l
 `node --check js/data/path.js`; `node scripts/check-path-media.js` không lỗi; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4846-sys-path.md` → `check-owned: OK`. KHÔNG commit. Xong: `Status: DONE`, Notes ghi bảng chặng → bài.
 
 ## Notes
+Reviewed-by: opencode (T4846R)
