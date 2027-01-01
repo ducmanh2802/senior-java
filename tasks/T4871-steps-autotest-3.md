@@ -1,6 +1,6 @@
 # T4871 — Màn chơi thật: steps đợt 3 cho track autotest (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-autotest.js`
 
@@ -25,3 +25,24 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Đã thêm 20 step vào `js/data/steps-autotest.js` (chỉ THÊM, id `step-autotest-001..020` nối tiếp từ rỗng), 3–4 step/bài cho `lesson-autotest-001..006`:
+
+| Bài | Tổng | predict | order | tapline | blank |
+|---|---|---|---|---|---|
+| lesson-autotest-001 | 3 | 1 | 1 | 0 | 1 |
+| lesson-autotest-002 | 3 | 1 | 1 | 1 | 0 |
+| lesson-autotest-003 | 3 | 2 | 0 | 0 | 1 |
+| lesson-autotest-004 | 3 | 1 | 1 | 1 | 0 |
+| lesson-autotest-005 | 4 | 1 | 1 | 1 | 1 |
+| lesson-autotest-006 | 4 | 1 | 1 | 1 | 1 |
+| **Cả task** | **20** | **7** | **5** | **4** | **4** |
+
+Ghi chú kỹ thuật:
+- Step predict có code Java: `step-autotest-010` (POM fluent trả `DashboardPage`), đã biên dịch/chạy bằng JDK 17 (`.tmp/Main.java`) và in đúng `DashboardPage`.
+- Heading chép nguyên văn các thẻ `###` (kể cả heading `Implicit wait: "..."` có ngoặc kép); không step mồ côi.
+- Predict rải đáp án 0:2 / 1:2 / 2:2 / 3:1 (không chỉ số > 40%).
+- Chỉ sửa `js/data/steps-autotest.js`; không commit, không branch, không kill tiến trình, không mở trình duyệt.
+
+Kết quả kiểm tra: `node --check js/data/steps-autotest.js` OK; `node scripts/check-steps.js` → 0 lỗi, không cảnh báo nào cho file autotest; đếm step theo bài ≥ 2 mỗi bài; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4871-steps-autotest-3.md` → `check-owned: OK`.
+Reviewed-by: verify-only (code/UI task)
