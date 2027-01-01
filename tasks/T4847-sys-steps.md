@@ -1,6 +1,6 @@
 # T4847 — Màn chơi thật cho 12 bài sysadmin vào steps-sysadmin.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-sysadmin.js`
 After: T4843
@@ -23,3 +23,4 @@ Viết step (AGENTS.md mục 19) cho **lesson-sysadmin-001 → 012** (kiểm id 
 `node --check js/data/steps-sysadmin.js`; `node scripts/check-steps.js` (0 lỗi, không cảnh báo mồ côi); `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4847-sys-steps.md` → `check-owned: OK`. KHÔNG commit. Xong: `Status: DONE`, Notes ghi số step theo bài/type.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)
