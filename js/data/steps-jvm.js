@@ -673,5 +673,148 @@ Vì sao thứ tự khác sai:
   explain: `**Đáp án: memory leak.** Cùng một heap 2 GB nhưng live set sau mỗi lần Full GC tăng từ 1.0G lên 1.3G, tức ngày càng nhiều object sống không chết dù đã dọn sạch. Đó là định nghĩa của memory leak, không phải chỉ thiếu heap. Thiếu heap thuần túy sẽ có live set ổn định nhưng chiếm tỉ lệ cao trên heap; còn leak thì live set tăng đều theo thời gian và tăng heap chỉ dời ngày OOM.
 
 Vì sao đáp án khác sai: **out of memory** chỉ là triệu chứng cuối cùng khi heap cạn, không phải kết luận từ độ dốc live set; **premature promotion** làm old đầy nhanh nhưng không làm live set sau Full GC tăng đều qua nhiều lần dọn sạch; **fragmentation** liên quan thiếu khối liền mạch chứ không làm tổng live set tăng.`
+},
+{
+  id: 'step-jvm-033',
+  lesson: 'lesson-jvm-009',
+  heading: '1) Heap vs Stack vs Metaspace: Cái gì nằm ở đâu?',
+  type: 'predict',
+  prompt: `Đoạn code tạo object trong method. Đoán vùng chứa object và reference.`,
+  code: `public class Main {
+  static int counter = 0;
+  void run() {
+    int x = 5;
+    Object o = new Object();
+  }
+  public static void main(String[] args) {
+    Main m = new Main();
+    m.run();
+  }
+}`,
+  options: ['object o trong Stack, reference o trong Heap', 'object o trong Heap, reference o trong Stack frame của run', 'cả hai trong Metaspace', 'cả hai trong Stack'],
+  answer: 1,
+  explain: `**Đáp án đúng: object o trong Heap, reference o trong Stack frame của run.** Object tạo bằng new luôn nằm ở Heap; biến cục bộ o (reference) nằm trong stack frame của method run. Biến x nguyên thủy cũng nằm trong stack frame. Field static counter và metadata class nằm trong Metaspace.
+
+Vì sao khác sai:
+- **object trong Stack**: Java không cấp object trên stack (trừ scalar replacement của JIT, không phải ngữ nghĩa ngôn ngữ).
+- **cả hai trong Metaspace**: Metaspace chứa metadata class, không chứa instance object.
+- **cả hai trong Stack**: reference nằm stack nhưng object nằm heap.`
+},
+{
+  id: 'step-jvm-034',
+  lesson: 'lesson-jvm-010',
+  heading: '2) Parent Delegation (ủy quyền cha) — quy tắc vàng',
+  type: 'order',
+  prompt: `Sắp xếp các bước khi load class com.example.Foo theo parent delegation.`,
+  lines: [
+    'AppClassLoader nhận yêu cầu load com.example.Foo',
+    'AppClassLoader ủy quyền lên Extension/PlatformClassLoader',
+    'PlatformClassLoader ủy quyền lên BootstrapClassLoader',
+    'BootstrapClassLoader không tìm thấy Foo, trả về cho PlatformClassLoader',
+    'PlatformClassLoader không tìm thấy, PlatformClassLoader trả về cho AppClassLoader',
+    'AppClassLoader tự tìm và load Foo từ classpath của ứng dụng'
+  ],
+  explain: `**Thứ tự đúng:** bắt đầu từ classloader yêu cầu, đi lên cha Bootstrap, Bootstrap không có thì trả xuống, từng cha trả xuống, cuối cùng classloader ban đầu tự load. Đây là parent delegation: cha luôn được ưu tiên trước con.
+
+Vì sao thứ tự khác sai:
+- Con tự load trước khi hỏi cha là vi phạm delegation, dễ gây NoSuchMethodError/ClassCastException khi cùng class load hai bản.
+- Bootstrap load được class ứng dụng là sai: Bootstrap chỉ load java.* và module JDK.
+- Bỏ bước ủy quyền lên trên thì không đảm bảo class cốt lõi JDK không bị class ứng dụng ghi đè.`
+},
+{
+  id: 'step-jvm-035',
+  lesson: 'lesson-jvm-011',
+  heading: '2) Deadlock',
+  type: 'blank',
+  prompt: `Điền tên công cụ JDK in ra "Found one Java-level deadlock" khi phân tích dump.`,
+  code: `# Phân tích thread dump để tìm deadlock
+jstack ___ /tmp/td.txt`,
+  blanks: [['-l']],
+  explain: `**Đáp án: -l.** {{jstack -l <pid>}} (hoặc {{jcmd <pid> Thread.print}}) in thêm thông tin lock và nếu có chu trình giữ-chờ sẽ báo "Found one Java-level deadlock". Dùng {{-l}} để có phần locked/locked ownable synchronizers.
+
+Vì sao đáp án khác sai:
+- {{-F}} buộc dump khi process không phản hồi (attach bằng signal), không phải flag tìm deadlock.
+- {{-m}} in mixed mode (Java + native), không chuyên deadlock.
+- Không có flag thì jstack vẫn in deadlock nếu có, nhưng {{-l}} cho thêm chi tiết lock cần thiết để đọc owner.`
+},
+{
+  id: 'step-jvm-036',
+  lesson: 'lesson-jvm-012',
+  heading: '2) Cache static không giới hạn',
+  type: 'tapline',
+  prompt: `Cache static lưu mọi key và value mà không giới hạn. Tìm dòng gây rò bộ nhớ.`,
+  code: `class Cache {
+  private static final Map<String, Object> M = new HashMap<>();
+
+  static void put(String k, Object v) {
+    M.put(k, v);
+  }
+}`,
+  bad: [2],
+  explain: `**Dòng 2 là lỗi.** {{HashMap}} không có eviction, và là static nên sống suốt đời ứng dụng. Mỗi key/value mới được giữ mãi, kể cả khi không còn ai dùng, nên heap tăng đều và GC không thu lại được.
+
+Cách sửa: dùng cache có bound (Caffeine/Guava) với maximumSize và expiry, hoặc WeakHashMap nếu phù hợp. Các dòng khác không phải nguyên nhân: khai báo method put đúng cú pháp.`
+},
+{
+  id: 'step-jvm-037',
+  lesson: 'lesson-jvm-013',
+  heading: '3) Bốn trạng thái và bẫy lớn nhất: RUNNABLE',
+  type: 'predict',
+  prompt: `Thread đang đọc socket bị block ở read(). Đoán trạng thái thread dump.`,
+  code: `// Thread đang gọi socketInputStream.read() bị block chờ dữ liệu từ mạng.
+// Trạng thái trong jstack là gì?`,
+  options: ['BLOCKED', 'WAITING', 'RUNNABLE', 'TIMED_WAITING'],
+  answer: 2,
+  explain: `**Đáp án đúng: RUNNABLE.** Thread đang chờ I/O ở tầng OS vẫn bị JVM báo là RUNNABLE vì JVM không phân biệt thread đang chạy CPU với thread chờ tài nguyên OS. Đây là bẫy lớn: nhiều thread RUNNABLE không có nghĩa CPU bận; cần xem stack (socketRead0) để biết thực chất đang chờ I/O.
+
+Vì sao khác sai:
+- **BLOCKED**: chỉ khi chờ monitor synchronized.
+- **WAITING/TIMED_WAITING**: khi gọi wait/join/sleep/park.`
+},
+{
+  id: 'step-jvm-038',
+  lesson: 'lesson-jvm-014',
+  heading: '2) Dấu hiệu leak trên đường heap',
+  type: 'blank',
+  prompt: `Điền tên trạng thái heap sau GC khi có leak (hai từ).`,
+  code: `// Live set sau moi lan Full GC tang deu qua nhieu ngay.
+// Day la dau hieu cua ___ .`,
+  blanks: [['memory leak']],
+  explain: `**Đáp án: memory leak.** Live set sau Full GC tăng đều theo thời gian là dấu hiệu rò bộ nhớ: object sống không chết dù đã dọn sạch. Thiếu heap thuần túy có live set ổn định nhưng chiếm tỉ lệ cao.`
+},
+{
+  id: 'step-jvm-039',
+  lesson: 'lesson-jvm-015',
+  heading: '1) Cơ chế pool',
+  type: 'order',
+  prompt: `Sắp xếp các bước khi thread xin connection từ pool cạn kiệt.`,
+  lines: [
+    'Thread gọi dataSource.getConnection()',
+    'Pool không còn connection rảnh',
+    'Thread chờ tối đa connectionTimeout',
+    'Nếu hết thời gian chờ, ném SQLException: Connection is not available',
+    'Nếu có connection trả về, thread dùng rồi close() để trả lại pool'
+  ],
+  explain: `**Thứ tự đúng:** xin connection → pool cạn → chờ trong connectionTimeout → hết thời gian ném SQLException → nếu có thì dùng và trả lại bằng close(). close() trên connection mượn từ pool chỉ trả về pool, không đóng thật.
+
+Vì sao thứ tự khác sai:
+- Ném exception trước khi chờ là sai: phải chờ connectionTimeout trước.
+- Trả lại pool trước khi dùng là vô nghĩa.`
+},
+{
+  id: 'step-jvm-040',
+  lesson: 'lesson-jvm-016',
+  heading: '3) Dominator tree',
+  type: 'predict',
+  prompt: `Object A giữ reference tới B và C; B và C không ai khác giữ. Trong dominator tree, node nào dominate B?`,
+  code: `// A -> B, A -> C; khong co tham chieu khac toi B hay C.
+// Node nao dominate B trong dominator tree?`,
+  options: ['root', 'A', 'B', 'C'],
+  answer: 1,
+  explain: `**Đáp án đúng: A.** Dominator tree: node X dominate Y nếu mọi đường từ GC root tới Y đều đi qua X. Vì B chỉ reachable qua A, nên A dominate B. Retained size của A bao gồm B và C (và đồ thị con của chúng).
+
+Vì sao khác sai:
+- **root**: root dominate mọi node nhưng không phải dominator trực tiếp; retained size tính theo dominator trực tiếp.
+- **B/C**: một node không dominate chính nó theo nghĩa retained; retained size không tính chính nó.`
 }
 );
