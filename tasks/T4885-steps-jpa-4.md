@@ -1,6 +1,7 @@
 # T4885 — Màn chơi thật: steps đợt 4 cho track jpa (6 bài)
 
-Status: TODO
+Status: DONE
+Notes: lesson-jpa-023..028: +16 step (step-jpa-050..065): predict 6, blank 4, tapline 3, order 3.
 Agent: kilo
 Owns: `js/data/steps-jpa.js`
 After: T4861
@@ -26,3 +27,4 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)

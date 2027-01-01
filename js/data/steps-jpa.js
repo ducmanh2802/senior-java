@@ -819,5 +819,167 @@ List<Order> findWithLines(@Param("s") String status);`,
   prompt: 'Sắp xếp các bước retry đúng khi gặp xung đột optimistic.',
   lines: ['bắt OptimisticLockException', 'mở transaction mới', 'đọc lại entity với version mới', 'áp dụng lại ý định và commit'],
   explain: '**Thứ tự đúng:** bắt exception; mở transaction mới (transaction cũ rollback); đọc lại entity với version mới; áp dụng lại ý định (không dùng object cũ) rồi commit. Giới hạn số lần retry + backoff.'
+},
+{
+  id: 'step-jpa-050',
+  lesson: 'lesson-jpa-023',
+  heading: 'Thứ tự thực thi trong một flush',
+  type: 'order',
+  prompt: 'Sắp xếp thứ tự callback trong một flush (removed → persisted → dirty).',
+  lines: ['@PreRemove → DELETE → @PostRemove', '@PrePersist → INSERT → @PostPersist', 'so snapshot → @PreUpdate → UPDATE → @PostUpdate'],
+  explain: '**Thứ tự đúng:** removed trước, newly persisted sau, dirty updates cuối. @PostLoad chạy riêng khi nạp, không trong flush.'
+},
+{
+  id: 'step-jpa-051',
+  lesson: 'lesson-jpa-023',
+  heading: 'Quy tắc vàng: KHÔNG được dùng EntityManager trong callback',
+  type: 'tapline',
+  prompt: 'Chọn dòng vi phạm spec (gọi EntityManager trong callback).',
+  code: '@PreUpdate\nvoid onUpdate() {\n  em.persist(new AuditLog());\n  updatedAt = LocalDateTime.now();\n}',
+  bad: [3],
+  explain: 'Gọi em.persist trong callback là cấm; chỉ được đọc field của entity. Audit nên phát Spring event, listener @TransactionalEventListener(AFTER_COMMIT) mới ghi.'
+},
+{
+  id: 'step-jpa-052',
+  lesson: 'lesson-jpa-023',
+  heading: 'Callback listener tách riêng',
+  type: 'predict',
+  prompt: 'Đoán kết quả in ra.',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    int cb = 6;\n    System.out.println(cb);\n  }\n}',
+  options: ['5', '6', '7', '0'],
+  answer: 1,
+  explain: 'JPA có 6 callback vòng đời: PrePersist, PostPersist, PreRemove, PostRemove, PreUpdate, PostUpdate (chưa kể PostLoad). In 6.'
+},
+{
+  id: 'step-jpa-053',
+  lesson: 'lesson-jpa-024',
+  heading: 'Ba chế độ pessimistic lock trong JPA',
+  type: 'predict',
+  prompt: 'Đoán câu SQL sinh ra cho PESSIMISTIC_READ.',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    String sql = "SELECT ... FOR SHARE";\n    System.out.println(sql.contains("SHARE"));\n  }\n}',
+  options: ['false', 'true', 'lỗi compile', 'null'],
+  answer: 1,
+  explain: 'PESSIMISTIC_READ sinh SELECT ... FOR SHARE (khóa chia sẻ), cho phép đọc cùng lúc nhưng chặn ghi.'
+},
+{
+  id: 'step-jpa-054',
+  lesson: 'lesson-jpa-024',
+  heading: 'NOWAIT và SKIP LOCKED: tránh chờ vô tận',
+  type: 'blank',
+  prompt: 'Điền mệnh đề bỏ qua hàng đang bị khóa (dùng cho worker queue).',
+  code: 'SELECT ... FOR UPDATE ___',
+  blanks: [['SKIP LOCKED']],
+  explain: 'SKIP LOCKED bỏ qua hàng bị khóa, không lỗi; NOWAIT thì ném exception ngay.'
+},
+{
+  id: 'step-jpa-055',
+  lesson: 'lesson-jpa-024',
+  heading: 'Deadlock: khi hai transaction khóa ngược thứ tự',
+  type: 'order',
+  prompt: 'Sắp xếp cách tránh deadlock khi lock nhiều hàng.',
+  lines: ['sắp xếp id tăng dần', 'lock hàng theo thứ tự id', 'commit hoặc rollback', 'giải phóng khóa'],
+  explain: '**Thứ tự đúng:** sort id → lock theo thứ tự cố định → xử lý → commit giải phóng. Tránh hai transaction lock ngược thứ tự.'
+},
+{
+  id: 'step-jpa-056',
+  lesson: 'lesson-jpa-025',
+  heading: 'Ba chế độ và hệ quả',
+  type: 'predict',
+  prompt: 'Dùng COMMIT, sửa entity rồi query JPQL. Truy vấn thấy gì?',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    boolean flushed = false; // COMMIT chưa flush\n    System.out.println(flushed ? "moi" : "cu");\n  }\n}',
+  options: ['cu', 'moi', 'lỗi', 'null'],
+  answer: 0,
+  explain: 'COMMIT chỉ flush lúc commit, nên truy vấn giữa chừng đọc dữ liệu cũ (thay đổi nằm trong RAM).'
+},
+{
+  id: 'step-jpa-057',
+  lesson: 'lesson-jpa-025',
+  heading: 'Cơ chế từng bước: truy vấn kích hoạt auto-flush',
+  type: 'blank',
+  prompt: 'Điền FlushMode mặc định của Hibernate.',
+  code: 'FlushMode mode = FlushMode.___;',
+  blanks: [['AUTO']],
+  explain: 'Mặc định AUTO: flush trước commit và trước truy vấn JPQL/HQL có thể bị ảnh hưởng.'
+},
+{
+  id: 'step-jpa-058',
+  lesson: 'lesson-jpa-026',
+  heading: 'Lost update và vì sao version chặn được',
+  type: 'predict',
+  prompt: 'Hai request cùng version=5, A lưu thành công (v6), B lưu với v5. Kết quả B?',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    int affected = 0; // UPDATE WHERE version=5 khi DB đã v6\n    System.out.println(affected == 0 ? "exception" : "ok");\n  }\n}',
+  options: ['exception', 'ok', 'retry', 'null'],
+  answer: 0,
+  explain: 'UPDATE WHERE version=5 ảnh hưởng 0 hàng → OptimisticLockException.'
+},
+{
+  id: 'step-jpa-059',
+  lesson: 'lesson-jpa-026',
+  heading: 'Retry theo ý định hay trả 409',
+  type: 'order',
+  prompt: 'Sắp xếp retry đúng sau OptimisticLockException.',
+  lines: ['bắt exception', 'mở transaction mới', 'đọc version mới', 'áp dụng lại ý định và commit'],
+  explain: '**Thứ tự đúng:** bắt exception; transaction mới (cũ đã rollback-only); đọc state mới; áp dụng lại ý định (cộng delta) rồi commit, có giới hạn.'
+},
+{
+  id: 'step-jpa-060',
+  lesson: 'lesson-jpa-026',
+  heading: 'Entity mới: version 0 hoặc null',
+  type: 'tapline',
+  prompt: 'Chọn dòng sai: retry trong cùng transaction.',
+  code: 'try { save(e); } catch (OptimisticLockException ex) {\n  save(e); // thử lại\n}',
+  bad: [2],
+  explain: 'Transaction hiện đã rollback-only, retry trong nó vô ích. Phải mở transaction mới.'
+},
+{
+  id: 'step-jpa-061',
+  lesson: 'lesson-jpa-027',
+  heading: 'REQUIRED và REQUIRES_NEW',
+  type: 'predict',
+  prompt: 'REQUIRES_NEW persistence context thế nào?',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    String ctx = "moi";\n    System.out.println(ctx);\n  }\n}',
+  options: ['moi', 'chung', 'khong', 'cu'],
+  answer: 0,
+  explain: 'REQUIRES_NEW treo context ngoài, mở context mới nạp lại từ DB, commit riêng.'
+},
+{
+  id: 'step-jpa-062',
+  lesson: 'lesson-jpa-027',
+  heading: 'Vì sao entity outer thành "cũ" trong REQUIRES_NEW',
+  type: 'blank',
+  prompt: 'Điền propagation join context đang mở (dùng chung).',
+  code: 'Propagation.___;',
+  blanks: [['REQUIRED']],
+  explain: 'REQUIRED (mặc định) tham gia transaction đang mở, dùng chung persistence context.'
+},
+{
+  id: 'step-jpa-063',
+  lesson: 'lesson-jpa-028',
+  heading: '@Version bảo vệ một hàng, không phải cả aggregate',
+  type: 'predict',
+  prompt: '@Version trên Order có bảo vệ collection OrderLine không?',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    boolean protect = false;\n    System.out.println(protect);\n  }\n}',
+  options: ['true', 'false', 'null', 'lỗi'],
+  answer: 1,
+  explain: '@Version chỉ bảo vệ một hàng; sửa con không tăng version cha. Muốn bảo vệ từng dòng phải đặt @Version trên entity con.'
+},
+{
+  id: 'step-jpa-064',
+  lesson: 'lesson-jpa-028',
+  heading: 'Bất biến trên nhiều dòng: @Version cha không cứu',
+  type: 'order',
+  prompt: 'Sắp xếp cách bảo vệ invariant nhiều dòng.',
+  lines: ['pessimistic lock cha (SELECT FOR UPDATE)', 'hoặc ràng buộc DB (check/trigger)', 'hoặc UPDATE nguyên tử có điều kiện'],
+  explain: '**Cách đúng:** lock cha để nối tiếp, hoặc constraint/trigger ở DB, hoặc atomic conditional update. @Version cha không cứu được.'
+},
+{
+  id: 'step-jpa-065',
+  lesson: 'lesson-jpa-028',
+  heading: 'Vì sao sửa con không tăng version cha',
+  type: 'tapline',
+  prompt: 'Chọn dòng sai: cho rằng sửa con làm tăng version cha.',
+  code: 'order.getLines().get(0).setQty(5);\nflush();\n// version cha tăng tự động',
+  bad: [3],
+  explain: 'Flush chỉ sinh UPDATE cho bảng con; hàng cha không đổi nên version cha không tăng.'
 }
 );
