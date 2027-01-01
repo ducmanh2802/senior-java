@@ -62,5 +62,6 @@ window.ADDED = {
   "2026-12-26": "core-150 core-151 core-152 spring-188 spring-189 spring-190 spring-191 spring-192 spring-193 spring-194 spring-195 spring-196 spring-197 spring-198 spring-199 architecture-112 architecture-113 architecture-114 banking-178 banking-179 banking-180 english-363 english-364 english-365 english-366 frontend-062 frontend-063 frontend-064 python-050 python-051 python-052 python-053 dataeng-025 dataeng-026 dataeng-027 dataeng-028 dataeng-029 scm-011 scm-012 scm-013 scm-014 scm-015",
   "2026-12-27": "core-153 core-154 core-155 dataeng-030 dataeng-031 dataeng-032 dataeng-033",
   "2026-12-30": "autotest-046 autotest-047 autotest-048 autotest-049 patterns-029 patterns-030 patterns-031 patterns-032",
-  "2026-12-31": "jvm-130 jvm-131 jvm-132 spring-200 spring-201 spring-202 security-172 aws-175 aws-176 aws-177 devops-314 devops-315 devops-316"
+  "2026-12-31": "jvm-130 jvm-131 jvm-132 spring-200 spring-201 spring-202 security-172 aws-175 aws-176 aws-177 devops-314 devops-315 devops-316",
+  "2027-01-01": "sysadmin-001 sysadmin-002 sysadmin-003 sysadmin-004 sysadmin-005 sysadmin-006 sysadmin-007 sysadmin-008"
 };

@@ -1,6 +1,6 @@
 # T4834 — 8 câu sysadmin (Linux server) vào q-sysadmin.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-sysadmin.js`
 
@@ -33,3 +33,11 @@ Mỗi câu theo AGENTS.md mục 4–6: `q` kiểu phỏng vấn thật (tình hu
 Xong: sửa dòng `Status:` thành `Status: DONE`, Notes ghi id đã thêm + góc đã đổi (nếu có).
 
 ## Notes
+Đã thêm sysadmin-001 → sysadmin-008 (topic sysadmin, id nối tiếp; file trước rỗng): 001 boot/fstab/kernel (mid), 002 systemd unit/journalctl/timer (mid), 003 LVM/XFS/inode/kế hoạch dung lượng (senior), 004 SSH 100+ server/CA/MFA/bastion (senior), 005 patch management 200 server/livepatch/rollback/audit (senior), 006 I/O iostat/vmstat/iotop/pidstat/SSD-NVMe (mid), 007 chrony/NTP/Kerberos/TLS/log (senior), 008 Ansible/role/idempotent/vault/check-drift/golden image (lead).
+
+Góc đã đổi để không trùng: 003 không lặp story file đã xoá giữ dung lượng (chỉ nói inode khác nguồn lực); 006 không lặp load average/top -H của devops-057/058; 004 tập trung 100+ server/CA/bastion/MFA/revoke, khác câu SSH Session Manager ở q-aws; 005 tập trung on-prem 200 server/livepatch/rollback/audit, khác SSM Patch Manager ở q-aws; 007 tập trung vận hành NTP/chrony, khác mục clock skew trong câu JWT ở q-security.
+
+Có ~~~flow ở 001/005/008 và ~~~seq ở 004 (đúng cú pháp validator). Đáp án dài 8k–10k ký tự, giữ đủ các mục yêu cầu và giải thích từ gốc cho người mới (không thêm refs vì chưa kiểm link; không gắn seen).
+
+Kết quả: `node --check js/data/q-sysadmin.js` OK; `node scripts/qtool.js check js/data/q-sysadmin.js` OK; `node scripts/check-owned.js tasks/T4834-sys-q-linux.md` → `check-owned: OK`; validate không báo lỗi nào thuộc q-sysadmin.js (8 câu, đủ follow/tags/diagram). Validate toàn bộ hiện còn lỗi cú pháp ở `js/data/lessons-sysadmin.js` (file khác, đang edit trong working tree; bản HEAD OK) và `index-light.js` chưa rebuild sau khi file đó đổi — không thuộc quyền sở hữu của task này; cần `build-light-index` + validate lại sau khi agent đó hoàn thành. Không commit.
+Reviewed-by: opencode (T4834R)
