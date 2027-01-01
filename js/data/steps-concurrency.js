@@ -580,5 +580,206 @@
   code: 'import java.util.concurrent.CompletableFuture;\nimport java.util.concurrent.ExecutorService;\nimport java.util.concurrent.Executors;\n\npublic class Main {\n    public static void main(String[] args) {\n        ExecutorService pool = Executors.newFixedThreadPool(2);\n        CompletableFuture<Integer> a = CompletableFuture.supplyAsync(() -> {\n            return CompletableFuture.supplyAsync(() -> 1, pool).join();\n        }, pool);\n        CompletableFuture<Integer> b = CompletableFuture.supplyAsync(() -> {\n            return CompletableFuture.supplyAsync(() -> 2, pool).join();\n        }, pool);\n        a.join();\n        b.join();\n    }\n}',
   bad: [9, 12],
   explain: 'Hai task cha chiếm cả 2 luồng của pool rồi mỗi cái join một task con đang xếp hàng; không luồng nào còn để chạy task con nên treo. Sửa: dùng pool riêng cho task con, hoặc không join trong task mà nối bằng thenApplyAsync/thenCompose, hoặc dùng virtual thread (JDK 21) để không chiếm platform thread khi chờ. Nguyên tắc: một thread không được chờ việc cùng pool có thể không chạy; join không có timeout, get(timeout) có nhưng cũng không hủy công việc.'
+},
+{
+  id: 'step-concurrency-055',
+  lesson: 'lesson-concurrency-017',
+  heading: 'Platform thread: vì sao "mỗi request một thread" bị chặn trần',
+  type: 'predict',
+  prompt: 'Platform thread mặc định chiếm khoảng bao nhiêu bộ nhớ cho stack?',
+  code: 'public class Main {\n    public static void main(String[] args) {\n        System.out.println("default platform thread stack ~1MB");\n    }\n}',
+  options: ['Vài trăm byte', 'Khoảng 1 MB', 'Khoảng 100 MB', 'Không cấp phát cho tới khi chạy'],
+  answer: 1,
+  explain: 'Stack của platform thread mặc định khoảng 1 MB (tham số -Xss), nên tạo hàng nghìn platform thread rất tốn bộ nhớ. Virtual thread có stack trên heap co giãn vài trăm byte tới vài KB. Các option còn lại sai: vài trăm byte là virtual thread, 100 MB quá lớn, và platform thread cấp phát stack ngay khi tạo.'
+},
+{
+  id: 'step-concurrency-056',
+  lesson: 'lesson-concurrency-017',
+  heading: 'Virtual thread: thread rẻ của JVM',
+  type: 'order',
+  prompt: 'Sắp xếp đúng thứ tự virtual thread xử lý một request IO-bound.',
+  lines: [
+    'Request tạo một virtual thread mới',
+    'Virtual thread mount lên carrier thread',
+    'Gặp thao tác chờ IO được JDK hỗ trợ',
+    'Virtual thread unmount, trả carrier cho virtual thread khác',
+    'Khi có dữ liệu, virtual thread mount lại và hoàn thành'
+  ],
+  explain: 'Virtual thread giữ nguyên mô hình code chặn nhưng rất rẻ: mount lên carrier khi chạy, unmount khi chờ IO để carrier phục vụ việc khác, mount lại khi có dữ liệu. Số carrier bằng số core nên CPU-bound không nhanh hơn.'
+},
+{
+  id: 'step-concurrency-057',
+  lesson: 'lesson-concurrency-017',
+  heading: 'Pinning: khi virtual thread không nhường được carrier',
+  type: 'tapline',
+  prompt: 'Tìm dòng gây pinning trên JDK 21 khi virtual thread gọi JDBC bên trong synchronized.',
+  code: 'public class Main {\n    private final Object lock = new Object();\n\n    public void handle() throws Exception {\n        synchronized (lock) {            // dòng 6\n            Thread.sleep(100);          // dòng 7: chờ IO trong synchronized\n        }\n    }\n\n    public static void main(String[] args) {\n        System.out.println("pinning demo");\n    }\n}',
+  bad: [6, 7],
+  explain: 'Trên JDK 21-23, chặn trong synchronized làm virtual thread bị pin: carrier bị giữ suốt thời gian chờ. Sửa bằng ReentrantLock quanh IO hoặc nâng cấp JDK 24+ (JEP 491). JVM không ném exception và không tự đổi synchronized thành ReentrantLock.'
+},
+{
+  id: 'step-concurrency-058',
+  lesson: 'lesson-concurrency-018',
+  heading: 'Semaphore hoạt động thế nào',
+  type: 'blank',
+  prompt: 'Điền method để chờ tối đa 200 ms lấy giấy phép, trả false nếu hết hạn.',
+  code: 'import java.util.concurrent.Semaphore;\nimport java.util.concurrent.TimeUnit;\n\npublic class Main {\n    public static void main(String[] args) throws Exception {\n        Semaphore s = new Semaphore(50);\n        boolean entered = s.___(200, TimeUnit.MILLISECONDS);\n        System.out.println(entered);\n    }\n}',
+  blanks: [['tryAcquire', 'tryAcquire']],
+  explain: 'tryAcquire(timeout, unit) chờ tối đa timeout rồi trả false, cho phép fail fast thay vì treo vô hạn. acquire() thì block vô hạn, không phù hợp khi downstream có thể chết.'
+},
+{
+  id: 'step-concurrency-059',
+  lesson: 'lesson-concurrency-018',
+  heading: 'Semaphore khác gì thread pool và rate limiter',
+  type: 'predict',
+  prompt: 'Semaphore khác ReentrantLock ở điểm nào?',
+  options: ['Semaphore nhanh hơn lock trong mọi trường hợp', 'Semaphore đếm giấy phép và không gắn với thread sở hữu, nên thread khác có thể release', 'Semaphore chỉ dùng được cho một thread', 'ReentrantLock cho phép lấy nhiều phép hơn Semaphore'],
+  answer: 1,
+  explain: 'Semaphore là bộ đếm giấy phép, không có khái niệm chủ sở hữu: thread A lấy phép thì thread B có thể trả. ReentrantLock gắn với thread đang giữ khoá và chỉ thread đó mới unlock được. Semaphore không nhanh hơn mọi trường hợp; cả hai đều dựa trên AQS.'
+},
+{
+  id: 'step-concurrency-060',
+  lesson: 'lesson-concurrency-018',
+  heading: 'Test concurrency tất định: CountDownLatch thay cho sleep',
+  type: 'order',
+  prompt: 'Sắp xếp đúng các bước test bulkhead bằng CountDownLatch.',
+  lines: [
+    'Tạo CountDownLatch start làm cổng xuất phát',
+    'Tạo CountDownLatch done làm cổng kết thúc',
+    'Mỗi thread chờ start.await() rồi làm việc',
+    'Test gọi start.countDown() để tất cả lao vào cùng lúc',
+    'Test gọi done.await(timeout) và kiểm tra số việc đồng thời tối đa'
+  ],
+  explain: 'Latch làm cổng xuất phát và cổng kết thúc có timeout, cho kết quả xác định trên mọi máy. sleep chỉ là hy vọng thread khác kịp chạy; latch bắt được code thiếu giới hạn một cách ổn định.'
+},
+{
+  id: 'step-concurrency-061',
+  lesson: 'lesson-concurrency-019',
+  heading: 'CAS và vòng lặp retry: tại sao bắt buộc',
+  type: 'predict',
+  prompt: 'AtomicLong.incrementAndGet() dùng cơ chế gì bên dưới?',
+  options: ['synchronized', 'CAS (compare-and-set) với vòng lặp retry', 'ReentrantLock', 'volatile write + read'],
+  answer: 1,
+  explain: 'AtomicLong dùng CAS phần cứng: đọc giá trị cũ, tính mới, CAS(old, new). Nếu CAS thất bại (thread khác đã đổi) thì retry. Không dùng lock, không park thread.'
+},
+{
+  id: 'step-concurrency-062',
+  lesson: 'lesson-concurrency-019',
+  heading: 'LongAdder vs AtomicLong: tranh chấp cao',
+  type: 'blank',
+  prompt: 'Điền method để đọc tổng tất cả cell của LongAdder.',
+  code: 'import java.util.concurrent.atomic.LongAdder;\n\npublic class Main {\n    public static void main(String[] args) {\n        LongAdder a = new LongAdder();\n        a.increment();\n        long total = a.___();\n        System.out.println(total);\n    }\n}',
+  blanks: [['sum', 'sum']],
+  explain: 'sum() duyệt mảng cell và cộng lại, O(number of cells). Dùng LongAdder cho metric ghi nhiều đọc ít; AtomicLong cho sequence ID hoặc check ngưỡng cần độ chính xác tức thì.'
+},
+{
+  id: 'step-concurrency-063',
+  lesson: 'lesson-concurrency-019',
+  heading: 'False sharing: cache line ping-pong ẩn danh',
+  type: 'tapline',
+  prompt: 'Tìm hai dòng gây false sharing vì hai biến long liền kề chung cache line 64 byte.',
+  code: 'class Metrics {\n    long requestCount;      // offset 0\n    long errorCount;        // offset 8\n    long latencySum;        // offset 16\n\n    public static void main(String[] args) {\n        System.out.println("false sharing demo");\n    }\n}',
+  bad: [2, 3],
+  explain: 'requestCount và errorCount liền kề trong cùng cache line 64 byte; ghi xen kẽ làm cache line ping-pong giữa core, hiệu năng sụt giảm như tranh chấp thật. Khắc phục bằng padding hoặc @Contended, nhưng tốn RAM và cache line size khác nhau giữa CPU.'
+},
+{
+  id: 'step-concurrency-064',
+  lesson: 'lesson-concurrency-020',
+  heading: 'Bốn phương thức thêm/lấy của BlockingQueue',
+  type: 'predict',
+  prompt: 'Khi queue đầy và producer gọi put(), điều gì xảy ra?',
+  options: ['Ném IllegalStateException', 'Trả về false ngay', 'Block cho đến khi có chỗ trống', 'Tự động resize queue'],
+  answer: 2,
+  explain: 'put() block vô hạn cho đến khi queue có chỗ. Đây là backpressure tự nhiên: consumer chậm thì producer chậm theo, hệ thống tự điều tiết không bị OOM.'
+},
+{
+  id: 'step-concurrency-065',
+  lesson: 'lesson-concurrency-020',
+  heading: 'Bài toán producer-consumer',
+  type: 'order',
+  prompt: 'Sắp xếp đúng luồng producer-consumer với backpressure.',
+  lines: [
+    'Producer gọi put() để thêm task vào queue',
+    'Nếu queue đầy, producer bị block',
+    'Consumer take() lấy task ra xử lý',
+    'take() giải phóng chỗ và đánh thức producer',
+    'Shutdown bằng shutdown() + awaitTermination()'
+  ],
+  explain: 'Queue đầy thì producer block cho tới khi consumer lấy bớt; đây là backpressure tự nhiên. Shutdown đúng thứ tự tránh mất task và treo JVM vì thread không-daemon.'
+},
+{
+  id: 'step-concurrency-066',
+  lesson: 'lesson-concurrency-020',
+  heading: 'Bốn phương thức thêm/lấy của BlockingQueue',
+  type: 'blank',
+  prompt: 'Điền method để thêm phần tử với timeout tối đa 100 ms, trả false nếu đầy.',
+  code: 'import java.util.concurrent.ArrayBlockingQueue;\nimport java.util.concurrent.TimeUnit;\n\npublic class Main {\n    public static void main(String[] args) throws Exception {\n        ArrayBlockingQueue<Integer> q = new ArrayBlockingQueue<>(1);\n        q.put(1);\n        boolean ok = q.___(2, 100, TimeUnit.MILLISECONDS);\n        System.out.println(ok);\n    }\n}',
+  blanks: [['offer', 'offer']],
+  explain: 'offer(e, time, unit) block tối đa time rồi trả false nếu vẫn đầy, cho phép reject hoặc drop task thay vì block vô hạn khi nhận HTTP request.'
+},
+{
+  id: 'step-concurrency-067',
+  lesson: 'lesson-concurrency-021',
+  heading: 'Ba kiểu backoff',
+  type: 'predict',
+  prompt: 'Exponential backoff với jitter dùng để giải quyết vấn đề gì?',
+  options: ['Tăng tốc độ retry', 'Tránh thundering herd khi nhiều worker retry cùng lúc', 'Giảm số lần retry', 'Đảm bảo idempotency'],
+  answer: 1,
+  explain: 'Jitter làm các worker retry rải ra theo thời gian, tránh dồn tải đồng thời lên service đang gặp sự cố. Idempotency là điều kiện tiên quyết riêng, không phải do backoff đảm bảo.'
+},
+{
+  id: 'step-concurrency-068',
+  lesson: 'lesson-concurrency-021',
+  heading: 'Dead Letter Queue (DLQ)',
+  type: 'tapline',
+  prompt: 'Tìm dòng sai: retry lỗi permanent (400/validation) là lãng phí và có thể gây hại.',
+  code: 'public class Main {\n    static boolean isTransient(int status) {\n        return status == 400;   // dòng 3: sai phân loại\n    }\n\n    public static void main(String[] args) {\n        System.out.println(isTransient(400));\n    }\n}',
+  bad: [3],
+  explain: 'Lỗi 400/validation là permanent, không nên retry. Chỉ retry lỗi transient (timeout, 503, connection reset). Dùng exception type hoặc HTTP status code để phân loại đúng, rồi chuyển task thất bại sau N lần retry vào DLQ.'
+},
+{
+  id: 'step-concurrency-069',
+  lesson: 'lesson-concurrency-021',
+  heading: 'Vì sao retry ngay lập tức là sai',
+  type: 'predict',
+  prompt: 'Task thất bại sau N lần retry nên làm gì?',
+  options: ['Retry vô hạn với backoff lớn hơn', 'Bỏ qua và log warning', 'Chuyển vào Dead Letter Queue để xử lý thủ công', 'Throw exception làm crash worker'],
+  answer: 2,
+  explain: 'DLQ giữ task lỗi để operator kiểm tra và replay. Retry vô hạn lãng phí tài nguyên; nếu lỗi là bug logic thì retry bao nhiêu cũng thất bại. Monitoring DLQ size là metric quan trọng.'
+},
+{
+  id: 'step-concurrency-070',
+  lesson: 'lesson-concurrency-022',
+  heading: 'Ví dụ: giới hạn 20 request song song',
+  type: 'blank',
+  prompt: 'Điền method để lấy permit trước khi gọi đối tác.',
+  code: 'import java.util.concurrent.Semaphore;\n\nclass PartnerClient {\n    private final Semaphore sem = new Semaphore(20);\n\n    void call() throws InterruptedException {\n        sem.___();\n        try { System.out.println("call partner"); }\n        finally { sem.release(); }\n    }\n\n    public static void main(String[] args) throws Exception {\n        new PartnerClient().call();\n    }\n}',
+  blanks: [['acquire', 'acquire']],
+  explain: 'acquire() chờ đến khi còn permit thì giảm permit đi 1 và vào. release() phải nằm trong finally để permit được nhả kể cả khi task ném exception, tránh rò permit.'
+},
+{
+  id: 'step-concurrency-071',
+  lesson: 'lesson-concurrency-022',
+  heading: 'Lỗi production hay gặp',
+  type: 'predict',
+  prompt: 'Semaphore khác lock ở điểm nào?',
+  options: ['Semaphore nhanh hơn', 'Semaphore không gắn với thread: thread A acquire, thread B có thể release', 'Semaphore đảm bảo mutual exclusion', 'Semaphore không block'],
+  answer: 1,
+  explain: 'Semaphore là bộ đếm permits, không gắn với thread đang giữ. Lock/monitor gắn với thread. Vì vậy Semaphore phù hợp điều tiết lưu lượng, không phù hợp bảo vệ dữ liệu.'
+},
+{
+  id: 'step-concurrency-072',
+  lesson: 'lesson-concurrency-022',
+  heading: 'Fair và unfair',
+  type: 'order',
+  prompt: 'Sắp xếp đúng từ throughput cao đến starvation thấp khi chọn fair mode.',
+  lines: [
+    'Mặc định Semaphore là unfair: thread mới có thể chen ngang',
+    'Unfair cho throughput cao hơn',
+    'Fair (new Semaphore(n, true)) phục vụ FIFO',
+    'Fair tránh starvation cho thread chờ lâu',
+    'Fair có throughput thấp hơn unfair'
+  ],
+  explain: 'Unfair cho throughput cao nhưng có thể có thread chờ lâu (starvation) khi tranh chấp mạnh. Fair FIFO tránh starvation nhưng throughput thấp hơn. Chọn theo yêu cầu fairness vs throughput.'
 }
 );

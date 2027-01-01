@@ -1,6 +1,6 @@
 # T4862 — Màn chơi thật: steps đợt 3 cho track concurrency (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-concurrency.js`
 
@@ -25,3 +25,6 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+- 6 bài x 3 step = 18 step (step-concurrency-055..072). Types: predict 6, order 5, tapline 3, blank 4. Mỗi bài ≥2 step. validate/check-steps/check-owned OK.
+Reviewed-by: verify-only (code/UI task)
