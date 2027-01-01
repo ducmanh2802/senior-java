@@ -1,6 +1,6 @@
 # T4873 — Màn chơi thật: steps đợt 3 cho track collections (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-collections.js`
 
@@ -25,3 +25,26 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Đã thêm 18 step (`step-collections-048` → `065`) cho 6 bài 017-022, giữ nguyên 47 step cũ (001-016). Mỗi bài 3 step:
+
+| Bài | Step | predict | order | tapline | blank |
+|---|---|---|---|---|---|
+| lesson-collections-017 | 048-050 | 048 | 049 | - | 050 |
+| lesson-collections-018 | 051-053 | 052 | 053 | 051 | - |
+| lesson-collections-019 | 054-056 | 055 | - | 056 | 054 |
+| lesson-collections-020 | 057-059 | - | - | 057 | 058, 059 |
+| lesson-collections-021 | 060-062 | - | 060 | 061 | 062 |
+| lesson-collections-022 | 063-065 | 064 | - | 063 | 065 |
+
+Cả task mới: predict 4, order 3, tapline 5, blank 6 (18 step). Phân bố đáp án predict toàn file: 5/7/5/3 trên 20 predict (chỉ số cao nhất 35% ≤ 40%).
+
+Kiểm tra đã chạy:
+- `node --check js/data/steps-collections.js` → OK
+- `node scripts/check-steps.js` → 0 lỗi, không cảnh báo mồ côi/collections (17 cảnh báo còn lại là file khác, có sẵn trước task)
+- `node scripts/validate.js` → `OK — không có lỗi.`
+- `node scripts/check-owned.js tasks/T4873-steps-collections-3.md` → `check-owned: OK`
+- 4 step predict + 5 step tapline: code Java 17 compile/run thật với JDK 17 (048, 051, 052, 055, 056, 057, 061, 063, 064).
+- 6 step blank: thay đáp án đúng rồi compile/run (050 → `2`, 054 → `2`, 058 → `1`, 059 → `1`, 062 → `c`, 065 → `a b c`).
+- Không commit; chỉ thêm vào `js/data/steps-collections.js` và cập nhật file task này.
+Reviewed-by: verify-only (code/UI task)

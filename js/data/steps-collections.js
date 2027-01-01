@@ -555,5 +555,208 @@
   code: 'import java.util.*;\npublic class Main {\n  public static void main(String[] args) {\n    List<String> list = new ArrayList<>(List.of("a", "b", "c", "d"));\n    List<String> copy = list;\n    for (String s : copy) {\n      if (s.equals("b")) list.remove(s);\n    }\n    System.out.println(list);\n  }\n}',
   bad: [5],
   explain: '**Dòng 5 là dòng sai:** {{List<String> copy = list;}} chỉ sao chép tham chiếu (địa chỉ object), không tạo danh sách mới — cả {{copy}} và {{list}} cùng trỏ tới một object ArrayList. Vì vậy vòng for-each trên {{copy}} thực chất đang duyệt chính {{list}}, và {{list.remove("b")}} làm {{modCount}} lệch khỏi {{expectedModCount}} của iterator nên lần {{next()}} sau ném {{ConcurrentModificationException}}. Muốn có bản chụp thật phải tạo object mới: {{List<String> copy = new ArrayList<>(list);}} — tốn O(n) bộ nhớ và copy danh sách phần tử, nhưng thay đổi trên {{list}} sau đó sẽ không ảnh hưởng vòng lặp. Lưu ý {{List.copyOf(list)}} cũng tạo bản sao nhưng là danh sách bất biến, phù hợp khi chỉ đọc; nếu cần sửa bản sao thì dùng {{new ArrayList<>(list)}}.'
+},
+{
+  id: 'step-collections-048',
+  lesson: 'lesson-collections-017',
+  heading: 'descendingMap và lastEntry: mới nhất trước',
+  type: 'predict',
+  prompt: 'Đoán output: thứ tự duyệt descendingMap, giá trị sau pollLastEntry và lastKey còn lại.',
+  code: 'import java.util.*;\npublic class Main {\n  public static void main(String[] args) {\n    NavigableMap<Integer, String> m = new TreeMap<>();\n    m.put(10, "a"); m.put(30, "b"); m.put(20, "c");\n    System.out.println(m.descendingMap().keySet());\n    System.out.println(m.lastEntry().getKey() + ":" + m.pollLastEntry().getValue());\n    System.out.println(m.lastKey());\n  }\n}',
+  options: ['[10, 20, 30] then 10:a then 30', '[30, 20, 10] then 30:b then 20', '[30, 20, 10] then 30:b then 30', '[30, 20, 10] then 20:c then 20'],
+  answer: 1,
+  explain: '**Vì sao:** {{descendingMap()}} trả về view duyệt giảm dần, nên {{keySet()}} in [30, 20, 10]. {{lastEntry()}} trả entry khóa lớn nhất 30:b, còn {{pollLastEntry()}} vừa trả entry vừa **xoá** entry đó khỏi map, nên sau đó {{lastKey()}} là 20 chứ không phải 30. Phương án "[10, 20, 30] then 10:a then 30" sai vì TreeMap duyệt tăng dần, không giảm, và lastEntry không phải entry nhỏ nhất. Phương án "[30, 20, 10] then 30:b then 30" sai vì quên rằng pollLastEntry là thao tác xoá; nếu chỉ dùng lastEntry thì lastKey vẫn 30. Phương án "[30, 20, 10] then 20:c then 20" sai vì đó là hành vi pollFirstEntry/firstEntry, không phải pollLastEntry. Lưu ý pollLastEntry trả về entry (key:value), chỉ lastKey trả về key; descendingMap là view nên thay đổi map vẫn thấy qua nó.'
+},
+{
+  id: 'step-collections-049',
+  lesson: 'lesson-collections-017',
+  heading: 'subMap: lát cắt hai đầu',
+  type: 'order',
+  prompt: 'Sắp xếp lại các bước để hiểu ranh giới của subMap mặc định và phiên bản có cờ true/false.',
+  lines: [
+    'Gọi {{subMap(from, to)}}: khoảng mặc định [from, to), gồm {{from}} nhưng không gồm {{to}}',
+    'Gọi {{subMap(from, true, to, true)}}: khoảng [from, to], gồm cả {{from}} và {{to}}',
+    'Xác định key {{from}} và key {{to}} theo từng cờ: false là loại khỏi khoảng',
+    'Xác định key nằm giữa hai mốc: luôn thuộc mọi biến thể khoảng có hai đầu hợp lệ',
+    'Sửa qua view: {{put}}/{{remove}} ở key trong khoảng ảnh hưởng ngay map gốc',
+    'Nếu cần bản tĩnh: chép ra {{new ArrayList<>(view)}} trước khi trả cho nơi khác'
+  ],
+  explain: 'Thứ tự đúng: đọc hai tham số boolean (kể đầu/kết) → xác định ranh giới [from, to) hay [from, to] → xác định key biên → key giữa luôn nằm trong → sửa qua view ảnh hưởng gốc → chép snapshot nếu cần độc lập. {{subMap(from, to)}} là bí danh cho {{subMap(from, true, to, false)}}; bỏ qua cờ false ở cuối là lỗi off-by-one kinh điển, vì {{to}} không thuộc khoảng. View là cửa sổ, không bản sao, nên {{put}} key trong khoảng ghi vào map gốc; key {{to}} với cờ cuối false không được xem là part của view. Nếu nơi nhận cần dữ liệu ổn định, chép ra {{ArrayList}} vì view phản ánh thay đổi sau đó.'
+},
+{
+  id: 'step-collections-050',
+  lesson: 'lesson-collections-017',
+  heading: 'Bẫy hay gặp',
+  type: 'blank',
+  prompt: 'Điền tiêu chí phụ để hai key cùng id vẫn là hai entry khác nhau trong TreeMap.',
+  code: 'import java.util.*;\npublic class Main {\n  static final class Key implements Comparable<Key> {\n    final int id; final String name;\n    Key(int id, String name) { this.id = id; this.name = name; }\n    public int compareTo(Key o) {\n      int byId = Integer.compare(id, o.id);\n      if (byId != 0) return byId;\n      return ___;\n    }\n  }\n  public static void main(String[] args) {\n    NavigableMap<Key, String> m = new TreeMap<>();\n    m.put(new Key(1, "a"), "first");\n    m.put(new Key(1, "b"), "second");\n    System.out.println(m.size());\n  }\n}',
+  blanks: [['name.compareTo(o.name)', 'o.name.compareTo(name)']],
+  explain: '**Vì sao:** {{TreeMap}} chỉ dùng {{compareTo}}; nếu hai key trả về 0 thì coi là cùng một key và {{put}} thứ hai ghi đè entry đầu tiên. Ở đây hai key có id cùng 1 nhưng name khác, nên phải thêm tie-breaker bằng {{name.compareTo(o.name)}}; khi đó compare trả 0 chỉ khi cả id và name giống nhau, và {{m.size()}} in 2. Phương án {{return byId;}} (bỏ dòng if) khiến hai key cùng id trả 0 → size 1; trả 0 cố định cũng size 1; ném exception thì không phải bản chất của bài. Kinh nghiệm: key object cho TreeMap phải có thứ tự nhất quán, và comparator phải phản ánh đúng thứ tự bạn muốn duyệt.'
+},
+{
+  id: 'step-collections-051',
+  lesson: 'lesson-collections-018',
+  heading: 'Hợp đồng Iterator khi tự viết',
+  type: 'tapline',
+  prompt: 'Tìm dòng gọi remove() trước next() khiến iterator ném IllegalStateException.',
+  code: 'import java.util.*;\npublic class Main {\n  static class It implements Iterator<Integer> {\n    private final int[] data = {1, 2, 3};\n    private int pos = 0;\n    private boolean canRemove = false;\n    public boolean hasNext() { return pos < data.length; }\n    public Integer next() {\n      if (pos >= data.length) throw new NoSuchElementException();\n      canRemove = true;\n      return data[pos++];\n    }\n    public void remove() {\n      if (!canRemove) throw new IllegalStateException();\n      canRemove = false;\n    }\n  }\n  public static void main(String[] args) {\n    Iterator<Integer> it = new It();\n    it.remove();\n    System.out.println(it.next());\n  }\n}',
+  bad: [20],
+  explain: '**Dòng 20 là dòng sai:** {{it.remove()}} được gọi trước khi {{next()}} nào, nên contract của Iterator bị vi phạm: {{remove}} chỉ hợp lệ sau một {{next()}} thành công và tối đa một lần cho mỗi lần di chuyển; implementation ném {{IllegalStateException}}. Sửa: gọi {{it.next()}} trước, rồi mới {{it.remove()}} cho phần tử vừa lấy, ví dụ trong vòng {{while (it.hasNext()) { if (it.next().isExpired()) it.remove(); }}}. Nếu cần xoá nhiều phần tử, mỗi {{remove}} phải đi sau đúng một {{next}} và không gọi {{remove}} hai lần cho cùng một phần tử.'
+},
+{
+  id: 'step-collections-052',
+  lesson: 'lesson-collections-018',
+  heading: 'Bốn cách, một cách sai im lặng',
+  type: 'predict',
+  prompt: 'Đoán output của vòng lặp chỉ số thuận dùng remove(i) để xoá số chẵn.',
+  code: 'import java.util.*;\npublic class Main {\n  public static void main(String[] args) {\n    List<Integer> nums = new ArrayList<>(List.of(2, 3, 4, 6, 8));\n    for (int i = 0; i < nums.size(); i++) {\n      if (nums.get(i) % 2 == 0) nums.remove(i);\n    }\n    System.out.println(nums);\n  }\n}',
+  options: ['[3, 6]', 'Ném ConcurrentModificationException', '[3, 4, 6, 8]', '[]'],
+  answer: 0,
+  explain: '**Vì sao:** vòng for-each dùng iterator và kiểm tra {{modCount}}; vòng chỉ số dùng {{get}}/{{remove}} trực tiếp nên không có iterator nào ném CME. Nhưng sau {{nums.remove(i)}} phần tử bên phải dịch sang ô {{i}}, rồi {{i++}} nhảy qua nó. Trace: bỏ 2 ở i=0, khi i=1 gặp 4 (không phải 3) và bỏ luôn, bỏ 8 ở i=2; còn 6 đã trượt sang i=1 nên bị bỏ sót → kết quả [3, 6]. Phương án "Ném ConcurrentModificationException" sai vì không dùng iterator; "[3, 4, 6, 8]" sai vì không bỏ gì cả; "[]" sai vì vòng lặp dừng khi i >= size sau khi còn 2 phần tử. Cách đúng: lùi từ cuối, dùng iterator.remove/removeIf, hoặc lặp bản sao.'
+},
+{
+  id: 'step-collections-053',
+  lesson: 'lesson-collections-018',
+  heading: 'modCount và expectedModCount: gốc của CME',
+  type: 'order',
+  prompt: 'Sắp xếp lại các bước của một lần sửa cấu trúc bên trong for-each làm ném CME.',
+  lines: [
+    'Tạo {{ArrayList}} rồi thêm vài phần tử để có danh sách cần lặp',
+    'Gọi {{list.iterator()}}: iterator chép {{modCount}} vào {{expectedModCount}}',
+    'Vòng lặp gọi {{it.hasNext()}} rồi {{it.next()}} để lấy phần tử kế',
+    'Trong vòng lặp, gọi {{list.remove(o)}} trực tiếp: {{modCount}} tăng thêm 1',
+    'Lần {{next()}} kế tiếp: so {{modCount}} với {{expectedModCount}} và thấy khác',
+    'Iterator ném {{ConcurrentModificationException}} và vòng lặp dừng'
+  ],
+  explain: 'Thứ tự đúng: tạo list → tạo iterator (lưu modCount) → lặp hasNext/next → sửa cấu trúc trực tiếp làm modCount tăng → next() tiếp theo so sánh và thấy lệch → ném CME. Điểm mấu chốt: {{expectedModCount}} được chép lúc tạo iterator, không phải lúc mỗi bước; {{list.remove}} không cập nhật nó.'
+},
+{
+  id: 'step-collections-054',
+  lesson: 'lesson-collections-019',
+  heading: 'Map view: cửa sổ nhìn vào bản gốc',
+  type: 'blank',
+  prompt: 'Điền expression để lấy một tập key độc lập (bản sao) thay vì view keySet().',
+  code: 'import java.util.*;\npublic class Main {\n  public static void main(String[] args) {\n    Map<String, Integer> m = new HashMap<>();\n    m.put("a", 1); m.put("b", 2);\n    Set<String> snap = ___;\n    m.put("c", 3);\n    System.out.println(snap.size());\n  }\n}',
+  blanks: [['new HashSet<>(m.keySet())', 'new LinkedHashSet<>(m.keySet())']],
+  explain: '**Vì sao:** {{keySet()}} là view nhìn vào map; sau khi {{m.put("c", 3)}}, view sẽ thấy 3 key, nhưng bản sao được tạo trước bằng {{new HashSet<>(m.keySet())}} chỉ có "a" và "b", nên {{snap.size()}} in 2. Điền đúng là {{new HashSet<>(m.keySet())}} (hoặc {{new LinkedHashSet<>(m.keySet())}} để giữ thứ tự chèn). Nếu điền {{m.keySet()}} thì biến đó vẫn là view và in 3; {{m.values()}} là Collection<Integer> không gán được vào Set<String>; {{m.entrySet()}} là Set<Map.Entry<...>>, không phải Set<String>. Bài học: view tiện và nhớ dữ liệu gốc, nhưng khi cần snapshot ổn định phải chép ra collection mới.'
+},
+{
+  id: 'step-collections-055',
+  lesson: 'lesson-collections-019',
+  heading: 'Danh sách cố kích thước: List.of và Arrays.asList',
+  type: 'predict',
+  prompt: 'Đoán output khi List.of nhận một element null.',
+  code: 'import java.util.*;\npublic class Main {\n  public static void main(String[] args) {\n    try {\n      List<String> a = List.of("x", null);\n      System.out.println(a);\n    } catch (RuntimeException e) {\n      System.out.println("Ném " + e.getClass().getSimpleName());\n    }\n  }\n}',
+  options: ['In ra [x, null]', 'In ra [x]', 'Ném NullPointerException', 'Ném UnsupportedOperationException'],
+  answer: 2,
+  explain: '**Vì sao:** {{List.of}} chặn null ở cả element và key/value của map: nhận null element thì ném {{NullPointerException}} ngay khi tạo, nên dòng {{System.out.println(a)}} không chạy. Dữ liệu in ra là "Ném NullPointerException" nhờ khối {{catch}}. Phương án "[x, null]" sai vì List.of không cho null; "[x]" sai vì nó như thể đã lọc bớt null (List.of không lọc, nó từ chối); "UnsupportedOperationException" là lỗi của add/set trên danh sách bất biến, không phải tạo với null. Khác biệt: {{List.of}} là bản sao bất biến và cấm null, còn {{new ArrayList<>(List.of(...))}} là bản sao có thể sửa.'
+},
+{
+  id: 'step-collections-056',
+  lesson: 'lesson-collections-019',
+  heading: 'Danh sách cố kích thước: List.of và Arrays.asList',
+  type: 'tapline',
+  prompt: 'Tìm dòng gọi add trên một view unmodifiable khiến chương trình ném UnsupportedOperationException.',
+  code: 'import java.util.*;\npublic class Main {\n  public static void main(String[] args) {\n    List<String> base = new ArrayList<>(List.of("a", "b"));\n    List<String> readOnly = Collections.unmodifiableList(base);\n    readOnly.add("c");\n    System.out.println(readOnly);\n  }\n}',
+  bad: [6],
+  explain: '**Dòng 6 là dòng sai:** {{Collections.unmodifiableList(base)}} chỉ bọc {{base}} bằng một view chặn ghi qua chính view đó; nó không chép dữ liệu và không khóa {{base}}. Gọi {{readOnly.add("c")}} ném {{UnsupportedOperationException}}. Muốn thêm phần tử thì phải sửa {{base}} (ví dụ {{base.add("c")}}), và {{readOnly}} sẽ thấy "[a, b, c]"; nếu cần một bản sao có thể sửa độc lập thì dùng {{new ArrayList<>(base)}}, nếu cần bản bất biến thật thì dùng {{List.of(base)}} (nhưng List.of cấm null và vẫn là snapshot tại thời điểm gọi). Lưu ý: {{List.of}} là bản sao bất biến, còn {{unmodifiableList}} là view, nên thay đổi {{base}} sau đó nhìn thấy qua readOnly.'
+},
+{
+  id: 'step-collections-057',
+  lesson: 'lesson-collections-020',
+  heading: 'Ví điều thực',
+  type: 'tapline',
+  prompt: 'Tìm dòng khiến entry của WeakHashMap không bao giờ được dọn dù key không còn được dùng.',
+  code: 'import java.util.*;\npublic class Main {\n  static final List<Class<?>> KEEP = new ArrayList<>();\n  static final Map<Class<?>, String> cache = new WeakHashMap<>();\n  public static void main(String[] args) {\n    Class<?> c = Main.class;\n    KEEP.add(c);\n    cache.put(c, "meta");\n    c = null;\n    System.out.println(cache.size());\n  }\n}',
+  bad: [7],
+  explain: '**Dòng 7 là dòng sai:** {{KEEP.add(c)}} giữ một strong reference tới {{c}} trong một static list, nên key của {{WeakHashMap}} không bao giờ mất strong reachable dù biến {{c}} đã gán {{null}}. Hệ quả: entry "meta" không bao giờ bị dọn, {{cache.size()}} vẫn tính nó, và bộ nhớ metadata không được trả lại khi class không còn dùng — đúng kiểu rò rỉ mà WeakHashMap muốn tránh. Sửa: không lưu class/đối tượng key trong danh sách strong; nếu cần theo dõi thì dùng key yếu hoặc chấp nhận rằng container phải tham chiếu class một cách có kiểm soát. Vì key yếu chỉ giúp key được GC, mọi chỗ khác giữ strong reference đều chặn việc dọn entry.'
+},
+{
+  id: 'step-collections-058',
+  lesson: 'lesson-collections-020',
+  heading: 'WeakHashMap: key là tham chiếu yếu',
+  type: 'blank',
+  prompt: 'Điền key để thấy WeakHashMap chấp nhận key null.',
+  code: 'import java.util.*;\npublic class Main {\n  public static void main(String[] args) {\n    Map<String, String> cache = new WeakHashMap<>();\n    cache.put(___, "null-key");\n    System.out.println(cache.size());\n  }\n}',
+  blanks: [['null']],
+  explain: '**Vì sao:** {{WeakHashMap}} cho phép {{null}} key và {{null}} value, khác với {{TreeMap}} (từ chối null key) và một số map concurrent. Lệnh {{cache.put(null, "null-key")}} tạo một entry với key null, nên {{cache.size()}} in 1. Điền đúng là {{null}}; điền một string khác cũng hợp lệ về cú pháp nhưng sẽ không kiểm tra điều kiện null. Không liên quan đến yếu/strong ở đây: null key không có reference để weak, nên entry đó được giữ riêng và không làm thay đổi cách dọn key thường.'
+},
+{
+  id: 'step-collections-059',
+  lesson: 'lesson-collections-020',
+  heading: 'Weak key vs weak value',
+  type: 'blank',
+  prompt: 'Điền kiểu value để phần tử lớn bên trong có thể bị GC khi không còn ai dùng.',
+  code: 'import java.util.*;\nimport java.lang.ref.WeakReference;\npublic class Main {\n  public static void main(String[] args) {\n    Map<String, ___> cache = new WeakHashMap<>();\n    String key = new String("big");\n    cache.put(key, new WeakReference<>(new byte[1024]));\n    key = null;\n    System.out.println(cache.size());\n  }\n}',
+  blanks: [['WeakReference<byte[]>', 'java.lang.ref.WeakReference<byte[]>']],
+  explain: '**Vì sao:** {{WeakHashMap}} chỉ làm key yếu; value vẫn là reference strong. Nếu value là {{byte[]}} trực tiếp, mảng 1024 byte sẽ được giữ mạnh bởi map dù key biến mất. Để payload có thể được GC, value phải là {{WeakReference<byte[]>}}: map giữ strong reference tới object {{WeakReference}} (rất nhỏ), còn mảng bên trong chỉ mạnh nếu còn chỗ khác trỏ tới. Với dữ liệu trên, key được gán {{null}} và không còn strong reference khác, nên mảng có thể được dọn ở lần GC sau; map vẫn có entry cho tới khi được truy cập để dọn. Điền đúng là {{WeakReference<byte[]>}} (hoặc đầy đủ {{java.lang.ref.WeakReference<byte[]>}}); điền {{byte[]}} là lỗi vì value mạnh.'
+},
+{
+  id: 'step-collections-060',
+  lesson: 'lesson-collections-021',
+  heading: 'Tìm khung giờ trống',
+  type: 'order',
+  prompt: 'Sắp xếp lại các bước của thuật toán tìm khung trống đầu tiên đủ dài.',
+  lines: [
+    'Sắp xếp cuộc bận theo start bằng TreeMap<start, end>',
+    'Đặt cursor là giờ bắt đầu của khung đang xét (start đầu hoặc giờ hiện tại)',
+    'Duyệt entry theo thứ tự start tăng dần',
+    'Nếu start của cuộc bận trừ cursor >= thời lượng cần: tìm thấy khe [cursor, start) và dừng',
+    'Nếu chưa đủ: dời cursor = max(cursor, end) của cuộc bận vừa xét',
+    'Nếu hết danh sách mà chưa tìm: kiểm tra phần từ sau cuộc bận cuối đến hết ngày',
+    'Trả về giờ bắt đầu khe trống, hoặc báo không có khe đủ dài'
+  ],
+  explain: 'Thứ tự đúng: dựng map theo start → đặt cursor → duyệt tăng dần → so khe trước cuộc bận → nếu thiếu thì nhảy cursor qua end (dùng max để xử lý chồng chéo) → xét khe cuối sau cuộc bận cuối → trả kết quả. Bước max là quan trọng: cuộc bận sau có thể bắt đầu trước khi cursor tới, nên không được đặt cursor = end của cuộc bận đang xét nếu nó nhỏ hơn cursor. Nếu chỉ nhảy một lần bằng floorEntry mà không lặp qua các cuộc bận chồng, sẽ dừng giữa một cuộc bận khác và trả khe sai. Độ phức tạp O(log n + k) với k là số cuộc bận phải duyệt.'
+},
+{
+  id: 'step-collections-061',
+  lesson: 'lesson-collections-021',
+  heading: 'Lỗi hay gặp',
+  type: 'tapline',
+  prompt: 'Tìm dòng sửa key sau khi put khiến get không tìm thấy entry nữa.',
+  code: 'import java.util.*;\npublic class Main {\n  static class Key implements Comparable<Key> {\n    int id;\n    Key(int id) { this.id = id; }\n    public int compareTo(Key o) { return Integer.compare(id, o.id); }\n  }\n  public static void main(String[] args) {\n    TreeMap<Key, String> m = new TreeMap<>();\n    m.put(new Key(1), "a");\n    m.put(new Key(3), "b");\n    Key k = new Key(5);\n    m.put(k, "c");\n    k.id = 0;\n    System.out.println(m.get(new Key(0)));\n  }\n}',
+  bad: [14],
+  explain: '**Dòng 14 là dòng sai:** sau khi {{m.put(k, "c")}}, {{k}} nằm ở vị trí cây suy ra từ id 5. Gán {{k.id = 0}} đổi key đang nằm trong cây mà không sửa cấu trúc, nên cây còn sắp theo id 5 trong khi node hiện có id 0; tìm {{new Key(0)}} đi nhánh trái và không gặp node nữa, in {{null}}. Đây là lỗi key mutable: cấu trúc cây không hứa giữ entry nếu key đổi sau khi put. Sửa: remove key cũ, sửa, rồi put lại, hoặc dùng key bất biến (Integer, String, record field final). Đừng sửa key/field tham gia compare sau khi put; nếu cần đổi thì xem như entry mới.'
+},
+{
+  id: 'step-collections-062',
+  lesson: 'lesson-collections-021',
+  heading: 'NavigableMap: tìm kiếm theo khoảng',
+  type: 'blank',
+  prompt: 'Điền method để lấy entry có key nhỏ nhất lớn hơn 20.',
+  code: 'import java.util.*;\npublic class Main {\n  public static void main(String[] args) {\n    NavigableMap<Integer, String> m = new TreeMap<>();\n    m.put(10, "a"); m.put(20, "b"); m.put(30, "c");\n    String v = m.___(20).getValue();\n    System.out.println(v);\n  }\n}',
+  blanks: [['higherEntry']],
+  explain: '**Vì sao:** {{higherEntry(20)}} trả entry có key nhỏ nhất **lớn hơn** 20, tức 30 với value "c". {{ceilingEntry(20)}} cũng trả 20 (không nghiêm ngặt) nên value là "b"; {{floorEntry(20)}} và {{lowerEntry(20)}} trả 20/10. Điền đúng là {{higherEntry}}; nếu cần key lớn hơn hoặc bằng thì dùng {{ceilingEntry}}, nếu nhỏ hơn hoặc bằng thì dùng {{floorEntry}}, còn nghiêm ngặt là {{lowerEntry}}. Đây là cặp dễ nhầm: floor/ceiling là gần nhau (gồm đúng key), lower/higher là nghiêm ngặt (loại đúng key).'
+},
+{
+  id: 'step-collections-063',
+  lesson: 'lesson-collections-022',
+  heading: 'Lỗi hay gặp',
+  type: 'tapline',
+  prompt: 'Tìm dòng trong predicate của removeIf làm đổi cấu trúc danh sách và gây ConcurrentModificationException.',
+  code: 'import java.util.*;\npublic class Main {\n  public static void main(String[] args) {\n    List<String> names = new ArrayList<>(List.of("a", "b", "c"));\n    names.removeIf(s -> {\n      if (s.equals("b")) names.add("z");\n      return s.equals("a");\n    });\n    System.out.println(names);\n  }\n}',
+  bad: [6],
+  explain: '**Dòng 6 là dòng sai:** predicate của {{removeIf}} phải chỉ đọc danh sách và trả true/false, không được sửa cấu trúc. Ở đây khi gặp "b", predicate gọi {{names.add("z")}}, làm {{modCount}} tăng trong khi {{removeIf}} đang duyệt qua iterator; lần đi tiếp ném {{ConcurrentModificationException}} (chạy thử ra đúng exception này, không phải kết quả in ra). Sửa: gom phần tử cần xoá vào một danh sách/set riêng trong predicate hoặc trước, rồi xoá sau đó bằng {{removeIf}} trên danh sách kết quả, hoặc dùng vòng lặp với {{Iterator.remove}} cho từng phần tử đã xác định. Predicate phải side-effect-free; nếu cần nhiều điều kiện, kết luận trước rồi thao tác sau.'
+},
+{
+  id: 'step-collections-064',
+  lesson: 'lesson-collections-022',
+  heading: '3 cách sửa đúng',
+  type: 'predict',
+  prompt: 'Đoán output khi lặp trên một bản sao và xoá phần tử chẵn khỏi danh sách gốc.',
+  code: 'import java.util.*;\npublic class Main {\n  public static void main(String[] args) {\n    List<Integer> nums = new ArrayList<>(List.of(1, 2, 3, 4, 5, 6));\n    List<Integer> copy = new ArrayList<>(nums);\n    for (int n : copy) {\n      if (n % 2 == 0) nums.remove(Integer.valueOf(n));\n    }\n    System.out.println(nums);\n  }\n}',
+  options: ['[1, 2, 3, 4, 5, 6]', '[1, 3, 5]', 'Ném ConcurrentModificationException', '[1, 3]'],
+  answer: 1,
+  explain: '**Vì sao:** {{copy}} là danh sách mới, không phải view, nên vòng lặp trên {{copy}} không dùng iterator của {{nums}}; sửa {{nums}} trong lúc duyệt {{copy}} không làm lệch {{expectedModCount}} của iterator nào, nên không CME. Vòng lặp bỏ 2, 4, 6 qua {{remove(Integer.valueOf(n))}} (phương thức remove(Object) để xoá theo giá trị, không phải remove(int) theo chỉ số) và kết quả còn [1, 3, 5]. Phương án "[1, 2, 3, 4, 5, 6]" sai vì copy không phải tham chiếu; "Ném ConcurrentModificationException" sai vì không có iterator của nums; "[1, 3]" sai vì 5 vẫn còn. Chi phí: mỗi remove(i) dời phần tử nên O(n) mỗi lần, tổng O(n^2) với nhiều lần xoá; với danh sách lớn dùng removeIf hoặc dựng danh sách mới rẻ hơn.'
+},
+{
+  id: 'step-collections-065',
+  lesson: 'lesson-collections-022',
+  heading: 'Thêm về modCount và iterator',
+  type: 'blank',
+  prompt: 'Điền điều kiện hasNext để iterator dừng đúng khi đã duyệt hết phần tử.',
+  code: 'import java.util.*;\npublic class Main {\n  static class MyIt implements Iterator<String> {\n    private final String[] data = {"a", "b", "c"};\n    private int pos = 0;\n    public boolean hasNext() {\n      return pos ___ data.length;\n    }\n    public String next() {\n      if (pos >= data.length) throw new NoSuchElementException();\n      return data[pos++];\n    }\n  }\n  public static void main(String[] args) {\n    Iterator<String> it = new MyIt();\n    while (it.hasNext()) System.out.print(it.next() + " ");\n    System.out.println();\n  }\n}',
+  blanks: [['<']],
+  explain: '**Vì sao:** {{hasNext}} phải trả true khi còn phần tử và false khi đã hết, nên điều kiện đúng là {{pos < data.length}}. Nếu điền {{<=}}, khi pos bằng độ dài thì vẫn true, vòng while gọi {{next()}} lần nữa và {{next()}} ném {{NoSuchElementException}}, nên chương trình không in hết "a b c". Với {{<}}, lần chạy in "a b c " rồi dừng an toàn. {{next()}} khi cạn phải ném {{NoSuchElementException}} và không trả null; {{hasNext}} phải idempotent (gọi nhiều lần không đổi trạng thái). Đây là hợp đồng tối thiểu của iterator tự viết.'
 }
 );
