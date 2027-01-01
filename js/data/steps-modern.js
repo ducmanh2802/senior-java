@@ -446,5 +446,269 @@ options: ['2024-03-01 00:30', '2024-03-01 07:30', '2024-03-02 07:30', 'Ném Date
   code: 'enum Level { LOW, HIGH }\n\npublic class Main {\n  static String name(Level l) {\n    return switch (l) {\n      case LOW -> "low";\n      default -> "other";\n    };\n  }\n  public static void main(String[] args) {\n    System.out.println(name(Level.HIGH));\n  }\n}',
   bad: [7],
   explain: '**Dòng 7 là dòng sai về thiết kế:** default nuốt mọi giá trị không khớp, nên khi thêm LEVEL MEDIUM, name vẫn in "other" mà không lỗi. Với enum/sealed, hãy viết đủ nhánh và bỏ default để biên dịch báo thiếu nhánh; chỉ dùng default cho nhóm true "khác" thật sự có thể xảy ra. Kết quả trong ví dụ hiện tại là "other", nhưng sau khi thêm MEDIUM nó sẽ sai âm thầm.'
-}
+},
+{
+  id: 'step-modern-941',
+  lesson: 'lesson-modern-009',
+  heading: 'Đo',
+  type: 'predict',
+  prompt: 'Bạn đo một phép tính 1 triệu vòng for và thấy lần đầu 12 ms, lần sau 0.4 ms. Vì sao không nên tin con số 12 ms?',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    long start = System.nanoTime();\n    long sum = 0;\n    for (int i = 0; i < 1_000_000; i++) sum += i;\n    long ms = (System.nanoTime() - start) / 1_000_000;\n    System.out.println(sum + " " + ms);\n  }\n}',
+  options: ['JIT vừa biên dịch và nạp lớp, chưa ổn định', 'máy yếu hơn ở lần đo đầu', 'dùng System.nanoTime sai', 'không in được ra màn hình'],
+  answer: 0,
+  explain: '**Vì sao:** JIT (Just-In-Time compiler) là trình biên dịch chạy ngay khi chương trình chạy, không phải biên dịch trước. Lần đầu gồm nạp lớp, phân bổ, biên dịch bản C1 (nhanh, tối ưu ít) rồi có thể C2 (tối ưu nhiều) khi code đã nóng; tất cả này nằm trong thời gian đo. 12 ms là thời gian "đóng gói" gồm cả việc tối ưu, không phải thời gian thuật toán ổn định; 0.4 ms là bản đã ổn định. nanoTime là đồng hồ monotonic (tăng một chiều, không nhảy theo giờ hệ thống), dùng đúng để đo thời lượng, nhưng một phép đo duy nhất không đủ: cần warm-up nhiều iteration rồi measurement nhiều iteration, tốt nhất dùng JMH (Java Microbenchmark Harness). Phương án 2 sai vì cùng máy và cùng code; 3 sai vì nanoTime đúng chỗ; 4 sai vì chương trình in bình thường.'
+},
+{
+  id: 'step-modern-942',
+  lesson: 'lesson-modern-009',
+  heading: 'Ví dụ benchmark chi tiết',
+  type: 'order',
+  prompt: 'Sắp xếp lại các bước viết một benchmark JMH đáng tin.',
+  lines: [
+    'Chạy warm-up nhiều iteration rồi measurement nhiều iteration, forks nhiều',
+    'Gắn @Benchmark trên method cần đo và chọn @BenchmarkMode(Mode.AverageTime)',
+    'Chạy trên JVM ổn định, dữ liệu production-like và so nhiều bản implement',
+    'Ghi class benchmark với @State(Scope.Thread) khi method dùng trạng thái theo luồng',
+    'Dùng Blackhole hoặc trả về kết quả để JIT không coi kết quả là dead code'
+  ],
+  explain: 'Thứ tự đúng: khai báo class và trạng thái, gắn annotation benchmark, chống dead code, cấu hình iteration/fork, rồi chạy môi trường ổn định và so sánh. JMH là bộ công cụ microbenchmark của OpenJDK; @Benchmark đánh dấu method sẽ được đo, @BenchmarkMode(Mode.AverageTime) lấy thời gian trung bình mỗi lần gọi (Mode.Throughput lấy số lần gọi trên đơn vị thời gian), @OutputTimeUnit chọn đơn vị. @State(Scope.Thread) tạo một bản trạng thái riêng cho mỗi worker, tránh hai luồng dùng chung biến không an toàn; Scope.Benchmark dùng chung khi cần cố ý chia sẻ. Warm-up để JIT tiến tới trạng thái ổn định, measurement là các lần đo được báo cáo, forks chạy nhiều JVM riêng để giảm ảnh hưởng lẫn giữa các lần chạy. Blackhole (hoặc trả giá trị) làm JIT không xoá bỏ việc tính vì thấy kết quả được dùng; nếu không, dead code elimination có thể "đo" một vòng for rỗng và cho kết quả giả. Không đo bằng nanoTime trong main: thiếu warm-up, JIT có thể thay đổi code giữa các lần, và máy có thể đang làm việc khác.'
+},
+{
+  id: 'step-modern-943',
+  lesson: 'lesson-modern-009',
+  heading: 'Boxing và primitive',
+  type: 'blank',
+  prompt: 'Điền method chuyển Stream<Integer> sang primitive int để sum không boxing.',
+  code: 'import java.util.List;\n\npublic class Main {\n  public static void main(String[] args) {\n    List<Integer> nums = List.of(1, 2, 3, 4, 5);\n    int total = nums.stream().___(Integer::intValue).sum();\n    System.out.println(total);\n  }\n}',
+  blanks: [['mapToInt', 'mapToInt']],
+  explain: '**Vì sao:** mapToInt nhận một hàm chuyển mỗi phần tử sang int và trả về IntStream, là luồng primitive kiểu int. sum() trên IntStream cộng số nguyên primitive, không tạo Integer cho từng kết quả. Nếu dùng map, kết quả là Stream<Integer> (vẫn box) và Stream<Integer> không có sum() trực tiếp; bạn phải mapToLong/reduce và mỗi bước có thể unbox-add-box lại. Boxing là đóng gói một giá trị primitive int thành đối tượng Integer để nó có thể nằm trong collection/stream generic; ngược lại unbox là lấy int ra. Lưu ý trung thực: List.of(1,2,3) đã tạo Integer khi xây list, nên lợi ích chính là không box lại trong pipeline và không giữ Stream<Integer>; với int[] thì vòng for là tốt hơn vì không có source box nào cả. Với số lớn dùng mapToLong/LongStream, với số thực dùng mapToDouble/DoubleStream để tránh mất chính xác.'
+},
+{
+  id: 'step-modern-944',
+  lesson: 'lesson-modern-009',
+  heading: 'Parallel stream overhead',
+  type: 'tapline',
+  prompt: 'Tìm dòng gây mất dữ liệu khi chạy parallel: kết quả data.size() có thể nhỏ hơn 1.000.000.',
+  code: 'import java.util.*;\nimport java.util.stream.*;\n\npublic class Main {\n  public static void main(String[] args) {\n    List<Integer> data = new ArrayList<>();\n    IntStream.range(0, 1_000_000).parallel().forEach(i -> data.add(i));\n    System.out.println(data.size());\n  }\n}',
+  bad: [7],
+  explain: '**Dòng 7 là nguồn lỗi:** parallel() chia nguồn thành nhiều chunk và chạy trên ForkJoinPool.commonPool (pool dùng chung cho JVM), trong khi mỗi chunk gọi data.add(i) lên cùng một ArrayList. ArrayList không thread-safe: nó không có lock, và add có thể ghi vào index trùng hoặc đọc mảng đang mở rộng, nên có thể mất phần tử hoặc lỗi ArrayIndexOutOfBoundsException; vì vậy size() thường nhỏ hơn 1.000.000. Ngoài ra mỗi i vẫn bị box thành Integer, và side-effect trong lambda không an toàn khi parallel. Cách đúng: dùng collector an toàn (ví dụ groupingBy/teeing hoặc toList), một container thread-safe phù hợp, hoặc vòng for đơn luồng nếu chỉ cần tập hợp; với I/O phải dùng executor riêng/virtual thread, không dùng commonPool. commonPool cũng bị chiếm bởi CompletableFuture.supplyAsync không truyền executor, nên một tác vụ block có thể làm chậm cả parallel stream khác trong JVM.'
+},
+{
+  id: 'step-modern-945',
+  lesson: 'lesson-modern-010',
+  heading: 'Xử lý null an toàn',
+  type: 'tapline',
+  prompt: 'Chạm vào các dòng gây lỗi khi khách hàng không tồn tại.',
+  code: 'record Order(String name) {}\n\nclass OrderService {\n  static Order find(String id) { return null; }\n\n  static String name(Order o) { return o.name(); }\n\n  public static void main(String[] args) {\n    Order o = find("X1");\n    System.out.println(name(o));\n  }\n}',
+  bad: [4, 10],
+  explain: '**Dòng 4** trả null cho "không tìm thấy", nhưng kiểu Order không có cách nào phân biệt "không có" với "có nhưng null" (Order không null); mọi người gọi sau đều phải tự kiểm tra. **Dòng 10** truyền o null vào name, rồi dòng 6 gọi o.name() trên null và ném NullPointerException. Cách tốt: trả Optional<Order> (Optional là bao bì nói có/không có giá trị, không phải khoá chung cho mọi null) hoặc Result/CheckResult để mô hình hóa lỗi nghiệp vụ, và caller xử lý tường minh. Nếu API buộc trả null, hãy ghi rõ trong tài liệu và kiểm tra ngay đầu phương thức; nhưng với truy vấn, Optional/Result rõ ràng hơn. Lưu ý Optional không nên dùng làm field/parameter của entity vì tăng phức tạp và gây khó serialize; nó dùng tốt ở tầng trả về "có hoặc không". Với switch pattern Java 21, case null xử lý null của chính giá trị đang switch, không thay thế được việc kiểm tra object con là null.'
+},
+{
+  id: 'step-modern-946',
+  lesson: 'lesson-modern-010',
+  heading: 'flatMap trên sealed Result (nối pipeline có thể fail)',
+  type: 'blank',
+  prompt: 'Điền method nối hai bước: bước sau nhận giá trị của bước trước và trả Result mới.',
+  code: 'var r = validate(input)\n    .___(v -> checkBalance(v))\n    .___(v -> transfer(v));',
+  blanks: [['flatMap', 'flatMap'], ['flatMap', 'flatMap']],
+  explain: '**Vì sao:** flatMap nhận một hàm trả lại Result và "phẳng" một cấp: nếu bước trước là Ok(value) thì gọi hàm và dùng Result trả về; nếu là Err thì truyền lỗi ngang và bỏ qua các bước sau (short-circuit). Nếu dùng map mà hàm trả Result, bạn sẽ có Result<Result<Order, AppError>, AppError> (một Result lồng trong Result), khó đọc và khó trích giá trị; flatMap trả về Result phẳng. Điểm cần nhớ: map biến giá trị, flatMap nối bước có thể fail; cả hai đều giữ kiểu Err và không ném exception cho lỗi nghiệp vụ. Trong bài, validate/checkBalance/transfer trả cùng một kiểu AppError nên chuỗi thành công; nếu mỗi bước có loại lỗi khác, phải chọn kiểu cha hoặc chuyển đổi lỗi. Nếu bước không phụ thuộc bước trước, có thể dùng hai phép toán độc lập/combine thay vì nối tuần tự.'
+},
+{
+  id: 'step-modern-947',
+  lesson: 'lesson-modern-010',
+  heading: 'Ví dụ đời thực: API chuyển tiền nội bộ',
+  type: 'predict',
+  prompt: 'Đoán output khi lỗi là Transient("DB quá tải", true).',
+  code: 'sealed interface TransferError permits Transient, Conflict {}\nrecord Transient(String cause, boolean retryable) implements TransferError {}\nrecord Conflict(String message, long version) implements TransferError {}\n\npublic class Main {\n  static int status(TransferError e) {\n    if (e instanceof Transient t && t.retryable()) return 503;\n    if (e instanceof Transient t) return 500;\n    if (e instanceof Conflict c) return 409;\n    return 500;\n  }\n\n  public static void main(String[] args) {\n    System.out.println(status(new Transient("DB quá tải", true)));\n  }\n}',
+  options: ['500', '409', 'Ném NullPointerException', '503'],
+  answer: 3,
+  explain: '**Vì sao:** instanceof pattern (Java 16) kiểm tra kiểu và gán t là Transient; vế sau {{t.retryable()}} đúng nên trả 503. 503 Service Unavailable là mã hợp lý cho lỗi tạm thời có thể thử lại, và API thật nên kèm header Retry-After; 500 là lỗi máy chủ không thử lại, 409 Conflict cho xung đột phiên bản, không áp dụng cho Transient. Không NullPointerException vì e không null và instanceof trả false thay vì ném khi null (nhưng nếu e null thì đây là lỗi thiết kế: nên chặn null ở tầng service). Phương án 500 sai vì nhánh retryable được kiểm tra trước; 409 sai vì e không Conflict; NPE sai vì không có phép gọi trên null. Lưu ý biến pattern t chỉ có phạm vi trong biểu thức instanceof, không dùng được ngoài nó; và thứ tự nhánh quan trọng: nhánh rộng hơn phải sau nhánh hẹp.'
+},
+{
+  id: 'step-modern-948',
+  lesson: 'lesson-modern-011',
+  heading: 'reducing: ba biến thể, chọn đúng cho an toàn',
+  type: 'blank',
+  prompt: 'Điền tên overload reduce ba tham số để tổng tiền an toàn cho danh sách rỗng.',
+  code: 'import java.math.BigDecimal;\nimport java.util.List;\nimport java.util.stream.Collectors;\n\npublic class Main {\n  public static void main(String[] args) {\n    List<Order> orders = List.of();\n    BigDecimal total = orders.stream().collect(\n        Collectors.___(BigDecimal.ZERO, Order::amount, BigDecimal::add));\n    System.out.println(total);\n  }\n}',
+  blanks: [['reducing', 'reducing']],
+  explain: '**Vì sao:** bản ba tham số của Collectors.reducing là reducing(U identity, Function<T,U> mapper, BinaryOperator<U> operator): nó ánh xạ mỗi Order sang BigDecimal bằng Order::amount rồi gộp bằng BigDecimal::add, bắt đầu từ identity BigDecimal.ZERO, và trả về BigDecimal (không Optional) khi dùng kèm collect. Stream rỗng trả identity, nên tổng bằng 0 và không cần orElse. Một tham số reduce(BinaryOperator) trả Optional<T> (cần orElse/orElseGet), hai tham số reduce(identity, operator) trả U nhưng không ánh xạ T sang U; nếu bạn còn là Stream<Order> thì hai tham số không khớp kiểu tiền. Với tiền luôn dùng BigDecimal, không double (double lỗi thời gian thủng và không đúng với đồng). Identity phải là phần tử trung tính của phép gộp: ZERO cho cộng, 1 cho nhân. Lỗi hay gặp: dùng double, dùng reducing 1 tham số rồi unbox Optional có thể NPE, hoặc identity không trung tính khiến kết quả sai.'
+},
+{
+  id: 'step-modern-949',
+  lesson: 'lesson-modern-011',
+  heading: 'Khi nào chọn cái nào (checklist thực tế)',
+  type: 'predict',
+  prompt: 'Bạn phải tính tổng 10 triệu long trong mảng primitive và gọi hàm này 1 triệu lần/giây. Bản nào phù hợp nhất?',
+  options: ['Stream<Long> với mapToLong', 'parallelStream() trên ArrayList<Long>', 'Vòng for trên long[] với biến long sum', 'collect(Collectors.toList()) rồi sum'],
+  answer: 2,
+  explain: '**Vì sao:** đây là hot path (gọi rất thường xuyên, phụ thuộc độ trễ/throughput) với dữ liệu primitive và chỉ một phép cộng đơn giản. Vòng for trên long[] không boxing, không tạo Spliterator/Sink/lambda, biến sum nằm trong register, JIT có thể unroll vòng và vectorize (SIMD) để xử lý nhiều phần tử mỗi lệnh. Stream<Long>/mapToLong vẫn box từng int/long thành object khi nguồn là ArrayList<Long> và có overhead pipeline; parallelStream thêm chi phí chia/gộp và dùng commonPool, trên dữ liệu đã object còn tệ hơn; collect(toList) cấp phát O(n) và làm mất lợi ích luồng. Đo bằng JMH/profiler trên dữ liệu production-like để chắc chắn, vì CPU/JVM có thể đổi kết quả; nếu logic phức tạp hoặc cần báo cáo nhiều nhóm thì stream có thể vẫn hợp lý dù chậm hơn một chút.'
+},
+{
+  id: 'step-modern-950',
+  lesson: 'lesson-modern-011',
+  heading: 'Ví dụ đời thực: xử lý 50 triệu sự kiện/ngày',
+  type: 'tapline',
+  prompt: 'Tìm dòng dùng nguồn I/O block trên commonPool trong đường ingest 50 triệu sự kiện/ngày.',
+  code: 'import java.util.*;\nimport java.util.stream.*;\n\npublic class Main {\n  static class Event { String id; Event(String id) { this.id = id; } }\n  static class Cache { void enrich(Event e) { } }\n  static final Cache cache = new Cache();\n  static List<Event> loadEvents() { return List.of(); }\n\n  public static void main(String[] args) {\n    List<Event> events = loadEvents();\n    events.parallelStream().forEach(e -> cache.enrich(e));\n    System.out.println("done " + events.size());\n  }\n}',
+  bad: [12],
+  explain: '**Dòng 12** chạy parallelStream cho tác vụ enrich gọi cache (I/O/block). Parallel stream chia việc trên ForkJoinPool.commonPool, mặc định gần bằng số CPU trừ một; nếu vài worker bị block khi chờ cache/network, pool hết thread có sẵn và các tác vụ khác (kể cả parallel stream và CompletableFuture không có executor riêng) bị chậm hoặc treo. Với I/O phải dùng virtual thread (Java 21) hoặc executor riêng có giới hạn, batch, và có timeout; parallel stream chỉ hợp với thao tác CPU-bound độc lập, nguồn chia tốt, không block. Code Java 17 không có virtual thread, nên dùng executor riêng/Thread pool giới hạn; nếu chạy Java 21, virtual thread phù hợp hơn cho I/O nhiều. Ngoài ra forEach side-effect trên danh sách/events cần chắc an toàn và thứ tự không đảm bảo.'
+},
+{
+  id: 'step-modern-951',
+  lesson: 'lesson-modern-012',
+  heading: 'Vì sao không ném exception cho lỗi nghiệp vụ',
+  type: 'predict',
+  prompt: 'Bạn kiểm tra 50.000 đơn/ngày và ném exception cho từng đơn hết hàng. Vì sao cách này tệ hơn trả Result?',
+  code: 'class Order { String sku; int qty; Order(String s, int q) { sku = s; qty = q; } }\nclass Stock { boolean has(String sku) { return !sku.equals("B"); } }\nclass OutOfStockException extends RuntimeException { OutOfStockException(String s) { super(s); } }\npublic class Main {\n  public static void main(String[] args) {\n    Order[] orders = { new Order("A", 1), new Order("B", 5) };\n    Stock stock = new Stock();\n    for (Order o : orders) {\n      if (!stock.has(o.sku)) throw new OutOfStockException(o.sku);\n    }\n  }\n}',
+  options: ['Exception nhanh hơn vì không cần trả về', 'Mỗi lỗi nghiệp vụ tạo stack trace và dừng vòng lặp, nên chỉ thấy lỗi đầu', 'Hết hàng là lỗi kỹ thuật không thể dự đoán', 'Ném exception không tốn tài nguyên'],
+  answer: 1,
+  explain: '**Vì sao:** khi ném exception, JVM ghi lại stack trace (toàn bộ chuỗi gọi hàm) và dọn dẹp frame cho đến khi có catch; chi phí này không nhỏ và tăng theo số lỗi. Ngoài ra exception phá vỡ luồng điều khiển: vòng for dừng ở đơn đầu tiên trừ nơi nào có catch và tiếp tục, nên thường client chỉ thấy một lỗi và các đơn sau chưa được kiểm tra. Result/CheckResult là giá trị trả về: bạn duyệt hết các đơn, gom mọi lý do từ chối (OutOfStock với sku, requested, available) và trả một lần, nên UX tốt hơn và đo lường được bao nhiêu đơn lỗi. Exception vẫn đúng cho bất thường thật: I/O lỗi, DB timeout, bug — những thứ caller không "xử lý nghiệp vụ" mà nên lỗi hệ thống, log/alert. Phương án 1 sai vì exception chậm hơn, không nhanh; 3 sai vì hết hàng là lỗi nghiệp vụ dự đoán được; 4 sai vì exception tốn tài nguyên.'
+},
+{
+  id: 'step-modern-952',
+  lesson: 'lesson-modern-012',
+  heading: 'Sealed hierarchy: CheckResult cho kiểm tra đơn hàng',
+  type: 'blank',
+  prompt: 'Điền subtype trực tiếp còn thiếu vào permits.',
+  code: 'sealed interface CheckResult permits Accepted, ___ {}\nrecord Accepted(Order order) implements CheckResult {}\nrecord Rejected(RejectReason reason) implements CheckResult {}',
+  blanks: [['Rejected', 'Rejected']],
+  explain: '**Vì sao:** sealed liệt kê các subtype trực tiếp được phép implements; Accepted và Rejected là hai record implement CheckResult nên phải liệt kê. Sealed có từ Java 17, chỉ áp dụng cho class/interface/record, và danh sách permits phải khai báo rõ (hoặc cùng package/module với chế độ không liệt kê). Lợi ích: compiler biết toàn bộ subtype, nên switch pattern exhaustive báo lỗi nếu thiếu nhánh, và thêm subtype mới sẽ chỉ ra mọi chỗ cần cập nhật. RejectReason cũng sealed với OutOfStock, Duplicate, Invalid, nên có thể rẽ nhánh theo từng lý do và mang component có cấu trúc (sku, requested, available) thay vì chỉ chuỗi. Record tự sinh accessor, equals, hashCode, toString; không cần boilerplate. Lỗi hay gặp: quên permits (mất exhaustiveness), để class không-sealed lọt vào, hoặc dùng default trong switch làm mất lợi ích này.'
+},
+{
+  id: 'step-modern-953',
+  lesson: 'lesson-modern-012',
+  heading: 'Ví dụ đời thực: kiểm tra tồn kho 50.000 đơn/ngày',
+  type: 'tapline',
+  prompt: 'Tìm dòng khiến batch chỉ báo một lỗi và dừng kiểm tra các đơn còn lại.',
+  code: 'import java.util.*;\n\npublic class Main {\n  static class Stock { int available(String sku) { return sku.equals("A") ? 10 : 0; } }\n  static final Stock stock = new Stock();\n  static class Order { String sku; int qty; Order(String s, int q) { sku = s; qty = q; } }\n\n  public static void main(String[] args) {\n    List<Order> orders = List.of(new Order("A", 1), new Order("B", 5));\n    for (Order o : orders) {\n      if (stock.available(o.sku) < o.qty) throw new IllegalStateException("out of stock " + o.sku);\n    }\n    System.out.println("ok");\n  }\n}',
+  bad: [11],
+  explain: '**Dòng 11** ném exception ở đơn đầu thiếu hàng, nên vòng for dừng ngay và chương trình không kiểm tra các đơn sau; client chỉ thấy một lỗi, không biết đơn nào khác cũng hết. Với batch 50.000 đơn/ngày, nên xử lý mỗi đơn, gom Rejected(reason) vào một danh sách (ví dụ Invalid/OutOfStock/Duplicate) và trả tất cả kèm thông tin có cấu trúc, hoặc nếu chỉ cần chặn toàn bộ thì vẫn nên gom lỗi để báo cáo. Exception vẫn dùng cho lỗi không thể tiếp tục (DB timeout) khi không có dữ liệu để xử lý; và với tồn kho chung nhiều thread, phải chắc kiểm tra/giảm hàng ở một chỗ nguyên tử (lock/optimistic version) để tránh hai đơn cùng lấy quá tồn kho. Code trên là minh hoạ đơn luồng; trong thực tế stock cần có đồng bộ và nguồn dữ liệu chung.'
+},
+{
+  id: 'step-modern-954',
+  lesson: 'lesson-modern-013',
+  heading: 'Antipattern stream hay gặp',
+  type: 'predict',
+  prompt: 'Đoán output: peek có chạy cho những phần tử nào trước khi findFirst dừng?',
+  code: 'import java.util.*;\n\npublic class Main {\n  public static void main(String[] args) {\n    List<Integer> nums = List.of(1, 2, 3, 4, 5);\n    List<Integer> seen = new ArrayList<>();\n    nums.stream()\n        .peek(n -> seen.add(n))\n        .filter(n -> n % 2 == 0)\n        .findFirst()\n        .ifPresent(n -> System.out.println("even " + n));\n    System.out.println("seen " + seen.size());\n  }\n}',
+  options: ['even 2, seen 5', 'even 2, seen 2', 'seen 5', 'Ném IllegalStateException'],
+  answer: 1,
+  explain: '**Vì sao:** peek là op trung gian (không chạy ngay khi khai báo) và chỉ chạy cho các phần tử mà terminal op thực sự tiêu thụ. findFirst là short-circuit: nó dừng ở phần tử đầu khớp. Dòng 1: peek thêm 1, filter loại (lẻ). Dòng 2: peek thêm 2, filter qua, findFirst trả 2 và dừng; 3,4,5 không bị peek. Vì vậy in "even 2" rồi "seen 2". Phương án seen 5 là nếu terminal duyệt hết (ví dụ count hoặc forEach không short-circuit); seen 5 sai vì chặn sớm; NPE sai vì không có phép gọi trên null. Lưu ý: peek dùng cho side-effect là antipattern, đặc biệt parallel (thứ tự không đảm bảo, seen.size() có thể khác và mất an toàn); dùng map/filter/collect cho dữ liệu, peek chỉ để debug. Với sequential, thứ tự encounter order là 1,2,3,4,5.'
+},
+{
+  id: 'step-modern-955',
+  lesson: 'lesson-modern-013',
+  heading: 'Khi chọn stream, khi chọn for',
+  type: 'order',
+  prompt: 'Sắp xếp lại các bước quyết định stream hay vòng for.',
+  lines: [
+    'Nếu không: dùng stream cho báo cáo tổng hợp hoặc pipeline nhiều bước',
+    'Xác định đây có phải hot path (gọi rất thường xuyên) và dữ liệu primitive?',
+    'Đo bằng JMH/profiler trên dữ liệu production-like để xác nhận lựa chọn',
+    'Chỉ cần tổng/đếm/max/min, không cần pipeline nhiều bước?',
+    'Nếu cả hai đúng: dùng vòng for với biến cục bộ primitive, không boxing'
+  ],
+  explain: 'Thứ tự đúng: hỏi hai điều kiện quyết định (hot path + primitive, và việc chỉ cần tổng hợp đơn giản), rồi chọn for nếu cả hai đúng, stream nếu không, cuối đo để xác nhận. Hot path nghĩa là hàm được gọi rất thường xuyên và độ trễ/throughput quan trọng; overhead của stream (Spliterator, lambda, boxing, object trung gian) có thể lẻ tẻ nhỏ nhưng tích lũy. Vòng for trên mảng primitive không box, không object trung gian, biến cục bộ trong register, JIT unroll/vectorize. Nếu cần groupingBy/partitioningBy/teeing, pipeline nhiều bước hoặc logic phức tạp, stream thường đọc hơn và vẫn đúng; overhead không đáng kể với dữ liệu nhỏ. Đo bằng JMH/profiler trên dữ liệu production-like (kích thước, phân bố, boxing) trước khi tối ưu, vì kết quả phụ thuộc CPU/JVM và không suy ra từ 10 phần tử. Đừng tối ưu sớm khi chưa có profiler.'
+},
+{
+  id: 'step-modern-956',
+  lesson: 'lesson-modern-013',
+  heading: 'Ví dụ đời thực: xử lý 5 triệu hóa đơn/ngày',
+  type: 'tapline',
+  prompt: 'Tìm dòng khiến toàn bộ 5 triệu hóa đơn nằm trong bộ nhớ trước khi tính tổng.',
+  code: 'import java.nio.file.*;\nimport java.util.*;\nimport java.util.stream.*;\n\npublic class Main {\n  public static void main(String[] args) throws Exception {\n    List<Invoice> invoices = Files.lines(Path.of("invoices.csv"))\n        .map(Invoice::parse)\n        .collect(Collectors.toList());\n    long total = invoices.stream().mapToLong(Invoice::amountCents).sum();\n    System.out.println(total);\n  }\n}',
+  bad: [9],
+  explain: '**Dòng 9** là terminal collect(toList): nó ép toàn bộ chuỗi lazy thành một List<Invoice>, nên 5 triệu object Invoice cùng các dữ liệu con được giữ trong heap trong suốt xử lý (O(n)), gây GC thường xuyên và p99 tăng; dòng 7-8 chỉ xây pipeline lazy, chưa chạy. Cách đúng: nếu chỉ cần tổng/đếm, dùng collector tổng hợp trực tiếp trên stream (counting/summing) hoặc vòng for sau khi parse, không lưu list; nếu cần nhiều chỉ số, dùng teeing/groupingBy một lượt; nếu cần truy cập lại/phân trang, hãy thu nhỏ hoặc chia batch. Stream.toList() cũng trả một list nên không giải quyết vấn đề bộ nhớ với dữ liệu khổng lồ; nó chỉ immutable và gọn hơn. Với file lớn, xử lý theo chunk/phân trang và giới hạn bộ nhớ; lỗi I/O vẫn nên xử lý bằng exception ở tầng hạ tầng.'
+},
+{
+  id: 'step-modern-957',
+  lesson: 'lesson-modern-014',
+  heading: 'Sealed interface + record',
+  type: 'blank',
+  prompt: 'Điền subtype còn thiếu vào permits.',
+  code: 'public sealed interface PaymentResult permits Success, InsufficientFunds, ___ {}\npublic record Success(String txnId, long amount) implements PaymentResult {}\npublic record InsufficientFunds(long balance, long required) implements PaymentResult {}\npublic record CardExpired(LocalDate expiry) implements PaymentResult {}',
+  blanks: [['CardExpired', 'CardExpired']],
+  explain: '**Vì sao:** permits liệt kê các subtype trực tiếp được phép; Success, InsufficientFunds, CardExpired là ba record implement PaymentResult nên phải đủ. Sealed (Java 17) giới hạn tập con và cho compiler biết exhaustive; record tự sinh accessor/equals/hashCode/toString và là final, không thể extend. Khi thêm FraudBlocked, phải thêm vào permits và mọi switch pattern không default sẽ lỗi biên dịch, buộc cập nhật; nếu có default, lỗi biến mất nhưng subtype mới có thể bị xử lý sai im lặng. Pattern matching switch (Java 21) là nơi tận dụng exhaustiveness; ở Java 17 vẫn dùng instanceof pattern nhưng compiler không bắt thiếu nhánh. Sealed không tự động sinh record, không cho phép null thay thế subtype, và chỉ giới hạn kế thừa trực tiếp (subtype có thể là class/record/interface tùy khai báo).'
+},
+{
+  id: 'step-modern-958',
+  lesson: 'lesson-modern-014',
+  heading: 'Ví dụ đời thực',
+  type: 'predict',
+  prompt: 'Dịch vụ thanh toán 10 triệu giao dịch/ngày: trước ném PaymentDeclinedException cho từng từ chối, sau trả PaymentResult. Kết quả nào đúng?',
+  options: ['luon nhanh hon gap nhieu lan', 'khong can log loi nghiep vu nua', 'p99 giảm kha thi va log ky thuat sach hon vi khong tao stack trace cho loi nghiep vu', 'exception phai bo hoan to khoi code'],
+  answer: 2,
+  explain: '**Vì sao:** mỗi lần ném exception tạo stack trace và unwind frame; với lượng từ chối lớn (lỗi nghiệp vụ thường gặp) chi phí này tích lũy và làm nhiễu log. Trả Result làm luồng thành công/biến thể chạy bình thường, controller map Success→200, InsufficientFunds→402, CardExpired→400, nên p99 giảm (trường hợp này ~15%) và log chỉ còn lỗi kỹ thuật thật. Không phải "luôn nhanh hơn gấp nhiều lần": kết quả phụ thuộc tỉ lệ lỗi, chi phí xử lý nghiệp vụ và hệ thống; nếu từ chối rất ít, khác biệt nhỏ. Không bỏ log lỗi nghiệp vụ: vẫn cần audit/monitor, chỉ khác là không ném exception. Không bỏ exception khỏi code: lỗi hạ tầng/bug vẫn ném và được xử lý ở biên; Result chỉ cho kết quả nghiệp vụ hữu hạn. Phương án 2-4 đều là khái niệm sai hoặc quá tuyệt đối.'
+},
+{
+  id: 'step-modern-959',
+  lesson: 'lesson-modern-014',
+  heading: 'Lỗi hay gặp',
+  type: 'tapline',
+  prompt: 'Tìm dòng vi phạm nguyên tắc "không trả null cho Result".',
+  code: 'class PaymentService {\n  PaymentResult pay(String txnId) { return null; }\n\n  int status(PaymentResult r) {\n    if (r instanceof Success) return 200;\n    return 500;\n  }\n}',
+  bad: [2, 5],
+  explain: '**Dòng 2** trả null dù kiểu PaymentResult đã mô hình hóa các khả năng; null không phải một subtype và caller không biết nó là "không tìm thấy", "lỗi" hay "bug". **Dòng 5** gọi instanceof trên null (instanceof với null trả false, không ném) rồi rơi vào return 500, che lỗi thành lỗi máy chủ chung. Sửa: trả một subtype hợp lệ (ví dụ NotFound/Transient/Validation) hoặc ném exception cho lỗi kỹ thuật ở biên, và không bao giờ để null rò ra khỏi service. Nếu phải giữ null ở tầng nội bộ, chặn ở biên bằng Objects.requireNonNull hoặc Optional/Result; test phải bao gồm ca "không tìm thấy". Lỗi khác: sealed không khai báo đầy đủ permits, switch thiếu nhánh, hoặc dùng exception cho nhánh nghiệp vụ thường gặp; và default trong switch exhaustive làm mất cảnh báo khi thêm subtype.'
+},
+{
+  id: 'step-modern-960',
+  lesson: 'lesson-modern-015',
+  heading: 'Custom collector',
+  type: 'blank',
+  prompt: 'Điền supplier tạo map rỗng cho collector gom Person theo id.',
+  code: 'import java.util.*;\nimport java.util.stream.*;\n\nrecord Person(long id, String name) {}\n\npublic class Main {\n  static Collector<Person, ?, Map<Long, String>> toIdNameMap() {\n    return Collector.of(\n        ___,\n        (m, p) -> m.put(p.id(), p.name()),\n        (m1, m2) -> { m1.putAll(m2); return m1; },\n        m -> m\n    );\n  }\n}',
+  blanks: [['() -> new HashMap<Long, String>()', '() -> new HashMap<Long, String>()']],
+  explain: '**Vì sao:** Collector.of(supplier, accumulator, combiner, finisher): supplier tạo container rỗng cho mỗi "tập" (trong parallel, mỗi luồng/segment một cái), accumulator thêm một Person vào map (put trả giá trị cũ nhưng ta bỏ qua), combiner gộp hai map partial khi gộp kết quả parallel (putAll), finisher biến container thành kết quả cuối (ở đây identity vì map đã đúng kiểu). Lambda () -> new HashMap<Long, String>() là supplier tạo map rỗng có kiểu tường minh; HashMap::new cũng là hàm khởi tạo rỗng nhưng có thể không suy ra kiểu trong ngữ cảnh Collector.of này, nên lambda tường minh an toàn hơn. Map không thread-safe nhưng trong parallel stream mỗi thread có container riêng, combiner gộp sau; nếu dùng shared mutable state thì phải đồng bộ. Có thể thêm Characteristics(IDENTITY_FINISH) khi finisher identity để tối ưu, nhưng cần đúng ngữ cảnh. Lỗi hay gặp: combiner không merge đúng (vd tạo map mới và bỏ partial), finisher không identity nhưng quên, hoặc supplier trả container dùng chung.'
+},
+{
+  id: 'step-modern-961',
+  lesson: 'lesson-modern-015',
+  heading: 'Parallel stream',
+  type: 'tapline',
+  prompt: 'Tìm dòng làm parallel chậm hơn do tranh chấp khóa ở mỗi phần tử.',
+  code: 'import java.util.*;\nimport java.util.stream.*;\n\npublic class Main {\n  public static void main(String[] args) {\n    List<Integer> nums = IntStream.range(0, 200_000).boxed().collect(Collectors.toList());\n    long[] counter = new long[1];\n    nums.parallelStream().forEach(n -> { synchronized (counter) { counter[0]++; } });\n    System.out.println(counter[0]);\n  }\n}',
+  bad: [8],
+  explain: '**Dòng 8** dùng synchronized cho từng phần tử trong luồng parallel: mỗi lần increment phải xin khóa, các luồng chờ nhau, nên tranh chấp lock làm parallel chậm hơn sequential (trường hợp trong bài có thể chậm ~3x). Đồng thời counter là mảng shared, khóa chỉ bảo vệ vùng nhỏ; nếu logic phức tạp hơn thì dễ sai. Cách đúng: cho mỗi phần tử công việc độc lập, dùng collector/thread-safe accumulation (LongAdder cho bộ đếm, AtomicLong khi cần), hoặc sequential nếu dữ liệu nhỏ/block; LongAdder dùng striping để giảm tranh chấp và phù hợp đếm nhiều thread. Parallel chỉ đáng khi dữ liệu lớn, CPU-bound độc lập, nguồn chia tốt (ArrayList/mang/IntStream.range), không block; nguồn LinkedList/Stream.iterate chia kém và commonPool dùng chung. Đo bằng JMH trước khi chuyển parallel.'
+},
+{
+  id: 'step-modern-962',
+  lesson: 'lesson-modern-015',
+  heading: 'Khi stream chậm hơn vòng for',
+  type: 'blank',
+  prompt: 'Điền method chuyển Stream<Integer> sang primitive int để sum không boxing.',
+  code: 'import java.util.List;\n\npublic class Main {\n  public static void main(String[] args) {\n    List<Integer> nums = List.of(1, 2, 3, 4, 5);\n    int total = nums.stream().___(Integer::intValue).sum();\n    System.out.println(total);\n  }\n}',
+  blanks: [['mapToInt', 'mapToInt']],
+  explain: '**Vì sao:** mapToInt trả IntStream (primitive int), và sum() trên IntStream cộng primitive mà không tạo Integer cho từng phần tử kết quả. Nếu dùng map, bạn có Stream<Integer> (box) và không có sum() trực tiếp; phải mapToLong/reduce và có thể unbox-add-box lại. Boxing là nút đóng gói primitive vào đối tượng để lưu trong collection/stream generic; unbox là ngược lại. Lưu ý: List<Integer> đã chứa Integer từ trước, nên gain là ở pipeline (không box lại, không giữ Stream<Integer>), không phải source; với int[] thì vòng for vẫn tốt hơn vì không có source box. Với BigDecimal/double dùng overload tương ứng (mapToDouble, mapToLong) và cẩn thận mất chính xác với tiền.'
+},
+{
+  id: 'step-modern-963',
+  lesson: 'lesson-modern-016',
+  heading: 'Accumulate bằng combine',
+  type: 'blank',
+  prompt: 'Điền hai dòng gom lỗi vào danh sách chung.',
+  code: 'static <A, B, C> Check<C> combine(Check<A> a, Check<B> b, java.util.function.BiFunction<A, B, C> merger) {\n    java.util.List<String> errs = new java.util.ArrayList<>();\n    if (a instanceof Invalid<?> ia) ___;\n    if (b instanceof Invalid<?> ib) ___;\n    if (!errs.isEmpty()) return new Invalid<>(errs);\n    Valid<A> va = (Valid<A>) a;\n    Valid<B> vb = (Valid<B>) b;\n    return new Valid<>(merger.apply(va.value(), vb.value()));\n}',
+  blanks: [['errs.addAll(ia.errors())', 'errs.addAll(ia.errors())'], ['errs.addAll(ib.errors())', 'errs.addAll(ib.errors())']],
+  explain: '**Vì sao:** combine là kiểu applicative: hai Check độc lập nên chạy hết và gộp mọi lỗi. Dòng 3 addAll lỗi của a (nếu a Invalid) vào errs; dòng 4 addAll lỗi của b; nếu errs khác rỗng trả Invalid giữ toàn bộ lỗi (thứ tự trái rồi phải), ngược lại mới merge giá trị bằng merger. Dùng ArrayList mới vì List.of là immutable, addAll sẽ ném UnsupportedOperationException. instanceof pattern (Java 16) kiểm tra kiểu và gán ia/ib đã ép kiểu; Invalid<?> vẫn có errors() là List<String> vì kiểu lỗi không phụ thuộc T. Nếu cả hai Valid thì cast an toàn (đã biết không lỗi) và gọi merger. Lỗi hay gặp: chỉ gộp một bên, đảo thứ tự lỗi, dùng List.of rồi addAll, hoặc nhét lỗi kỹ thuật vào Invalid (phải ném exception cho lỗi hạ tầng).'
+},
+{
+  id: 'step-modern-964',
+  lesson: 'lesson-modern-016',
+  heading: 'flatMap so với combine',
+  type: 'predict',
+  prompt: 'Nếu lỗi tuổi chỉ kiểm tra được sau khi email đã hợp lệ (cần email để xác định miền), cách nào đúng?',
+  options: ['combine (accumulate) vì hai field độc lập', 'List.of() de gom loi', 'return null neu email sai', 'flatMap (fail-fast) vì bước sau phụ thuộc bước trước'],
+  answer: 3,
+  explain: '**Vì sao:** bước tuổi phụ thuộc giá trị email đã hợp lệ, nên đây là dạng phụ thuộc (monad/flatMap): chỉ khi email Valid mới chạy kiểm tra tuổi, và gặp Invalid thì dừng, không chạy bước sau. combine (applicative) giả định các bước độc lập và chạy hết cả hai; nếu tuổi cần email để xác định miền, combine vẫn chạy kiểm tra tuổi với email chưa hợp lệ, có thể sinh lỗi sai hoặc làm việc vô ích. flatMap phù hợp pipeline đọc DB/API/validate phụ thuộc; combine phù hợp nhiều field độc lập (email, mật khẩu, tuổi riêng biệt) muốn báo hết lỗi. Không dùng List.of để gom lỗi (immutable, addAll lỗi) và không trả null vì caller mất tường minh. Thực tế hay trộn: combine các field độc lập trong một bước, flatMap giữa các bước phụ thuộc.'
+},
+{
+  id: 'step-modern-965',
+  lesson: 'lesson-modern-016',
+  heading: 'Pitfall',
+  type: 'tapline',
+  prompt: 'Tìm các dòng gây lỗi khi combine hai Invalid vì danh sách lỗi là immutable.',
+  code: 'static Check<String> combine(Check<String> a, Check<String> b, java.util.function.BiFunction<String, String, String> merger) {\n    java.util.List<String> errs = java.util.List.of();\n    if (a instanceof Invalid<?> ia) errs.addAll(ia.errors());\n    if (b instanceof Invalid<?> ib) errs.addAll(ib.errors());\n    if (!errs.isEmpty()) return new Invalid<>(errs);\n    Valid<String> va = (Valid<String>) a;\n    Valid<String> vb = (Valid<String>) b;\n    return new Valid<>(merger.apply(va.value(), vb.value()));\n}',
+  bad: [2, 3],
+  explain: '**Dòng 2** tạo errs bằng List.of() (immutable), **dòng 3** (và dòng 4 nếu có) gọi addAll lên nó và ném UnsupportedOperationException ngay khi có lỗi đầu tiên; nên cả hai Invalid không bao giờ được gộp. Sửa: {{java.util.List<String> errs = new java.util.ArrayList<>();}} rồi addAll; khi trả Invalid, nếu cần bất biến thì bọc List.copyOf(errs) (Java 10+). Lưu ý nếu errs rỗng và cả hai Valid thì cast sang Valid là an toàn; nếu một bên Invalid, errs không rỗng nên trả Invalid. Lỗi hay gặp khác: quên addAll bên phải, đảo thứ tự lỗi, dùng List.of cho lỗi rồi cố sửa, hoặc nhét lỗi kỹ thuật (DB timeout) vào Invalid — lỗi kỹ thuật nên exception/Result lỗi hệ thống để log/alert đúng chỗ. Với nhiều bước, combine lặp lại (fold) để gom mọi lỗi, giữ thứ tự ổn định.'
+},
 );
