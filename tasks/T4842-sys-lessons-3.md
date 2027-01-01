@@ -1,6 +1,6 @@
 # T4842 — 3 bài học sysadmin (firewall, log, cảnh báo) vào lessons-sysadmin.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/lessons-sysadmin.js`
 After: T4841
@@ -29,3 +29,10 @@ Mỗi bài theo AGENTS.md mục 12 (**đọc kỹ bài mẫu `lesson-collections
 Xong: `Status: DONE`, Notes ghi id + tên bài + số test.
 
 ## Notes
+
+- Thêm 3 bài học vào `js/data/lessons-sysadmin.js` (không sửa mục có sẵn): `lesson-sysadmin-007` Firewall ACL first-match và NAT (2 bài tập: evaluate rule CIDR/port/protocol/first-match/default deny, shadowedIndices phát hiện rule bị che — 10/10 và 9/9); `lesson-sysadmin-008` Đọc log và brute-force (2 bài tập: blockedIps đếm lỗi trong cửa sổ trượt, suspiciousAfterFailures phát hiện success sau nhiều lỗi — 8/8 và 6/6); `lesson-sysadmin-009` Cảnh báo giám sát ngưỡng/hysteresis (2 bài tập: evaluate với "for" N mẫu, evaluate hysteresis bật/tắt + duy trì — 6/6 và 6/6).
+- Góc vận hành để không trùng câu có sẵn: sysadmin-013 đã hiểu stateful/first-match/SNAT-DNAT nên 007 tập trung rule evaluation + shadowed/persist/IPv6; security-014/027 đã hiểu brute-force ở tầng auth nên 008 tập trung parse log, sliding window, fail2ban/NAT/IPv6/success-after-failure; devops-038 đã nói alert fatigue nên 009 tập trung state machine pending/firing/resolved, hysteresis, missing data, Zabbix/Prometheus.
+- Refs: 15 link, `node scripts/check-links.mjs lessons-sysadmin.js` → 0 hỏng (đã thay 2 URL bản đúng: nftables wiki Main_Page, MS event-4625 threat-protection/auditing).
+- Kiểm tra: `node --check` OK; `node scripts/test-lessons.js` → 890/890 (787 bài học); `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4842-sys-lessons-3.md` → `check-owned: OK`. Không commit.
+- Lưu ý: `js/data/index-light.js` được regenerate bằng `node scripts/build-light-index.js` theo quy luật (artifact sinh, không sửa tay).
+Reviewed-by: opencode (T4842R)

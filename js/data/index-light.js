@@ -5183,6 +5183,9 @@ window.DATA_INDEX = {
     {"id":"lesson-sysadmin-004","track":"sysadmin","order":4,"title":"Backup full/incremental/differential và retention GFS","level":"mid","minutes":30,"ex":2},
     {"id":"lesson-sysadmin-005","track":"sysadmin","order":5,"title":"RAID: dung lượng, khả năng chịu lỗi, write penalty và rebuild","level":"mid","minutes":30,"ex":2},
     {"id":"lesson-sysadmin-006","track":"sysadmin","order":6,"title":"RPO/RTO: định nghĩa, cách đo và kiểm tra lịch backup có đạt RPO","level":"mid","minutes":25,"ex":2},
+    {"id":"lesson-sysadmin-007","track":"sysadmin","order":7,"title":"Firewall ACL first-match và NAT: stateful, thứ tự rule, default deny, SNAT/DNAT","level":"mid","minutes":30,"ex":2},
+    {"id":"lesson-sysadmin-008","track":"sysadmin","order":8,"title":"Đọc log và phát hiện brute-force: auth.log, Event 4625, cửa sổ thời gian và fail2ban","level":"mid","minutes":30,"ex":2},
+    {"id":"lesson-sysadmin-009","track":"sysadmin","order":9,"title":"Cảnh báo giám sát: ngưỡng, thời gian duy trì và hysteresis để tránh nhấp nháy","level":"senior","minutes":30,"ex":2},
   ],
   labs: [
     ["lab-thread-001","thread","Chuyển tiền giữa hai ví bị treo, jstack báo deadlock","senior"],

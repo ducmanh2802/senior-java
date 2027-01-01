@@ -1700,4 +1700,1446 @@ Với danh sách ít hơn 2 bản không thể kết luận lịch định kỳ,
   related: ['devops-251', 'devops-131', 'sysadmin-003'],
   tags: ['RPO', 'RTO', 'backup', 'replication', 'disaster recovery'],
 },
+{
+  id: 'lesson-sysadmin-007',
+  track: 'sysadmin',
+  order: 7,
+  title: 'Firewall ACL first-match và NAT: stateful, thứ tự rule, default deny, SNAT/DNAT',
+  level: 'mid',
+  minutes: 30,
+  goals: [
+    'Giải thích cách một firewall đánh giá packet theo thứ tự rule (first-match) và vì sao default deny là mặc định an toàn',
+    'Phân biệt firewall stateful (conntrack) với stateless, và viết/nhận diện rule TCP/UDP theo CIDR, dải port, protocol',
+    'Mô tả SNAT/DNAT (masquerade, port forwarding) và vì sao cần rule filter riêng sau DNAT',
+    'Phát hiện rule bị che (shadowed) và sắp xếp lại rule cụ thể trước rule chung'
+  ],
+  body: `### Firewall là gì: kiểm tra từng gói tin qua "cửa"
+
+**Tóm tắt:** Firewall là thành phần lọc **packet** (đơn vị dữ liệu trên mạng) theo danh sách **rule** (quy tắc). Rule thường được đánh giá **từ trên xuống, gặp rule khớp đầu tiên thì dừng** (first-match). Mặc định an toàn là **default deny**: không khớp rule nào thì từ chối. **Stateful** firewall nhớ **connection** (phiên kết nối) qua bảng **conntrack**, nên reply của connection đã được cho phép được qua tự động. **NAT** (Network Address Translation) thay địa chỉ IP/port khi packet đi qua: **SNAT** đổi IP nguồn (ra internet), **DNAT** đổi IP đích (vào nội bộ/port forwarding).
+
+Để hiểu cho dễ: hình dung firewall là lễ tân của một toà nhà. Rule là danh sách "ai vào tầng nào qua cửa nào". Lễ tân đọc danh sách từ đầu; gặp lệnh "chấp nhận" hoặc "từ chối" phù hợp thì quyết định ngay và không đọc tiếp các dòng dưới. Nếu hết danh sách mà không lệnh nào khớp, áp dụng lệnh mặc định (thường là từ chối).
+
+### Cửa, chain và rule: những thuật ngữ từ gốc
+
+- **Packet**: một gói dữ liệu có địa chỉ nguồn (src), địa chỉ đích (dst), protocol (TCP/UDP/ICMP) và port nguồn/đích. Port là số 1–65535 phân biệt các dịch vụ trên cùng một IP (ví dụ 22 SSH, 80 HTTP, 443 HTTPS).
+- **Rule**: một điều kiện + một hành động. Điều kiện có thể gồm protocol, IP nguồn/đích (có thể là **CIDR** như 10.0.0.0/8 nghĩa là khoảng 10.0.0.0–10.255.255.255), port nguồn/đích, và trạng thái connection. Hành động thường là **ACCEPT** (cho qua), **DROP** (bỏ qua im lặng) hoặc **REJECT** (từ chối và trả ICMP cho client biết, thường port/host unreachable).
+- **Chain**: danh sách rule theo một "đường đi" của packet. Các chain phổ biến: **INPUT** (packet đến máy mình), **OUTPUT** (packet máy mình gửi đi), **FORWARD** (packet đi qua máy này sang máy khác, ví dụ router), và trong bảng NAT: **PREROUTING** (sửa địa chỉ đích trước khi quyết định đường đi), **POSTROUTING** (sửa địa chỉ nguồn trước khi ra ngoài).
+- **CIDR**: cách viết mạng/địa chỉ kèm số bit mask. 10.0.0.0/8 có 8 bit mạng → 16.777.216 địa chỉ (16.777.214 host khả dụng); 10.0.10.0/24 có 24 bit mạng → 254 host dùng được (2 địa chỉ đầu/ cuối dành cho network/broadcast trong quy ước lớp C). /32 là một IP đơn lẻ.
+- **Default deny**: policy/predefined action khi không rule nào khớp. **Default allow** là nguyên nhân phổ biến của lỗ hổng.
+
+Thứ tự đánh giá trong một chain là **top-down, first-match**: packet được so với rule 1; nếu khớp và action là ACCEPT/DROP/REJECT thì dừng; nếu action là RETURN thì quay lại chain gọi (không gặp thường ở firewall máy cá nhân). Nếu hết chain mà không có action quyết định, dùng **policy** của chain (mặc định thường ACCEPT ở hệ điều hành, nhưng hãy đặt DROP cho INPUT/FORWARD khi làm firewall thật).
+
+> Lưu ý hay bị nhầm: ACCEPT trong **INPUT** chỉ nói "packet đến máy này được cho qua INPUT". Nếu packet đi **qua** máy (FORWARD) nó vẫn phải qua chain FORWARD, và với NAT thì phải qua bảng NAT đúng hook. Một rule ACCEPT không "miễn trừ" các chain khác.
+
+### Stateful vs stateless: vì sao cần nhớ connection
+
+**Stateless** firewall xử lý từng packet độc lập: nó không biết packet này là phần đầu, hay reply của một connection đã được cho phép. Vì vậy muốn cho phép SSH hai chiều, người ta phải viết rule cho cả TCP source port tạm (ephemeral) và destination port 22, hoặc cho phép một khoảng port rất rộng — dễ tệ hơn.
+
+**Stateful** firewall duy trì **connection tracking (conntrack)**: khi thấy gói mới (NEW) được cho phép, kernel ghi nhận cặp (IP/port, protocol) vào bảng; các gói tiếp theo trong cùng connection (ESTABLISHED) và gói liên quan (RELATED, ví dụ FTP data hoặc ICMP error) được cho qua mà không cần rule riêng. Cách này giảm số rule và tránh lỗi sót.
+
+Cơ chế bên dưới (trên Linux) là **netfilter** + module **conntrack**. Bảng conntrack có giới hạn số mục ({{nf_conntrack_max}}, thường vài chục nghìn đến hàng trăm nghìn tùy máy). Khi bảng đầy, packet mới có thể bị DROP **dù rule cho phép**, vì kernel không chèn được trạng thái mới. Đây là lỗi production quen thuộc dưới DDoS hoặc nhiều connection giữ lâu; theo dõi số mục và tăng giới hạn/kiểm tra leak.
+
+Ví dụ minh hoạ (ý tưởng, không phải lệnh hoàn chỉnh): rule đầu cho NEW SSH từ admin, rule sau cho ESTABLISHED,RELATED tất cả, rồi default DROP. Một client SSH ngoài mở connection; các gói ACK/data sau là ESTABLISHED nên qua tự động, không cần rule cho source port tạm. Nếu máy là router cho phép client nội bộ ra internet, bạn cần cho NEW ra ngoài (masquerade) và ESTABLISHED/RELATED về lại.
+
+### Thứ tự rule và default deny: ví dụ số cụ thể
+
+Giả sử chain INPUT với 4 rule:
+
+1. {{allow tcp from 10.0.0.0/24 to port 22}}
+2. {{deny tcp from 0.0.0.0/0 to port 22}}
+3. {{allow tcp from 0.0.0.0/0 to port 443}}
+4. {{deny all}} (default)
+
+Packet SSH từ 10.0.0.5 vào: khớp rule 1 → ALLOW, không xét rule 2. Packet SSH từ 198.51.100.7 vào: không khớp 1 (nguồn ngoài /24), khớp 2 → DENY. Packet HTTPS từ ai: không khớp 1/2 (port 443), khớp 3 → ALLOW. Packet ICMP: không khớp 1–3, tới rule 4/default → DENY.
+
+Điểm quan trọng: **nếu đảo rule 2 lên trước rule 1**, mọi SSH (kể cả 10.0.0.5) đều bị deny. Đây là lỗi "rule cụ thể bị rule chung che". Nguyên tắc thực hành: rule **hẹp/cụ thể trước**, rule **chung sau**; và đặt deny nhạy cảm (SSH, database, admin port) trước allow rộng.
+
+Cũng đừng quên **policy mặc định**: nếu chain INPUT policy là ACCEPT mà bạn tưởng đã deny hết, thì packet không khớp rule nào vẫn đi. Đặt {{-P INPUT DROP}} (iptables) hoặc policy drop trong nftables/firewalld là cách rõ ràng, nhưng phải có cách truy cập khẩn cấp (console/IPMI (out-of-band)) và dùng công cụ áp cấu hình an toàn để không tự khoá mình ngoài.
+
+### NAT: SNAT, DNAT, masquerade, port forwarding
+
+**NAT** đổi một trong hai địa chỉ/port trong header khi packet đi qua firewall/router. Có hai hướng:
+
+- **SNAT (Source NAT)**: đổi **IP nguồn** (và có thể port) khi packet ra khỏi mạng nội bộ ra internet. Lý do: máy nội bộ có IP private (10.x, 172.16–31.x, 192.168.x) không được định danh trên internet; gateway dùng IP public. **Masquerade** là SNAT "động": lấy IP của interface ra ngoài (phù hợp DHCP/IP đổi). **PAT/NAPT** là biến thể NAT nhiều cổng: nhiều máy nội bộ cùng một IP public nhưng khác port, để server trả về đúng máy.
+- **DNAT (Destination NAT)**: đổi **IP/port đích** khi packet vào. Dùng cho **port forwarding**: internet gọi public IP:443 của gateway, gateway đích packet tới 10.0.10.20:443 (server nội bộ). Dùng cũng cho load balancer/điều hướng.
+
+Thứ tự xử lý quan trọng: bảng NAT **PREROUTING** chạy **trước** khi quyết định đường đi (routing), nên DNAT đổi đích trước khi packet chọn interface/route tới server; **POSTROUTING** chạy **sau** routing, trước khi ra, nên SNAT đổi nguồn ở đó. Vì DNAT đã đổi đích, rule filter **FORWARD** (và INPUT nếu packet đích là chính máy) phải viết theo **địa chỉ đích sau NAT**, không phải địa chỉ public ban đầu. Đây là lỗi rất hay gặp: rule forward cho 10.0.10.20:443 nhưng người viết lại ghi public IP:443 → packet bị DROP dù DNAT đúng.
+
+Nếu một máy nội bộ gọi public IP/domain của chính nó (hairpin NAT), gateway có thể cần NAT vòng lặp để packet quay lại nội bộ; nếu không, packet đi ra rồi không về đúng máy. Với service nội bộ, tốt hơn là dùng tên nội bộ/IP nội bộ thay vì public IP.
+
+~~~text
+Client internet 203.0.113.5
+   |  TCP dport 443 tới 198.51.100.1 (public IP gateway)
+   v
+[PREROUTING] DNAT: 198.51.100.1:443 -> 10.0.10.20:443
+   |
+   v
+[FORWARD] rule cho 10.0.10.20:443 (địa chỉ SAU DNAT)
+   |
+   v
+Server nội bộ 10.0.10.20
+   |
+   +-- reply: SNAT/masquerade qua gateway nếu cần về public IP
+~~~
+
+### Ví dụ cấu hình thực tế (ý tưởng, kiểm tra trên máy của bạn)
+
+Trên Linux, iptables (nhiều máy hiện dùng nftables phía sau, {{iptables-nft}}) và nftables là hai cách viết cùng khái niệm. Ví dụ iptables cho một gateway:
+
+~~~text
+# Policy mặc định: chỉ cho gì cần
+iptables -P INPUT DROP
+iptables -P FORWARD DROP
+iptables -P OUTPUT ACCEPT
+
+# Luật loopback và ESTABLISHED/RELATED (stateful)
+iptables -A INPUT -i lo -j ACCEPT
+iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+
+# SSH chỉ từ subnet quản trị
+iptables -A INPUT -p tcp -s 10.0.0.0/24 --dport 22 -j ACCEPT
+
+# HTTP/HTTPS ra và về
+iptables -A INPUT -p tcp --dport 80 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT
+iptables -A INPUT -p tcp --dport 443 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT
+
+# DNAT port 443 công khai tới server nội bộ
+iptables -t nat -A PREROUTING -i eth0 -p tcp --dport 443 -j DNAT --to-destination 10.0.10.20:443
+# Filter FORWARD theo địa chỉ ĐÍCH sau DNAT
+iptables -A FORWARD -p tcp -d 10.0.10.20 --dport 443 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT
+
+# SNAT/masquerade cho nội bộ ra internet
+iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE
+~~~
+
+Những lệnh trên là **minh hoạ khái niệm**, không phải cấu hình production hoàn chỉnh: thiếu nhiều thứ (rate limit, logging, IPv6, interface đúng, persist rule). Khi thử trên server thật, hãy có console khẩn cấp và áp trên staging/giới hạn thời gian (ví dụ {{iptables-apply}} hoặc job tự mở lại rule sau N giây) để không tự khoá ngoài. Lệnh kiểm tra hữu ích: {{iptables -S}} / {{iptables -L -n -v --line-numbers}} (xem rule và counter), {{nft list ruleset}} (nftables), {{conntrack -L | wc -l}} (số mục conntrack), {{sysctl net.netfilter.nf_conntrack_max}}.
+
+Với nftables, ý tưởng tương đương: table {{inet}}/{{ip}} với chain input/forward/output và chain nat prerouting/postrouting; {{nft add rule ...}} / file {{.nft}} nạp bằng {{nft -f}}. Firewalld (RHEL) và ufw (Ubuntu) là lớp quản lý rule: hãy hiểu rule nào được sinh ra bằng {{firewall-cmd --list-all}} hoặc {{ufw show raw}} trước khi sửa trực tiếp, vì đổi trực tiếp có thể bị ghi đè khi reload.
+
+### Rule bị che (shadowed): rule sau không bao giờ khớp
+
+Trong first-match, một rule **bị che hoàn toàn** nếu có rule trước khớp **mọi** packet mà rule đó khớp (tập packet của rule trước chứa tập của rule sau). Khi đó rule sau không bao giờ được đánh giá, dù nó viết đúng.
+
+Hai dạng nguy hiểm:
+
+- **Allow trước, deny sau**: rule {{allow tcp from 0.0.0.0/0 to port 22}} đứng trước {{deny tcp from 10.0.0.5/32 to port 22}}. Deny cụ thể không bao giờ khớp → SSH từ 10.0.0.5 vẫn được phép. Đây là lỗ hổng bảo mật, không phải "rule dư".
+- **Deny trước, allow sau**: rule {{deny tcp from 0.0.0.0/0 to port 22}} đứng trước {{allow tcp from 10.0.0.0/24 to port 22}}. Allow cụ thể không bao giờ khớp → không cho ai SSH, kể cả admin. Đây là lỗi "feature chết".
+
+Còn dạng vô hại nhưng nên dọn: {{allow tcp from 10.0.0.0/8}} đứng trước {{allow tcp from 10.1.0.0/16}} (cùng action, rule sau dư thừa). Dù không gây lỗi, nó làm rule set khó đọc và che ý định người viết.
+
+Cách phát hiện: (1) review thủ công theo nguyên tắc cụ thể trước, chung sau, ghi rõ mục đích/owner; (2) dùng công cụ phân tích firewall (firewall analyzer, hoặc script tự viết như bài tập dưới) để kiểm tra bao trùm; (3) bật **counter/log** cho rule để biết rule nào thực sự khớp — rule counter=0 sau nhiều tháng là ứng viên dọn, nhưng phải xác nhận với người phụ trách trước khi xoá (có thể rule chỉ khớp lúc raro). Với firewall lớn, log/đếm hit theo rule là cách duy nhất biết "rule trên giấy" có dùng thật.
+
+### Lỗi hay gặp trên production
+
+1. **Đảo rule**: deny chung trước allow cụ thể, hoặc allow rộng trước deny hẹp.
+2. **Sai địa chỉ sau DNAT**: viết rule FORWARD theo IP public thay vì IP nội bộ sau NAT.
+3. **Quên stateful**: chỉ cho NEW và không cho ESTABLISHED/RELATED → connection không finish dù rule nhìn đúng.
+4. **Policy ACCEPT mặc định**: tưởng đã deny mà thực ra hết rule vẫn ACCEPT.
+5. **Bỏ quên IPv6**: rule IPv4 không áp cho IPv6; cần ip6tables/nftables riêng, hoặc tắt IPv6 nếu không dùng.
+6. **Không persist**: rule chạy trên RAM, reboot mất; và reload công cụ quản lý có thể ghi đè rule sửa tay.
+7. **Log quá nhiều**: log mọi packet làm đầy đĩa và chậm; hãy log deny/rule quan trọng, giới hạn rate.
+8. **Nhầm ACCEPT/DROP**: DROP im lặng (client timeout) vs REJECT trả lỗi ngay (debug nhanh nhưng lộ sự tồn tại dịch vụ). Chọn theo mục tiêu bảo mật/UX.
+
+### Ví dụ đời thực (HƯ CẤU)
+
+Công ty HƯ CẤU có gateway firewall ~2.000 rule sau nhiều năm. Audit phát hiện: (a) rule allow SSH từ 0.0.0.0/0:22 đứng trên rule deny SSH từ một mạng quản lý cũ; (b) rule DNAT 443 tới 10.0.10.20 nhưng rule FORWARD ghi public IP:443, nên port forwarding hoạt động bất thường/DROP; (c) 40% rule counter 0 sau 6 tháng. Điều tra: bật counter/log, xem thứ tự rule, đối chiếu sơ đồ kiến trúc và người phụ trách từng rule. Xử lý: đảo lại (deny SSH quản lý trước allow rộng), sửa FORWARD theo IP sau DNAT, thêm log prefix cho deny quan trọng, dọn rule không hit sau khi xác nhận, test trên staging. Kết quả: SSH brute force từ internet giảm mạnh, port forwarding ổn định, rule còn ~800 sau dọn, audit pass. Bài học: thứ tự rule và địa chỉ sau NAT là hai nguồn lỗi chiếm phần lớn sự cố "firewall cấu hình đúng nhưng không hành xử đúng".
+
+### Trả lời mẫu khi phỏng vấn
+
+Em mô tả firewall như một danh sách rule đánh giá top-down, first-match, với default deny. Packet được so protocol, IP/port theo CIDR và trạng thái connection; khớp rule đầu thì dừng. Stateful dùng conntrack để cho ESTABLISHED/RELATED tự qua, nhờ vậy không phải viết rule cho mọi port tạm. NAT có hai hướng: SNAT/masquerade đổi nguồn khi ra internet, DNAT đổi đích cho port forwarding; DNAT xảy ra ở PREROUTING trước routing, SNAT ở POSTROUTING sau routing, nên rule filter FORWARD phải viết theo địa chỉ sau DNAT. Rule bị che khi rule trước khớp bao trùm rule sau và cùng lúc làm rule sau không bao giờ đánh giá; nếu action khác thì có thể là lỗ hổng allow-deny hoặc feature allow-deny chết. Em xử lý bằng rule cụ thể trước, default drop, log/counter, review định kỳ và test staging; với firewall lớn, đo counter theo rule để dọn rule dư.
+
+### Liên hệ phỏng vấn
+
+Interviewer hay hỏi tiếp: tại sao rule cụ thể phải đứng trước, khác nhau ACCEPT/DROP/REJECT, stateful có giới hạn gì (conntrack table), SNAT/DNAT khác gì và hook nào, vì sao rule FORWARD dùng địa chỉ sau DNAT, và làm sao phát hiện rule shadowed. Hai bài tập dưới đây là bạn tự viết bộ đánh giá rule (CIDR, port, protocol, first-match, default deny) và phát hiện rule bị che.
+
+> Senior tip: Với firewall sản xuất, hãy coi mỗi rule là một cam kết vận hành: ghi purpose/owner/ngày review, bật counter, và đặt cảnh báo khi rule quan trọng không có traffic hoặc khi policy mặc định không phải drop. Thay vì chỉ "đóng cửa", hãy đo cửa nào thực sự được dùng.
+`,
+  exercises: [
+    {
+      title: 'Đánh giá packet theo ordered rules (first-match, default deny)',
+      prompt: 'Viết hàm {{evaluate(Packet p, List<Rule> rules)}} trả về "{{allow}}" nếu packet khớp rule {{allow}} đầu tiên, "{{deny}}" nếu khớp rule {{deny}} đầu tiên, và "{{deny}}" nếu không khớp rule nào (default deny).\n\nĐiều kiện rule: {{proto}} (null/trong = mọi protocol), {{srcCidr}}/{{dstCidr}} (null/trong = mọi IP), {{sport}}/{{dport}} dạng số đơn ("22") hoặc dải "8080-8090" (null/trong = mọi port). CIDR chỉ IPv4 dạng A.B.C.D/0–32. So sánh protocol không phân biệt hoa thường.\n\nGợi ý: viết helper {{cidrContains}} (parse IPv4 thành long, mask theo prefix) và {{portContains}}; duyệt rules theo thứ tự, trả action khi khớp.',
+      starter: `class FwRule {
+    static final class Packet {
+        final String proto, srcIp, dstIp;
+        final int sport, dport;
+        Packet(String proto, String srcIp, String dstIp, int sport, int dport) {
+            this.proto = proto;
+            this.srcIp = srcIp;
+            this.dstIp = dstIp;
+            this.sport = sport;
+            this.dport = dport;
+        }
+    }
+
+    static final class Rule {
+        final String action, proto, srcCidr, dstCidr, sport, dport;
+        Rule(String action, String proto, String srcCidr, String dstCidr, String sport, String dport) {
+            this.action = action;
+            this.proto = proto;
+            this.srcCidr = srcCidr;
+            this.dstCidr = dstCidr;
+            this.sport = sport;
+            this.dport = dport;
+        }
+    }
+
+    static String evaluate(Packet p, List<Rule> rules) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(String expected, String actual) {
+        if (!expected.equals(actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static FwRule.Packet pkt(String proto, String src, String dst, int sport, int dport) {
+        return new FwRule.Packet(proto, src, dst, sport, dport);
+    }
+    static FwRule.Rule rule(String action, String proto, String src, String dst, String sport, String dport) {
+        return new FwRule.Rule(action, proto, src, dst, sport, dport);
+    }
+    public static void main(String[] args) {
+        check("specific allow before general deny", () -> {
+            List<FwRule.Rule> rules = List.of(
+                rule("allow", "tcp", "10.0.0.0/24", null, null, "22"),
+                rule("deny", "tcp", "0.0.0.0/0", null, null, "22"));
+            eq("allow", FwRule.evaluate(pkt("tcp", "10.0.0.5", "10.0.0.20", 40000, 22), rules));
+        });
+
+        check("general deny beats nothing later", () -> {
+            List<FwRule.Rule> rules = List.of(
+                rule("deny", "tcp", "0.0.0.0/0", null, null, "22"),
+                rule("allow", "tcp", "10.0.0.0/24", null, null, "22"));
+            eq("deny", FwRule.evaluate(pkt("tcp", "10.0.0.5", "10.0.0.20", 40000, 22), rules));
+        });
+
+        check("default deny when no rule matches", () -> {
+            List<FwRule.Rule> rules = List.of(rule("allow", "tcp", "0.0.0.0/0", null, null, "443"));
+            eq("deny", FwRule.evaluate(pkt("icmp", "203.0.113.5", "10.0.0.20", 0, 0), rules));
+        });
+
+        check("port range allow", () -> {
+            List<FwRule.Rule> rules = List.of(rule("allow", "tcp", "0.0.0.0/0", null, null, "8080-8090"));
+            eq("allow", FwRule.evaluate(pkt("tcp", "203.0.113.5", "10.0.0.20", 40000, 8085), rules));
+        });
+
+        check("port range edge outside denied by default", () -> {
+            List<FwRule.Rule> rules = List.of(rule("allow", "tcp", "0.0.0.0/0", null, null, "8080-8090"));
+            eq("deny", FwRule.evaluate(pkt("tcp", "203.0.113.5", "10.0.0.20", 40000, 8091), rules));
+        });
+
+        check("protocol mismatch does not match", () -> {
+            List<FwRule.Rule> rules = List.of(rule("allow", "udp", "0.0.0.0/0", null, null, "53"));
+            eq("deny", FwRule.evaluate(pkt("tcp", "203.0.113.5", "10.0.0.20", 40000, 53), rules));
+        });
+
+        check("destination CIDR narrows", () -> {
+            List<FwRule.Rule> rules = List.of(rule("allow", "tcp", "0.0.0.0/0", "10.0.10.0/24", null, "443"));
+            eq("allow", FwRule.evaluate(pkt("tcp", "203.0.113.5", "10.0.10.7", 40000, 443), rules));
+            eq("deny", FwRule.evaluate(pkt("tcp", "203.0.113.5", "10.0.11.7", 40000, 443), rules));
+        });
+
+        check("specific deny before specific allow same port", () -> {
+            List<FwRule.Rule> rules = List.of(
+                rule("deny", "tcp", "10.0.0.5/32", null, null, "22"),
+                rule("allow", "tcp", "10.0.0.0/24", null, null, "22"));
+            eq("deny", FwRule.evaluate(pkt("tcp", "10.0.0.5", "10.0.0.20", 40000, 22), rules));
+            eq("allow", FwRule.evaluate(pkt("tcp", "10.0.0.6", "10.0.0.20", 40000, 22), rules));
+        });
+
+        check("any protocol and any port rules", () -> {
+            List<FwRule.Rule> rules = List.of(rule("allow", null, null, null, null, null));
+            eq("allow", FwRule.evaluate(pkt("udp", "203.0.113.5", "10.0.0.20", 1, 65535), rules));
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class FwRule {
+    static final class Packet {
+        final String proto, srcIp, dstIp;
+        final int sport, dport;
+        Packet(String proto, String srcIp, String dstIp, int sport, int dport) {
+            this.proto = proto;
+            this.srcIp = srcIp;
+            this.dstIp = dstIp;
+            this.sport = sport;
+            this.dport = dport;
+        }
+    }
+
+    static final class Rule {
+        final String action, proto, srcCidr, dstCidr, sport, dport;
+        Rule(String action, String proto, String srcCidr, String dstCidr, String sport, String dport) {
+            this.action = action;
+            this.proto = proto;
+            this.srcCidr = srcCidr;
+            this.dstCidr = dstCidr;
+            this.sport = sport;
+            this.dport = dport;
+        }
+    }
+
+    static String evaluate(Packet p, List<Rule> rules) {
+        if (rules != null) {
+            for (Rule r : rules) {
+                if (matches(r, p)) return r.action;
+            }
+        }
+        return "deny";
+    }
+
+    static boolean matches(Rule r, Packet p) {
+        if (r.proto != null && !r.proto.equalsIgnoreCase(p.proto)) return false;
+        if (!cidrContains(r.srcCidr, p.srcIp)) return false;
+        if (!cidrContains(r.dstCidr, p.dstIp)) return false;
+        if (!portContains(r.sport, p.sport)) return false;
+        if (!portContains(r.dport, p.dport)) return false;
+        return true;
+    }
+
+    static boolean cidrContains(String cidr, String ip) {
+        if (cidr == null || cidr.isEmpty()) return true;
+        String[] parts = cidr.split("/");
+        long ipLong = toLong(ip);
+        long mask = parts.length == 1 ? -1L : maskOf(Integer.parseInt(parts[1]));
+        return (ipLong & mask) == (toLong(parts[0]) & mask);
+    }
+
+    static long toLong(String ip) {
+        String[] o = ip.split("[.]");
+        if (o.length != 4) throw new IllegalArgumentException("bad ip: " + ip);
+        long v = 0;
+        for (String s : o) v = (v << 8) | Long.parseLong(s);
+        return v;
+    }
+
+    static long maskOf(int prefix) {
+        if (prefix <= 0) return 0L;
+        if (prefix >= 32) return -1L;
+        return (-1L << (32 - prefix)) & 0xFFFFFFFFL;
+    }
+
+    static boolean portContains(String spec, int port) {
+        if (spec == null || spec.isEmpty()) return true;
+        String[] parts = spec.split("-");
+        int lo = Integer.parseInt(parts[0]);
+        int hi = parts.length == 1 ? lo : Integer.parseInt(parts[1]);
+        return port >= lo && port <= hi;
+    }
+}`,
+      hints: [
+        'Duyệt rules theo đúng thứ tự truyền vào; rule đầu khớp thì trả action, không xét tiếp.',
+        'CIDR: chuyển IP thành long 32 bit, mask theo prefix, so (ip & mask) với (network & mask).',
+        'Port: null là mọi port; nếu có dấu "-" thì lấy min/max, nếu không là một port.'
+      ],
+      explain: `Lỗi hay gặp: bỏ qua default deny và trả null khi không khớp; hoặc kiểm tra port sau protocol nên rule UDP sai. CIDR phải so bit mask, không so chuỗi, vì "10.0.0.0/8" chứa 10.255.255.255 còn "10.0.0.0/24" chỉ 10.0.0.0–10.0.0.255. Nếu rule có action lạ (không phải allow/deny), hãy coi là dữ liệu sai hoặc chỉ accept hai giá trị; trong bài này giả định action đúng.
+
+Với firewall thật, thứ tự rule thường do công cụ quản lý sinh ra (firewalld/ufw) nên không luôn dễ đọc; hãy export và đọc danh sách hiệu lực, đừng tin cấu hình file nguồn nếu có thể. Và nhớ IPv6 cần rule riêng nếu không tắt IPv6.
+`
+    },
+    {
+      title: 'Phát hiện rule bị che hoàn toàn (shadowed)',
+      prompt: 'Viết {{shadowedIndices(List<Rule> rules)}} trả về danh sách **số thứ tự 1-based** (tăng dần) của các rule bị che hoàn toàn bởi **một rule đứng trước nó**. Rule i bị che nếu tồn tại j < i sao cho rule j khớp **mọi** packet mà rule i khớp (tập packet của j chứa tập của i), **bất kể action**. Khi đó i không bao giờ được đánh giá.\n\nDữ liệu rule như bài trước: {{proto}} null = mọi protocol; {{srcCidr}}/{{dstCidr}} null = mọi IP, dạng CIDR IPv4; {{sport}}/{{dport}} null = mọi port, hoặc "22", hoặc "8080-8090".\n\nGợi ý: viết helper kiểm tra CIDR bao trùm (prefix nhỏ hơn hoặc bằng và network chứa) và dải port bao trùm (min ≤ min, max ≥ max); rồi với mỗi i duyệt j < i.',
+      starter: `class RuleShadow {
+    static final class Rule {
+        final String action, proto, srcCidr, dstCidr, sport, dport;
+        Rule(String action, String proto, String srcCidr, String dstCidr, String sport, String dport) {
+            this.action = action;
+            this.proto = proto;
+            this.srcCidr = srcCidr;
+            this.dstCidr = dstCidr;
+            this.sport = sport;
+            this.dport = dport;
+        }
+    }
+
+    static List<Integer> shadowedIndices(List<Rule> rules) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static RuleShadow.Rule rule(String action, String proto, String src, String dst, String sport, String dport) {
+        return new RuleShadow.Rule(action, proto, src, dst, sport, dport);
+    }
+    public static void main(String[] args) {
+        check("allow-all before deny-specific hides deny", () -> {
+            List<RuleShadow.Rule> rules = List.of(
+                rule("allow", null, null, null, null, null),
+                rule("deny", "tcp", "10.0.0.0/8", null, null, "22"));
+            eq(List.of(2), RuleShadow.shadowedIndices(rules));
+        });
+
+        check("deny-all before allow-specific hides allow", () -> {
+            List<RuleShadow.Rule> rules = List.of(
+                rule("deny", null, null, null, null, null),
+                rule("allow", "tcp", "10.0.0.0/8", null, null, "22"));
+            eq(List.of(2), RuleShadow.shadowedIndices(rules));
+        });
+
+        check("redundant narrower allow behind allow", () -> {
+            List<RuleShadow.Rule> rules = List.of(
+                rule("allow", "tcp", "10.0.0.0/8", null, null, null),
+                rule("allow", "tcp", "10.1.0.0/16", null, null, null),
+                rule("allow", "tcp", "10.0.0.0/8", null, null, "22"));
+            eq(List.of(2, 3), RuleShadow.shadowedIndices(rules));
+        });
+
+        check("overlapping but not contained is not shadowed", () -> {
+            List<RuleShadow.Rule> rules = List.of(
+                rule("allow", "tcp", "10.0.0.0/16", null, null, null),
+                rule("allow", "tcp", "11.0.0.0/16", null, null, null));
+            eq(List.of(), RuleShadow.shadowedIndices(rules));
+        });
+
+        check("port range containment", () -> {
+            List<RuleShadow.Rule> rules = List.of(
+                rule("allow", "tcp", null, null, null, "8000-9000"),
+                rule("allow", "tcp", null, null, null, "8080-8090"));
+            eq(List.of(2), RuleShadow.shadowedIndices(rules));
+        });
+
+        check("port ranges not contained are not shadowed", () -> {
+            List<RuleShadow.Rule> rules = List.of(
+                rule("allow", "tcp", null, null, null, "8000-8500"),
+                rule("allow", "tcp", null, null, null, "8600-9000"));
+            eq(List.of(), RuleShadow.shadowedIndices(rules));
+        });
+
+        check("protocol containment", () -> {
+            List<RuleShadow.Rule> rules = List.of(
+                rule("allow", null, null, null, null, null),
+                rule("allow", "udp", null, null, null, null));
+            eq(List.of(2), RuleShadow.shadowedIndices(rules));
+        });
+
+        check("destination CIDR containment", () -> {
+            List<RuleShadow.Rule> rules = List.of(
+                rule("allow", "tcp", null, "0.0.0.0/0", null, null),
+                rule("allow", "tcp", null, "10.0.10.0/24", null, null));
+            eq(List.of(2), RuleShadow.shadowedIndices(rules));
+        });
+
+        check("specific deny first then allow general is not shadowed", () -> {
+            List<RuleShadow.Rule> rules = List.of(
+                rule("deny", "tcp", "10.0.0.5/32", null, null, "22"),
+                rule("allow", "tcp", "10.0.0.0/24", null, null, "22"));
+            eq(List.of(), RuleShadow.shadowedIndices(rules));
+        });
+
+        check("any-protocol rule hides icmp and tcp deny", () -> {
+            List<RuleShadow.Rule> rules = List.of(
+                rule("allow", null, null, null, null, null),
+                rule("deny", "icmp", null, null, null, null),
+                rule("deny", "tcp", "10.0.0.0/8", null, null, "22"));
+            eq(List.of(2, 3), RuleShadow.shadowedIndices(rules));
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class RuleShadow {
+    static final class Rule {
+        final String action, proto, srcCidr, dstCidr, sport, dport;
+        Rule(String action, String proto, String srcCidr, String dstCidr, String sport, String dport) {
+            this.action = action;
+            this.proto = proto;
+            this.srcCidr = srcCidr;
+            this.dstCidr = dstCidr;
+            this.sport = sport;
+            this.dport = dport;
+        }
+    }
+
+    static List<Integer> shadowedIndices(List<Rule> rules) {
+        List<Integer> out = new ArrayList<>();
+        for (int i = 0; i < rules.size(); i++) {
+            for (int j = 0; j < i; j++) {
+                if (covers(rules.get(j), rules.get(i))) {
+                    out.add(i + 1);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    static boolean covers(Rule a, Rule b) {
+        if (a.proto != null && b.proto != null && !a.proto.equalsIgnoreCase(b.proto)) return false;
+        if (!cidrContains(a.srcCidr, b.srcCidr)) return false;
+        if (!cidrContains(a.dstCidr, b.dstCidr)) return false;
+        if (!portContains(a.sport, b.sport)) return false;
+        if (!portContains(a.dport, b.dport)) return false;
+        return true;
+    }
+
+    static boolean cidrContains(String a, String b) {
+        if (a == null || a.isEmpty()) return true;
+        if (b == null || b.isEmpty()) return false;
+        String[] pa = a.split("/"), pb = b.split("/");
+        int paPrefix = pa.length == 1 ? 32 : Integer.parseInt(pa[1]);
+        int pbPrefix = pb.length == 1 ? 0 : Integer.parseInt(pb[1]);
+        if (paPrefix > pbPrefix) return false;
+        long aNet = toLong(pa[0]) & maskOf(paPrefix);
+        long bNet = toLong(pb[0]) & maskOf(pbPrefix);
+        return (bNet & maskOf(paPrefix)) == aNet;
+    }
+
+    static long toLong(String ip) {
+        String[] o = ip.split("[.]");
+        if (o.length != 4) throw new IllegalArgumentException("bad ip: " + ip);
+        long v = 0;
+        for (String s : o) v = (v << 8) | Long.parseLong(s);
+        return v;
+    }
+
+    static long maskOf(int prefix) {
+        if (prefix <= 0) return 0L;
+        if (prefix >= 32) return -1L;
+        return (-1L << (32 - prefix)) & 0xFFFFFFFFL;
+    }
+
+    static boolean portContains(String a, String b) {
+        if (a == null || a.isEmpty()) return true;
+        long[] ra = range(a), rb = range(b);
+        return ra[0] <= rb[0] && ra[1] >= rb[1];
+    }
+
+    static long[] range(String spec) {
+        if (spec == null || spec.isEmpty()) return new long[]{0, 65535};
+        String[] parts = spec.split("-");
+        long lo = Long.parseLong(parts[0]);
+        long hi = parts.length == 1 ? lo : Long.parseLong(parts[1]);
+        return new long[]{lo, hi};
+    }
+}`,
+      hints: [
+        'Rule i bị che nếu có j < i với j bao trùm i; action không quan trọng cho định nghĩa "không bao giờ đánh giá".',
+        'CIDR bao trùm: prefix(j) <= prefix(i) và network(j) chứa network(i) (so sau khi apply mask của j).',
+        'Port: null/điền là any; so min/max của dải, đừng so từng port.'
+      ],
+      explain: `Điểm dễ sai là nhầm "overlap" với "bao trùm". 10.0.0.0/16 và 11.0.0.0/16 chồng lấn không có (chúng rời nhau), còn 10.0.0.0/24 nằm trong 10.0.0.0/16 thì bị che. Nếu rule sau có action khác và vẫn bị bao trùm, nó vẫn là bug: deny sau allow-all là lỗ hổng, allow sau deny-all là feature chết. Vì vậy định nghĩa bài tập không yêu cầu cùng action.
+
+Trong thực tế, công cụ firewall có thể không báo rule chết nếu nó chỉ kiểm tra action giống nhau, nên hãy xác nhận với team và bật counter/log trước khi xoá. Một rule counter=0 có thể chỉ là rule dùng rất ít, không phải dư thừa.
+`
+    }
+  ],
+  check: [
+    {
+      q: 'Chain INPUT có rule 1: allow tcp từ 10.0.0.0/8 tới port 22, rule 2: deny tcp từ 0.0.0.0/0 tới port 22. SSH từ 10.0.0.5:22 được xử lý thế nào?',
+      options: [
+        'ALLOW vì khớp rule 1 trước, rule 2 không được xét',
+        'DENY vì rule 2 là deny nên mạnh hơn rule 1',
+        'DENY vì mọi SSH từ internet đều deny',
+        'ALLOW nhưng chỉ khi conntrack có ESTABLISHED'
+      ],
+      answer: 0,
+      explain: 'First-match: packet khớp rule 1 (allow) nên dừng; rule 2 không được xét. Nếu đảo order, 10.0.0.5 sẽ bị deny. ESTABLISHED/RELATED không cần vì đây là packet NEW mới.'
+    },
+    {
+      q: 'Khi nào dùng SNAT (source NAT) và khi nào dùng DNAT (destination NAT)?',
+      options: [
+        'SNAT đổi IP đích khi ra internet; DNAT đổi IP nguồn khi vào',
+        'SNAT đổi IP nguồn (thường ra internet/internal); DNAT đổi IP đích (port forwarding/internal)',
+        'Cả hai chỉ đổi port, không đổi IP',
+        'SNAT dùng cho inbound, DNAT dùng cho outbound'
+      ],
+      answer: 1,
+      explain: 'SNAT = source NAT, đổi nguồn (masquerade khi ra ngoài). DNAT = destination NAT, đổi đích (port forwarding). Chúng không phải đảo ngược nhau như options 0/3.'
+    },
+    {
+      q: 'Rule "allow tcp from 0.0.0.0/0 to port 22" đứng trước rule "deny tcp from 10.0.0.5/32 to port 22". Điều gì xảy ra?',
+      options: [
+        'Rule deny chạy trước và chặn 10.0.0.5',
+        'Hai rule xung đột và firewall ném lỗi',
+        'Rule deny chỉ áp cho IPv6',
+        'Rule deny không bao giờ khớp vì allow-all đứng trước; SSH từ 10.0.0.5 vẫn được phép (lỗ hổng)'
+      ],
+      answer: 3,
+      explain: 'First-match: allow-all khớp mọi SSH và dừng, nên deny sau không bao giờ được đánh giá. Đây là ví dụ classic rule bị che gây lỗ hổng; cần đặt deny cụ thể trước allow rộng.'
+    }
+  ],
+  related: ['sysadmin-013', 'sysadmin-009', 'aws-038'],
+  tags: ['firewall', 'NAT', 'first-match', 'default-deny', 'stateful'],
+  refs: [
+    {
+      type: 'doc',
+      title: 'nftables Wiki — Introduction',
+      url: 'https://wiki.nftables.org/wiki-nftables/index.php/Introduction'
+    },
+    {
+      type: 'doc',
+      title: 'Netfilter project — nftables documentation',
+      url: 'https://wiki.nftables.org/wiki-nftables/index.php/Main_Page'
+    },
+    {
+      type: 'doc',
+      title: 'AWS VPC — Security groups for your VPC',
+      url: 'https://docs.aws.amazon.com/vpc/latest/userguide/security-groups.html'
+    }
+  ]
+},
+{
+  id: 'lesson-sysadmin-008',
+  track: 'sysadmin',
+  order: 8,
+  title: 'Đọc log và phát hiện brute-force: auth.log, Event 4625, cửa sổ thời gian và fail2ban',
+  level: 'mid',
+  minutes: 30,
+  goals: [
+    'Đọc dòng log SSH/Active Directory/Windows Event 4625 để lấy thời gian, IP, người dùng và kết quả đăng nhập',
+    'Giải thích brute-force, credential stuffing và password spraying, và vì sao ngưỡng theo IP/ứng/user khác nhau',
+    'Đếm lỗi trong cửa sổ trượt (sliding window) và trả danh sách IP cần chặn, tránh lỗi fixed bucket',
+    'Cấu hình và vận hành fail2ban (filter, maxretry, findtime, bantime, ignoreip) trong khi không chặn oan người dùng hợp lệ'
+  ],
+  body: `### Log là gì và vì sao log là bằng chứng đầu tiên
+
+**Tóm tắt:** Log (nhật ký) là chuỗi sự kiện có thời gian, máy chủ, tiến trình và nội dung. Khi có sự cố hoặc bị tấn công, log giúp trả lời ai/when/from where/what đã xảy ra. Với đăng nhập SSH, log cho thấy **thất bại** hay **thành công**, từ **địa chỉ IP nào**, **port nào**, **tên người dùng nào**. Brute-force là thử nhiều mật khẩu/người dùng để lấy quyền; fail2ban là công cụ đọc log và tự chặn IP sau nhiều lỗi. Nhưng log chỉ hữu ích nếu đọc đúng định dạng, đúng đồng hồ và hiểu giới hạn của việc chặn theo IP.
+
+Hình dung log như nhật ký bảo vệ toà nhà: mỗi người ra vào có giờ, cửa, thẻ, kết quả cho/từ chối. Bạn không chỉ đếm "nhiều lần từ chối" mà cần biết ai, từ đâu, trong khoảng thời gian nào, và sau đó có ai vào thành công.
+
+### auth.log, /var/log/secure và Windows Event 4625
+
+Trên Linux, sshd thường ghi log qua syslog/journald:
+- Ubuntu/Debian: {{/var/log/auth.log}} (và {{/var/log/auth.log.1}} sau rotation).
+- RHEL/CentOS/Rocky: {{/var/log/secure}}.
+- Journald: {{journalctl -u ssh}} (Ubuntu) hoặc {{journalctl -u sshd}} (RHEL), hoặc {{journalctl -t sshd}}. Nếu log không nằm trong file, dùng journald; bật lưu trữ bền ({{/var/log/journal}}) nếu cần xem sau reboot.
+
+Dòng mẫu (định dạng syslog cũ, **không có năm**):
+
+~~~text
+Jan 15 10:00:01 web01 sshd[1234]: Failed password for invalid user admin from 203.0.113.10 port 51234 ssh2
+Jan 15 10:00:05 web01 sshd[1234]: Accepted password for alice from 198.51.100.7 port 51240 ssh2
+Jan 15 10:00:09 web01 sshd[1234]: Invalid user bob from 203.0.113.10 port 51240 ssh2
+~~~
+
+Trường quan trọng: timestamp, hostname, {{sshd[pid]}}, loại sự kiện ({{Failed password}}, {{Accepted password}}, {{Invalid user}}), user (có thể là "invalid user"), IP nguồn, port nguồn, và phiên SSH (ssh2). {{Invalid user}} thường là thử tên không tồn tại — vẫn là dấu hiệu thử nghiệm, nên đếm cùng {{Failed password}} nếu filter của bạn khớp.
+
+Windows Server: Security log có **Event 4625** (logon thất bại) và **4624** (logon thành công). Event 4625 có các trường như Target/Account Name, Logon Type, Status/Sub Status, IpAddress, Port, Workstation Name; 4624 có Logon Type và Source Network Address. Logon Type 3 (Network) và 10 (RemoteInteractive/RDP) được dùng cho các loại truy cập khác nhau; đừng gộp mọi loại như một. Xem log bằng Event Viewer hoặc {{wevtutil qe Security /q:"*[System[(EventID=4625)]]" /c:50 /rd:true /f:text}} (cần quyền Administrator; query có thể chậm trên log lớn). Bật Advanced Audit Policy (Logon/Logoff) nếu cần các sự kiện này.
+
+Lưu ý năm và múi giờ: syslog cũ chỉ có "Jan 15 10:00:01", không có năm; khi so sánh log qua nhiều năm hoặc parse bằng code, phải suy ra năm (và cẩn thận ngày 1 tháng 1) hoặc dùng log có timestamp đầy đủ ({{journalctl -o short-iso}} cho ISO, hoặc collector thêm timestamp). Đồng hồ phải đồng bộ (chrony/NTP): nếu server A nhanh 5 phút và server B chậm 5 phút, cửa sổ "10 phút" của bạn sẽ sai khi gộp log từ nhiều máy. Log collect thêm trễ (network/agent) nên dùng timestamp sự kiện nếu có, không chỉ thời gian agent nhận.
+
+### Brute-force, credential stuffing và password spraying
+
+**Brute-force** thử nhiều tổ hợp mật khẩu cho một tài khoản (hoặc nhiều tài khoản) cho đến khi đúng. **Credential stuffing** dùng username/password bị lộ từ vụ việc khác để thử lại trên service khác (có tệp credential lớn, mỗi lần thường chỉ một thử). **Password spraying** dùng một vài mật khẩu phổ biến để thử trên nhiều tài khoản, tránh vượt ngưỡng khóa tài khoản của từng user. Cơ chế phòng chống khác nhau: brute-force theo tài khoản cần limit/lock; spraying theo IP/service cần rate limit tổng và phát hiện mẫu; stuffing cần kiểm tra credential đã lộ và MFA.
+
+**Fail2ban** là công cụ reactive: đọc log (file hoặc journald), chạy filter regex, đếm sự kiện khớp trong **findtime**; nếu đạt **maxretry** thì gọi **action** để chặn IP (thường thêm rule firewall/iptables/nftables/ufw) trong **bantime**. Cấu hình mẫu (ý tưởng, chỉnh theo hệ thống):
+
+~~~text
+[sshd]
+enabled = true
+port = ssh
+filter = sshd
+logpath = /var/log/auth.log
+maxretry = 5
+findtime = 10m
+bantime = 1h
+ignoreip = 127.0.0.1/8 10.0.0.0/8 198.51.100.7
+~~~
+
+Với journald, fail2ban có thể dùng {{backend = systemd}} và {{journalmatch = _SYSTEMD_UNIT=ssh.service}} (tên unit có thể khác; kiểm tra {{systemctl status ssh}}/{{sshd}}). {{ignoreip}} nên chứa subnet quản trị/IP static của bạn, nhưng đừng dùng 0.0.0.0/0. Kiểm tra đang chạy: {{fail2ban-client status sshd}}; ban/unban thử: {{fail2ban-client set sshd banip 203.0.113.10}} và {{unbanip}}. Bật logging của fail2ban và theo dõi số IP đang bị ban; ban quá nhiều/cục bộ có thể ảnh hưởng khách hàng (NAT/CGNAT).
+
+Ngưỡng không phải phép màu: 5 lỗi/10 phút có thể là người dùng nhập sai 5 lần, hoặc một script; 5 lỗi/1 phút từ nhiều IP là dấu hiệu phân tán. Vì vậy dùng thêm: rate limit ở app/gateway, MFA, CAPTCHA, cảnh báo theo mẫu (nhiều user khác nhau từ một IP = spraying; nhiều IP cùng user = brute-force tập trung), và không chỉ dựa vào IP.
+
+### Cửa sổ trượt và cách đếm đúng
+
+Nếu bạn đếm theo **cửa sổ cố định** (ví dụ mỗi phút một bucket), attacker có thể làm 4 lỗi trong phút 1 và 4 lỗi trong phút 2, mỗi bucket dưới ngưỡng 5, nhưng tổng 8 lỗi trong 2 phút. **Cửa sổ trượt** xét mọi khoảng liên tiếp dài T (hoặc mọi tập con trong T), nên bắt được trường hợp này. Cài đặt đơn giản: với mỗi IP, giữ danh sách thời điểm lỗi đã sắp xếp; với mỗi mốc thời gian, đếm số lỗi trong khoảng [t-T, t]; nếu >= maxretry thì chặn. Hai con trỏ (two pointers) làm O(n) theo số sự kiện của IP.
+
+Bẫy: dùng {{LocalDateTime}}/giờ địa phương dễ sai khi đổi DST hoặc giữa server/timezone; với log phân tán hãy dùng UTC/Instant. Log cũ thiếu năm có thể parse thành năm hiện tại, làm sai thứ tự thời gian. Log được nén/rotate ({{.gz}}) thì phải đọc đúng file; log mất hoặc agent không ship có thể khiến bạn không thấy lỗi. Log injection: username/field chứa newline có thể bị dùng thêm dòng giả; parser nên tách theo cấu trúc và giới hạn độ dài, không tin nội dung user là dữ liệu an toàn.
+
+### Lỗi hay gặp khi phân tích log và chặn
+
+1. **Không đồng bộ thời gian** → cửa sổ sai, bỏ lỡ hoặc chặn nhầm.
+2. **Fixed bucket** thay vì sliding window → né ngưỡng.
+3. **Chỉ đếm theo IP** nhưng tấn công phân tán nhiều IP (botnet) → không chặn được; chỉ đếm theo user thì dễ DoS người dùng hợp lệ. Cần nhiều góc nhìn + rate limit/MFA.
+4. **NAT/CGNAT/office proxy**: nhiều người dùng chung một IP; chặn IP có thể ảnh hưởng hàng nghìn khách. Dùng {{ignoreip}}/allowlist, cảnh báo thay vì chặn, hoặc giới hạn theo user/device.
+5. **IPv6**: attacker đổi địa chỉ trong cùng một /64; chặn từng IPv6 rất yếu, chặn cả /64 có thể ảnh hưởng nhiều khách. Cân nhắc policy theo prefix và giám sát.
+6. **Regex filter quá chặt/lỏng**: bỏ sót {{Invalid user}}, keyboard-interactive, hoặc khớp nhầm log khác; test filter trên mẫu log thật (cả thành công và thất bại).
+7. **Bỏ qua login thành công sau nhiều lỗi** → có thể tài khoản đã bị chiếm; phải điều tra/reset/revoke session, không chỉ chặn IP.
+8. **Log thiếu**: sshd {{LogLevel}} thấp, firewall chặn trước khi tới sshd, hoặc log không persistent; kiểm tra nguồn log trước khi kết luận "không có tấn công".
+9. **Chặn rồi quên**: ban dài/trơn, không review, không tự unban, hoặc fail2ban lỗi sau reboot; theo dõi và có cách gỡ tay.
+
+### Ví dụ đời thực (HƯ CẤU)
+
+Công ty HƯ CẤU có 200 server Linux, một pool IP NAT cho văn phòng (CGNAT) và vài server SSH nội bộ. Một ngày, fail2ban bật maxretry 5/findtime 10m; log cho thấy IP 203.0.113.10 có 38 lỗi trong 6 phút và bị ban 1 giờ. Nhưng vài phút sau, nhiều người trong văn phòng không đăng nhập được SSH, vì IP NAT chung bị ban (false positive). Đồng thời, tấn công phân tán từ ~80 IP mỗi IP 2–3 lỗi trong 10 phút không bị chặn. Điều tra: xem {{fail2ban-client status sshd}}, log fail2ban, danh sách IP bị ban, và log ứng dụng để thấy NAT/CGNAT; kiểm tra đồng hồ ({{chronyc tracking}}) và timezone. Xử lý: thêm IP/subnet văn phòng vào ignoreip hoặc dùng allowlist, đổi chiến lược theo user/device cho nhánh nội bộ, thêm rate limit/gateway và MFA cho SSH/RDP, tăng cảnh báo cho nhiều IP cùng user và nhiều user cùng IP, và đặt bantime có review. Kết quả: SSH nội bộ ổn định, tấn công phân tán được giảm nhờ rate limit/MFA (không chỉ chặn IP), và quy trình review ban hàng ngày. Bài học: "chặn IP" chỉ một lớp; hiểu ai đang dùng IP và tấn công đến từ đâu là điều kiện để chặn đúng.
+
+### Trả lời mẫu khi phỏng vấn
+
+Em đọc log SSH theo dòng: lấy timestamp, IP nguồn, user và trạng thái (Failed/Accepted/Invalid user), chuẩn hóa về UTC và đồng bộ thời gian. Brute-force tôi đếm theo cửa sổ trượt cho mỗi IP (và theo user khi cần), dùng maxretry/findtime; fixed bucket dễ bị né nên không dùng. Fail2ban đọc log qua regex, đếm trong findtime, ban trong bantime, với ignoreip cho subnet quản trị/NAT an toàn; tôi kiểm tra status/ban và log fail2ban. Tôi phân biệt brute-force, credential stuffing và password spraying, và dùng thêm rate limit/MFA vì tấn công phân tán hoặc NAT có thể làm chặn IP gây ảnh hưởng khách. Quan trọng: login thành công sau nhiều lỗi là tín hiệu compromize, phải điều tra/reset/revoke, không chỉ chặn IP.
+
+### Liên hệ phỏng vấn
+
+Interviewer hay hỏi tiếp: phân biệt failed/successful/invalid user, sao dùng sliding window, sao NAT/CGNAT làm chặn IP rắc rối, IPv6 /64, làm sao phát hiện credential spraying (nhiều user, ít password) và success-after-failure, fail2ban cấu hình/trả lời khi ban oan, và log có năm/múi giờ thế nào. Hai bài tập dưới đây là bạn tự parse log, đếm trong cửa sổ trượt và phát hiện IP có login thành công sau nhiều lỗi.
+
+> Senior tip: Hãy đặt log vào một ngữ cảnh: log SSH chỉ là một nguồn; kết hợp với netflow/firewall log, EDR endpoint, và cảnh báo ứng dụng (thử sai theo user/IP). Và luôn có "kill switch"/quy trình gỡ ban khi nghi oan, vì IP không phải người dùng.
+`,
+  exercises: [
+    {
+      title: 'Đếm lỗi SSH theo IP trong cửa sổ trượt và trả IP cần chặn',
+      prompt: 'Viết {{blockedIps(List<String> lines, int windowMinutes, int threshold)}} trả danh sách IP (chuỗi, sắp xếp tăng dần) có **tối thiểu {{threshold}} lần "Failed password"** trong **bất kỳ cửa sổ liền mạch nào dài {{windowMinutes}} phút**. Không có cửa sổ nào đạt thì danh sách rỗng.\n\nMỗi dòng có dạng: {{2025-01-15T10:00:01Z web01 sshd[1234]: Failed password for invalid user admin from 203.0.113.10 port 51234 ssh2}} hoặc {{... Accepted password for alice from 198.51.100.7 port 51240 ssh2}}. Timestamp là ISO-8601 có Z (dùng {{Instant.parse}}). Chỉ đếm dòng chứa "Failed password" (kể cả "Invalid user"); dòng "Accepted password" không tính là thất bại. IP nằm sau " from " và trước " port ". Nếu không có dòng hợp lệ hoặc threshold <= 0 thì trả danh sách rỗng.\n\nGợi ý: nhóm thời điểm lỗi theo IP, sắp xếp, rồi dùng hai con trỏ để kiểm tra mọi cửa sổ trượt.',
+      starter: `import java.time.Instant;
+import java.util.*;
+
+class BruteForce {
+    static List<String> blockedIps(List<String> lines, int windowMinutes, int threshold) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.time.Instant;
+import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static String log(String iso, String msg, String ip) {
+        return iso + " web01 sshd[1234]: " + msg + " from " + ip + " port 51234 ssh2";
+    }
+    public static void main(String[] args) {
+        check("five failures in window are blocked", () -> {
+            List<String> lines = new ArrayList<>();
+            for (int i = 0; i < 5; i++) lines.add(log("2025-01-15T10:0" + i + ":00Z", "Failed password for invalid user admin", "203.0.113.10"));
+            eq(List.of("203.0.113.10"), BruteForce.blockedIps(lines, 15, 5));
+        });
+
+        check("four failures are not blocked", () -> {
+            List<String> lines = new ArrayList<>();
+            for (int i = 0; i < 4; i++) lines.add(log("2025-01-15T10:0" + i + ":00Z", "Failed password for admin", "203.0.113.20"));
+            eq(List.of(), BruteForce.blockedIps(lines, 15, 5));
+        });
+
+        check("sliding window catches split buckets", () -> {
+            List<String> lines = new ArrayList<>();
+            lines.add(log("2025-01-15T10:00:00Z", "Failed password for admin", "203.0.113.30"));
+            lines.add(log("2025-01-15T10:00:30Z", "Failed password for admin", "203.0.113.30"));
+            lines.add(log("2025-01-15T10:01:00Z", "Failed password for admin", "203.0.113.30"));
+            lines.add(log("2025-01-15T10:01:30Z", "Failed password for admin", "203.0.113.30"));
+            lines.add(log("2025-01-15T10:02:00Z", "Failed password for admin", "203.0.113.30"));
+            eq(List.of("203.0.113.30"), BruteForce.blockedIps(lines, 5, 5));
+        });
+
+        check("events spread beyond window are not blocked", () -> {
+            List<String> lines = new ArrayList<>();
+            lines.add(log("2025-01-15T10:00:00Z", "Failed password for admin", "203.0.113.40"));
+            lines.add(log("2025-01-15T10:20:00Z", "Failed password for admin", "203.0.113.40"));
+            lines.add(log("2025-01-15T10:40:00Z", "Failed password for admin", "203.0.113.40"));
+            lines.add(log("2025-01-15T11:00:00Z", "Failed password for admin", "203.0.113.40"));
+            lines.add(log("2025-01-15T11:20:00Z", "Failed password for admin", "203.0.113.40"));
+            eq(List.of(), BruteForce.blockedIps(lines, 15, 5));
+        });
+
+        check("successes do not count as failures", () -> {
+            List<String> lines = new ArrayList<>();
+            for (int i = 0; i < 4; i++) lines.add(log("2025-01-15T10:0" + i + ":00Z", "Failed password for admin", "203.0.113.50"));
+            lines.add(log("2025-01-15T10:04:00Z", "Accepted password for alice", "203.0.113.50"));
+            eq(List.of(), BruteForce.blockedIps(lines, 15, 5));
+        });
+
+        check("multiple IPs sorted, successes ignored", () -> {
+            List<String> lines = new ArrayList<>();
+            for (int i = 0; i < 5; i++) lines.add(log("2025-01-15T10:0" + i + ":00Z", "Failed password for admin", "198.51.100.9"));
+            for (int i = 0; i < 5; i++) lines.add(log("2025-01-15T11:0" + i + ":00Z", "Failed password for root", "192.0.2.77"));
+            lines.add(log("2025-01-15T12:00:00Z", "Accepted password for alice", "198.51.100.9"));
+            eq(List.of("192.0.2.77", "198.51.100.9"), BruteForce.blockedIps(lines, 60, 5));
+        });
+
+        check("ipv6 address is a string key", () -> {
+            List<String> lines = new ArrayList<>();
+            for (int i = 0; i < 5; i++) lines.add(log("2025-01-15T10:0" + i + ":00Z", "Failed password for admin", "2001:db8::1"));
+            eq(List.of("2001:db8::1"), BruteForce.blockedIps(lines, 15, 5));
+        });
+
+        check("threshold 1 blocks one failure", () -> {
+            List<String> lines = List.of(log("2025-01-15T10:00:00Z", "Failed password for admin", "203.0.113.60"));
+            eq(List.of("203.0.113.60"), BruteForce.blockedIps(lines, 15, 1));
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.Instant;
+import java.util.*;
+
+class BruteForce {
+    static List<String> blockedIps(List<String> lines, int windowMinutes, int threshold) {
+        if (threshold <= 0 || windowMinutes <= 0) return new ArrayList<>();
+        Map<String, List<Instant>> fails = new TreeMap<>();
+        for (String line : lines) {
+            if (line == null || !line.contains("Failed password")) continue;
+            String ip = extractIp(line);
+            Instant t = extractTime(line);
+            if (ip == null || t == null) continue;
+            fails.computeIfAbsent(ip, k -> new ArrayList<>()).add(t);
+        }
+        List<String> out = new ArrayList<>();
+        for (Map.Entry<String, List<Instant>> e : fails.entrySet()) {
+            List<Instant> ts = new ArrayList<>(e.getValue());
+            Collections.sort(ts);
+            if (hasWindow(ts, windowMinutes, threshold)) out.add(e.getKey());
+        }
+        Collections.sort(out);
+        return out;
+    }
+
+    static boolean hasWindow(List<Instant> sorted, int windowMinutes, int threshold) {
+        if (sorted.size() < threshold) return false;
+        long windowMillis = windowMinutes * 60_000L;
+        int j = 0;
+        for (int i = 0; i < sorted.size(); i++) {
+            while (sorted.get(i).toEpochMilli() - sorted.get(j).toEpochMilli() > windowMillis) j++;
+            if (i - j + 1 >= threshold) return true;
+        }
+        return false;
+    }
+
+    static String extractIp(String line) {
+        int from = line.indexOf(" from ");
+        if (from < 0) return null;
+        int port = line.indexOf(" port ", from);
+        if (port < 0) return null;
+        return line.substring(from + 6, port);
+    }
+
+    static Instant extractTime(String line) {
+        int sp = line.indexOf(' ');
+        if (sp <= 0) return null;
+        try {
+            return Instant.parse(line.substring(0, sp));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+}`,
+      hints: [
+        'Nhóm "Failed password" theo IP (TreeMap để dễ sắp xếp), lưu Instant của mỗi dòng.',
+        'Với mỗi IP, sắp xếp thời điểm rồi dùng hai con trỏ: đẩy i, dời j khi khoảng > window, kiểm tra i - j + 1 >= threshold.',
+        'Trả về danh sách IP tăng dần; threshold <= 0 hoặc window <= 0 có thể trả rỗng.'
+      ],
+      explain: `Lỗi hay gặp: dùng fixed bucket (mỗi phút một ô) nên 4 lỗi phút 1 + 4 lỗi phút 2 có thể không vượt ngưỡng; hoặc so chuỗi thời gian thay vì so Instant/thời điểm. Đúng bản chất là "có tập con gồm threshold mốc, mọi mốc nằm trong khoảng T" — hai con trỏ trên danh sách đã sắp xếp kiểm tra mọi cửa sổ trượt trong O(n).
+
+Nếu log có timestamp thiếu năm hoặc múi giờ, phải chuẩn hóa trước khi đếm; đếm trên log đã gộp từ nhiều máy cần cùng timezone/UTC. Và đếm theo IP có giới hạn: tấn công phân tán hoặc NAT dùng chung IP có thể làm kết quả sai; đó là lý do cần thêm dữ liệu theo user/device và rate limit.
+`
+    },
+    {
+      title: 'Phát hiện login thành công sau nhiều lỗi (tín hiệu compromize)',
+      prompt: 'Viết {{suspiciousAfterFailures(List<String> lines, int windowMinutes, int failThreshold)}} trả danh sách IP có **ít nhất {{failThreshold}} lần "Failed password"** trong **{{windowMinutes}} phút trước một lần "Accepted password"** của cùng IP. Trả về chuỗi IP sắp xếp tăng dần; không có thì rỗng.\n\nDùng cùng định dạng log như bài trước (timestamp ISO-8601 có Z, IP sau " from ", trước " port "). Chỉ tính login thành công nếu nó xảy ra **sau** các lần lỗi trong cửa sổ; lỗi sau login không làm IP này "suspicious" vì lý do đó. Nếu failThreshold <= 0 hoặc windowMinutes <= 0 trả rỗng.\n\nGợi ý: nhóm cả lỗi và thành công theo IP, sắp xếp; với mỗi thành công, đếm lỗi trong [t - window, t).',
+      starter: `import java.time.Instant;
+import java.util.*;
+
+class Compromise {
+    static List<String> suspiciousAfterFailures(List<String> lines, int windowMinutes, int failThreshold) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.time.Instant;
+import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static String log(String iso, String msg, String ip) {
+        return iso + " web01 sshd[1234]: " + msg + " from " + ip + " port 51234 ssh2";
+    }
+    public static void main(String[] args) {
+        check("success after 5 failures in window is suspicious", () -> {
+            List<String> lines = new ArrayList<>();
+            for (int i = 0; i < 5; i++) lines.add(log("2025-01-15T10:0" + i + ":00Z", "Failed password for admin", "203.0.113.10"));
+            lines.add(log("2025-01-15T10:05:00Z", "Accepted password for admin", "203.0.113.10"));
+            eq(List.of("203.0.113.10"), Compromise.suspiciousAfterFailures(lines, 10, 5));
+        });
+
+        check("success outside window is not suspicious", () -> {
+            List<String> lines = new ArrayList<>();
+            for (int i = 0; i < 5; i++) lines.add(log("2025-01-15T10:0" + i + ":00Z", "Failed password for admin", "198.51.100.9"));
+            lines.add(log("2025-01-15T11:00:00Z", "Accepted password for admin", "198.51.100.9"));
+            eq(List.of(), Compromise.suspiciousAfterFailures(lines, 10, 5));
+        });
+
+        check("four failures then success is not suspicious", () -> {
+            List<String> lines = new ArrayList<>();
+            for (int i = 0; i < 4; i++) lines.add(log("2025-01-15T10:0" + i + ":00Z", "Failed password for admin", "203.0.113.11"));
+            lines.add(log("2025-01-15T10:04:00Z", "Accepted password for admin", "203.0.113.11"));
+            eq(List.of(), Compromise.suspiciousAfterFailures(lines, 10, 5));
+        });
+
+        check("sliding window with failures spread out", () -> {
+            List<String> lines = new ArrayList<>();
+            for (int i = 0; i < 6; i++) lines.add(log("2025-01-15T10:" + (i * 6) + ":00Z", "Failed password for admin", "203.0.113.12"));
+            lines.add(log("2025-01-15T10:31:00Z", "Accepted password for admin", "203.0.113.12"));
+            eq(List.of(), Compromise.suspiciousAfterFailures(lines, 10, 5));
+        });
+
+        check("failure after success does not make it suspicious", () -> {
+            List<String> lines = new ArrayList<>();
+            lines.add(log("2025-01-15T10:00:00Z", "Accepted password for admin", "203.0.113.13"));
+            for (int i = 0; i < 6; i++) lines.add(log("2025-01-15T10:0" + i + ":00Z", "Failed password for admin", "203.0.113.13"));
+            eq(List.of(), Compromise.suspiciousAfterFailures(lines, 10, 5));
+        });
+
+        check("multiple IPs sorted and successes ignored", () -> {
+            List<String> lines = new ArrayList<>();
+            for (int i = 0; i < 5; i++) lines.add(log("2025-01-15T10:0" + i + ":00Z", "Failed password for root", "192.0.2.77"));
+            lines.add(log("2025-01-15T10:05:00Z", "Accepted password for root", "192.0.2.77"));
+            for (int i = 0; i < 5; i++) lines.add(log("2025-01-15T10:0" + i + ":00Z", "Failed password for admin", "203.0.113.20"));
+            lines.add(log("2025-01-15T10:06:00Z", "Accepted password for admin", "203.0.113.20"));
+            lines.add(log("2025-01-15T10:07:00Z", "Accepted password for admin", "203.0.113.21"));
+            eq(List.of("192.0.2.77", "203.0.113.20"), Compromise.suspiciousAfterFailures(lines, 10, 5));
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.Instant;
+import java.util.*;
+
+class Compromise {
+    static List<String> suspiciousAfterFailures(List<String> lines, int windowMinutes, int failThreshold) {
+        if (failThreshold <= 0 || windowMinutes <= 0) return new ArrayList<>();
+        Map<String, List<Instant>> fails = new TreeMap<>();
+        Map<String, List<Instant>> successes = new TreeMap<>();
+        for (String line : lines) {
+            if (line == null) continue;
+            boolean failed = line.contains("Failed password");
+            boolean ok = line.contains("Accepted password");
+            if (!failed && !ok) continue;
+            String ip = extractIp(line);
+            Instant t = extractTime(line);
+            if (ip == null || t == null) continue;
+            if (failed) fails.computeIfAbsent(ip, k -> new ArrayList<>()).add(t);
+            else successes.computeIfAbsent(ip, k -> new ArrayList<>()).add(t);
+        }
+        List<String> out = new ArrayList<>();
+        long windowMillis = windowMinutes * 60_000L;
+        for (Map.Entry<String, List<Instant>> e : successes.entrySet()) {
+            List<Instant> succ = new ArrayList<>(e.getValue());
+            Collections.sort(succ);
+            List<Instant> fail = fails.getOrDefault(e.getKey(), new ArrayList<>());
+            Collections.sort(fail);
+            for (Instant t : succ) {
+                int count = 0;
+                for (Instant f : fail) {
+                    if (f.isBefore(t) && !f.isBefore(t.minusMillis(windowMillis))) count++;
+                }
+                if (count >= failThreshold) {
+                    out.add(e.getKey());
+                    break;
+                }
+            }
+        }
+        Collections.sort(out);
+        return out;
+    }
+
+    static String extractIp(String line) {
+        int from = line.indexOf(" from ");
+        if (from < 0) return null;
+        int port = line.indexOf(" port ", from);
+        if (port < 0) return null;
+        return line.substring(from + 6, port);
+    }
+
+    static Instant extractTime(String line) {
+        int sp = line.indexOf(' ');
+        if (sp <= 0) return null;
+        try {
+            return Instant.parse(line.substring(0, sp));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+}`,
+      hints: [
+        'Nhóm lỗi và thành công riêng theo IP; với mỗi thành công, đếm lỗi có thời gian trong [t - window, t).',
+        'Sắp xếp cả hai danh sách; dùng isBefore/minusMillis thay vì so chuỗi.',
+        'Trả IP tăng dần; chỉ thêm IP một lần dù nhiều lần thành công.'
+      ],
+      explain: `Lỗi hay gặp: đếm lỗi sau thành công, hoặc dùng cửa sổ từ mốc lỗi đầu thay vì từ mốc thành công; hoặc cộng lỗi của IP khác. Đúng nghĩa là "trước một lần đăng nhập thành công, trong cửa sổ T, có >= N lần thất bại". Cần xử lý nhiều thành công/lỗi và trả IP duy nhất, sắp xếp.
+
+Trong vận hành, tín hiệu này không tự chứng minh tài khoản bị chiếm (có thể người dùng nhập sai nhiều lần rồi đúng), nên cần kèm dữ liệu: user agent, địa chỉ/IP thay đổi đột ngột, hành vi khác, MFA. Nhưng nó là lý do tốt để mở điều tra, reset credential/revoke session và cảnh báo người dùng.
+`
+    }
+  ],
+  check: [
+    {
+      q: 'Vì sao cửa sổ trượt (sliding window) tốt hơn bucket cố định mỗi phút khi đếm brute-force?',
+      options: [
+        'Vì cửa sổ trượt xét mọi khoảng liên tiếp, nên 4 lỗi ở phút 1 + 4 lỗi ở phút 2 vẫn bị đếm, trong khi bucket cố định có thể để mỗi phút dưới ngưỡng',
+        'Vì bucket cố định luôn chính xác hơn',
+        'Vì cửa sổ trượt không cần thời gian',
+        'Vì nó tự chặn IP thay vì đếm'
+      ],
+      answer: 0,
+      explain: 'Bucket cố định có thể né ngưỡng khi tấn công xen kẽ hai bucket. Sliding window xét mọi khoảng liên tiếp nên bắt được tổng trong T. Nó không tự chặn và vẫn cần thời gian để so sánh.'
+    },
+    {
+      q: 'Doanh nghiệp dùng NAT/CGNAT khiến nhiều khách chung một IP public. Việc chặn IP sau nhiều lỗi SSH có thể gây ra gì?',
+      options: [
+        'Không ảnh hưởng vì IP không quan trọng',
+        'Chỉ ảnh hưởng attacker',
+        'Có thể chặn oan hàng nghìn khách hợp lệ cùng NAT; cần allowlist/ignoreip, giới hạn theo user/device hoặc cảnh báo thay vì chặn ngay',
+        'NAT tự xoá log nên không thể đếm'
+      ],
+      answer: 2,
+      explain: 'Một IP public có thể đại diện cho nhiều người dùng (NAT/CGNAT/proxy). Chặn IP là lớp bảo vệ nhưng có thể gây downtime cho khách; cần allowlist và chiến lược theo user/device, đồng thời vẫn rate limit.'
+    },
+    {
+      q: 'Một IP có 5 lần Failed password rồi 1 lần Accepted password trong 6 phút. Điều gì nên xảy ra?',
+      options: [
+        'Chỉ log, không cần làm gì',
+        'Tự động xóa toàn bộ tài khoản',
+        'Bỏ qua vì đã có login thành công',
+        'Đây là tín hiệu cần điều tra/reset credential/revoke session (có thể tài khoản bị chiếm), không chỉ chặn IP'
+      ],
+      answer: 3,
+      explain: 'Success sau nhiều failures là tín hiệu compromize tiềm năng: có thể user đúng hoặc attacker đã mò được. Cần điều tra hành vi, reset/revoke, cảnh báo; không chỉ chặn IP hay bỏ qua.'
+    },
+    {
+      q: 'Trên Windows, Event ID nào thường dùng cho logon thất bại và Event ID nào cho logon thành công?',
+      options: [
+        '4624 thất bại, 4625 thành công',
+        '4625 thất bại, 4624 thành công',
+        '4625 là logon thành công, 4624 là thất bại',
+        '4625 chỉ là log của ứng dụng, không liên quan logon'
+      ],
+      answer: 1,
+      explain: 'Security log: 4625 = logon thất bại, 4624 = logon thành công. Cần bật/đảm bảo Advanced Audit Policy và quyền xem Security log; Logon Type và IpAddress/Port giúp phân tích.'
+    }
+  ],
+  related: ['security-014', 'security-027', 'sysadmin-007', 'devops-012'],
+  tags: ['log', 'auth.log', 'brute-force', 'fail2ban', 'Event-4625'],
+  refs: [
+    {
+      type: 'doc',
+      title: 'journalctl(1) manual page',
+      url: 'https://man7.org/linux/man-pages/man1/journalctl.1.html'
+    },
+    {
+      type: 'doc',
+      title: 'fail2ban — official site',
+      url: 'https://fail2ban.org/'
+    },
+    {
+      type: 'doc',
+      title: 'Microsoft — Analyze Windows security event logs (event 4625)',
+      url: 'https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4625'
+    }
+  ]
+},
+{
+  id: 'lesson-sysadmin-009',
+  track: 'sysadmin',
+  order: 9,
+  title: 'Cảnh báo giám sát: ngưỡng, thời gian duy trì và hysteresis để tránh nhấp nháy',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Giải thích vì sao cảnh báo một mẫu vượt ngưỡng dễ nhấp nháy (flapping) và cái giá vận hành của nó',
+    'Thiết kế rule với ngưỡng bật/tắt (hysteresis), "for" (sustained) và cách xử lý dữ liệu thiếu/stale',
+    'Mô tả trạng thái OK/pending/firing/resolved trong Prometheus và cách Zabbix biểu thức problem/recovery tương tự',
+    'Viết máy trạng thái cảnh báo trên chuỗi mẫu đo (ngưỡng bật/tắt khác nhau, N mẫu duy trì) và kiểm thử nó'
+  ],
+  body: `### Cảnh báo nhấp nháy: vì sao ngưỡng một điểm là bất đủ
+
+**Tóm tắt:** Giám sát (monitoring) biến metric (chỉ số số) thành cảnh báo bằng ngưỡng. Nếu chỉ đặt "CPU > 85% thì cảnh báo" và cảnh báo ngay khi một mẫu vượt, metric dao động quanh 85% sẽ làm cảnh báo bật/tắt liên tục (flapping/nhấp nháy). Hệ quả: người on-call tắt cảnh báo, dashboard chìm trong thông báo, và sự cố thật có thể bị chìm. Giải pháp phổ biến là **thời gian duy trì (for/duration)**: chỉ cảnh báo sau khi điều kiện đúng liên tục N mẫu hoặc N thời gian; và **hysteresis**: ngưỡng bật khác ngưỡng tắt (ví dụ bật > 85%, tắt < 70%), kèm duy trì ở cả hai phía.
+
+Hình đồng hồ báo thức: nếu báo thức bật mỗi giờ bạn dậy, bạn sẽ tắt nó và quên. Nếu chỉ bật khi nhiệt độ phòng vượt ngưỡng và tắt ngay khi vượt xuống một chút, chuông sẽ re ngất. Cần một "dải trầm" (deadband) và thời gian tích lũy: bật khi quá cao đủ lâu, tắt khi quá thấp đủ lâu.
+
+### Metric, ngưỡng và đơn vị: chốt trước khi đặt số
+
+- **Gauge** là chỉ số có giá trị tại thời điểm (CPU %, memory used, disk %, queue depth). **Counter** là tổng tăng dần (số request, số byte); để lấy tốc độ dùng {{rate(...)}} (Prometheus) hoặc tính delta, không so counter trực tiếp với ngưỡng "tổng > X" (nó sẽ luôn đúng sau một thời gian).
+- **Scrape/evaluation interval**: mỗi 15–60 giây thu/đánh giá. "for 5m" không đồng nghĩa chính xác với 20 mẫu nếu interval không đều hoặc có dữ liệu thiếu; hãy chọn interval hợp lý và hiểu độ phân giải.
+- **Aggregation**: một host CPU 90% hay trung bình 5 host 90%? Dùng {{max}} để bắt host con, {{avg}} để thấy tổng thể, nhưng cảnh báo "một host" thường cần per-host rồi grouping ở routing. p99 latency cần đủ số request để ổn định; sample ít thì p99 nhảy.
+- **Ngưỡng tuyệt đối hay tương đối**: "CPU > 90%" đơn giản nhưng có thể luôn đúng trên máy yếu hoặc không bao giờ đúng trên máy mạnh; tốt hơn là baseline/điển hình, SLO/error budget, hoặc ngưỡng theo workload. Với disk, ngưỡng % hợp lý nhưng còn cảnh báo tốc độ đầy (predict growth) — đó là rule khác.
+- **Đơn vị và chia**: CPU 0–1 hay 0–100? Percent giây (rate of CPU seconds) khác utilization? Nếu rule của bạn so 0.85 với metric 0–100 thì nunca đúng. Ghi rõ đơn vị trong tên rule/annotation.
+
+Ví dụ ngưỡng (ý tưởng, phải theo service/SLO): CPU p95 host > 85% trong 5m; p99 latency API > 300 ms trong 10m với số request đủ; disk used > 85% trong 30m (disk thay đổi chậm, nhưng vẫn có thể nhanh); error rate > 2% trong 5m. Đừng đặt mọi thứ > 90%: đó là "cảnh báo giả" và làm mất giá trị của cảnh báo quan trọng.
+
+### Trạng thái: OK, pending, firing, resolved và "for"
+
+Mô hình thông dụng (Prometheus/Alertmanager):
+1. **OK (inactive)**: điều kiện false.
+2. **PENDING**: điều kiện true nhưng chưa đủ {{for}} (hoặc chưa đủ mẫu/thời gian). Thường chưa gửi thông báo.
+3. **FIRING**: điều kiện true đủ lâu (hoặc đủ mẫu) → gửi/thuộc nhóm thông báo.
+4. **RESOLVED**: điều kiện false (với mô hình đơn giản) → gửi resolved nếu đang firing.
+
+Điểm mấu chốt: {{for}} áp cho **điều kiện bật**, không phải "mỗi mẫu vượt là firing". Nếu điều kiện trở lại false trước khi đủ {{for}}, trạng thái quay OK (hoặc ở một số hệ thống, pending lại) và không gửi firing. Khi đã firing, nhiều hệ thống **resolve ngay** khi điều kiện false (Prometheus mặc định), nên nếu metric dao động quanh ngưỡng, bạn vẫn có thể flapping ở tầng notification; đây là lý do cần hysteresis, hoặc dùng {{keep_firing_for}} trên rule Prometheus / gom nhóm ở Alertmanager.
+
+Alertmanager (nếu dùng) thêm: {{group_wait}} (chờ gom cảnh báo), {{group_interval}}, {{repeat_interval}} (nhắc lại), {{inhibit_rules}} (ví dụ host down làm inhibit cảnh báo dịch vụ), {{silence}} (khóa có hạn trong bảo trì). Prometheus (một bản gần đây) có thêm {{keep_firing_for}} trên rule để giữ alert firing thêm thời gian sau khi biểu thức tạm false — kiểm tra phiên bản trước khi dùng. Những thứ này giảm spam nhưng **không thay thế** hysteresis ở tầng metric/rule nếu bạn cần tránh flapping thật.
+
+Zabbix (nhiều hệ thống on-premise) dùng trigger expression với hàm thời gian, ví dụ {{avg(/host/cpu.utilization,5m)>85}} (cú pháp theo phiên bản; hãy kiểm tra document bản đang dùng). Trigger có thể có biểu thức **problem** và **recovery** (tùy bản/cấu hình), cho phép "xảy ra" và "hết xảy ra" khác nhau; event generation có thể lọc theo mức độ/nội dung. Nguyên tắc giống Prometheus: điều kiện phục hồi nên khác (hoặc yêu cầu duy trì) so với điều kiện khởi động, nếu muốn hysteresis.
+
+### Hysteresis: ngưỡng bật/tắt khác nhau và duy trì
+
+**Hysteresis** (trì hoãn/hysteresis) là dùng hai ngưỡng: **on** (bật) cao hơn **off** (tắt). Ví dụ CPU: bật khi > 85%, tắt khi < 70%. Khoảng 70–85% là **deadband**: metric nằm trong vùng này không đổi trạng thái. Nếu chỉ dùng một ngưỡng 85%, một dao động 84↔86 sẽ làm bật/tắt liên tục; với deadband 15 điểm, cùng dao động không đổi trạng thái.
+
+Cần **duy trì** ở cả hai phía nếu ngưỡng tắt cũng dễ dao động: tắt chỉ khi CPU < 70% liên tục 3 mẫu/5 phút. Nếu tắt ngay khi vượt 70%, một cú giảm ngắn (bộ nhớ GC, backup I/O) có thể resolve rồi bật lại.
+
+Ví dụ số cụ thể, đọc mẫu mỗi 1 phút, on = 85, off = 75, onSamples = 2, offSamples = 2:
+
+~~~text
+Mẫu:  86   84   86   86   86
+Trạng: OK   OK   OK   FIRING FIRING
+Giải thích: 86 (1 mẫu trên on) -> OK; 84 -> OK, reset đếm; 86 (1) -> OK; 86 (2) -> FIRING; 86 vẫn FIRING.
+~~~
+
+Nếu không hysteresis (on = off = 85, resolve ngay): 86 FIRING, 84 OK, 86 FIRING, ... → 3 lần bật/tắt trong 5 mẫu. Với on/off + duy trì, chuỗi trên chỉ FIRING từ mẫu 4.
+
+Lưu ý: hysteresis **cần trạng thái** (biết đang OK hay FIRING, và đếm mẫu). Nếu rule chạy lại từ đầu hoặc mất trạng thái (restart, mất cache), có thể bật lại oan hoặc không resolve đúng; hãy chọn hệ thống giữ trạng thái hoặc thiết kế rule tách bạch (rule on với ngưỡng cao, rule resolve/off với ngưỡng thấp) và hiểu hành vi khi mất dữ liệu. Trong bài tập, trạng thái bắt đầu OK và giữ trong bộ nhớ theo chuỗi mẫu.
+
+### Cấu hình thật: Prometheus và Zabbix (ý tưởng)
+
+Prometheus alert rule (YAML, rút gọn; {{expr}} là PromQL, {{for}} là thời gian tối thiểu):
+
+~~~yaml
+groups:
+  - name: host
+    rules:
+      - alert: HighCPU
+        expr: avg_over_time(cpu.utilization[5m]) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CPU cao trên host"
+          runbook_url: "https://example.internal/runbooks/high-cpu"
+~~~
+
+Trong đó {{avg_over_time(...[5m])}} lấy trung bình trong 5 phút (PromQL), {{> 0.85}} giả định CPU scale 0–1; {{for: 5m}} yêu cầu điều kiện đúng liên tục ~5 phút. {{labels}}/{{annotations}} định dạng thông báo và runbook. Alertmanager nhóm/chọn kênh; đừng để mỗi alert gửi một tin riêng nếu có thể gom theo host/severity. Cảnh báo nên có **runbook** (làm gì, kiểm tra gì, khi nào escalate), severity rõ, và một người/đường dây nhận chịu trách nhiệm.
+
+Zabbix: trigger expression dùng hàm và thời gian, ví dụ {{avg(/host/cpu.utilization,5m)>85}}; cấu hình problem/recovery (nếu bản hỗ trợ) và event generation. Điều quan trọng: xác định đơn vị metric (Zabbix có thể là 0–100 hoặc 0–1 tùy item), thời gian trừ ({{5m}}), và cách trigger xử lý không có dữ liệu (nodata/recovery). Kiểm tra bằng test sự kiện trên staging, không chỉ nhìn "trigger looks right".
+
+### Dữ liệu thiếu, stale và "không có dữ liệu là bình thường?"
+
+Nếu metric không tới (agent chết, scrape lỗi, mạng), một rule "value > 85" đơn giản có thể không chạy, hoặc dùng giá trị cũ/stale. Đừng để trạng thái FIRING tồn tại vô hạn chỉ vì không có dữ liệu mới; nhưng cũng đừng coi "không có dữ liệu" là "bình thường". Dùng rule riêng: host down/{{up == 0}}, {{absent(...)}}/missing-data, hoặc trạng thái nodata (tuỳ hệ thống), với severity/runbook khác. Đặt timeout cho scrape/agent và theo dõi số metric thiếu. Với alert resolution, hiểu hệ thống xử lý "false" như thế nào khi dữ liệu missing: có thể resolve (nguy hiểm) hoặc giữ firing (kín đáo) — cần biết trước và có cảnh báo riêng.
+
+### Lỗi hay gặp
+
+1. **Ngưỡng quá thấp/cao**: cảnh báo giả hoặc không bao giờ báo; không có baseline/SLO.
+2. **Không dùng {{for}}/hysteresis**: flapping, spam, người ta tắt cảnh báo.
+3. **Lẫn counter với gauge**: so tổng counter với ngưỡng tốc độ.
+4. **Không kiểm tra đơn vị/scale**: 0–1 vs 0–100, percent vs ratio.
+5. **Bỏ qua aggregation**: avg che host lỗi; max che tổng thể; p99 thiếu sample.
+6. **Missing data được resolve im lặng** hoặc FIRING vô hạn; không có deadman/nodata alert.
+7. **Notification không có runbook/owner/severity**, group/repeat không hợp lý, silence dài quá.
+8. **Hysteresis nhưng không duy trì phía tắt**: vẫn flap quanh off threshold.
+9. **Test bằng mắt**: không replay chuỗi metric, không kiểm tra chuyển trạng thái; cảnh báo sai do cú pháp/PromQL (ví dụ selector sai, vùng thời gian sai).
+
+### Ví dụ đời thực (HƯ CẤU)
+
+Công ty HƯ CẤU có 300 server, rule "CPU > 80% cảnh báo ngay". Trong giờ cao điểm, CPU dao động 78–88% mỗi 2 phút, cảnh báo bật/tắt ~40 lần/giờ trên một vài host; on-call tắt kênh và không còn thấy cảnh báo lỗi ứng dụng thật (p99 tăng). Điều tra: xem chuỗi metric và timeline cảnh báo, đối chiếu lịch deploy/backup, kiểm tra scrape interval và {{for}}. Xử lý: đổi rule thành "avg 5m > 85% for 10m", thêm hysteresis/off 70% cho rule tự resolve (hoặc dùng hai rule trên hệ thống hỗ trợ), tách cảnh báo host CPU khỏi cảnh báo service/latency, thêm runbook và gom nhóm, bật deadman cho agent/missing data. Kết quả: số cảnh báo giảm mạnh, p99 tăng được báo kịp thời, người on-call tin kênh. Bài học: ngưỡng không phải con số vô hình; nó là thiết kế hành vi với nhiễu, thiếu dữ liệu và người nhận.
+
+### Trả lời mẫu khi phỏng vấn
+
+Em dùng metric gauge/counter đúng bản chất, chọn aggregation theo câu hỏi (max cho host, avg cho tổng thể, p99 với đủ sample) và đơn vị rõ. Để tránh flapping, dùng {{for}} (sustained) và hysteresis: bật > 85%, tắt < 70%, cả hai có thời gian duy trì; deadband chứa nhiễu. Trạng thái đi OK → pending (đủ for) → firing → resolved; tôi hiểu mặc định resolve khi điều kiện false và dùng {{keep_firing_for}} trên rule Prometheus / grouping ở Alertmanager khi cần, đồng thời có rule riêng cho missing data/host down, không để missing resolve im lặng. Zabbix tương tự với expression problem/recovery. Tôi test bằng chuỗi mẫu, có runbook, severity, grouping và review ngưỡng theo baseline/SLO.
+
+### Liên hệ phỏng vấn
+
+Interviewer hay hỏi tiếp: vì sao flapping nguy hiểm, {{for}} vs ngưỡng, hysteresis và deadband, pending/firing/resolved, missing data/stale, cách làm hysteresis khi hệ thống không giữ trạng thái, Zabbix problem/recovery, và cách test rule. Hai bài tập dưới đây là bạn tự chạy máy trạng thái với ngưỡng bật/tắt khác nhau và N mẫu duy trì, kể cả ca flap và ca chỉ dip ngắn.
+
+> Senior tip: Hãy xem cảnh báo như một hợp đồng: ai nhận, khi nào, làm gì, mức độ nào. Đo số cảnh báo/người/ngày và tỷ lệ cảnh báo thật/giả; nếu tăng mà giá trị xử lý không tăng, đó là dấu hiệu ngưỡng/hay nhóm đang sai — sửa rule, đừng chỉ tăng ngưỡng.
+`,
+  exercises: [
+    {
+      title: 'Máy trạng thái cảnh báo: "for" N mẫu, resolve ngay khi về dưới ngưỡng bật',
+      prompt: 'Viết {{evaluate(List<Double> readings, double onThreshold, int forSamples)}} trả danh sách trạng thái sau **mỗi mẫu**, mỗi phần tử là "{{OK}}" hoặc "{{FIRING}}".\n\nBắt đầu OK. Một mẫu vượt {{onThreshold}} (dùng dấu lớn hơn, không phải lớn hơn hoặc bằng) tăng bộ đếm liên tiếp; khi bộ đếm đạt {{forSamples}} thì chuyển FIRING. Đang FIRING: nếu mẫu <= onThreshold thì ngay lập tức OK (không hysteresis ở bài này); nếu > onThreshold thì giữ FIRING. Nếu OK và mẫu <= onThreshold thì OK, reset bộ đếm. {{forSamples}} <= 0 coi như 1 mẫu.\n\nGợi ý: duyệt readings, giữ boolean firing và int over; thêm trạng thái vào kết quả sau mỗi mẫu.',
+      starter: `import java.util.*;
+
+class AlertEngine {
+    static List<String> evaluate(List<Double> readings, double onThreshold, int forSamples) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("three consecutive samples fire", () -> {
+            eq(List.of("OK", "OK", "FIRING"), AlertEngine.evaluate(Arrays.asList(80.0, 90.0, 90.0), 85.0, 2));
+        });
+
+        check("single spike does not fire", () -> {
+            eq(List.of("OK", "OK", "OK"), AlertEngine.evaluate(Arrays.asList(80.0, 90.0, 80.0), 85.0, 2));
+        });
+
+        check("flap around threshold does not fire", () -> {
+            eq(List.of("OK", "OK", "OK", "OK", "OK", "OK"),
+                AlertEngine.evaluate(Arrays.asList(86.0, 84.0, 86.0, 84.0, 86.0, 84.0), 85.0, 2));
+        });
+
+        check("fires on third consecutive then resolves immediately", () -> {
+            eq(List.of("OK", "OK", "FIRING", "FIRING", "OK"),
+                AlertEngine.evaluate(Arrays.asList(80.0, 90.0, 90.0, 90.0, 80.0), 85.0, 2));
+        });
+
+        check("forSamples 1 fires immediately", () -> {
+            eq(List.of("FIRING", "FIRING", "OK"),
+                AlertEngine.evaluate(Arrays.asList(90.0, 90.0, 80.0), 85.0, 1));
+        });
+
+        check("equal to threshold is not above", () -> {
+            eq(List.of("OK", "OK", "OK"),
+                AlertEngine.evaluate(Arrays.asList(85.0, 85.0, 85.0), 85.0, 1));
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class AlertEngine {
+    static List<String> evaluate(List<Double> readings, double onThreshold, int forSamples) {
+        int need = Math.max(1, forSamples);
+        List<String> out = new ArrayList<>();
+        boolean firing = false;
+        int over = 0;
+        for (double v : readings) {
+            if (firing) {
+                if (v <= onThreshold) {
+                    firing = false;
+                    over = 0;
+                }
+            } else {
+                if (v > onThreshold) {
+                    over++;
+                    if (over >= need) {
+                        firing = true;
+                        over = 0;
+                    }
+                } else {
+                    over = 0;
+                }
+            }
+            out.add(firing ? "FIRING" : "OK");
+        }
+        return out;
+    }
+}`,
+      hints: [
+        'Duyệt theo thứ tự, giữ firing và over; thêm trạng thái sau mỗi mẫu.',
+        'Khi OK: v > onThreshold thì over++, đạt need thì firing; ngược lại over=0.',
+        'Khi FIRING: v <= onThreshold thì OK ngay; nếu không giữ FIRING.'
+      ],
+      explain: `Lỗi hay gặp: đếm vượt ngưỡng từ trước khi FIRING mà không reset khi về dưới; hoặc dùng >= nên 85 với ngưỡng 85 vẫn bật (đúng ra không, vì "vượt" là >). Cần rõ trạng thái bắt đầu và cập nhật trước khi thêm trạng thái vào kết quả.
+
+Trong production, "N mẫu" phụ thuộc scrape/evaluation interval và có thể thiếu mẫu; nếu interval 15s, "for 5m" cần khoảng 20 mẫu nhưng không phải công thức chính xác. Vì vậy rule production nên dùng thời gian (Prometheus {{for}}) chứ không chỉ đếm mẫu; bài tập dùng mẫu để mô phỏng máy trạng thái một cách xác định.
+`
+    },
+    {
+      title: 'Hysteresis: ngưỡng bật/tắt khác nhau và duy trì cả hai phía',
+      prompt: 'Viết {{evaluate(List<Double> readings, double onThreshold, double offThreshold, int onSamples, int offSamples)}} trả danh sách trạng thái sau mỗi mẫu ("OK"/"FIRING").\n\nBắt đầu OK. Đang OK: mẫu > {{onThreshold}} tăng bộ đếm on; khi đạt onSamples thì FIRING. Đang FIRING: mẫu < {{offThreshold}} tăng bộ đếm off; khi đạt offSamples thì OK. Mẫu không tăng bộ đếm tương ứng thì reset bộ đếm kia. Dùng nghiêm ngặt > cho on và < cho off (mẫu bằng ngưỡng không chuyển). Nếu onSamples/offSamples <= 0 coi như 1.\n\nGợi ý: giữ firing, onCount, offCount; cập nhật đúng trạng thái trước khi thêm kết quả.',
+      starter: `import java.util.*;
+
+class HysteresisAlert {
+    static List<String> evaluate(List<Double> readings, double onThreshold, double offThreshold, int onSamples, int offSamples) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("flapping in deadband stays OK", () -> {
+            eq(List.of("OK", "OK", "OK", "OK", "OK", "OK"),
+                HysteresisAlert.evaluate(Arrays.asList(86.0, 84.0, 86.0, 84.0, 86.0, 84.0), 85.0, 75.0, 2, 2));
+        });
+
+        check("sustained on fires, sustained off resolves", () -> {
+            eq(List.of("OK", "FIRING", "FIRING", "FIRING", "OK", "OK"),
+                HysteresisAlert.evaluate(Arrays.asList(90.0, 90.0, 90.0, 70.0, 70.0, 70.0), 85.0, 75.0, 2, 2));
+        });
+
+        check("one dip below off does not resolve", () -> {
+            eq(List.of("OK", "FIRING", "FIRING", "FIRING", "FIRING", "FIRING"),
+                HysteresisAlert.evaluate(Arrays.asList(90.0, 90.0, 70.0, 90.0, 90.0, 90.0), 85.0, 75.0, 2, 3));
+        });
+
+        check("sustained off resolves after offSamples", () -> {
+            eq(List.of("OK", "FIRING", "FIRING", "FIRING", "OK", "OK"),
+                HysteresisAlert.evaluate(Arrays.asList(90.0, 90.0, 70.0, 70.0, 70.0, 70.0), 85.0, 75.0, 2, 3));
+        });
+
+        check("onSamples 1 fires immediately", () -> {
+            eq(List.of("FIRING", "FIRING", "OK"),
+                HysteresisAlert.evaluate(Arrays.asList(86.0, 70.0, 70.0), 85.0, 75.0, 1, 2));
+        });
+
+        check("equal to thresholds does not switch", () -> {
+            eq(List.of("FIRING", "FIRING", "FIRING", "FIRING", "FIRING"),
+                HysteresisAlert.evaluate(Arrays.asList(90.0, 90.0, 75.0, 75.0, 75.0), 85.0, 75.0, 1, 3));
+            eq(List.of("OK", "OK"),
+                HysteresisAlert.evaluate(Arrays.asList(85.0, 85.0), 85.0, 75.0, 1, 3));
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class HysteresisAlert {
+    static List<String> evaluate(List<Double> readings, double onThreshold, double offThreshold, int onSamples, int offSamples) {
+        int needOn = Math.max(1, onSamples);
+        int needOff = Math.max(1, offSamples);
+        List<String> out = new ArrayList<>();
+        boolean firing = false;
+        int onCount = 0;
+        int offCount = 0;
+        for (double v : readings) {
+            if (firing) {
+                if (v < offThreshold) {
+                    offCount++;
+                    onCount = 0;
+                    if (offCount >= needOff) {
+                        firing = false;
+                        offCount = 0;
+                    }
+                } else {
+                    offCount = 0;
+                }
+            } else {
+                if (v > onThreshold) {
+                    onCount++;
+                    offCount = 0;
+                    if (onCount >= needOn) {
+                        firing = true;
+                        onCount = 0;
+                    }
+                } else {
+                    onCount = 0;
+                }
+            }
+            out.add(firing ? "FIRING" : "OK");
+        }
+        return out;
+    }
+}`,
+      hints: [
+        'Giữ firing, onCount, offCount; khi FIRING chỉ đếm off khi v < offThreshold, khi OK chỉ đếm on khi v > onThreshold.',
+        'Đạt ngưỡng thì đổi trạng thái và reset bộ đếm vừa đổi; mẫu khác vùng reset bộ đếm kia.',
+        'Dùng > cho on, < cho off; đừng dùng >= / <=.'
+      ],
+      explain: `Lỗi hay gặp: dùng cùng một bộ đếm cho cả hai phía, hoặc resolve khi chỉ một mẫu xuống dưới off (như vậy vẫn flap). Hysteresis chỉ có nghĩa khi có deadband (off < on) và cả hai phía đều có điều kiện duy trì; nếu off >= on thì logic có thể không ổn định. Cũng đừng quên trạng thái ban đầu OK và reset bộ đếm đúng lúc.
+
+Trong hệ thống thật, trạng thái phải bền qua restart/retry; nếu không, rule có thể bật lại oan. Có thể dùng hai rule (on/off) hoặc bảng trạng thái, nhưng phải hiểu cách hệ thống xử lý dữ liệu thiếu khi chuyển trạng thái.
+`
+    }
+  ],
+  check: [
+    {
+      q: 'Vì sao dùng "for: 5m" thay vì cảnh báo ngay khi metric vượt ngưỡng?',
+      options: [
+        'Vì để metric luôn đúng 100%',
+        'Vì chỉ cảnh báo sau khi điều kiện đúng liên tục, giảm flapping do nhiễu/đột biến ngắn; đổi lại phát hiện chậm hơn',
+        'Vì Prometheus bỏ qua mọi mẫu trước 5m',
+        'Vì "for" làm tăng giá trị metric'
+      ],
+      answer: 1,
+      explain: '"for" yêu cầu điều kiện đúng liên tục một thời gian, lọc nhiễu/đột biến ngắn, nhưng làm phát hiện chậm hơn. Nó không đổi giá trị metric.'
+    },
+    {
+      q: 'Hysteresis với on=85%, off=70% nhằm mục đích gì?',
+      options: [
+        'Làm CPU không bao giờ xuống dưới 70%',
+        'Tăng ngưỡng cảnh báo lên 100%',
+        'Cho trạng thái FIRING chỉ chuyển OK khi < 70% (và bật khi > 85%), tạo deadband 70–85 để không flap quanh một ngưỡng',
+        'Bỏ hoàn toàn cảnh báo CPU'
+      ],
+      answer: 2,
+      explain: 'Hai ngưỡng khác nhau tạo deadband: bật cao hơn, tắt thấp hơn. Nhờ đó dao động trong 70–85 không đổi trạng thái, giảm flap; vẫn cần duy trì đủ lâu ở cả hai phía.'
+    },
+    {
+      q: 'Trong mô hình Prometheus điển hình, khi biểu thức đã đúng đủ "for" thì alert chuyển sang trạng thái nào?',
+      options: [
+        'FIRING; notification thường được gửi ở transition sang firing (Pending trước đó)',
+        'Resolved ngay',
+        'Vẫn Pending mãi',
+        'Tự xoá alert rule'
+      ],
+      answer: 0,
+      explain: 'Đủ "for" → FIRING; Pending là giai đoạn điều kiện đúng nhưng chưa đủ thời gian. Thông báo/grouped alert thường gắn với FIRING; resolution khi điều kiện false (tùy cấu hình/Alertmanager).'
+    },
+    {
+      q: 'Khi metric không tới (agent chết, scrape lỗi), điều gì nên xảy ra?',
+      options: [
+        'Coi là OK và tắt cảnh báo',
+        'Xóa rule cũ',
+        'Tăng ngưỡng cho rule cũ',
+        'Có rule riêng cho host down/missing data (ví dụ up == 0, absent/nodata) để không để FIRING vô hạn hay resolve im lặng'
+      ],
+      answer: 3,
+      explain: 'Thiếu dữ liệu không hề bình thường. Cần cảnh báo riêng (deadman/nodata/host down) và hiểu hành vi resolve khi missing; tránh cả FIRING vô hạn và resolve im lặng.'
+    }
+  ],
+  related: ['devops-038', 'devops-022', 'aws-012'],
+  tags: ['monitoring', 'alerting', 'hysteresis', 'prometheus', 'zabbix'],
+  refs: [
+    {
+      type: 'doc',
+      title: 'Prometheus — Alerting rules',
+      url: 'https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/'
+    },
+    {
+      type: 'doc',
+      title: 'Prometheus — Alertmanager',
+      url: 'https://prometheus.io/docs/alerting/latest/alertmanager/'
+    },
+    {
+      type: 'doc',
+      title: 'Zabbix documentation — Triggers',
+      url: 'https://www.zabbix.com/documentation'
+    }
+  ]
+},
 );
