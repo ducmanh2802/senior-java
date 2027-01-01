@@ -1,3 +1,677 @@
 // Màn chơi thật (AGENTS.md mục 19): steps cho track jvm. Chỉ THÊM object vào push(...); id step-jvm-NNN tăng dần.
 (window.LESSON_STEPS = window.LESSON_STEPS || []).push(
+{
+  id: 'step-jvm-001',
+  lesson: 'lesson-jvm-001',
+  heading: 'Bốn mức "mạnh" của reference',
+  type: 'predict',
+  prompt: `Đoạn code tạo PhantomReference. Đoán kết quả in ra sau hai dòng println.`,
+  code: `import java.lang.ref.*;
+public class Main {
+  public static void main(String[] args) {
+    Object o = new Object();
+    ReferenceQueue<Object> q = new ReferenceQueue<>();
+    PhantomReference<Object> p = new PhantomReference<>(o, q);
+    System.out.println(p.get() == null ? "null" : "object");
+    System.out.println(q.poll() == null ? "chua-vao-queue" : "da-vao-queue");
+  }
+}`,
+  options: ['NullPointerException', 'null rồi chua-vao-queue', 'null rồi da-vao-queue', 'object rồi chua-vao-queue'],
+  answer: 1,
+  explain: `**Đáp án đúng: null rồi chua-vao-queue.** Theo đặc tả JDK 17, {{PhantomReference.get()}} **luôn** trả về null, kể cả khi object còn sống, vì phantom không dùng để lấy lại object mà chỉ báo object đã chết hẳn. {{ReferenceQueue}} chỉ nhận reference khi object không còn reachable theo mọi cách khác; ở đây biến {{o}} vẫn là strong reference nên chưa có gì vào queue và {{q.poll()}} trả null.
+
+Vì sao phương án khác sai:
+- **NullPointerException**: {{get()}} trả null chứ không ném exception, nên phép so sánh {{p.get() == null}} chạy bình thường.
+- **null rồi da-vao-queue**: muốn phantom vào queue thì object phải không còn strong/soft/weak reference nào khác; biến {{o}} còn sống trên stack nên chưa thể vào queue.
+- **object rồi chua-vao-queue**: trái với đặc tả, {{PhantomReference.get()}} không bao giờ trả về object gốc.`
+},
+{
+  id: 'step-jvm-002',
+  lesson: 'lesson-jvm-001',
+  heading: 'WeakHashMap bên trong',
+  type: 'tapline',
+  prompt: `Code dưới đây định dùng WeakHashMap làm canonical map cho key. Chạm vào dòng là gốc rễ của lỗi (đánh số dòng bắt đầu từ 1).`,
+  code: `class MetaRegistry {
+    private final Map<String, String> meta = new WeakHashMap<>();
+    void remember() {
+        String key = "account:42";
+        meta.put(key, "active");
+    }
+}`,
+  bad: [4],
+  explain: `**Dòng 4 là lỗi.** {{"account:42"}} là String literal nên được **intern** và sống trong constant pool của class, gắn với classloader gần như suốt đời ứng dụng. Luôn có một strong reference tới nó, nên weak reference của {{WeakHashMap}} không bao giờ bị GC clear và entry không bao giờ được dọn. Muốn nó thực sự weak thì key phải là object do nghiệp vụ tạo ra và không còn ai giữ, ví dụ {{new SessionId(...)}} hoặc một object mới.
+
+Các dòng khác không phải nguyên nhân: khai báo {{WeakHashMap}} là hợp lệ, {{put}} đúng cú pháp. Lỗi nằm ở **giá trị key được chọn**, không nằm ở thao tác put.`
+},
+{
+  id: 'step-jvm-003',
+  lesson: 'lesson-jvm-001',
+  heading: 'Heap không phải một khối phẳng',
+  type: 'order',
+  prompt: `Sắp xếp hành trình của một object trong heap theo tuổi của nó.`,
+  lines: [
+    'Object mới được cấp phát trong Eden (thường qua TLAB của thread)',
+    'Eden đầy, minor GC copy object còn sống sang Survivor và tăng tuổi',
+    'Object sống qua nhiều lần minor GC được promote sang Old generation',
+    'Old generation đầy dần, major/full GC dọn các object chết ở đó'
+  ],
+  explain: `**Thứ tự đúng:** object sinh ra ở Eden (vùng cấp phát cực nhanh bằng bump-pointer trong TLAB), khi Eden đầy thì minor GC copy object còn sống sang Survivor và tăng tuổi, object sống đủ lâu được promote sang Old generation, và Old generation là nơi major/full GC dọn các object sống lâu đã chết.
+
+Vì sao thứ tự khác sai:
+- Đặt **promote sang Old** trước **minor GC copy sang Survivor** là bỏ qua bước tăng tuổi: object phải sống sót qua các lần minor GC mới được thăng hạng.
+- Đặt **major/full GC** trước **minor GC** là ngược chu kỳ: full GC chỉ cần thiết khi Old đầy dần sau khi các object đã được promote.
+- Đặt **cấp phát ở Eden** sau bất kỳ bước GC nào là vô lý vì mọi object phải được sinh ra trước đã. Metaspace chứa metadata class nằm ngoài heap nên không nằm trong chuỗi này.`
+},
+{
+  id: 'step-jvm-004',
+  lesson: 'lesson-jvm-001',
+  heading: 'Vì sao static Map là memory leak kinh điển',
+  type: 'blank',
+  prompt: `Điền tên method cần gọi trong finally để thread pool không giữ dữ liệu user qua các thread sống lâu.`,
+  code: `static final ThreadLocal<UserCtx> CTX = new ThreadLocal<>();
+
+void handle(Request req) {
+    CTX.set(parse(req));
+    try {
+        process(req);
+    } finally {
+        CTX.___();
+    }
+}`,
+  blanks: [['remove']],
+  explain: `**Đáp án: remove.** Mỗi thread có một {{ThreadLocalMap}}; key là weak reference tới object {{ThreadLocal}}, còn value là **strong reference** tới {{UserCtx}}. Thread trong Tomcat hoặc {{ExecutorService}} sống suốt đời ứng dụng, nên nếu không xoá, value của request cũ nằm mãi trong thread và có thể bị request sau đọc nhầm. Gọi {{CTX.remove()}} trong {{finally}} bảo đảm dọn cả khi {{process}} ném exception.
+
+Vì sao đáp án khác sai: {{set}} ghi giá trị chứ không xoá; {{clear}} không phải method của {{ThreadLocal}}; {{close}} cũng không tồn tại trên {{ThreadLocal}}. Chỉ {{remove}} xoá entry khỏi {{ThreadLocalMap}} của thread hiện tại.`
+},
+{
+  id: 'step-jvm-005',
+  lesson: 'lesson-jvm-002',
+  heading: 'Pha mark: duyệt đồ thị',
+  type: 'predict',
+  prompt: `Đoạn code mô phỏng pha mark bằng stack, bắt đầu từ root 1. Đoán kết quả in ra.`,
+  code: `import java.util.*;
+public class Main {
+  public static void main(String[] args) {
+    Map<Integer, List<Integer>> g = Map.of(
+      1, List.of(2), 2, List.of(3), 3, List.of(1), 4, List.of(5));
+    Deque<Integer> st = new ArrayDeque<>();
+    Set<Integer> seen = new HashSet<>();
+    st.push(1);
+    while (!st.isEmpty()) {
+      int x = st.pop();
+      if (!seen.add(x)) continue;
+      for (int y : g.get(x)) st.push(y);
+    }
+    System.out.println(seen.size() + " " + seen.contains(4));
+  }
+}`,
+  options: ['5 false', '3 true', '3 false', '4 false'],
+  answer: 2,
+  explain: `**Đáp án đúng: 3 false.** Từ root 1 đi theo cạnh 1 → 2 → 3 → 1 tạo chu trình nhưng cả ba object đều reachable nên được đánh dấu, {{seen.size()}} bằng 3. Cụm 4 → 5 không có đường đi nào từ root 1 nên không được thăm, {{seen.contains(4)}} là false.
+
+Vì sao phương án khác sai:
+- **5 false**: đếm cả thành phần 4 → 5 dù nó không có đường đi từ root; GC chỉ mark theo reachability từ root.
+- **3 true**: kích thước 3 đúng nhưng {{contains(4)}} phải là false vì 4 không reachable từ 1.
+- **4 false**: kích thước sai; chỉ có 1, 2, 3 được duyệt nên là 3, không phải 4.`
+},
+{
+  id: 'step-jvm-006',
+  lesson: 'lesson-jvm-002',
+  heading: 'Generational: tận dụng "hầu hết object chết trẻ"',
+  type: 'blank',
+  prompt: `Điền tên đơn vị trong bảng mà write barrier đánh dấu bẩn khi có tham chiếu old generation trỏ vào young generation.`,
+  code: `// Khi ghi một tham chiếu từ old generation vào young generation,
+// write barrier đánh dấu ___ tương ứng là bẩn (dirty)
+// để minor GC chỉ cần quét phần đó thay vì quét cả old generation.`,
+  blanks: [['card', 'card table']],
+  explain: `**Đáp án: card** (card table). HotSpot dùng **card table** chia heap thành các card 512 byte, mỗi card một byte trạng thái; khi có tham chiếu old → young, write barrier đánh dấu card chứa tham chiếu là bẩn. Minor GC chỉ quét các card bẩn đó thay vì quét toàn bộ old generation. G1 còn dùng remembered set riêng cho từng region.
+
+Vì sao đáp án khác sai:
+- Không phải **region**: region là lát cắt heap của G1, còn cấu trúc đánh dấu tham chiếu chéo thế hệ ở mức chi tiết này là card/card table.
+- Không phải **TLAB**: TLAB là vùng cấp phát theo thread trong Eden.
+- Không phải **bit mark**: mark bit dùng cho pha mark để biết object sống, không phải để đánh dấu vùng có tham chiếu old → young.`
+},
+{
+  id: 'step-jvm-007',
+  lesson: 'lesson-jvm-002',
+  heading: 'Pha sweep: trả object chết về tự do',
+  type: 'order',
+  prompt: `Sắp xếp các bước của mark-compact, một biến thể sweep có dồn bộ nhớ.`,
+  lines: [
+    'Pha mark: đánh dấu mọi object reachable từ GC root',
+    'Tính địa chỉ mới cho từng object sống, dồn chúng về một đầu heap',
+    'Cập nhật mọi tham chiếu đang trỏ tới object vừa bị di chuyển',
+    'Cấp phát object mới bằng bump-pointer trên vùng liền mạch còn trống'
+  ],
+  explain: `**Thứ tự đúng:** phải mark trước để biết object nào còn sống; chỉ object sống mới được dọn chỗ và tính địa chỉ mới; sau khi dời phải cập nhật mọi con trỏ trỏ tới địa chỉ cũ; cuối cùng vùng trống phía sau trở thành một khối liền mạch để cấp phát bằng bump-pointer.
+
+Vì sao thứ tự khác sai:
+- Cập nhật tham chiếu trước khi biết địa chỉ mới thì không có giá trị nào để ghi.
+- Cấp phát bump-pointer trước khi compaction sẽ ghi đè lên object sống chưa được dời.
+- Dời object trước khi mark thì không biết object nào là rác để bỏ lại.`
+},
+{
+  id: 'step-jvm-008',
+  lesson: 'lesson-jvm-002',
+  heading: 'Đọc GC log và tránh tuning mò',
+  type: 'tapline',
+  prompt: `Code service sau gọi System.gc() để "dọn cho sạch". Tìm dòng gây hại trên production.`,
+  code: `class OrderService {
+    private final ProductCache cache = new ProductCache();
+
+    void refreshCache() {
+        cache.reload();
+        System.gc();
+    }
+}`,
+  bad: [6],
+  explain: `**Dòng 6 là lỗi.** {{System.gc()}} kích hoạt full GC (với G1 mặc định là stop-the-world, mark-compact/parallel). Gọi trong luồng nghiệp vụ làm tất cả thread ứng dụng dừng lại, gây latency spike, và không giải quyết nguyên nhân nếu live set lớn hoặc có leak. Cách đúng là bỏ lời gọi này, tìm hiểu vì sao heap đầy (đọc GC log, live set sau full GC, allocation rate) rồi sửa cache/code.
+
+Các dòng khác không sai: khai báo cache và gọi {{reload()}} là nghiệp vụ bình thường. Lưu ý nếu muốn chặn triệt để có thể dùng {{-XX:+DisableExplicitGC}}, nhưng phải cẩn thận vì thư viện dùng {{ByteBuffer.allocateDirect}} (Netty, NIO) có thể dựa vào {{System.gc()}} để giải phóng direct buffer, tắt nó có thể gây {{OutOfMemoryError: Direct buffer memory}}.`
+},
+{
+  id: 'step-jvm-009',
+  lesson: 'lesson-jvm-003',
+  heading: 'Một class đi qua ba chặng',
+  type: 'order',
+  prompt: `Sắp xếp đúng thứ tự các pha khi JVM nạp một class lần đầu.`,
+  lines: [
+    'Loading: classloader đọc bytecode, nạp metadata vào Metaspace',
+    'Verification: kiểm tra bytecode hợp lệ và an toàn cho JVM',
+    'Preparation: cấp phát static field và gán giá trị mặc định (0, false, null)',
+    'Resolution: thay tham chiếu symbolic bằng tham chiếu thật',
+    'Initialization: chạy static field initializer và static block theo thứ tự văn bản'
+  ],
+  explain: `**Thứ tự đúng:** Loading trước (đọc bytecode vào Metaspace), rồi tới Linking gồm Verification → Preparation → Resolution, cuối cùng là Initialization chạy code static. Resolution có thể được JVM làm lười (lúc dùng mới resolve) nhưng trong trình tự ba pha của Linking nó đứng sau Preparation và trước Initialization.
+
+Vì sao thứ tự khác sai:
+- Preparation trước Verification là gán static storage khi bytecode chưa được kiểm tra.
+- Initialization trước Linking là chạy code khi vùng static chưa được cấp và tham chiếu chưa sẵn sàng.
+- Đổi chỗ Resolution và Initialization sẽ chạy {{<clinit>}} trước khi các tham chiếu symbolic được thay bằng tham chiếu thật.`
+},
+{
+  id: 'step-jvm-010',
+  lesson: 'lesson-jvm-003',
+  heading: 'Khi nào class được khởi tạo?',
+  type: 'predict',
+  prompt: `Parent khai báo static field X và static block in P; Child kế thừa Parent và có static block in C. Đoán output khi đọc Child.X.`,
+  code: `public class Main {
+  static class Parent {
+    static int X = 1;
+    static { System.out.println("P"); }
+  }
+  static class Child extends Parent {
+    static { System.out.println("C"); }
+  }
+  public static void main(String[] args) {
+    System.out.println(Child.X);
+  }
+}`,
+  options: ['P rồi 1', 'P rồi C rồi 1', '1 rồi P', 'Chỉ in 1'],
+  answer: 0,
+  explain: `**Đáp án đúng: P rồi 1.** {{X}} được **khai báo ở Parent**, nên đọc {{Child.X}} là active use trên class khai báo field là Parent: JVM khởi tạo Parent (chạy static block in P, gán X = 1) rồi mới đọc được giá trị 1. Child không bị khởi tạo vì không có active use nào trên chính Child.
+
+Vì sao phương án khác sai:
+- **P rồi C rồi 1**: tưởng đọc qua tên Child sẽ khởi tạo Child; thực tế field nguyên thủy không phải constant variable nên chỉ Parent được init, Child không chạy static block.
+- **1 rồi P**: static initializer của Parent phải chạy xong trước khi đọc field, nên P không thể in sau 1.
+- **Chỉ in 1**: X không phải constant variable nên đọc nó là active use, chắc chắn Parent phải được khởi tạo và in P.`
+},
+{
+  id: 'step-jvm-011',
+  lesson: 'lesson-jvm-003',
+  heading: 'Singleton: holder idiom và những cách sai',
+  type: 'blank',
+  prompt: `Điền từ khoá còn thiếu trong double-checked locking để object được publish an toàn giữa các thread.`,
+  code: `class Repo {
+    private static ___ Repo instance;
+
+    static Repo get() {
+        if (instance == null) {
+            synchronized (Repo.class) {
+                if (instance == null) {
+                    instance = new Repo();
+                }
+            }
+        }
+        return instance;
+    }
+}`,
+  blanks: [['volatile']],
+  explain: `**Đáp án: volatile.** Trong double-checked locking, thiếu {{volatile}} thì thread đọc có thể thấy {{instance != null}} trước khi constructor ghi xong các field của object (do reordering và cache cục bộ). Từ khóa {{volatile}} tạo quan hệ happens-before giữa lần ghi trong synchronized và lần đọc ngoài synchronized, nên object được publish đầy đủ.
+
+Vì sao đáp án khác sai:
+- **final** không dùng được cho field gán muộn và không giải quyết việc publish qua tham chiếu static.
+- **synchronized** không phải modifier hợp lệ cho field.
+- **static** đã có sẵn trong khai báo và không liên quan visibility giữa các thread. Cách gọn hơn là dùng holder idiom để không phải viết double-checked locking.`
+},
+{
+  id: 'step-jvm-012',
+  lesson: 'lesson-jvm-003',
+  heading: 'Classloader leak: kẻ giết Metaspace',
+  type: 'tapline',
+  prompt: `Một thư viện dùng chung giữ Class của webapp để làm registry. Tìm dòng gây classloader leak khi redeploy.`,
+  code: `class PluginRegistry {
+    private static final List<Class<?>> PLUGINS = new ArrayList<>();
+
+    static void register(Class<?> pluginClass) {
+        PLUGINS.add(pluginClass);
+    }
+}`,
+  bad: [5],
+  explain: `**Dòng 5 là lỗi.** {{Class<?>}} object giữ tham chiếu tới classloader đã nạp nó, và classloader giữ toàn bộ metadata class trong Metaspace. Thêm Class của webapp vào collection static của class dùng chung (do classloader cha nạp) khiến webapp classloader luôn reachable; khi redeploy nó không unload được, mỗi bản mới cộng thêm Metaspace tới khi {{OutOfMemoryError: Metaspace}}.
+
+Cách sửa: có cơ chế unregister/clear khi shutdown webapp ({{ServletContextListener.contextDestroyed}}), hoặc lưu weak reference tới Class/classloader. Các dòng khác không phải gốc lỗi: khai báo list static là bình thường nếu nội dung được dọn đúng vòng đời; method register đúng cú pháp.`
+},
+{
+  id: 'step-jvm-013',
+  lesson: 'lesson-jvm-004',
+  heading: 'Năm mẫu leak gặp nhiều nhất trên production',
+  type: 'predict',
+  prompt: `Key của HashSet bị sửa field tham gia hashCode sau khi add. Đoán kết quả in ra.`,
+  code: `import java.util.*;
+public class Main {
+  static class Key {
+    int id;
+    Key(int id) { this.id = id; }
+    public int hashCode() { return id; }
+    public boolean equals(Object o) { return o instanceof Key k && k.id == id; }
+  }
+  public static void main(String[] args) {
+    Set<Key> set = new HashSet<>();
+    Key k = new Key(1);
+    set.add(k);
+    k.id = 2;
+    set.remove(k);
+    System.out.println(set.size());
+  }
+}`,
+  options: ['0', '2', 'null', '1'],
+  answer: 3,
+  explain: `**Đáp án đúng: 1.** Khi {{add(k)}}, key nằm ở bucket ứng với hash 1. Sau đó {{k.id = 2}} làm {{hashCode()}} đổi thành 2 nhưng entry vẫn nằm ở bucket cũ. {{remove(k)}} tìm ở bucket 2 nên không thấy, entry bị kẹt lại và {{size()}} vẫn bằng 1. Đây là lý do key của HashMap/HashSet phải immutable.
+
+Vì sao phương án khác sai:
+- **0**: giả định remove tìm đúng entry, nhưng hashCode đã đổi nên remove trượt.
+- **2**: không có phần tử nào được add thêm, nên không thể có 2 phần tử.
+- **null**: {{size()}} trả về kiểu int nguyên thủy, không bao giờ null.`
+},
+{
+  id: 'step-jvm-014',
+  lesson: 'lesson-jvm-004',
+  heading: 'Quy trình tìm leak trên môi trường thật',
+  type: 'order',
+  prompt: `Sắp xếp các bước điều tra memory leak trên production theo đúng trình tự.`,
+  lines: [
+    'Xác nhận live set sau GC tăng đều qua nhiều giờ hoặc nhiều ngày',
+    'So sánh class histogram hai thời điểm bằng jcmd GC.class_histogram',
+    'Rút pod khỏi load balancer rồi lấy heap dump bằng jcmd GC.heap_dump',
+    'Mở file hprof trong Eclipse MAT, xem dominator tree sắp theo retained size',
+    'Đọc Path to GC Roots để tìm field static hoặc ThreadLocal đang giữ object'
+  ],
+  explain: `**Thứ tự đúng:** xác nhận leak bằng live set trước; khi đã chắc là leak thì so histogram để thấy class nào tăng tuyến tính; sau đó lấy heap dump trên pod đã rút khỏi load balancer (vì dump gây stop-the-world và file lớn); phân tích bằng MAT theo retained size; cuối cùng đọc Path to GC Roots để chỉ ra dòng code giữ object.
+
+Vì sao thứ tự khác sai:
+- Lấy heap dump ngay khi chưa xác nhận leak tốn thời gian, gây STW và cần nhiều dung lượng đĩa một cách không cần thiết.
+- Mở MAT trước khi có heap dump là không có dữ liệu để phân tích.
+- Đọc Path to GC Roots trước khi xem dominator tree dễ nhìn vào object nhỏ không phải nguyên nhân chính; retained size giúp khoanh vùng trước.`
+},
+{
+  id: 'step-jvm-015',
+  lesson: 'lesson-jvm-004',
+  heading: 'Triệu chứng: đáy của heap đi lên',
+  type: 'blank',
+  prompt: `Điền tham số lệnh jcmd để ghi heap dump của tiến trình 1234 ra file.`,
+  code: `# Lấy heap dump của tiến trình 1234 ra /dumps/app.hprof
+jcmd 1234 ___ /dumps/app.hprof`,
+  blanks: [['GC.heap_dump']],
+  explain: `**Đáp án: GC.heap_dump.** Cú pháp là {{jcmd <pid> GC.heap_dump <file>}}. Lệnh này gây stop-the-world và file .hprof lớn gần bằng heap đang dùng, nên lấy trên pod đã rút khỏi load balancer, ghi vào volume đủ chỗ.
+
+Vì sao đáp án khác sai:
+- {{GC.class_histogram}} chỉ in thống kê số instance theo class, không tạo file heap dump để phân tích trong MAT.
+- {{Thread.print}} là thread dump, chỉ có stack của thread chứ không có object và tham chiếu.
+- {{VM.native_memory}} là NMT, chỉ báo bộ nhớ native theo vùng, không có nội dung heap.`
+},
+{
+  id: 'step-jvm-016',
+  lesson: 'lesson-jvm-004',
+  heading: 'Năm mẫu leak gặp nhiều nhất trên production',
+  type: 'tapline',
+  prompt: `Service đăng ký listener vào event bus singleton nhưng không gỡ. Tìm dòng gây leak.`,
+  code: `class OrderService {
+    private final EventBus bus;
+    private final byte[] cacheBuffer = new byte[10_000_000];
+
+    OrderService(EventBus bus) {
+        this.bus = bus;
+        bus.subscribe("ORDER_DONE", this::onDone);
+    }
+
+    void onDone(Event e) {
+    }
+}`,
+  bad: [7],
+  explain: `**Dòng 7 là lỗi.** Event bus sống lâu (singleton/static) giữ danh sách listener bằng strong reference. Lambda {{this::onDone}} bắt ngầm {{this}} của {{OrderService}}, nên bus giữ cả service và mọi field của nó, kể cả mảng {{cacheBuffer}} 10 MB, dù service đã hết vòng đời. Mỗi request tạo handler mới sẽ cộng dồn vô hạn. Cách sửa: {{subscribe}} trả về một handle (có {{close()}}), lưu lại và gọi {{unsubscribe}}/{{close}} khi service shutdown, hoặc dùng try-with-resources.
+
+Các dòng khác không phải nguyên nhân: cấp phát buffer là bình thường, gán {{this.bus = bus}} là bình thường; lỗi nằm ở việc đăng ký mà không có bước huỷ tương ứng.`
+},
+{
+  id: 'step-jvm-017',
+  lesson: 'lesson-jvm-005',
+  heading: 'Lập ngân sách bộ nhớ cho Pod',
+  type: 'predict',
+  prompt: `Pod limit 2048 MB, phần ngoài heap chiếm 205 + 200 + 128 + 192 + 240 MB theo tính toán trong code. Đoán dòng in ra.`,
+  code: `public class Main {
+  public static void main(String[] args) {
+    long limit = 2048;
+    long outside = 205 + 200 + 128 + 192 + 240;
+    long heap = limit - outside;
+    System.out.println(heap + " MB, " + Math.round(heap * 1000.0 / limit) / 10.0 + "%");
+  }
+}`,
+  options: ['1083 MB, 43.2%', '760 MB, 37.1%', '2048 MB, 100.0%', '1083 MB, 52.9%'],
+  answer: 3,
+  explain: `**Đáp án đúng: 1083 MB, 52.9%.** Phần ngoài heap gồm headroom 205 + thread stack 200 + direct buffer 128 + metaspace 192 + code cache 240 = 965 MB. Heap còn lại 2048 - 965 = 1083 MB, chiếm 1083 / 2048 = 52.88% ≈ 52.9% limit.
+
+Vì sao phương án khác sai:
+- **1083 MB, 43.2%**: con số MB đúng nhưng phần trăm tính sai; 43.2% tương ứng khoảng 885 MB, không phải 1083 MB.
+- **760 MB, 37.1%**: bỏ sót hoặc cộng sai các vùng ngoài heap; heap không thể là 760 nếu trừ đúng 965 MB từ 2048 MB.
+- **2048 MB, 100.0%**: dành toàn bộ limit cho heap, bỏ qua phần ngoài heap, chắc chắn dẫn tới OOMKilled.`
+},
+{
+  id: 'step-jvm-018',
+  lesson: 'lesson-jvm-005',
+  heading: 'JVM nhìn thấy container thế nào',
+  type: 'blank',
+  prompt: `Điền tên flag để heap tối đa bằng 70% memory limit của container.`,
+  code: `# Trong container, đặt heap tối đa = 70% memory limit
+java -XX:___=70 -jar app.jar`,
+  blanks: [['MaxRAMPercentage']],
+  explain: `**Đáp án: MaxRAMPercentage.** Từ JDK 10 (backport về 8u191), {{-XX:+UseContainerSupport}} bật mặc định và JVM đọc memory limit từ cgroup. {{-XX:MaxRAMPercentage=70}} đặt heap tối đa bằng 70% limit đó; đổi limit của pod không cần sửa flag.
+
+Vì sao đáp án khác sai:
+- {{InitialRAMPercentage}} là kích thước heap ban đầu (tương đương {{-Xms}} theo phần trăm), không phải mức tối đa.
+- {{MinRAMPercentage}} không phải heap tối thiểu; nó chỉ được dùng khi bộ nhớ rất nhỏ (khoảng dưới 250 MB), nhiều người hiểu nhầm nên đặt sai.
+- Nếu đặt cả {{-Xmx}} thì {{-Xmx}} thắng và giá trị phần trăm bị bỏ qua, nên dùng một kiểu thống nhất.`
+},
+{
+  id: 'step-jvm-019',
+  lesson: 'lesson-jvm-005',
+  heading: 'Hai kiểu "hết bộ nhớ" khác nhau hoàn toàn',
+  type: 'order',
+  prompt: `Sắp xếp chuỗi sự kiện khi một pod Java bị kernel giết vì OOMKilled.`,
+  lines: [
+    'Tổng bộ nhớ tiến trình Java (heap cộng phần ngoài heap) vượt memory limit của cgroup',
+    'Kernel Linux chỉ đếm RSS thật của container, không biết gì về tham số -Xmx',
+    'Kernel gửi SIGKILL, tiến trình thoát với exit code 137',
+    'Kubernetes ghi Reason: OOMKilled; không có stack trace, shutdown hook hay heap dump'
+  ],
+  explain: `**Thứ tự đúng:** phần bộ nhớ thật của tiến trình (heap + metaspace + thread stack + direct buffer + cấu trúc GC) vượt limit cgroup; kernel đếm RSS và không hiểu {{-Xmx}}; kernel gửi SIGKILL nên tiến trình chết ngay, exit code 137; Kubernetes ghi OOMKilled và không có log Java hay heap dump vì không có cơ hội chạy shutdown hook.
+
+Vì sao thứ tự khác sai:
+- Đặt **kernel gửi SIGKILL** trước khi vượt limit là không có lý do giết.
+- Đặt **Kubernetes ghi OOMKilled** trước khi kernel giết là ngược: Kubernetes chỉ đọc lại lý do từ kernel/runtime.
+- Nói kernel biết {{-Xmx}} là sai bản chất: {{-Xmx}} chỉ là giới hạn nội bộ JVM, còn kernel chỉ thấy trang RAM thật (RSS).`
+},
+{
+  id: 'step-jvm-020',
+  lesson: 'lesson-jvm-005',
+  heading: 'Bộ nhớ của một tiến trình Java gồm những gì',
+  type: 'tapline',
+  prompt: `Pod có memory limit 2 GiB, 200 thread, direct buffer 128 MB. Tìm dòng cấu hình heap nguy hiểm.`,
+  code: `#!/bin/sh
+# Pod memory limit: 2 GiB
+java -Xmx1800m -jar app.jar`,
+  bad: [3],
+  explain: `**Dòng 3 là lỗi.** {{-Xmx1800m}} chiếm gần hết 2 GiB limit (2048 MB), chỉ còn khoảng 248 MB cho metaspace (thường 100-250 MB), thread stack (200 thread ~200 MB), direct buffer 128 MB, code cache và cấu trúc GC. Tổng RSS vượt limit cgroup nên kernel gửi SIGKILL, tiến trình thoát exit code 137, {{kubectl describe pod}} ghi OOMKilled và **không có log Java, không heap dump**.
+
+Cách sửa: đặt heap khoảng 55-70% limit bằng {{-XX:MaxRAMPercentage}} hoặc tính ngân sách như ví dụ, đồng thời đặt trần {{-XX:MaxMetaspaceSize}}, {{-XX:MaxDirectMemorySize}} và giới hạn kích thước thread pool. Hai dòng còn lại là shebang và chú thích, không phải nguyên nhân.`
+},
+{
+  id: 'step-jvm-021',
+  lesson: 'lesson-jvm-006',
+  heading: 'Throughput và p99: hai con số phải tính, không đoán',
+  type: 'predict',
+  prompt: `6 giá trị pause (ms). Đoán p99 (nearest-rank) và p50 (trung vị) in ra.`,
+  code: `import java.util.*;
+public class Main {
+  public static void main(String[] args) {
+    int[] pauses = {70, 20, 100, 5, 8, 6};
+    int[] sorted = pauses.clone();
+    Arrays.sort(sorted);
+    int k99 = (int) Math.ceil(0.99 * sorted.length);
+    int k50 = (int) Math.ceil(0.50 * sorted.length);
+    System.out.println(sorted[k99 - 1] + " va " + sorted[k50 - 1]);
+  }
+}`,
+  options: ['100 va 8', '100 va 20', '34 va 8', '70 va 8'],
+  answer: 0,
+  explain: `**Đáp án đúng: 100 va 8.** Sắp xếp tăng dần được [5, 6, 8, 20, 70, 100]. Nearest-rank cho p99: k = ceil(0.99 × 6) = ceil(5.94) = 6, lấy phần tử thứ 6 là 100 ms. p50: k = ceil(0.50 × 6) = 3, lấy phần tử thứ 3 là 8 ms.
+
+Vì sao phương án khác sai:
+- **100 va 20**: 20 là phần tử thứ 4, tương ứng p67 chứ không phải p50; trung vị của 6 số là trung bình hai số giữa (8 + 20) / 2 = 14 nếu nội suy, còn theo nearest-rank thì chọn phần tử thứ 3 là 8.
+- **34 va 8**: 34 là trung bình cộng (209 / 6 ≈ 34.8), không phải p99; trung bình bị kéo bởi một pause 100 ms và che mất đuôi đáng lo.
+- **70 va 8**: 70 là phần tử thứ 5, tương ứng p83; p99 phải là giá trị lớn nhất khi chỉ có 6 mẫu vì k = 6.`
+},
+{
+  id: 'step-jvm-022',
+  lesson: 'lesson-jvm-006',
+  heading: 'Bật GC log trên JDK 17: unified logging',
+  type: 'blank',
+  prompt: `Điền selector để bật mọi tag bắt đầu bằng gc và in kèm decoration.`,
+  code: `java -Xlog:___:file=/var/log/jvm/gc.log:time,uptime,level,tags:filecount=5,filesize=20m -jar app.jar`,
+  blanks: [['gc*']],
+  explain: `**Đáp án: gc*.** Trong unified logging từ JDK 9, {{gc*}} khớp mọi tag bắt đầu bằng gc: {{gc}}, {{gc+heap}}, {{gc+phases}}, {{gc+age}}... Phần sau dấu hai chấm là decoration {{time,uptime,level,tags}}; {{filecount=5,filesize=20m}} cho JVM tự xoay vòng 5 file, mỗi file 20 MB.
+
+Vì sao đáp án khác sai:
+- **gc** chỉ bật đúng tag {{gc}}, thiếu log chi tiết của các tag con như heap, phases, age.
+- **gc+heap** chỉ bật một tag con về heap, bỏ mất các tag còn lại.
+- Cú pháp kiểu {{-XX:+PrintGCDetails}} hoặc {{-verbose:gc}} là cờ cũ trước JDK 9, không phải selector của {{-Xlog}}.`
+},
+{
+  id: 'step-jvm-023',
+  lesson: 'lesson-jvm-006',
+  heading: 'Từ con số tới quyết định',
+  type: 'order',
+  prompt: `Sắp xếp các bước suy luận từ GC log tới kết luận có memory leak.`,
+  lines: [
+    'Đọc dòng Pause Full thứ nhất: 700M->650M(1024M)',
+    'Chờ tới lần Pause Full sau: 760M->710M(1024M)',
+    'Thấy live set sau Full GC tăng từ 650M lên 710M',
+    'Kết luận object sống tăng đều: nghi memory leak, lấy heap dump và phân tích MAT',
+    'Không chỉ tăng -Xmx vì tăng heap chỉ dời ngày bị OOMKilled/OOM'
+  ],
+  explain: `**Thứ tự đúng:** ghi nhận live set sau một lần Pause Full; so với lần Pause Full kế tiếp; nhận ra live set tăng bậc thang (650M lên 710M) trên cùng heap 1024M; từ đó kết luận có object sống tăng đều tức là leak, cần heap dump và MAT; cuối cùng nhắc rằng tăng {{-Xmx}} chỉ hoãn ngày OOM chứ không sửa leak.
+
+Vì sao thứ tự khác sai:
+- Kết luận leak từ **một** lần Full GC là không đủ; phải so nhiều lần trên cùng cấu hình.
+- Lấy live set từ Young GC là sai vì Young GC không quét old generation; số sau mũi tên của Young pause không phải live set đầy đủ.
+- Tăng heap trước khi tìm nguyên nhân là tuning mò, chỉ kéo dài thời gian tới khi OOM.`
+},
+{
+  id: 'step-jvm-024',
+  lesson: 'lesson-jvm-006',
+  heading: 'Ba lỗi hay gặp khi đọc log',
+  type: 'tapline',
+  prompt: `Đoạn code đếm số pause stop-the-world trong 3 dòng log. Tìm dòng logic sai.`,
+  code: `String[] lines = {
+  "GC(7) Pause Young (Normal) (G1 Evacuation Pause) 512M->128M(1024M) 8.123ms",
+  "GC(8) Concurrent Mark Cycle 1500M->1100M(2048M) 45.2ms",
+  "GC(9) Pause Full (G1 Compaction Pause) 900M->850M(1024M) 1200ms"
+};
+int pauseCount = 0;
+for (String line : lines) {
+  if (line.contains("GC(")) pauseCount++;
+}
+System.out.println(pauseCount);`,
+  bad: [8],
+  explain: `**Dòng 8 là lỗi.** Điều kiện chỉ kiểm tra {{contains("GC(")}} nên đếm cả dòng {{GC(8) Concurrent Mark Cycle}}, trong khi dòng này chạy song song với ứng dụng và **không phải** pause stop-the-world. Kết quả code in ra 3 trong khi số pause thật là 2 (Pause Young và Pause Full). Phải lọc thêm chữ {{Pause}} (và các dòng Pause Remark/Cleanup mới là pause ngắn của chu trình mark).
+
+Các dòng khác không sai: khai báo mảng, biến đếm, vòng lặp và println đúng cú pháp. Nhớ phân biệt: **Concurrent Mark Cycle** không phải pause; **Pause Full**, **Pause Young**, **Pause Remark**, **Pause Cleanup** mới dừng thế giới.`
+},
+{
+  id: 'step-jvm-025',
+  lesson: 'lesson-jvm-007',
+  heading: 'Deadlock là một chu trình trong đồ thị chờ',
+  type: 'predict',
+  prompt: `Map waitFor mô tả mỗi thread đang chờ thread nào (out-degree bằng 1). Đoán giá trị in ra sau vòng while dò chu trình.`,
+  code: `import java.util.*;
+public class Main {
+  public static void main(String[] args) {
+    Map<String, String> waitFor = new HashMap<>();
+    waitFor.put("T1", "T2");
+    waitFor.put("T2", "T3");
+    waitFor.put("T3", "T1");
+    String cur = "T1";
+    Set<String> seen = new HashSet<>();
+    while (cur != null && seen.add(cur)) cur = waitFor.get(cur);
+    System.out.println(cur);
+  }
+}`,
+  options: ['null', 'T3', 'T1', 'T2'],
+  answer: 2,
+  explain: `**Đáp án đúng: T1.** Vòng lặp đi T1 → T2 → T3 → T1. Lần thứ tư {{seen.add("T1")}} trả về false nên vòng dừng lại với {{cur}} đang là T1, đó chính là nút chu trình quay về.
+
+Vì sao phương án khác sai:
+- **null**: nghĩ rằng chưa gặp thread nào chờ vô hạn, nhưng đồ thị có chu trình T1 → T2 → T3 → T1 nên không bao giờ chạm null.
+- **T3**: sẽ là kết quả nếu chỉ in nút trước khi quay lại T1 hoặc nếu đi ngược chiều; ở đây bước cuối cùng gán {{cur}} thành T1 trước khi phép add fail.
+- **T2**: tương tự, không phải nút đầu tiên bị lặp lại theo chiều chờ.`
+},
+{
+  id: 'step-jvm-026',
+  lesson: 'lesson-jvm-007',
+  heading: 'Bốn trạng thái hay gặp và bẫy RUNNABLE',
+  type: 'blank',
+  prompt: `Thread thứ hai gọi method synchronized khi thread thứ nhất đang giữ monitor. Điền trạng thái java.lang.Thread.State của thread thứ hai trong thread dump.`,
+  code: `class Counter {
+    private int value;
+
+    synchronized void inc() {
+        value++;
+    }
+}
+
+// Thread T1 đang chạy trong inc(), thread T2 vừa gọi inc()
+// Trạng thái của T2 trong thread dump: java.lang.Thread.State: ___`,
+  blanks: [['BLOCKED']],
+  explain: `**Đáp án: BLOCKED.** Khi T2 muốn vào {{synchronized}} nhưng monitor đang do T1 giữ, JVM đặt T2 vào trạng thái {{BLOCKED (on object monitor)}}; trong dump sẽ có thêm dòng {{- waiting to lock <0x...>}}.
+
+Vì sao đáp án khác sai:
+- **WAITING**: dùng cho {{wait()}}, {{join()}}, {{park()}} không timeout; ở đó thread đã nhả monitor (với {{wait}}) và chờ được đánh thức, không phải chờ giành monitor.
+- **TIMED_WAITING**: dùng cho {{sleep(t)}}, {{wait(t)}}, {{tryLock(t)}} có timeout.
+- **RUNNABLE**: trạng thái "đang chạy hoặc chờ tài nguyên ở tầng OS" như socket read; không phải trạng thái chờ monitor bị giữ.`
+},
+{
+  id: 'step-jvm-027',
+  lesson: 'lesson-jvm-007',
+  heading: 'Giải phẫu một entry',
+  type: 'order',
+  prompt: `Sắp xếp các bước đọc một entry BLOCKED trong thread dump để tìm thread đang giữ khoá.`,
+  lines: [
+    'Đọc dòng java.lang.Thread.State để xác nhận trạng thái chuẩn là BLOCKED',
+    'Ghi lại địa chỉ monitor ở dòng waiting to lock (dạng 0x...)',
+    'Tìm trong dump entry của thread đang có dòng locked đúng địa chỉ monitor đó',
+    'Đọc stack của thread giữ khoá để xem nó đang làm gì, ví dụ RUNNABLE trong socketRead0'
+  ],
+  explain: `**Thứ tự đúng:** trạng thái chuẩn nằm ở dòng {{java.lang.Thread.State}}; dòng {{waiting to lock <0x...>}} cho biết thread đang chờ monitor nào; sau đó tìm thread có {{locked <0x...>}} cùng địa chỉ (owner); cuối cùng đọc stack của owner để biết nó đang giữ khoá làm gì, rất thường gặp là chờ I/O trong {{socketRead0}}.
+
+Vì sao thứ tự khác sai:
+- Đọc stack của owner trước khi biết địa chỉ monitor thì không xác định được owner nào.
+- Dựa vào dòng mô tả {{waiting for lock condition}} thay cho State chuẩn dễ đoán sai trạng thái.
+- Chỉ xem thread bị chặn mà bỏ qua owner thì không biết vì sao khoá lâu được giữ.`
+},
+{
+  id: 'step-jvm-028',
+  lesson: 'lesson-jvm-007',
+  heading: 'Quy trình năm bước khi hệ thống chậm',
+  type: 'tapline',
+  prompt: `API chậm, CPU thấp, nhiều thread BLOCKED. Tìm dòng giữ khoá xuyên I/O gây kẹt cả pool.`,
+  code: `class AccountService {
+    private final AccountRepo repo;
+
+    synchronized void transfer(String from, String to, long amount) {
+        repo.callRemoteApi(from, to, amount);
+    }
+}`,
+  bad: [4],
+  explain: `**Dòng 4 là lỗi.** Đặt {{synchronized}} lên cả method khiến monitor của {{AccountService}} bị giữ suốt lần gọi HTTP/DB. Thread đầu tiên giữ khoá và đứng trong {{socketRead}} (vẫn hiện RUNNABLE), còn hàng trăm thread khác xếp hàng BLOCKED chờ monitor. Nhìn dump rất giống deadlock nhưng JVM không in "Found one Java-level deadlock" vì đây không phải chu trình, chỉ là một owner chậm giữ khoá quá lâu.
+
+Cách sửa: không gọi I/O trong {{synchronized}}; chỉ khoá phần cập nhật state trong bộ nhớ, hoặc dùng {{tryLock(timeout)}} để có đường rút. Các dòng khác hợp lệ: khai báo repo và gọi remote API ngoài khoá là bình thường.`
+},
+{
+  id: 'step-jvm-029',
+  lesson: 'lesson-jvm-008',
+  heading: '3) Cấu trúc bên trong Young generation: Eden + 2 Survivor',
+  type: 'blank',
+  prompt: `Điền tên vùng đệm cấp phát riêng cho mỗi thread trong Eden (viết tắt hoặc tên đầy đủ).`,
+  code: `// Mỗi thread có một mảnh riêng trong Eden gọi là ___ (Thread-Local Allocation Buffer)
+// để cấp phát object bằng bump-the-pointer mà không tranh chấp với thread khác.
+// Vùng này giúp cấp phát trong Eden gần như miễn phí.`,
+  blanks: [['TLAB', 'Thread-Local Allocation Buffer']],
+  explain: `**Đáp án: TLAB** (Thread-Local Allocation Buffer). Mỗi thread được cấp một mảnh nhỏ trong Eden; thread tự tăng con trỏ trong mảnh của mình nên không phải đồng bộ với thread khác. Khi mảnh đầy, thread xin mảnh mới hoặc đi vào slow path.
+
+Vì sao đáp án khác sai:
+- **S0/S1** là hai vùng Survivor dùng để copy object sống qua minor GC, không phải vùng cấp phát riêng theo thread.
+- **Metaspace** chứa metadata class ở bộ nhớ native, không nằm trong Eden.
+- **Old generation** chứa object sống lâu, là vùng đích của promotion chứ không phải nơi cấp phát object mới.`
+},
+{
+  id: 'step-jvm-030',
+  lesson: 'lesson-jvm-008',
+  heading: '5) Promotion (thăng hạng) sang Old generation: khi nào?',
+  type: 'predict',
+  prompt: `Object sống sót qua các minor GC, ngưỡng MaxTenuringThreshold là 3. Đoán dòng promote in ra khi điều kiện là age > threshold sau khi tăng tuổi.`,
+  code: `public class Main {
+  public static void main(String[] args) {
+    int age = 0;
+    int threshold = 3;
+    for (int gc = 1; gc <= 5; gc++) {
+      age++;
+      if (age > threshold) {
+        System.out.println("promote ở lần GC " + gc + ", age=" + age);
+        break;
+      }
+    }
+  }
+}`,
+  options: ['promote ở lần GC 3, age=3', 'promote ở lần GC 4, age=4', 'promote ở lần GC 5, age=5', 'không bao giờ promote'],
+  answer: 1,
+  explain: `**Đáp án đúng: promote ở lần GC 4, age=4.** Tuổi bắt đầu 0; sau GC 1 age=1 (1 > 3 sai); sau GC 2 age=2; sau GC 3 age=3 (3 > 3 vẫn sai); sau GC 4 age=4 (4 > 3 đúng) nên promote ở lần thứ 4.
+
+Vì sao phương án khác sai:
+- **lần GC 3, age=3**: nhầm điều kiện {{>=}} với {{>}}; với ngưỡng 3 thì tuổi 3 chưa vượt ngưỡng.
+- **lần GC 5, age=5**: lùi thêm một nhịp nữa sau khi đã vượt, không khớp vòng lặp dừng sớm bằng break.
+- **không bao giờ promote**: tuổi tăng tới 4 ở lần GC 4 nên điều kiện chắc chắn đúng.`
+},
+{
+  id: 'step-jvm-031',
+  lesson: 'lesson-jvm-008',
+  heading: '7) Vì sao copy lại tốt (và đánh đổi gì)?',
+  type: 'order',
+  prompt: `Sắp xếp các bước khi collector copy object sống sang vùng đích và cập nhật tham chiếu.`,
+  lines: [
+    'Chỉ duyệt các object còn sống, bỏ qua hoàn toàn object chết',
+    'Copy object sống sang vùng đích liền nhau nên không để lại lỗ hổng phân mảnh',
+    'Ghi forwarding pointer ở bản cũ để tham chiếu cũ tìm được địa chỉ mới',
+    'Cập nhật mọi tham chiếu đang trỏ tới object đã bị di chuyển'
+  ],
+  explain: `**Thứ tự đúng:** copy collector chỉ đụng tới object sống; chúng được dồn liền nhau vào vùng đích nên không có phân mảnh; bản cũ cần forwarding pointer để khi gặp tham chiếu cũ biết object đã dời đi đâu; cuối cùng mọi tham chiếu phải được cập nhật sang địa chỉ mới.
+
+Vì sao thứ tự khác sai:
+- Cập nhật tham chiếu trước khi copy và ghi forwarding pointer thì chưa có địa chỉ mới để trỏ tới.
+- Dồn liền nhau trước khi biết object nào sống thì sẽ copy cả object chết, mất lợi thế chỉ chạm object sống.
+- Đánh đổi của copy là cần vùng đích trống và công cập nhật/forwarding pointer; nếu bỏ bước forwarding thì tham chiếu cũ sẽ trỏ vào vùng đã bị coi là rỗng.`
+},
+{
+  id: 'step-jvm-032',
+  lesson: 'lesson-jvm-008',
+  heading: '8) Lỗi hay gặp / dấu hiệu trên production',
+  type: 'blank',
+  prompt: `Đọc hai dòng GC log trên cùng heap 2 GB và điền kết luận (hai từ tiếng Anh).`,
+  code: `// GC log: Pause Full 1.2G->1.0G(2G), lan sau Pause Full 1.5G->1.3G(2G)
+// Live set sau moi lan don sach tang deu tren cung heap 2 GB.
+// Ket luan: day la dau hieu cua ___ chu khong phai chi thieu heap.`,
+  blanks: [['memory leak']],
+  explain: `**Đáp án: memory leak.** Cùng một heap 2 GB nhưng live set sau mỗi lần Full GC tăng từ 1.0G lên 1.3G, tức ngày càng nhiều object sống không chết dù đã dọn sạch. Đó là định nghĩa của memory leak, không phải chỉ thiếu heap. Thiếu heap thuần túy sẽ có live set ổn định nhưng chiếm tỉ lệ cao trên heap; còn leak thì live set tăng đều theo thời gian và tăng heap chỉ dời ngày OOM.
+
+Vì sao đáp án khác sai: **out of memory** chỉ là triệu chứng cuối cùng khi heap cạn, không phải kết luận từ độ dốc live set; **premature promotion** làm old đầy nhanh nhưng không làm live set sau Full GC tăng đều qua nhiều lần dọn sạch; **fragmentation** liên quan thiếu khối liền mạch chứ không làm tổng live set tăng.`
+}
 );
