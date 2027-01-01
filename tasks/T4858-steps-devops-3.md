@@ -1,6 +1,6 @@
 # T4858 — Màn chơi thật: steps đợt 3 cho track devops (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-devops.js`
 
@@ -25,3 +25,19 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Đã thêm 18 step vào `js/data/steps-devops.js` (chèn trước dòng `);`, không sửa step nào khác, không sửa lessons-*.js). Mỗi bài 3 step; type: 4 predict (002, 007, 011, 015 — mỗi chỉ số đáp án 0–3 đúng 1), 6 order (001, 004, 009, 010, 013, 016), 4 tapline (005, 012, 014, 018), 4 blank (003, 006, 008, 017).
+
+| Bài | Step | order | predict | tapline | blank |
+|---|---|---|---|---|---|
+| lesson-devops-001 | 001, 002, 003 | 001 | 002 | – | 003 |
+| lesson-devops-002 | 004, 005, 006 | 004 | – | 005 | 006 |
+| lesson-devops-003 | 007, 008, 009 | 009 | 007 | – | 008 |
+| lesson-devops-004 | 010, 011, 012 | 010 | 011 | 012 | – |
+| lesson-devops-005 | 013, 014, 015 | 013 | 015 | 014 | – |
+| lesson-devops-006 | 016, 017, 018 | 016 | – | 018 | 017 |
+
+Kiểm tra: `node --check js/data/steps-devops.js` OK; `node scripts/check-steps.js` → 0 lỗi, không cảnh báo mồ côi/field cho step devops (17 cảnh báo còn lại là của file khác, có trước); `node scripts/check-owned.js tasks/T4858-steps-devops-3.md` → `check-owned: OK`; đếm theo bài = 3/3/3/3/3/3.
+
+Lưu ý: `node scripts/validate.js` hiện lỗi ở file khác ngoài quyền sở hữu (do agent đang làm song song, đã bị modify trong worktree): `quiz-sysadmin.js` qz-sysadmin-066/073/077 answer ngoài 0..3, và `index-related.js`/`search-index.js` đã cũ. Không có lỗi nào trỏ vào `steps-devops.js`; không sửa các file đó theo luật chỉ sửa file mình sở hữu. Chưa commit.
+Reviewed-by: verify-only (code/UI task)
