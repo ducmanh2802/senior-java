@@ -5323,6 +5323,8 @@ window.DATA_INDEX = {
     ["lab-thread-098","thread","synchronized quanh gọi DB làm 200 thread BLOCKED","senior"],
     ["lab-thread-099","thread","Semaphore permit không release trong finally → permit rò rỉ, request WAITING vĩnh viễn trên acquire()","senior"],
     ["lab-thread-100","thread","@Async dùng ThreadPoolTaskExecutor với CallerRunsPolicy: thread Tomcat tự chạy task async chậm, health check treo","senior"],
+    ["lab-thread-101","thread","@Scheduled(fixedRate=60s) job mất 90s làm trễ dần và chặn job khác","senior"],
+    ["lab-thread-102","thread","Log đồng bộ OutputStreamAppender chặn http-nio thread","senior"],
     ["lab-gc-001","gc","Export đối soát cuối ngày: humongous allocation đẩy G1 vào Full GC","senior"],
     ["lab-gc-002","gc","Heap của ví tăng đều mỗi ngày: hai lần class histogram lộ listener không được gỡ","senior"],
     ["lab-gc-003","gc","OutOfMemoryError: Metaspace sau khi thêm rule khuyến mãi bằng Groovy","senior"],

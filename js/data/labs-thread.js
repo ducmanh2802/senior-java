@@ -17641,5 +17641,115 @@ CallerRunsPolicy phù hợp khi task **nhẹ, non-blocking** (ví dụ tăng met
     'Nêu phòng ngừa: quy tắc không CallerRunsPolicy cho task async I/O, giám sát queue/pool/Tomcat active, test tải downstream chậm.'
   ],
   tags: ['async', 'threadpooltaskexecutor', 'callerrunspolicy', 'rejection-policy', 'tomcat', 'caller-thread', 'backpressure', 'abortpolicy']
+},
+  {
+  id: 'lab-thread-101',
+  category: 'thread',
+  title: '@Scheduled(fixedRate=60s) job mất 90s làm trễ dần và chặn job khác',
+  level: 'senior',
+  scenario: `Service order-sync chạy @Scheduled(fixedRate = 60000) mỗi phút để đồng bộ đơn hàng sang ERP. Sau khi ERP chậm hơn, mỗi lần job mất 90s. TaskScheduler mặc định chỉ có 1 thread (scheduling-1), các lần chạy nối tiếp và trễ dần; job khác cùng scheduler (gửi email nhắc thanh toán) cũng bị chặn. Thread dump chỉ thấy scheduling-1 bận. Cần sửa pool size, fixedDelay, ShedLock khi nhiều instance.`,
+  artifacts: [
+    { name: 'jstack.txt', lang: 'text', content: `"scheduling-1" #42 prio=5 os_prio=0 tid=0x00007f1a1c0a8800 nid=0x1b2c runnable [0x00007f1a12345000]
+   java.lang.Thread.State: RUNNABLE
+        at java.net.SocketInputStream.socketRead0(Native Method)
+        at org.springframework.web.client.RestTemplate.doExecute(RestTemplate.java:753)
+        at com.example.ordersync.ErpClient.push(ErpClient.java:41)
+        at com.example.ordersync.OrderSyncJob.run(OrderSyncJob.java:27)
+        at org.springframework.scheduling.support.ScheduledMethodRunnable.run(ScheduledMethodRunnable.java:84)
+        at java.util.concurrent.ScheduledThreadPoolExecutor$ScheduledFutureTask.run(ScheduledThreadPoolExecutor.java:305)
+        at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1149)
+        at java.lang.Thread.run(Thread.java:750)
+
+"scheduling-2" #43 prio=5 os_prio=0 tid=0x00007f1a1c0a9000 nid=0x1b2d waiting on condition [0x00007f1a12346000]
+   java.lang.Thread.State: WAITING (parking)
+        at java.util.concurrent.ScheduledThreadPoolExecutor$DelayedWorkQueue.take(ScheduledThreadPoolExecutor.java:1081)
+
+metrics: scheduler.pool.size=1, scheduler.active=1, scheduler.queued=0, job.duration.ms=90000, job.interval.ms=60000` }
+  ],
+  questions: ['Nguyên nhân gốc là gì? Dẫn chứng từ artifact.', 'Bạn sẽ sửa thế nào, ngắn hạn và dài hạn?'],
+  hints: ['fixedRate lên lịch theo mốc thời gian cố định, không chờ job xong; nếu job chậm hơn interval thì các lần chạy nối tiếp.', 'TaskScheduler mặc định 1 thread, job khác cùng scheduler bị chặn.'],
+  answer: `### Nguyên nhân gốc
+
+@Scheduled(fixedRate = 60000) lên lịch theo **mốc thời gian cố định** (fixed rate), không chờ job trước xong. Job mất 90s > 60s interval → các lần chạy nối tiếp (catch-up backlog). TaskScheduler mặc định chỉ 1 thread (scheduling-1), job khác cùng scheduler (gửi email) bị chặn → trễ toàn hệ thống.
+
+### Dẫn chứng
+
+- jstack: scheduling-1 RUNNABLE tại RestTemplate.doExecute ← ErpClient.push ← OrderSyncJob.run.
+- metrics: scheduler.pool.size=1, job.duration.ms=90000 > job.interval.ms=60000.
+
+### Cách sửa
+
+- Đổi fixedRate → fixedDelay = 60000 (chờ job xong mới đếm interval) nếu không cần đúng mốc.
+- Hoặc tăng pool size: @EnableScheduling + @Bean TaskScheduler với poolSize 4-8.
+- Khi nhiều instance: dùng ShedLock để tránh chạy trùng, đặt lockAtMostFor > max job duration.
+- Cải thiện job: timeout cho ERP call, batch nhỏ hơn, circuit breaker.
+
+### Phòng ngừa
+
+- Giám sát job.duration vs interval, scheduler.active/pool.
+- Test với ERP chậm, verify không backlog.
+- Dùng fixedDelay cho job có side effect nặng.
+
+> Senior tip: fixedRate là "đúng mốc thời gian", fixedDelay là "nghỉ giữa các lần"; chọn sai gây backlog silently.`,
+  rubric: [
+    'Chỉ ra: fixedRate không chờ job xong, job 90s > 60s interval → backlog; scheduler 1 thread chặn job khác.',
+    'Trích artifact: scheduling-1 RUNNABLE tại RestTemplate; metrics pool.size=1, duration 90s > interval 60s.',
+    'Đề xuất: fixedDelay hoặc tăng pool size, ShedLock khi nhiều instance, timeout cho ERP call.',
+    'Nêu phòng ngừa: giám sát duration vs interval, test ERP chậm.'
+  ],
+  tags: ['scheduled', 'fixedrate', 'fixeddelay', 'taskscheduler', 'shedlock', 'backlog']
+},
+  {
+  id: 'lab-thread-102',
+  category: 'thread',
+  title: 'Log đồng bộ OutputStreamAppender chặn http-nio thread',
+  level: 'senior',
+  scenario: `API checkout chậm đột ngột. jstack cho thấy nhiều thread http-nio BLOCKED tại ch.qos.logback.core.OutputStreamAppender.append chờ cùng lock (monitor <0x000000076ab12340>). Nguyên nhân: log level DEBUG ở production + appender đồng bộ ghi file/console, lock contention. Sửa bằng AsyncAppender, giảm log, sampling.`,
+  artifacts: [
+    { name: 'jstack.txt', lang: 'text', content: `"http-nio-8080-exec-12" #35 daemon prio=5 os_prio=0 tid=0x00007f2b3c0a1000 nid=0x1a2b waiting for monitor entry [0x00007f2b12345000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at ch.qos.logback.core.OutputStreamAppender.append(OutputStreamAppender.java:101)
+        - waiting to lock <0x000000076ab12340> (a ch.qos.logback.core.OutputStreamAppender)
+        at com.example.checkout.CheckoutService.process(CheckoutService.java:88)
+
+"http-nio-8080-exec-13" #36 daemon prio=5 os_prio=0 tid=0x00007f2b3c0a1800 nid=0x1a2c waiting for monitor entry [0x00007f2b12346000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at ch.qos.logback.core.OutputStreamAppender.append(OutputStreamAppender.java:101)
+        - waiting to lock <0x000000076ab12340> (a ch.qos.logback.core.OutputStreamAppender)
+
+metrics: log.events.per.sec=12000, log.level=DEBUG, appender.type=OutputStreamAppender(sync), p99.latency.ms=480` }
+  ],
+  questions: ['Nguyên nhân gốc là gì? Dẫn chứng từ artifact.', 'Bạn sẽ sửa thế nào, ngắn hạn và dài hạn?'],
+  hints: ['OutputStreamAppender dùng lock để serialize ghi; nhiều thread cùng log → contention.', 'Log level DEBUG ở production tăng volume.'],
+  answer: `### Nguyên nhân gốc
+
+OutputStreamAppender (Console/File) dùng **một lock** để serialize việc ghi. Khi log volume cao (DEBUG ở production, 12000 events/s) và nhiều http-nio thread cùng log, lock contention → thread BLOCKED → request chậm.
+
+### Dẫn chứng
+
+- jstack: http-nio-8080-exec-12/13 BLOCKED tại OutputStreamAppender.append, waiting to lock <0x000000076ab12340>.
+- metrics: log.events.per.sec=12000, log.level=DEBUG, appender sync, p99 480ms.
+
+### Cách sửa
+
+- Bọc appender bằng AsyncAppender (queue + worker thread), đặt queueSize và discardingThreshold.
+- Tắt DEBUG ở production, chỉ INFO/WARN.
+- Dùng structured logging + sampling cho log tần suất cao.
+- Giảm log ở hot path (không log mỗi request body).
+
+### Phòng ngừa
+
+- Giám sát log.events/s, appender queue size, thread blocked.
+- Review PR: không log DEBUG trong production profile.
+- Test tải với log volume cao.
+
+> Senior tip: Log là I/O đồng bộ; ở hot path, log nhiều = tăng latency. AsyncAppender + level hợp lý là chuẩn.`,
+  rubric: [
+    'Chỉ ra: OutputStreamAppender lock contention do log volume cao (DEBUG) → http-nio BLOCKED.',
+    'Trích artifact: waiting to lock <0x000000076ab12340>, 12000 events/s, p99 480ms.',
+    'Đề xuất: AsyncAppender, tắt DEBUG, sampling, giảm log hot path.',
+    'Nêu phòng ngừa: giám sát log volume/queue, review log level, test tải.'
+  ],
+  tags: ['logging', 'logback', 'asyncappender', 'outputstreamappender', 'lock-contention', 'p99']
 }
 );
