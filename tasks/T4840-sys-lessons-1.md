@@ -1,6 +1,6 @@
 # T4840 — 3 bài học sysadmin (mạng, DNS, quyền Linux) vào lessons-sysadmin.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/lessons-sysadmin.js`
 
@@ -28,3 +28,5 @@ Mỗi bài theo AGENTS.md mục 12 (**đọc kỹ bài mẫu `lesson-collections
 Xong: `Status: DONE`, Notes ghi id + tên bài + số test.
 
 ## Notes
+Đã thêm lesson-sysadmin-001 (IP/subnet/CIDR, SubnetCalc), lesson-sysadmin-002 (DNS/TTL, DnsResolver), lesson-sysadmin-003 (Linux permissions, Perm). test-lessons OK, validate OK.
+Reviewed-by: opencode (T4840R)
