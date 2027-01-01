@@ -1,6 +1,6 @@
 # T4837 — 8 câu sysadmin (backup, DR, storage, ảo hoá) vào q-sysadmin.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-sysadmin.js`
 After: T4836
@@ -34,3 +34,6 @@ Mỗi câu theo AGENTS.md mục 4–6: `q` kiểu phỏng vấn thật (tình hu
 Xong: sửa dòng `Status:` thành `Status: DONE`, Notes ghi id đã thêm + góc đã đổi (nếu có).
 
 ## Notes
+
+Đã thêm sysadmin-025 → sysadmin-032 (đúng id cuối thực tế là 024, không cần nối tiếp khác). Góc: không có câu trùng trong q-devops/q-osnet/q-security/q-aws; thuần vận hành/ hạ tầng (backup/DR, snapshot vs backup, ransomware, PITR DB, RAID, storage/ thin, ảo hoá). Chỉ sửa `js/data/q-sysadmin.js`; đã chạy `node scripts/build-light-index.js`, `node scripts/validate.js` (OK — không có lỗi), `node scripts/check-owned.js tasks/T4837-sys-q-backup-dr.md` (OK), `node scripts/check-links.mjs` (0 link, không lỗi). Không commit.
+Reviewed-by: opencode (T4837R)

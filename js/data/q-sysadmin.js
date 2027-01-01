@@ -2056,4 +2056,518 @@ Tôi sẽ xác định nguồn sự thật, UPN/source anchor, phạm vi sync, r
   ],
   tags: ['hybrid identity', 'Entra Connect', 'PHS', 'PTA', 'federation', 'SSO', 'Conditional Access']
 },
+{
+  id: 'sysadmin-025',
+  topic: 'sysadmin',
+  level: 'mid',
+  q: 'Bạn thiết kế chiến lược backup cho một hệ thống quan trọng: giải thích quy tắc 3-2-1 và 3-2-1-1-0, so sánh full/incremental/differential, lịch và retention GFS (con-cha-ông), và tính dung lượng cần cho 1 tháng nếu dữ liệu thay đổi 5% mỗi ngày.',
+  a: `**Tóm tắt:** Quy tắc 3-2-1: ít nhất 3 bản sao dữ liệu, trên 2 phương tiện khác nhau, 1 bản off-site. 3-2-1-1-0 thêm 1 bản immutable/air-gapped và 0 lỗi verify (kiểm tra khôi phục). Full backup chụp toàn bộ; incremental chỉ thay đổi từ lần backup gần nhất (nhanh, nhẹ, nhưng restore phải ghép chuỗi); differential từ lần full gần nhất (restore nhanh hơn incremental, dung lượng lớn hơn). GFS (Grandfather-Father-Son) giữ bản theo ngày/tuần/tháng để cân bằng khôi phục và dung lượng. Dung lượng 1 tháng = full ban đầu + (số incremental/differential × tỷ lệ thay đổi × dung lượng gốc), phải cộng overhead và kiểm tra thực tế.
+
+### Thuật ngữ (giải thích từ gốc)
+- **RPO (Recovery Point Objective)**: thời gian dữ liệu chấp nhận mất tối đa; quyết định tần suất backup.
+- **RTO (Recovery Time Objective)**: thời gian khôi phục tối đa; quyết định công nghệ khôi phục.
+- **Full backup**: chụp toàn bộ dữ liệu tại một thời điểm; lớn nhất, restore nhanh nhất (chỉ cần 1 bản).
+- **Incremental backup**: chỉ lưu thay đổi từ lần backup gần nhất (full hoặc incremental trước đó); nhỏ và nhanh, nhưng restore cần full + toàn bộ incremental theo chuỗi.
+- **Differential backup**: lưu thay đổi từ lần full gần nhất; lớn hơn incremental nhưng restore chỉ cần full + 1 differential.
+- **GFS (Grandfather-Father-Son)**: lịch retention theo tầng: Son (bản hằng ngày, giữ ngắn), Father (bản hằng tuần), Grandfather (bản hằng tháng/năm); ví dụ giữ 7 ngày + 4 tuần + 12 tháng.
+- **Immutable/air-gapped**: bản không thể sửa/xoá trong khoảng thời gian; hoặc tách biệt mạng (offline) để chống ransomware.
+- **Verify/restore test**: kiểm tra bản backup bằng khôi phục thử; "0 lỗi verify" nghĩa là mọi bản đều được kiểm chứng.
+
+### 3-2-1 và 3-2-1-1-0
+- 3-2-1: 3 bản sao, 2 phương tiện khác (ví dụ đĩa + băng/ cloud), 1 bản off-site. Mục tiêu: không mất dữ liệu do một thiết bị/hỏa hoạn.
+- 3-2-1-1-0: thêm 1 bản immutable/air-gapped (chống ransomware) và 0 lỗi verify (luôn kiểm tra khôi phục). Đây là khuyến nghị hiện đại (Veeam/industry) cho môi trường bị tấn công mã hoá.
+
+### So sánh full/incremental/differential
+| Loại | Dung lượng | Thời gian backup | Thời gian restore | Rủi ro |
+|---|---|---|---|---|
+| Full | Lớn nhất | Lâu nhất | Nhanh nhất (1 bản) | Tốn chỗ, lâu |
+| Incremental | Nhỏ | Nhanh | Chậm (chuỗi dài) | Một incremental hỏng làm mất chuỗi |
+| Differential | Trung bình | Trung bình | Trung bình (full+1) | Dung lượng tăng theo ngày |
+
+Chọn: full hằng tuần + incremental hằng ngày (cân bằng); hoặc full + differential nếu restore quan trọng hơn dung lượng. Với DB lớn, dùng backup chuyên dụng (dump + WAL) thay vì file-level.
+
+### Lịch và retention GFS (ví dụ)
+- Hằng ngày (Son): incremental, giữ 7–14 bản.
+- Hằng tuần (Father): full hoặc synthetic full, giữ 4–8 bản.
+- Hằng tháng (Grandfather): full, giữ 12 bản.
+- Hằng năm: full, giữ 3–7 bản.
+Retention phải khớp RPO/RTO và chi phí; đừng giữ vô hạn.
+
+### Tính dung lượng 1 tháng (ví dụ)
+Giả sử dữ liệu gốc 1 TB, thay đổi 5%/ngày, full hằng tuần, incremental hằng ngày.
+- Tuần 1: full 1 TB + 6 incremental (mỗi ~5% = 50 GB) ≈ 1 TB + 300 GB = 1,3 TB.
+- 4 tuần ≈ 4 full (4 TB) + 24 incremental (1,2 TB) = 5,2 TB, chưa tính overhead (metadata, compression, dedup). Nếu dedup tốt, có thể giảm 30–60%. Luôn chừa 20–30% headroom và đo thực tế.
+
+### Lỗi hay gặp
+1. Chỉ backup lên cùng ổ/array → mất cùng lúc.
+2. Không test restore → bản backup "tồn tại" nhưng không khôi phục được.
+3. Retention quá ngắn → không khôi phục được dữ liệu cũ khi phát hiện muộn.
+4. Không tính inode/file nhỏ → storage đầy bất ngờ.
+5. Backup khi DB đang chạy mà không nhất quán → restore lỗi.
+
+### Ví dụ đời thực
+Triệu chứng: công ty HƯ CẤU mất 2 ngày dữ liệu vì ransomware mã hoá backup cùng domain; khôi phục từ bản off-site mất 18 giờ. Điều tra: backup cùng tài khoản domain, không immutable, không test restore 6 tháng. Cách xử lý: thiết kế lại 3-2-1-1-0, tách tài khoản backup, immutable 30 ngày, test restore hằng tháng. Kết quả: RPO 24h, RTO 4h, không còn mất dữ liệu khi diễn tập.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế theo 3-2-1-1-0: 3 bản sao, 2 phương tiện, 1 off-site, 1 immutable/air-gapped và verify mọi bản. Chọn full hằng tuần + incremental hằng ngày (hoặc differential nếu restore quan trọng), retention GFS 7/4/12. Tính dung lượng từ dữ liệu gốc và tỷ lệ thay đổi, cộng overhead và headroom, rồi đo thực tế. Luôn test restore định kỳ và tách tài khoản backup khỏi domain.
+
+> Senior tip: Backup không có giá trị nếu không restore được. Hãy coi test restore là một phần của backup, không phải tuỳ chọn; và immutable/air-gapped là bắt buộc nếu muốn chống ransomware.
+`,
+  follow: [
+    'Khi nào nên dùng synthetic full thay vì full truyền thống?',
+    'Làm sao kiểm tra bản backup mà không ảnh hưởng production?',
+    'Dedup và compression ảnh hưởng thế nào đến dung lượng và hiệu năng?'
+  ],
+  tags: ['backup', '3-2-1', 'GFS', 'retention', 'RPO', 'RTO']
+},
+{
+  id: 'sysadmin-026',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Bạn được hỏi RPO/RTO cho một hệ thống. Bạn hỏi business thế nào, ánh xạ sang công nghệ (backup đêm, log backup, replication đồng bộ/bất đồng bộ), chi phí tăng theo mức RPO/RTO, và phân loại hệ thống theo bảng.',
+  a: `**Tóm tắt:** RPO là lượng dữ liệu chấp nhận mất; RTO là thời gian khôi phục. Hỏi business: dữ liệu nào quan trọng, mất bao nhiêu giờ/giờ/phút chấp nhận, downtime bao lâu, chi phí downtime. Ánh xạ: RPO 24h → backup đêm; RPO vài giờ → backup + log shipping; RPO phút → replication bất đồng bộ; RPO gần 0 → replication đồng bộ. RTO lớn → restore từ backup; RTO nhỏ → HA/cluster; RTO gần 0 → active-active. Chi phí tăng phi tuyến theo RPO/RTO. Phân loại hệ thống theo tier.
+
+### Thuật ngữ
+- **RPO (Recovery Point Objective)**: thời gian dữ liệu tối đa chấp nhận mất (tính ngược từ sự cố).
+- **RTO (Recovery Time Objective)**: thời gian tối đa để khôi phục hệ thống (tính từ sự cố).
+- **Log shipping/WAL archiving**: gửi log giao dịch sang máy standby để khôi phục point-in-time.
+- **Replication đồng bộ (sync)**: ghi phải xác nhận ở cả primary và standby trước khi trả kết quả → RPO ~0, latency cao hơn.
+- **Replication bất đồng bộ (async)**: ghi trả kết quả ngay, standby nhận sau → RPO vài giây/phút, latency thấp hơn.
+- **HA (High Availability)**: hệ thống luôn sẵn sàng, thường cluster với failover tự động.
+- **Active-active**: nhiều node phục vụ đồng thời, một node chết không downtime.
+
+### Hỏi business (câu hỏi cụ thể)
+1. "Nếu hệ thống down 1 giờ/4 giờ/1 ngày, chi phí/ảnh hưởng là gì?" → RTO.
+2. "Dữ liệu tạo trong 1 giờ/4 giờ/1 ngày nếu mất có chấp nhận được không?" → RPO.
+3. "Có dữ liệu nào quan trọng hơn (giao dịch, audit, log)?" → tier.
+4. "Có thời điểm cao điểm (cuối tháng, giờ giao dịch)?" → RPO/RTO khác nhau theo thời gian.
+5. "Ngân sách cho HA/DR là bao nhiêu?" → giới hạn công nghệ.
+6. "Có yêu cầu pháp lý (lưu trữ X năm, audit)?" → retention/DR site.
+
+### Ánh xạ sang công nghệ
+- RPO 24h: backup full hằng đêm + retention; restore mất vài giờ.
+- RPO 4–8h: backup hằng ngày + log backup mỗi giờ; restore point-in-time.
+- RPO phút: replication bất đồng bộ (async) sang standby; failover thủ công/bán tự động.
+- RPO gần 0: replication đồng bộ (sync) hoặc shared storage; chi phí latency và phức tạp.
+- RTO ngày: restore từ backup tại site mới.
+- RTO giờ: standby warm (khôi phục từ snapshot/backup sẵn).
+- RTO phút: cluster HA với failover tự động (Pacemaker, vSphere HA).
+- RTO gần 0: active-active multi-site.
+
+### Chi phí tăng theo mức
+RPO/RTO càng thấp → chi phí tăng phi tuyến: phần cứng standby, băng thông replication, licensing, vận hành, diễn tập. Thường tier:
+- Tier 1 (critical): RPO < 5 phút, RTO < 15 phút → HA + DR sync, chi phí cao.
+- Tier 2 (important): RPO < 1h, RTO < 4h → async replication + warm standby.
+- Tier 3 (standard): RPO < 24h, RTO < 24h → backup đêm + restore.
+- Tier 4 (low): RPO < 7 ngày, RTO < 7 ngày → backup tuần + restore thủ công.
+
+### Bảng phân loại hệ thống (ví dụ)
+| Hệ thống | Tier | RPO | RTO | Công nghệ |
+|---|---|---|---|---|
+| Core banking | 1 | 0–5 phút | <15 phút | Sync replication + cluster |
+| CRM/ERP | 2 | <1 giờ | <4 giờ | Async replication + warm standby |
+| Báo cáo nội bộ | 3 | <24 giờ | <24 giờ | Backup đêm + restore |
+| Dev/test | 4 | <7 ngày | <7 ngày | Backup tuần |
+
+### Lỗi hay gặp
+1. Chọn RPO/RTO theo "mong muốn" không theo chi phí → không khả thi.
+2. Một RPO cho toàn bộ hệ thống → lãng phí hoặc thiếu.
+3. Không đo được RPO/RTO thực tế → DR plan chỉ trên giấy.
+4. Quên thời gian cao điểm → RPO/RTO khác nhau theo thời gian.
+5. Không diễn tập → không biết RTO thực.
+
+### Ví dụ đời thực
+Triệu chứng: công ty HƯ CẤU đặt RPO 0 cho mọi hệ thống, chi phí DR tăng 3x và vẫn không đạt. Điều tra: chỉ core banking cần RPO phút; báo cáo nội bộ chấp nhận 24h. Cách xử lý: phân tier, ánh xạ công nghệ theo tier, diễn tập đo RTO thực. Kết quả: chi phí giảm 40%, core banking RTO đo được 12 phút.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi bắt đầu từ business: hỏi chi phí downtime, dữ liệu mất chấp nhận được, thời điểm cao điểm, yêu cầu pháp lý. Từ đó đặt RPO/RTO theo tier, không một mức cho tất cả. Ánh xạ: 24h → backup đêm; vài giờ → backup + log; phút → async replication; gần 0 → sync replication/HA. RTO lớn → restore; nhỏ → warm standby; gần 0 → active-active. Tôi luôn đo RPO/RTO thực qua diễn tập và cân bằng chi phí.
+
+> Senior tip: RPO/RTO là quyết định business, không phải kỹ thuật. Nhiệm vụ của engineer là dịch business requirement thành công nghệ và chứng minh bằng diễn tập, không phải chọn công nghệ "tốt nhất".
+`,
+  follow: [
+    'Làm sao đo RTO thực tế trong diễn tập DR?',
+    'Khác nhau giữa failover tự động và thủ công ảnh hưởng RTO thế nào?',
+    'Khi nào replication đồng bộ không phù hợp dù RPO gần 0?'
+  ],
+  tags: ['RPO', 'RTO', 'DR', 'replication', 'HA', 'tier']
+},
+{
+  id: 'sysadmin-027',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Bạn giải thích vì sao snapshot không phải backup: so sánh snapshot VM/storage với backup, khi nào dùng snapshot, rủi ro giữ snapshot lâu (delta disk phình, consolidate chậm), và snapshot trước khi patch.',
+  a: `**Tóm tắt:** Snapshot là "ảnh chụp trạng thái" tại một thời điểm, lưu trên cùng storage/VM; backup là bản sao độc lập, thường ở chỗ khác. Snapshot nhanh và tiện để rollback nhanh, nhưng không chống mất storage/ site; giữ lâu làm delta disk phình, consolidate chậm, ảnh hưởng hiệu năng. Dùng snapshot trước thay đổi rủi ro (patch, upgrade), giữ ngắn (giờ-ngày), rồi xoá/consolidate. Backup vẫn bắt buộc cho DR.
+
+### Thuật ngữ
+- **Snapshot VM**: ảnh chụp trạng thái VM (disk + metadata) tại một thời điểm; thường lưu trên cùng datastore (VMware) hoặc storage.
+- **Snapshot storage (LVM/ZFS/Btrfs)**: ảnh chụp filesystem/block device, copy-on-write.
+- **Delta disk/redo log**: phần lưu thay đổi sau snapshot; phình theo thời gian và I/O.
+- **Consolidate/commit**: gộp delta vào base disk; có thể chậm và tốn I/O.
+- **Backup**: bản sao dữ liệu độc lập, thường ở storage/site khác, có retention và verify.
+
+### So sánh
+| Tiêu chí | Snapshot | Backup |
+|---|---|---|
+| Vị trí | Cùng storage/VM | Thường chỗ khác |
+| Tốc độ tạo | Rất nhanh (giây) | Chậm hơn (phút-giờ) |
+| Rollback | Nhanh | Chậm (restore) |
+| Chống mất storage/site | Không | Có (nếu off-site) |
+| Retention dài | Không nên | Có |
+| Ảnh hưởng hiệu năng | Có (delta phình) | Ít (sau khi xong) |
+
+### Khi nào dùng snapshot
+- Trước patch/upgrade/config change để rollback nhanh.
+- Trước thao tác rủi ro (resize, migration).
+- Test nhanh trên bản copy.
+- Không dùng làm DR duy nhất.
+
+### Rủi ro giữ snapshot lâu
+- Delta disk phình: mỗi thay đổi ghi vào delta, snapshot càng lâu delta càng lớn.
+- Consolidate chậm: gộp delta vào base có thể mất giờ và tốn I/O, ảnh hưởng production.
+- Snapshot chain dài → hiệu năng giảm, nguy cơ hỏng.
+- Snapshot trên cùng storage → không chống mất storage/site.
+- Một số hypervisor cảnh báo snapshot > 72h/7 ngày.
+
+### Snapshot trước khi patch (best practice)
+1. Tạo snapshot với tên rõ (patch-YYYYMMDD).
+2. Ghi chú lý do và thời gian.
+3. Thực hiện patch.
+4. Kiểm tra service/health.
+5. Nếu OK: xoá snapshot (consolidate) trong cửa sổ ít traffic.
+6. Nếu lỗi: revert snapshot (nhanh), rồi điều tra.
+7. Không giữ snapshot quá 24–72 giờ nếu không cần.
+
+### Lỗi hay gặp
+1. Giữ snapshot "để đề phòng" nhiều tuần → delta phình, consolidate mất giờ.
+2. Coi snapshot là backup → mất storage = mất cả snapshot.
+3. Revert snapshot mà quên consolidate → chain dài.
+4. Snapshot khi VM đang I/O cao → consolidate chậm.
+5. Không đặt tên/thời gian snapshot → khó quản lý.
+
+### Ví dụ đời thực
+Triệu chứng: VM database của HƯ CẤU patch kernel, giữ snapshot 2 tuần; hiệu năng giảm, consolidate mất 6 giờ, downtime ngoài ý muốn. Điều tra: delta disk 800 GB, storage gần đầy. Cách xử lý: xoá snapshot trong cửa sổ bảo trì, patch lại với snapshot ngắn hạn. Kết quả: hiệu năng phục hồi, đặt quy tắc snapshot ≤ 72h.
+
+### Trả lời mẫu khi phỏng vấn
+Snapshot là ảnh chụp nhanh trên cùng storage, tiện rollback nhưng không phải backup vì không chống mất storage/site và giữ lâu làm delta phình, consolidate chậm. Tôi dùng snapshot trước patch/upgrade, đặt tên và thời gian, giữ ngắn (24–72h), rồi xoá/consolidate; backup vẫn bắt buộc cho DR. Tôi không coi snapshot là backup và không giữ snapshot lâu.
+
+> Senior tip: Snapshot là công cụ "undo" nhanh, không phải DR. Hãy đặt quy tắc thời gian giữ snapshot và theo dõi dung lượng delta; consolidate trong cửa sổ ít traffic.
+`,
+  follow: [
+    'Khi nào nên dùng snapshot storage (ZFS) thay vì VM snapshot?',
+    'Làm sao biết snapshot đang ảnh hưởng hiệu năng?',
+    'Consolidate snapshot có downtime không?'
+  ],
+  tags: ['snapshot', 'backup', 'VMware', 'storage', 'DR']
+},
+{
+  id: 'sysadmin-028',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Bạn thiết kế chống ransomware cho hệ thống backup: bản sao immutable/air-gapped, tách tài khoản backup khỏi domain, MFA cho console backup, phát hiện mã hoá bất thường, kịch bản khôi phục và diễn tập.',
+  a: `**Tóm tắt:** Chống ransomware cho backup: ít nhất một bản immutable/air-gapped (không sửa/xoá trong thời gian, hoặc offline); tách tài khoản backup khỏi domain (không dùng domain admin); MFA cho console backup; phát hiện mã hoá bất thường (entropy, rate of change, extension mới); kịch bản khôi phục và diễn tập định kỳ. Mục tiêu: khi bị mã hoá, vẫn còn bản sạch để khôi phục.
+
+### Thuật ngữ
+- **Ransomware**: mã độc mã hoá dữ liệu và đòi tiền chuộc.
+- **Immutable backup**: bản backup không thể sửa/xoá trong retention period (WORM).
+- **Air-gapped**: tách biệt mạng/vật lý, không kết nối thường xuyên.
+- **Entropy**: độ "ngẫu nhiên" của dữ liệu; file mã hoá có entropy cao.
+- **Rate of change**: tốc độ thay đổi dữ liệu; ransomware thay đổi hàng loạt nhanh.
+- **Console backup**: giao diện quản lý backup (Veeam, Commvault, Rubrik...).
+
+### Thiết kế
+1. **Bản immutable/air-gapped**: ít nhất 1 bản không thể sửa/xoá (immutable storage, object lock) hoặc offline (băng, đĩa rời). Giữ theo retention (ví dụ 30–90 ngày).
+2. **Tách tài khoản**: tài khoản backup không thuộc domain admin; dùng service account riêng, MFA, least privilege. Domain admin bị compromise không được quyền xoá backup.
+3. **MFA cho console**: bắt buộc MFA (TOTP/passkey) cho mọi truy cập console backup; log và alert.
+4. **Phát hiện bất thường**: giám sát entropy, rate of change, extension mới, số file bị đổi; alert khi vượt ngưỡng.
+5. **Kịch bản khôi phục**: tài liệu từng bước, người liên hệ, thứ tự khôi phục (core trước), thời gian dự kiến.
+6. **Diễn tập**: hằng quý/năm, đo RTO thực, cập nhật kịch bản.
+
+### Phát hiện mã hoá bất thường
+- Entropy tăng đột biến ở nhiều file.
+- Số file bị sửa/đổi extension trong thời gian ngắn.
+- Extension lạ xuất hiện (.locked, .encrypted).
+- Rate of change vượt baseline.
+- Alert sớm → cô lập mạng, dừng backup để không ghi đè bản sạch.
+
+### Kịch bản khôi phục (khái niệm)
+1. Cô lập hệ thống bị nhiễm (ngắt mạng).
+2. Xác định điểm khôi phục sạch (trước khi nhiễm).
+3. Khôi phục từ bản immutable/air-gapped.
+4. Kiểm tra integrity (hash, scan).
+5. Khôi phục dịch vụ theo thứ tự ưu tiên.
+6. Post-incident: RCA, hardening, diễn tập lại.
+
+### Lỗi hay gặp
+1. Backup cùng domain → bị mã hoá cùng lúc.
+2. Không immutable → attacker xoá backup.
+3. Không MFA → console bị takeover.
+4. Không giám sát → phát hiện muộn.
+5. Không diễn tập → khôi phục chậm/lỗi.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU bị ransomware, backup cùng domain bị mã hoá, mất 3 ngày. Điều tra: không immutable, không MFA, không alert. Cách xử lý: thiết kế lại theo trên, diễn tập hằng quý. Kết quả: diễn tập khôi phục 4 giờ, không mất dữ liệu.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế phòng thủ theo lớp: bản immutable/air-gapped không thể sửa/xoá, tài khoản backup tách khỏi domain với MFA, giám sát entropy/rate of change/extension để phát hiện sớm, và kịch bản khôi phục + diễn tập. Mục tiêu là luôn còn bản sạch khi bị mã hoá. Tôi không dựa vào một lớp duy nhất.
+
+> Senior tip: Ransomware không chỉ mã hoá dữ liệu mà còn xoá backup. Immutable + air-gapped + MFA + phát hiện sớm là bộ tối thiểu; diễn tập mới chứng minh RTO thực.
+`,
+  follow: [
+    'Immutable storage khác air-gapped thế nào?',
+    'Làm sao phát hiện ransomware trước khi mã hoá toàn bộ?',
+    'Kịch bản khôi phục nên ưu tiên hệ thống nào trước?'
+  ],
+  tags: ['ransomware', 'immutable', 'air-gapped', 'backup', 'security', 'DR']
+},
+{
+  id: 'sysadmin-029',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Bạn backup database đúng cách (SQL Server / PostgreSQL / MySQL): backup nhất quán, transaction log, point-in-time recovery, vì sao copy thư mục data khi DB đang chạy là sai, test restore định kỳ.',
+  a: `**Tóm tắt:** Backup DB phải dùng công cụ chuyên dụng (pg_dump/pg_basebackup, mysqldump/xtrabackup, SQL Server backup) để đảm bảo nhất quán; copy thư mục data khi DB chạy là sai vì file đang bị ghi và không nhất quán. Transaction log (WAL/binlog/transaction log) cho phép point-in-time recovery (PITR). Luôn test restore định kỳ và đo RTO.
+
+### Thuật ngữ
+- **Nhất quán (consistent)**: backup phản ánh trạng thái hợp lệ của DB tại một thời điểm, không bị nửa chừng.
+- **Transaction log**: log ghi mọi thay đổi; dùng để khôi phục và PITR.
+- **PITR (Point-in-Time Recovery)**: khôi phục DB đến thời điểm cụ thể bằng base backup + replay log.
+- **WAL (Write-Ahead Log)**: PostgreSQL ghi thay đổi vào WAL trước khi dữ liệu.
+- **Binlog**: MySQL ghi thay đổi row/statement.
+- **Transaction log (SQL Server)**: log giao dịch, dùng cho full/differential/log backup.
+
+### Vì sao copy thư mục data khi DB chạy là sai
+- File đang được DB ghi → bản copy không nhất quán (half-written page).
+- Cache/buffer chưa flush → thiếu dữ liệu.
+- Lock/state không khớp → restore lỗi hoặc corrupt.
+- Kết quả: DB không start hoặc dữ liệu sai.
+
+### Backup nhất quán theo hệ
+- **PostgreSQL**: pg_dump (logical, nhất quán snapshot) cho DB nhỏ; pg_basebackup (physical) + WAL archiving cho PITR. Dùng pg_dump --format=custom, --jobs; base backup + archive_command để gửi WAL.
+- **MySQL**: mysqldump --single-transaction (InnoDB) cho nhất quán; Percona XtraBackup cho physical hot backup + binlog.
+- **SQL Server**: BACKUP DATABASE (full/differential) + BACKUP LOG; dùng SQL Server Agent; copy-only backup cho ad-hoc.
+
+### Transaction log và PITR
+- Base backup + log liên tục → khôi phục đến thời điểm bất kỳ.
+- Cần archive log sang chỗ an toàn (không cùng storage).
+- PITR quan trọng cho "xóa nhầm dữ liệu" hoặc corruption.
+
+### Test restore định kỳ
+- Restore vào môi trường riêng (không production).
+- Chạy integrity check (DBCC CHECKDB, pg_checksums, mysqlcheck).
+- Đo thời gian (RTO thực).
+- Xác minh dữ liệu (count, checksum).
+- Tự động hoá nếu có thể.
+
+### Lỗi hay gặp
+1. Copy data dir khi DB chạy.
+2. Không archive log → không PITR.
+3. Backup trên cùng storage → mất cùng lúc.
+4. Không test restore.
+5. Quên kiểm tra integrity.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU copy data dir của PostgreSQL đang chạy để "backup nhanh", restore thất bại vì WAL mismatch. Điều tra: file copy không nhất quán. Cách xử lý: chuyển sang pg_basebackup + WAL archiving, test restore hằng tuần. Kết quả: PITR 5 phút, restore thành công.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi luôn dùng công cụ chuyên dụng để đảm bảo nhất quán, không copy data dir khi DB chạy. Kết hợp base backup + transaction log để PITR. Archive log sang chỗ an toàn, test restore định kỳ và đo RTO. Với PostgreSQL dùng pg_basebackup + WAL; MySQL dùng XtraBackup + binlog; SQL Server dùng full/diff/log backup.
+
+> Senior tip: Backup DB không phải copy file. Nhất quán và log là chìa khoá; test restore mới chứng minh backup có giá trị.
+`,
+  follow: [
+    'Khi nào dùng logical backup (dump) thay vì physical backup?',
+    'Làm sao đảm bảo backup nhất quán với storage snapshot?',
+    'PITR có giới hạn thời gian bao lâu?'
+  ],
+  tags: ['database', 'backup', 'PITR', 'PostgreSQL', 'MySQL', 'SQL Server']
+},
+{
+  id: 'sysadmin-030',
+  topic: 'sysadmin',
+  level: 'mid',
+  q: 'Bạn so sánh RAID 0/1/5/6/10: dung lượng dùng được, số ổ được hỏng, hiệu năng ghi (write penalty), rủi ro rebuild với ổ dung lượng lớn (URE), và vì sao RAID không thay được backup.',
+  a: `**Tóm tắt:** RAID tăng hiệu năng/dung lượng/độ bền bằng cách phân tán dữ liệu trên nhiều ổ. RAID 0 không redundancy; RAID 1 mirror; RAID 5 parity (1 ổ hỏng); RAID 6 parity kép (2 ổ hỏng); RAID 10 mirror+stripe. Write penalty: RAID 5/6 cao hơn RAID 1/10. Rebuild với ổ lớn có rủi ro URE (unreadable sector) → RAID 5 không nên dùng cho ổ rất lớn; RAID 6/10 an toàn hơn. RAID không thay backup vì không chống xoá nhầm, corruption, ransomware, site failure.
+
+### Thuật ngữ
+- **RAID (Redundant Array of Independent Disks)**: ghép nhiều ổ thành một volume logic.
+- **Stripe**: phân dữ liệu thành khối trải trên nhiều ổ.
+- **Mirror**: bản sao giống nhau trên 2 ổ.
+- **Parity**: thông tin dư để tái tạo dữ liệu khi mất ổ.
+- **Write penalty**: số I/O cần cho một write logic (RAID 5 = 4, RAID 6 = 6, RAID 1/10 = 2).
+- **URE (Unrecoverable Read Error)**: sector không đọc được; khi rebuild, xác suất gặp URE tăng theo dung lượng.
+- **Rebuild**: tái tạo dữ liệu khi thay ổ hỏng.
+
+### Bảng so sánh
+| RAID | Dung lượng dùng | Ổ hỏng tối đa | Write penalty | Ghi chú |
+|---|---|---|---|---|
+| 0 | n×size | 0 | 1 | nhanh, không bền |
+| 1 | size (mirror) | n-1 (mirror) | 2 | đơn giản, bền |
+| 5 | (n-1)×size | 1 | 4 | dung lượng tốt, rebuild rủi ro với ổ lớn |
+| 6 | (n-2)×size | 2 | 6 | an toàn hơn 5, chậm ghi |
+| 10 | n/2×size | 1 per mirror (tối đa n/2) | 2 | hiệu năng cao, chi phí cao |
+
+### Rủi ro rebuild với ổ lớn
+- Rebuild lâu (giờ-ngày) với ổ lớn.
+- Trong rebuild, nếu gặp URE, RAID 5 có thể mất dữ liệu; RAID 6 chịu được 1 URE thêm.
+- Khuyến nghị: ổ ≥ 4-8 TB, ưu tiên RAID 6 hoặc RAID 10; RAID 5 chỉ cho ổ nhỏ/ít quan trọng.
+
+### RAID không thay backup
+- RAID không chống xoá nhầm, corruption, ransomware, site failure, lỗi controller.
+- Backup là bản sao độc lập, có retention và verify.
+- Kết hợp: RAID cho availability, backup cho recoverability.
+
+### Lỗi hay gặp
+1. Dùng RAID 5 cho ổ rất lớn → rebuild fail.
+2. Coi RAID là backup.
+3. Không giám sát rebuild → fail không biết.
+4. Hot spare không có → rebuild chậm.
+5. Mixing ổ khác dung lượng/ tốc độ → hiệu năng giảm.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU dùng RAID 5 với 8 ổ 8TB, một ổ chết, rebuild 48 giờ và gặp URE → mất dữ liệu. Điều tra: RAID 5 không chịu được URE khi rebuild. Cách xử lý: chuyển RAID 6/10, có hot spare, backup off-site. Kết quả: an toàn hơn, rebuild thành công.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi so sánh RAID theo dung lượng, số ổ hỏng, write penalty và rủi ro rebuild. Với ổ lớn, RAID 5 rủi ro cao vì URE; ưu tiên RAID 6/10. RAID chỉ tăng availability, không thay backup; vẫn cần backup độc lập với retention và verify.
+
+> Senior tip: RAID là "ổ cứng không chết", backup là "dữ liệu không mất". Đừng nhầm hai khái niệm; với ổ lớn, write penalty và URE quyết định chọn RAID.
+`,
+  follow: [
+    'Khi nào dùng RAID 10 thay vì RAID 6?',
+    'Hot spare hoạt động thế nào trong rebuild?',
+    'RAID controller battery/BBU ảnh hưởng thế nào?'
+  ],
+  tags: ['RAID', 'storage', 'URE', 'backup', 'rebuild']
+},
+{
+  id: 'sysadmin-031',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Bạn giải thích storage: DAS/NAS/SAN, iSCSI vs NFS vs SMB, multipath, thin provisioning và rủi ro over-commit, theo dõi datastore đầy.',
+  a: `**Tóm tắt:** DAS gắn trực tiếp vào server (nhanh, đơn giản); NAS cung cấp file qua mạng (NFS/SMB); SAN cung cấp block qua mạng (iSCSI/FC). iSCSI = block qua IP; NFS/SMB = file. Multipath tăng availability/băng thông bằng nhiều đường. Thin provisioning cấp phát logic lớn hơn vật lý → rủi ro over-commit nếu không theo dõi. Theo dõi datastore đầy qua alert và capacity planning.
+
+### Thuật ngữ
+- **DAS (Direct Attached Storage)**: ổ gắn trực tiếp vào server (SATA/SAS/NVMe).
+- **NAS (Network Attached Storage)**: thiết bị lưu trữ file qua mạng, giao thức NFS/SMB.
+- **SAN (Storage Area Network)**: mạng lưu trữ block, giao thức iSCSI/Fibre Channel.
+- **iSCSI**: SCSI qua IP, cung cấp block device.
+- **NFS**: Network File System, chia sẻ file (Linux).
+- **SMB/CIFS**: chia sẻ file (Windows).
+- **Multipath**: nhiều đường kết nối đến storage để tăng availability và băng thông.
+- **Thin provisioning**: cấp phát logic lớn hơn vật lý, phân bổ khi cần.
+- **Over-commit**: tổng dung lượng logic vượt vật lý → nguy cơ hết chỗ.
+- **Datastore**: nơi lưu VM/dữ liệu (VMware/Proxmox).
+
+### So sánh DAS/NAS/SAN
+| Loại | Giao thức | Dạng | Ưu | Nhược |
+|---|---|---|---|---|
+| DAS | SATA/SAS/NVMe | Block | Nhanh, đơn giản | Không chia sẻ, khó mở rộng |
+| NAS | NFS/SMB | File | Chia sẻ, dễ quản lý | Latency mạng, không block |
+| SAN | iSCSI/FC | Block | Hiệu năng, chia sẻ | Phức tạp, chi phí |
+
+### iSCSI vs NFS vs SMB
+- iSCSI: block, phù hợp DB/VM; cần multipath và tuning.
+- NFS: file, phù hợp Linux shared storage; version 4.x tốt hơn.
+- SMB: file, phù hợp Windows; SMB 3.0 có multichannel/encryption.
+
+### Multipath
+- Nhiều đường (path) đến storage; nếu một đường chết, traffic chuyển sang đường khác.
+- Cần cấu hình multipathd (Linux) hoặc MPIO (Windows).
+- Lợi: availability + băng thông; cần theo dõi path và latency.
+
+### Thin provisioning và over-commit
+- Cấp phát logic lớn, phân bổ vật lý khi ghi.
+- Rủi ro: tổng logic > vật lý → khi ghi đầy, lỗi "No space left" dù df thấy dư.
+- Theo dõi: alert khi sử dụng thực tế > 80%, capacity planning, reclaim (UNMAP/TRIM).
+- Không thin provision cho workload không kiểm soát được.
+
+### Theo dõi datastore đầy
+- Alert ở 70/80/90% (cả dung lượng và inode).
+- Theo dõi tốc độ tăng, dự báo thời gian hết.
+- Reclaim space (TRIM/UNMAP) định kỳ.
+- Tách workload (data/log/DB) để tránh một datastore đầy ảnh hưởng toàn bộ.
+
+### Lỗi hay gặp
+1. Thin provision không theo dõi → over-commit.
+2. Multipath cấu hình sai → mất đường, hiệu năng giảm.
+3. Chọn iSCSI cho workload file-heavy → không phù hợp.
+4. Không reclaim space → storage đầy giả.
+5. Một datastore cho mọi workload → rủi ro cao.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU thin provision datastore 10 TB vật lý cấp 20 TB logic; sau 6 tháng ghi đầy, VM crash. Điều tra: over-commit, không alert. Cách xử lý: theo dõi thực tế, reclaim, tách workload, alert 80%. Kết quả: không crash thêm.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi phân biệt DAS/NAS/SAN theo giao thức và dạng dữ liệu. iSCSI cho block, NFS/SMB cho file. Multipath tăng availability/băng thông. Thin provisioning cần theo dõi chặt để tránh over-commit. Theo dõi datastore đầy qua alert và capacity planning, reclaim space định kỳ.
+
+> Senior tip: Thin provisioning là con dao hai lưỡi: tiết kiệm chi phí nhưng dễ over-commit. Monitoring và reclaim là bắt buộc.
+`,
+  follow: [
+    'Khi nào dùng Fibre Channel thay vì iSCSI?',
+    'Multipath failover khác load balancing thế nào?',
+    'Làm sao reclaim space trong thin provisioning?'
+  ],
+  tags: ['storage', 'DAS', 'NAS', 'SAN', 'iSCSI', 'NFS', 'SMB', 'multipath', 'thin provisioning']
+},
+{
+  id: 'sysadmin-032',
+  topic: 'sysadmin',
+  level: 'senior',
+  q: 'Bạn so sánh ảo hoá: VMware vSphere HA vs vMotion vs DRS vs Fault Tolerance; Proxmox VE / Hyper-V khi cân nhắc thay thế; overcommit CPU/RAM, chỉ số CPU ready, ballooning.',
+  a: `**Tóm tắt:** vSphere HA tự động restart VM trên host khác khi host chết (RTO phút); vMotion di chuyển VM đang chạy giữa host (maintenance, load); DRS tự động cân bằng tải (vMotion tự động); Fault Tolerance (FT) chạy VM song song trên 2 host (RTO ~0, chi phí cao). Proxmox VE/Hyper-V là lựa chọn thay thế tùy nhu cầu/chi phí. Overcommit CPU/RAM tăng mật độ nhưng có thể gây tranh chấp; CPU ready cao = VM chờ CPU; ballooning thu hồi RAM từ VM khi host thiếu.
+
+### Thuật ngữ
+- **vSphere HA (High Availability)**: khi host chết, VM được restart trên host khác (RTO vài phút).
+- **vMotion**: di chuyển VM đang chạy giữa host mà không downtime (live migration).
+- **DRS (Distributed Resource Scheduler)**: tự động cân bằng tải bằng vMotion.
+- **Fault Tolerance (FT)**: chạy bản sao VM song song trên host khác; nếu primary chết, secondary tiếp tục (RTO ~0).
+- **Proxmox VE**: hypervisor mã nguồn mở (KVM + LXC), cluster, HA, live migration.
+- **Hyper-V**: hypervisor của Microsoft, tích hợp Windows Server.
+- **Overcommit**: phân bổ nhiều hơn tài nguyên vật lý (CPU/RAM).
+- **CPU ready**: thời gian VM chờ CPU (high = tranh chấp).
+- **Ballooning**: cơ chế thu hồi RAM từ VM khi host thiếu (qua driver).
+
+### So sánh vSphere features
+| Feature | Mục đích | Downtime | Chi phí |
+|---|---|---|---|
+| HA | Restart VM khi host chết | Phút | Trung bình |
+| vMotion | Di chuyển VM đang chạy | Không | Trung bình |
+| DRS | Cân bằng tải tự động | Không (dùng vMotion) | Trung bình |
+| FT | VM chạy song song | Gần 0 | Cao (2x tài nguyên) |
+
+### Proxmox VE / Hyper-V khi cân nhắc thay thế
+- Proxmox: mã nguồn mở, chi phí thấp, phù hợp doanh nghiệp nhỏ/trung, cluster + HA + live migration; cần kỹ năng Linux.
+- Hyper-V: tích hợp Windows Server/AD, phù hợp môi trường Microsoft; licensing theo Windows.
+- vSphere: enterprise, ecosystem lớn, chi phí cao.
+- Chọn theo: ngân sách, kỹ năng, workload (Windows/Linux), yêu cầu support.
+
+### Overcommit CPU/RAM
+- CPU overcommit: phân bổ nhiều vCPU hơn physical core → tăng mật độ, nhưng CPU ready cao nếu tranh chấp.
+- RAM overcommit: phân bổ nhiều RAM hơn vật lý → ballooning/ swapping khi thiếu → hiệu năng giảm.
+- Theo dõi: CPU ready, ballooning, swap; đặt ngưỡng (CPU ready < 5-10%).
+
+### CPU ready và ballooning
+- CPU ready cao → VM chờ CPU → tăng latency; giảm vCPU hoặc thêm host.
+- Ballooning: host thu hồi RAM từ VM qua balloon driver; VM thấy RAM giảm → có thể swap trong guest → chậm.
+- Theo dõi qua vCenter/Proxmox metrics; alert khi vượt ngưỡng.
+
+### Lỗi hay gặp
+1. Overcommit quá mức → CPU ready/ballooning cao.
+2. FT cho workload không cần → lãng phí.
+3. Không theo dõi metrics → tranh chấp không biết.
+4. Migration giữa host khác CPU generation → lỗi.
+5. Storage không shared → không live migrate.
+
+### Ví dụ đời thực
+Triệu chứng: HƯ CẤU overcommit 4:1 CPU trên cluster 8 host; CPU ready 25%, app chậm. Điều tra: tranh chấp. Cách xử lý: giảm overcommit xuống 2:1, thêm host, theo dõi CPU ready. Kết quả: CPU ready < 5%, app ổn định.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi phân biệt HA (restart), vMotion (di chuyển), DRS (cân bằng tự động), FT (song song, RTO ~0). Proxmox/Hyper-V phù hợp tùy ngân sách/kỹ năng. Overcommit tăng mật độ nhưng theo dõi CPU ready và ballooning để tránh tranh chấp. Tôi đặt ngưỡng và alert, không overcommit quá mức.
+
+> Senior tip: Ảo hoá không phải "phân bổ vô hạn". CPU ready và ballooning là hai chỉ số phải theo dõi; overcommit chỉ an toàn khi có monitoring và headroom.
+`,
+  follow: [
+    'Khi nào dùng FT thay vì HA?',
+    'CPU ready khác CPU utilization thế nào?',
+    'Ballooning có thể gây swap trong guest không?'
+  ],
+  tags: ['virtualization', 'VMware', 'vSphere', 'HA', 'vMotion', 'DRS', 'Proxmox', 'Hyper-V']
+}
 );
