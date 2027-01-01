@@ -1,6 +1,17 @@
 # T4861 — Màn chơi thật: steps đợt 3 cho track jpa (6 bài)
 
-Status: TODO
+Status: DONE
+Notes: Đã thêm step-jpa-035..049 (15 step) vào js/data/steps-jpa.js, gắn vào lesson-jpa-017..022.
+
+Bài → số step / type:
+- lesson-jpa-017: 3 (predict 035, order 036, tapline 037)
+- lesson-jpa-018: 2 (blank 038, predict 039)
+- lesson-jpa-019: 2 (order 040, tapline 041)
+- lesson-jpa-020: 2 (predict 042, blank 043)
+- lesson-jpa-021: 3 (predict 044, order 045, tapline 046)
+- lesson-jpa-022: 3 (predict 047, blank 048, order 049)
+
+Tổng task: 15 step, đủ 4 type. check-steps OK (0 lỗi, không cảnh báo mồ côi), validate OK, check-owned OK. step-035 code Java biên dịch+chạy thử output: after flush: db=3 pending=0 / after clear: db=3.
 Agent: kilo
 Owns: `js/data/steps-jpa.js`
 
@@ -25,3 +36,4 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)

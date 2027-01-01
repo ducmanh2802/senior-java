@@ -672,5 +672,152 @@ List<Order> findWithLines(@Param("s") String status);`,
   explain: `**Đáp án là FETCH:** {{JOIN FETCH o.lines}} nghĩa là vừa join bảng order_line vừa nạp collection lines vào order ngay trong một query, thay vì chạy thêm query khi truy cập. Hibernate 6 tự loại bỏ parent trùng trong kết quả nên không cần DISTINCT như Hibernate 5.
 
 **Cái giá phải trả:** join nhân dòng — order có 3 lines sẽ xuất hiện 3 dòng trong result set, Hibernate gom lại trong RAM. Vì vậy fetch join phù hợp trang chi tiết ít parent (1–20 order). Khi dùng kèm phân trang (Pageable/setMaxResults), Hibernate không đưa LIMIT xuống SQL mà tải toàn bộ rồi cắt trong RAM, in cảnh báo HHH90003004 và có thể OOM với bảng lớn; muốn chặn sớm bật {{hibernate.query.fail_on_pagination_over_collection_fetch=true}}. Với danh sách lớn hãy phân trang parent rồi tải child bằng batch fetching hoặc hai query IN.`
+},
+{
+  id: 'step-jpa-035',
+  lesson: 'lesson-jpa-017',
+  heading: 'Vì sao flush rồi clear, theo thứ tự đó',
+  type: 'predict',
+  prompt: 'Đoạn code import theo chunk nào là ĐÚNG?',
+  code: 'public class Main {\n  static class Em {\n    java.util.List<String> pending = new java.util.ArrayList<>();\n    java.util.List<String> db = new java.util.ArrayList<>();\n    void persist(String row) { pending.add(row); }\n    void flush() { db.addAll(pending); pending.clear(); }\n    void clear() { pending.clear(); }\n    int countDb() { return db.size(); }\n  }\n  public static void main(String[] args) {\n    Em em = new Em();\n    String[] rows = {"a", "b", "c"};\n    for (String r : rows) em.persist(r);\n    em.flush();\n    System.out.println("after flush: db=" + em.countDb() + " pending=" + em.pending.size());\n    em.clear();\n    System.out.println("after clear: db=" + em.countDb());\n  }\n}',
+  options: ['flush trước persist', 'clear trước flush', 'persist → flush → clear', 'clear → persist → flush'],
+  answer: 2,
+  explain: '**Đúng là persist → flush → clear:** flush gửi SQL tích luỹ xuống DB trong transaction; clear giải phóng persistence context. Nếu clear trước flush, entity detached nên INSERT/UPDATE chưa gửi bị mất. flush trước persist thì chưa có entity nào để gửi.'
+},
+{
+  id: 'step-jpa-036',
+  lesson: 'lesson-jpa-017',
+  heading: 'Cơ chế từng bước',
+  type: 'order',
+  prompt: 'Sắp xếp thứ tự đúng của một chunk import.',
+  lines: ['persist(entity)', 'flush() gửi SQL xuống DB', 'clear() giải phóng context', 'lặp chunk tiếp theo'],
+  explain: '**Thứ tự bắt buộc:** persist thêm entity vào identity map; flush sinh INSERT/UPDATE và gửi xuống DB; clear xóa identity map + snapshot để entity thành detached; sau đó lặp chunk tiếp. clear trước flush sẽ mất thay đổi chưa gửi.'
+},
+{
+  id: 'step-jpa-037',
+  lesson: 'lesson-jpa-017',
+  heading: 'Lỗi hay gặp',
+  type: 'tapline',
+  prompt: 'Chọn dòng sai trong đoạn import.',
+  code: 'em.persist(e);\nem.clear();\nem.flush();\nem.commit();',
+  bad: [2],
+  explain: '**Dòng 2 (clear) đặt trước flush là sai:** clear xóa persistence context nên entity detached, flush không còn theo dõi entity → INSERT chưa gửi bị mất. Sửa: persist → flush → clear.'
+},
+{
+  id: 'step-jpa-038',
+  lesson: 'lesson-jpa-018',
+  heading: 'Hiểu nhanh: lost update và @Version',
+  type: 'blank',
+  prompt: 'Điền annotation để Hibernate tự kiểm tra version khi UPDATE.',
+  code: '@___\nprivate Long version;',
+  blanks: [['Version', 'version']],
+  explain: '**Đáp án là @Version:** Hibernate thêm điều kiện WHERE id=? AND version=? vào UPDATE; nếu 0 row affected thì ném OptimisticLockException. Field phải là Long/int/Timestamp.'
+},
+{
+  id: 'step-jpa-039',
+  lesson: 'lesson-jpa-018',
+  heading: 'Retry đúng cách',
+  type: 'predict',
+  prompt: 'Khi gặp OptimisticLockException, cách retry đúng là gì?',
+  options: ['commit lại transaction cũ', 'đọc lại entity version mới và áp dụng lại ý định trong transaction mới', 'tắt @Version', 'sleep rồi commit'],
+  answer: 1,
+  explain: '**Phải đọc lại entity với version mới và áp dụng lại ý định trong transaction mới:** transaction cũ đã rollback; entity detached giữ dữ liệu cũ. Tắt @Version mất bảo vệ; sleep không giải quyết xung đột.'
+},
+{
+  id: 'step-jpa-040',
+  lesson: 'lesson-jpa-019',
+  heading: 'Khi nào nên dùng @DynamicUpdate (và khi nào không)',
+  type: 'order',
+  prompt: 'Sắp xếp cơ chế dirty checking từ load đến UPDATE.',
+  lines: ['load entity → Hibernate lưu snapshot', 'setter thay đổi field', 'flush so sánh snapshot', 'sinh UPDATE chỉ cột đã đổi'],
+  explain: '**Thứ tự đúng:** load lưu snapshot giá trị ban đầu; setter đổi field trong RAM; flush so sánh snapshot với giá trị hiện tại; Hibernate sinh UPDATE chỉ những cột đã đổi (với @DynamicUpdate) hoặc tất cả cột (mặc định).'
+},
+{
+  id: 'step-jpa-041',
+  lesson: 'lesson-jpa-019',
+  heading: 'Lỗi hay gặp',
+  type: 'tapline',
+  prompt: 'Chọn dòng sai trong ví dụ dirty checking.',
+  code: 'Order o = em.find(Order.class, 1L);\no.setStatus("PAID");\nem.flush();\n// UPDATE tất cả 45 cột',
+  bad: [4],
+  explain: '**Dòng 4 comment sai:** mặc định Hibernate sinh UPDATE tất cả cột, không phải chỉ cột đã đổi. Muốn chỉ cột đã đổi cần @DynamicUpdate; nhưng @DynamicUpdate làm mất cache plan và chậm với entity nhiều field.'
+},
+{
+  id: 'step-jpa-042',
+  lesson: 'lesson-jpa-020',
+  heading: 'Vì sao bulk update làm hỏng optimistic locking',
+  type: 'predict',
+  prompt: 'Bulk UPDATE (executeUpdate) có tự tăng @Version không?',
+  options: ['Có, tự tăng', 'Không, bỏ qua @Version', 'Tùy DB', 'Chỉ khi có WHERE version'],
+  answer: 1,
+  explain: '**Bulk update bỏ qua @Version:** Hibernate không load entity, không kiểm tra version, không tăng version. Vì vậy hai bulk update xen kẽ không phát hiện xung đột → lost update. Cần tự thêm WHERE version = :v hoặc tránh bulk cho dữ liệu tranh chấp.'
+},
+{
+  id: 'step-jpa-043',
+  lesson: 'lesson-jpa-020',
+  heading: 'Cơ chế retry đúng',
+  type: 'blank',
+  prompt: 'Điền exception phải bắt khi retry optimistic lock.',
+  code: 'try { ... } catch (___ e) { retry(); }',
+  blanks: [['OptimisticLockException', 'org.hibernate.StaleObjectStateException']],
+  explain: '**Đáp án là OptimisticLockException (hoặc StaleObjectStateException):** bắt exception này để retry trong transaction mới. Không bắt Exception chung vì che lỗi khác; giới hạn số lần retry + backoff để tránh vòng lặp vô hạn.'
+},
+{
+  id: 'step-jpa-044',
+  lesson: 'lesson-jpa-021',
+  heading: 'Identity map: cùng id, cùng instance',
+  type: 'predict',
+  prompt: 'Trong cùng persistence context, find cùng id hai lần trả về gì?',
+  options: ['Hai object khác nhau', 'Cùng instance (== true)', 'null lần thứ hai', 'Exception'],
+  answer: 1,
+  explain: '**Cùng instance:** identity map đảm bảo trong một context, cùng id trả cùng object (==). Đây là lý do dirty checking hoạt động: Hibernate theo dõi chính object đó và so snapshot.'
+},
+{
+  id: 'step-jpa-045',
+  lesson: 'lesson-jpa-021',
+  heading: 'Snapshot là bản sao giá trị, không phải tham chiếu',
+  type: 'order',
+  prompt: 'Sắp xếp cơ chế dirty checking theo field.',
+  lines: ['load entity, lưu snapshot giá trị', 'setter đổi field', 'flush so sánh snapshot với giá trị hiện tại', 'sinh UPDATE chỉ field đã đổi'],
+  explain: '**Thứ tự đúng:** load lưu snapshot (bản sao giá trị, không phải tham chiếu); setter đổi field trong object; flush so sánh snapshot với giá trị hiện tại; Hibernate sinh UPDATE chỉ field đã đổi.'
+},
+{
+  id: 'step-jpa-046',
+  lesson: 'lesson-jpa-021',
+  heading: 'Flush khác commit; commit làm entity thành detached',
+  type: 'tapline',
+  prompt: 'Chọn dòng sai trong đoạn code.',
+  code: 'em.persist(e);\nem.flush();\nem.commit();\ne.setName("x"); // sinh UPDATE',
+  bad: [4],
+  explain: '**Dòng 4 sai:** sau commit, entity detached; setter chỉ đổi RAM, không sinh SQL. Muốn UPDATE phải load lại trong context mới hoặc persist lại.'
+},
+{
+  id: 'step-jpa-047',
+  lesson: 'lesson-jpa-022',
+  heading: 'Lost update giữa hai request HTTP: cả hai đọc cùng version',
+  type: 'predict',
+  prompt: 'Hai request cùng đọc version 1 rồi cùng UPDATE: điều gì xảy ra nếu KHÔNG có @Version?',
+  options: ['DB từ chối', 'Lost update: request sau ghi đè request trước', 'Exception', 'Cả hai commit được nhưng version tăng'],
+  answer: 1,
+  explain: '**Lost update:** không có @Version, DB nhận UPDATE cuối cùng ghi đè, thay đổi của request trước mất. @Version thêm điều kiện version để phát hiện xung đột.'
+},
+{
+  id: 'step-jpa-048',
+  lesson: 'lesson-jpa-022',
+  heading: '@Version và câu UPDATE có điều kiện version',
+  type: 'blank',
+  prompt: 'Điền phần WHERE để UPDATE chỉ thành công nếu version khớp.',
+  code: 'UPDATE orders SET status=:s, version=version+1 WHERE id=:id AND version=___',
+  blanks: [[':version', ':v', 'version']],
+  explain: '**Đáp án là :version (hoặc :v):** Hibernate sinh WHERE id=? AND version=?; nếu 0 row affected thì ném OptimisticLockException. Đây là cơ chế phát hiện xung đột.'
+},
+{
+  id: 'step-jpa-049',
+  lesson: 'lesson-jpa-022',
+  heading: 'Retry đúng cách: transaction mới, đọc version mới, áp dụng lại ý định',
+  type: 'order',
+  prompt: 'Sắp xếp các bước retry đúng khi gặp xung đột optimistic.',
+  lines: ['bắt OptimisticLockException', 'mở transaction mới', 'đọc lại entity với version mới', 'áp dụng lại ý định và commit'],
+  explain: '**Thứ tự đúng:** bắt exception; mở transaction mới (transaction cũ rollback); đọc lại entity với version mới; áp dụng lại ý định (không dùng object cũ) rồi commit. Giới hạn số lần retry + backoff.'
 }
 );
