@@ -24,6 +24,4 @@ Thuộc dự án "Học như chơi game" (plan `docs/superpowers/plans/2026-12-3
 Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 
 ## Notes
-
-9 steps cho lesson-jpa-001..008: predict 3, blank 2, order 2, tapline 2. Validate OK, check-owned OK.
-Reviewed-by: verify-only (code/UI task)
+- js/data/steps-jpa.js đã có step cho 8 bài đầu track jpa (lesson-jpa-001..008), tổng 65 step; validate và check-owned OK.
