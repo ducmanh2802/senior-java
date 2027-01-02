@@ -56,10 +56,14 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã sửa 2 id trong js/data/quiz-java.js:
-- qz-collections-028: viết lại 3 phương án sai cho dài tương đương với đáp án đúng (25–30 ký tự), expand explain ≥ 300 ký tự, nêu lý do từng phương án sai theo nội dung (không nhắc chữ cái), viết tiếng Việt có dấu đầy đủ.
-- qz-collections-029: viết lại 3 phương án sai cho dài tương đương với đáp án đúng (23–36 ký tự), expand explain ≥ 300 ký tự, nêu lý do từng phương án sai theo nội dung, viết tiếng Việt có dấu đầy đủ.
+Đã xử lý đủ 25 id. Lưu ý: 23 id trong danh sách không có ở commit HEAD nhưng có trong working tree (lần chạy trước bị gián đoạn); đã đọc lại, giữ phần tốt và kiểm tra đạt chuẩn. Không id nào bỏ qua/báo nhầm; không thêm/xoá id (qtool xác nhận danh sách và thứ tự id không đổi; 148 id, không trùng).
 
-Các id còn lại trong danh sách task KHÔNG tồn tại trong quiz-java.js (đã kiểm tra toàn bộ file): qz-jvm-025, qz-jvm-026, qz-jvm-027, qz-jvm-028, qz-jvm-029, qz-jvm-030, qz-jvm-031, qz-jvm-032, qz-jvm-034, qz-jvm-035, qz-concurrency-027, qz-concurrency-028, qz-concurrency-030, qz-concurrency-031, qz-concurrency-032, qz-core-029, qz-core-030, qz-primer-011, qz-primer-014, qz-primer-020, qz-primer-021, qz-primer-022, qz-primer-023. Bỏ qua và ghi vào Notes.
+Đã chỉnh trong lần chạy này:
+- qz-jvm-028: rút gọn phương án đúng 180→173 ký tự (ratio 1.23→1.185), không đổi nghĩa.
+- qz-jvm-035: rút gọn 168→165 (1.21→1.190).
+- qz-concurrency-032: rút gọn 174→170 (1.21→1.181).
+- qz-core-029: xóa câu bị lặp trong explain (1469→1403), answer/nội dung đúng giữ nguyên.
 
-Validate: OK. check-owned: OK.
+Đã kiểm tra lại và giữ nguyên (đã đạt chuẩn từ lần chạy trước): qz-jvm-025, qz-jvm-026, qz-concurrency-027, qz-concurrency-028, qz-jvm-027, qz-collections-028, qz-concurrency-030, qz-concurrency-031, qz-jvm-029, qz-jvm-030, qz-jvm-031, qz-jvm-032, qz-collections-029, qz-core-030, qz-primer-011, qz-primer-014, qz-primer-020, qz-primer-021, qz-primer-022, qz-primer-023, qz-jvm-034. Cả 25 id: ratio ≤1.2, explain ≥672 ký tự, không nhắc chữ cái option (chỉ tên lớp/thread/record A/B trong nội dung), không `{{...}}` lồng, không backtick/`${`, câu tiếng Việt có dấu đầy đủ; answer/level/topic giữ nguyên, không thêm field.
+
+Kết quả: `node --check js/data/quiz-java.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3288-fix-quiz-quiz-java-3.md` → `check-owned: OK`. Không commit.

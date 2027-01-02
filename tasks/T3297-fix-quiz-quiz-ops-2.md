@@ -55,4 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Đã cân bằng độ dài option cho qz-aws-017 và qz-aws-018. Các id còn lại chưa xử lý do giới hạn; validate OK.
+Đã sửa đủ 25 id (không bỏ qua id nào): cân bằng độ dài các phương án sai theo phương án đúng (chênh ≤ ~20%), giữ nguyên đáp án đúng và `answer`; cập nhật `explain` theo nội dung phương án mới và mở rộng explain các câu devops cho đủ ý. Danh sách: qz-aws-017, qz-aws-018, qz-aws-020, qz-aws-021, qz-security-009, qz-security-010, qz-security-012, qz-security-014, qz-security-015, qz-security-016, qz-security-017, qz-security-019, qz-security-020, qz-security-021, qz-primer-001, qz-primer-002, qz-primer-003, qz-primer-004, qz-primer-006, qz-primer-007, qz-primer-008, qz-primer-010, qz-devops-035, qz-devops-037, qz-devops-038. Đã chạy build-light-index; node --check và validate.js OK.
