@@ -41,8 +41,9 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Đã sửa đủ 11 id lỗi "độ dài": qz-ccdv-240, qz-ccdv-241, qz-ccdv-227, qz-ccdv-229, qz-ccdv-230, qz-ccdv-232, qz-ccdv-242, qz-ccdv-244, qz-ccdv-246, qz-ccdv-248, qz-ccdv-250.
-- Viết lại 3 phương án SAI của mỗi câu thành phương án dài tương đương đáp án đúng (mọi câu lệch ≤ 20%), cụ thể, hợp lý, cùng văn phong và có "bẫy" (không còn câu tự bóc lỗi kèm trong phương án); giữ nguyên phương án đúng, `answer` và `level`; không thêm field; options không trùng.
-- Cập nhật `explain` cho khớp nội dung phương án mới: nhắc phương án bằng nội dung (không chữ cái A/B/C/D), dài 927–1314 ký tự, giải thích cả đáp án đúng và từng phương án sai.
-- Kiểm tra: `node --check js/data/quiz-ccdv-1.js` OK; `node scripts/build-light-index.js` OK; `node scripts/check-owned.js tasks/T3261-fix-quiz-quiz-ccdv-1-7.md` → `check-owned: OK`.
-- Lưu ý: `node scripts/validate.js` hiện chỉ còn LỖI ở `js/data/sdlc.js` (sdlc-014 thiếu task/answer, ký tự lạ "流程") — file KHÔNG thuộc sở hữu task này, do agent khác để lại trong worktree, không sửa theo luật 3; `js/data/quiz-ccdv-1.js` của task này không có lỗi/cảnh báo.
+- 11 id được xử lý: qz-ccdv-240, qz-ccdv-241, qz-ccdv-227, qz-ccdv-229, qz-ccdv-230, qz-ccdv-232, qz-ccdv-242, qz-ccdv-244, qz-ccdv-246, qz-ccdv-248, qz-ccdv-250. Đếm id: 250 mục trước và sau, không mất mục nào; không đổi id/answer/level/topic, không thêm field, options không trùng.
+- 10 id (240, 241, 227, 229, 230, 232, 242, 246, 248, 250) đã đạt chuẩn trong commit 7816ccee (lần chạy T3261 trước): các phương án SAI đã viết lại dài tương đương, explain nhắc bằng nội dung không chữ cái A–D, ≥ 300 ký tự, không lồng `{{`, không backtick/`${`. Chỉ kiểm tra lại, không sửa nội dung.
+- qz-ccdv-244: phương án 3 còn 132 ký tự (lệch 20,6% so với đáp án 160). Đã nâng lên 153 ký tự ("after the file is already committed") và cập nhật đúng dòng explain tương ứng; lệch mới 1.15 (160 so với TB 139,7). `answer` vẫn 1, nghĩa không đổi.
+- Kiểm tra định lượng từng id: ratio đáp án/trung bình phương án sai ≤ 1.19 (lớn nhất: qz-ccdv-241 = 1.19; 244 sau khi sửa = 1.15), explain 789–1098 ký tự, 0 lỗi chữ cái A–D trong explain, 0 lỗi markup. Đáp án đúng và `explain` khớp nội dung phương án (đã đọc lại toàn bộ 11 câu).
+- Kết quả: `node --check js/data/quiz-ccdv-1.js` OK; `node scripts/build-light-index.js` OK (index-light.js đã tái sinh); `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3261-fix-quiz-quiz-ccdv-1-7.md` → `check-owned: OK`.
+- Không commit/branch/tạo nhánh; chỉ sửa `js/data/quiz-ccdv-1.js` (id 244) và file task này. Các thay đổi chưa commit khác trong worktree (ids 097–238 của T3260, file khác) không do task này tạo ra và không bị revert.
