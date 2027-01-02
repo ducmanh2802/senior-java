@@ -51,6 +51,8 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Đã sửa độ dài phương án sai cho: qz-ccap-391, 392, 394, 395, 396, 398, 399, 401, 402, 403, 405, 406, 407, 409, 410, 413, 416, 417, 418, 420 (viết lại cả 3 phương án sai dài tương đương đáp án đúng, tỉ lệ đúng/sai TB còn 0.88–1.12; giữ nguyên đáp án đúng, `answer`, `multi`, `level`; khớp lại bullet explain cho qz-ccap-420).
-- qz-ccap-389: bỏ qua — ở HEAD đã đạt chuẩn (đúng 84 ký tự, sai TB 90).
-- Kiểm chứng: `node --check` OK; `node scripts/check-owned.js` → OK; `validate.js` không có lỗi thuộc quiz-ccap-1.js (lỗi còn lại thuộc sdlc.js của agent khác).
+- Đã sửa độ dài cho toàn bộ 21 id trong danh sách (gồm cả qz-ccap-389 — câu này ở HEAD đúng 84 ký tự, sai trung bình ~90 sau lần trước nhưng lần sửa trước lại làm sai quá dài; nay giữ nguyên phương án đúng của HEAD và viết lại cả 3 phương án sai): qz-ccap-389, 391, 392, 394, 395, 396, 398, 399, 401, 402, 403, 405, 406, 407, 409, 410, 413, 416, 417, 418, 420.
+- Với mỗi câu: giữ nguyên **nguyên văn phương án đúng** của HEAD, `answer`, `q`, `level`, `multi`; chỉ viết lại 3 phương án sai cho dài tương đương (tỉ lệ đáp án đúng / trung bình sai 0,88–1,13; từng phương án sai / đáp án đúng 0,84–1,18), cùng văn phong, giữ ý bẫy hiểu nhầm; options không trùng.
+- Explain: cập nhật bullet cho khớp phương án mới (qz-ccap-398 đổi bullet ngưỡng 0 thành "mọi việc đều phải chờ người duyệt, hàng chờ nghẽn…"; qz-ccap-403 bỏ chữ "output" ở bullet cuối); các explain đều nhắc phương án bằng nội dung, không nhắc chữ cái, không backtick, không `${`, ≥ 300 ký tự.
+- Sửa lại thụt lề `options:`/`explain:` của các mục bị lần chạy trước để lệch 4 space về 2 space chuẩn.
+- Kiểm chứng: `node --check js/data/quiz-ccap-1.js` OK; `node scripts/build-light-index.js` chạy; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3247-fix-quiz-quiz-ccap-1-4.md` → `check-owned: OK`.
