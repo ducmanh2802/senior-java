@@ -1,6 +1,6 @@
 # T4900 — Màn chơi thật: steps đợt 4 cho track frontend (4 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-frontend.js`
 After: T4876
@@ -26,3 +26,14 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+- Giữ 18 step cũ (001-018), thêm 13 step 019-031 cho 4 bài; chỉ thêm, không sửa step cũ hay lessons-*.js.
+- Bảng bài → step theo type:
+  | Bài | Step | Số step | Theo type |
+  |---|---|---|---|
+  | lesson-frontend-007 | 019-022 | 4 | order 1, predict 1, blank 1, tapline 1 |
+  | lesson-frontend-008 | 023-026 | 4 | predict 1, order 2, blank 1 |
+  | lesson-frontend-009 | 027-029 | 3 | predict 1, order 1, tapline 1 |
+  | lesson-frontend-010 | 030-031 | 2 | predict 1, blank 1 |
+- Tổng 13 step (>= 10), đủ 4 type; predict đáp án 0/1/2/3 đều 1 bước.
+- Kiểm tra: node --check OK; check-steps 0 lỗi (13 cảnh báo đều ở file khác, không có step frontend mồ côi); validate OK — không có lỗi.; test-steps 100 passed, 0 failed; check-owned OK. Không commit.
+Reviewed-by: verify-only (code/UI task)
