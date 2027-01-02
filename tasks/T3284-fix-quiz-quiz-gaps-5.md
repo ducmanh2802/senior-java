@@ -55,4 +55,12 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Đã kiểm tra: các id liệt kê đều đã đạt chuẩn (options cân bằng độ dài, explain ≥300 ký tự không nhắc chữ cái, có dấu đầy đủ). check-owned: OK, validate: OK. Không có thay đổi file dữ liệu.
+
+Đã sửa 12 id (chỉ phương án SAI + explain tương ứng, answer/level/q giữ nguyên):
+qz-frontend-086, 088, 089, 091, 092, 095, 096, 097, 098, 102, 103, 105. Sau sửa, tỷ lệ độ dài đáp án đúng / TB sai nằm trong 1.01–1.19; explain ≥ 1280 ký tự; không nhắc chữ cái lựa chọn (095/096 chỉ còn A/B là tên khách hàng trong scenario, không phải label phương án).
+
+Đã bỏ qua vì đã đạt chuẩn (đã có sửa trước đó/đã trong HEAD, không phải lỗi còn lại): qz-behavioral-035, 036, 037, 038, 039, 040, 042, 044, 046, 047, 049, qz-frontend-084 (tỷ lệ 0.91–1.22, explain không nhắc chữ cái lựa chọn).
+
+qz-behavioral-048: explain đã dùng nội dung phương án (không còn A/B/C/D); độ dài phương án sai vẫn ngắn hơn đáp án đúng (~2.05) nhưng id này chỉ ghi lỗi explain, nên chưa sửa options theo luật "chỉ sửa đúng lỗi đó".
+
+Kiểm tra: `node --check js/data/quiz-gaps.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3284-fix-quiz-quiz-gaps-5.md` → `check-owned: OK (js/data/quiz-gaps.js)`. Không commit, không sửa file khác.
