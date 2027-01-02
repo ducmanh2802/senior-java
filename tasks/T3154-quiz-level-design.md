@@ -33,4 +33,10 @@ Nhiệm vụ: gắn `level: 'mid' | 'senior' | 'lead'` cho **MỌI** câu trong 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số câu mid / senior / lead và các câu đã đổi so với gợi ý (vài ví dụ kèm lý do).
 
 ## Notes
-Đã gắn level cho 296 câu: mid 74 · senior 133 · lead 89 (≈25/45/30). Đổi 3 câu từ lead→senior/mid so với gợi ý heuristic: qz-design-052, qz-design-055 (lead→senior), qz-scenario-064 (lead→mid). Validate OK.
+- File hiện có **306 câu** (task trước đã thêm câu), tất cả đều đã có `level`; đã rà lại từng câu và chỉ sửa field `level` (59 câu), không đổi q/options/answer/explain, số câu trước/sau đều 306.
+- Phân bố cuối: **mid 89 (29,1%) · senior 167 (54,6%) · lead 50 (16,3%)**. Mid và senior sát mục tiêu; lead thấp hơn 20% khoảng 3,7 điểm vì nhiều câu `design`/`scenario` là điều tra, cấu hình, xử lý sự cố production cụ thể (senior) chứ không phải quyết định tổ chức/migration/chi phí quy mô lớn; vẫn giữ 50 câu lead cho các trade-off kiến trúc, chi phí, migration, vận hành quy mô lớn.
+- Ví dụ đã sửa so với gợi ý heuristic:
+  - `qz-design-024` (strong vs eventual consistency), `qz-design-026` (Kafka key theo order_id), `qz-design-052`/`055` (SOLID OCP/DIP đọc code), `qz-design-092`/`100`/`110` (cache-aside, hot key), `qz-architecture-039` (lợi ích Hexagonal), `qz-banking-039`/`046`/`075` (idempotency/retry cơ bản): lead → mid.
+  - `qz-design-010` (distributed lock hết TTL khi GC pause), `qz-microservices-008` (max.poll.records gây rebalance), `qz-scenario-018`/`032`/`038`/`042`/`046` (CPU throttling, deadlock, circuit breaker, Hikari, thread pool): mid/lead → senior.
+  - `qz-design-011`/`025`/`028` (cache stale, bảo vệ khi downstream chậm), `qz-architecture-007`/`014`/`057`/`065` (proxy self-invocation, Spring Modulith, ADR, Event Sourcing trade-off), `qz-banking-050`/`052`/`059` (chia tiền làm tròn, timezone cut-off, idempotency key): lead → senior.
+- Đã chạy `node --check js/data/quiz-design.js`, `node scripts/build-light-index.js`, `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3154-quiz-level-design.md` → `check-owned: OK`.

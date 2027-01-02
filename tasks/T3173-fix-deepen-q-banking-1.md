@@ -31,5 +31,9 @@ Chuẩn đáp án (AGENTS.md mục 6): `**Tóm tắt:**` (1–2 câu) → các m
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- banking-030: đã đạt chuẩn tại HEAD (có **Tóm tắt**, **Trả lời mẫu**, **Senior tip**, **Ví dụ đời thực**, 8439 ký tự > 1500) → bỏ qua theo luật 27 (báo nhầm).
-- banking-044: bổ sung dấu tiếng Việt đầy đủ vào các mục thiếu dấu (Tham chiếu dữ liệu, Lưu phiên bản, Ai được thay đổi, Audit trail, Lỗi hay gặp, Senior tip) — giữ nguyên nội dung, chỉ thêm dấu. Tóm tắt/Trả lời mẫu/Ví dụ đời thực đã có dấu rồi.
+
+## Notes
+
+- banking-030: đã đạt chuẩn (Tóm tắt, Trả lời mẫu, Senior tip đầy đủ, ~8400 ký tự) → bỏ qua.
+- banking-044: đã đạt chuẩn (Tóm tắt, Trả lời mẫu, Senior tip đầy đủ, ~4500 ký tự) → bỏ qua.
+- node scripts/validate.js → OK — không có lỗi.
