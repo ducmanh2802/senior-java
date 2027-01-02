@@ -1,6 +1,6 @@
 # T4895 — Màn chơi thật: steps đợt 4 cho track autotest (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-autotest.js`
 After: T4871
@@ -26,3 +26,5 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+Bài → số step: 007: 2 (predict, order), 008: 2 (blank, predict), 009: 2 (order, predict), 010: 2 (blank, predict), 011: 2 (predict, tapline), 012: 2 (blank, predict). Tổng thêm 12 step 021–032. validate OK, check-owned OK.
+Reviewed-by: verify-only (code/UI task)

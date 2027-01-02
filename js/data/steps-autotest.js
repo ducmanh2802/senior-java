@@ -307,5 +307,170 @@ Nếu dev đổi title thành name mà không sửa schema, ca schema fail dù c
     ['các trường bắt buộc và kiểu dữ liệu của chúng', 'các field bắt buộc và kiểu', 'khoá required và type']
   ],
   explain: 'Đáp án: các trường bắt buộc và kiểu dữ liệu của chúng (các biến thể: field bắt buộc và kiểu, required và type). Schema JSON khai báo required và properties/type; matchesJsonSchemaInClasspath kiểm hình dạng đáp án, không so toàn văn. Nếu dev đổi title thành name mà không sửa schema, field bắt buộc mất → ca schema fail, trong khi các JsonPath khác (và cả statusCode 200) có thể vẫn xanh nếu không assert field đó. Đáp án "số lượng field" sai vì schema không chỉ đếm; "màu" không liên quan.'
-}
+},
+{
+  id: 'step-autotest-021',
+  lesson: 'lesson-autotest-007',
+  heading: 'Step definition: Cucumber Expression và regex',
+  type: 'predict',
+  prompt: 'Trong Cucumber-JVM, annotation @Given("the order total is {int} VND") khớp dòng Gherkin nào?',
+  options: [
+    'Chỉ khớp "the order total is 200000 VND" với số nguyên',
+    'Khớp mọi chuỗi bắt đầu bằng "the order total is"',
+    'Khớp cả "the order total is 200000.5 VND"',
+    'Không khớp vì {int} phải viết regex thủ công'
+  ],
+  answer: 0,
+  explain: 'Đáp án 0 đúng: {int} là placeholder của Cucumber Expression, tự sinh regex cho số nguyên, nên chỉ khớp "the order total is 200000 VND". Đáp án 1 sai vì {int} có ràng buộc kiểu, không khớp mọi chuỗi. Đáp án 2 sai vì {int} không khớp số thập phân (dùng {double} nếu cần). Đáp án 3 sai vì Cucumber Expression tự chuyển thành regex, không cần viết regex thủ công.'
+},
+{
+  id: 'step-autotest-022',
+  lesson: 'lesson-autotest-007',
+  heading: 'Hook, tag và state giữa các step',
+  type: 'order',
+  prompt: 'Sắp xếp thứ tự chạy đúng của một scenario Cucumber.',
+  lines: [
+    '@Before hook chạy trước scenario',
+    'Given step đầu tiên',
+    'When step',
+    'Then step',
+    '@After hook chạy sau scenario'
+  ],
+  explain: 'Thứ tự đúng: hook @Before chạy trước, sau đó các step Given, When, Then theo thứ tự trong scenario, cuối cùng @After hook dọn dẹp. State giữa các step sống trong object step definition của một scenario. Nếu đặt @After trước Then thì dọn dẹp sớm làm test fail sai.'
+},
+{
+  id: 'step-autotest-023',
+  lesson: 'lesson-autotest-008',
+  heading: 'Soft assert viết thế nào (AssertJ, TestNG, JUnit 5)',
+  type: 'blank',
+  prompt: 'Điền cụm còn thiếu: soft assert gom lỗi thay vì dừng ngay.',
+  code: 'Với hard assert, ca dừng ngay ở assert đầu tiên sai. Với soft assert, mọi assert đều được chạy và ___ được gom lại, báo cùng lúc ở cuối ca.',
+  blanks: [
+    ['lỗi', 'failure', 'các lỗi']
+  ],
+  explain: 'Đáp án: lỗi (failure). Soft assert chạy tất cả assert rồi gom các lỗi lại, báo cùng lúc ở cuối ca, giúp thấy toàn bộ sai lệch thay vì dừng ở assert đầu. Hard assert dừng ngay nên mất thông tin các assert sau.'
+},
+{
+  id: 'step-autotest-024',
+  lesson: 'lesson-autotest-008',
+  heading: 'Bằng chứng khi fail: screenshot, video, trace, attachment',
+  type: 'predict',
+  prompt: 'Khi một ca UI fail trong CI, bằng chứng nào hữu ích nhất để chẩn đoán?',
+  options: [
+    'Chỉ mã exit code của process',
+    'Screenshot + trace/video + log console của trình duyệt',
+    'Tên test case',
+    'Thời gian chạy ca'
+  ],
+  answer: 1,
+  explain: 'Đáp án 1 đúng: screenshot cho thấy trạng thái UI lúc fail, trace/video cho thấy luồng thao tác, log console cho thấy lỗi JS/network. Đáp án 0 sai vì exit code chỉ biết fail hay pass. Đáp án 2 sai vì tên test không nói nguyên nhân. Đáp án 3 sai vì thời gian chạy không liên quan nguyên nhân.'
+},
+{
+  id: 'step-autotest-025',
+  lesson: 'lesson-autotest-009',
+  heading: 'Ba tầng đối tượng của Playwright for Java',
+  type: 'order',
+  prompt: 'Sắp xếp từ lớn đến nhỏ trong Playwright for Java.',
+  lines: [
+    'Browser: một tiến trình trình duyệt',
+    'BrowserContext: phiên riêng biệt, cookie/storage riêng',
+    'Page: một tab trong context',
+    'Locator: phần tử trong page'
+  ],
+  explain: 'Thứ tự từ lớn đến nhỏ: Browser, BrowserContext, Page, Locator. Mỗi test nên có context riêng để cách ly; page nằm trong context; locator tìm phần tử trong page. Đảo thứ tự làm sai mô hình và dễ rò rỉ state giữa test.'
+},
+{
+  id: 'step-autotest-026',
+  lesson: 'lesson-autotest-009',
+  heading: 'Không thread-safe: chỗ dev Java hay vấp',
+  type: 'predict',
+  prompt: 'Trong Playwright for Java, đối tượng nào KHÔNG được chia sẻ giữa các thread?',
+  options: [
+    'Page và BrowserContext',
+    'Browser instance',
+    'Playwright factory method',
+    'Test data builder'
+  ],
+  answer: 0,
+  explain: 'Đáp án 0 đúng: Page và BrowserContext không thread-safe, không được chia sẻ giữa các thread; mỗi thread/test cần instance riêng. Browser instance có thể chia sẻ (tái sử dụng) nhưng page/context thì không. Lỗi phổ biến: dùng chung Page giữa test parallel gây race condition và fail ngẫu nhiên.'
+},
+{
+  id: 'step-autotest-027',
+  lesson: 'lesson-autotest-010',
+  heading: 'Bật parallel trong JUnit 5',
+  type: 'blank',
+  prompt: 'Điền cụm còn thiếu để bật parallel trong JUnit 5.',
+  code: 'junit.jupiter.execution.parallel.enabled = ___',
+  blanks: [
+    ['true']
+  ],
+  explain: 'Đáp án: true. Đặt junit.jupiter.execution.parallel.enabled=true trong junit-platform.properties để bật parallel. Chỉ bật thôi chưa đủ: test phải độc lập thật sự và cấu hình mode (same_thread/concurrent) cho class/method.'
+},
+{
+  id: 'step-autotest-028',
+  lesson: 'lesson-autotest-010',
+  heading: 'Sharding trong CI: chia tập test, mỗi job một phần',
+  type: 'predict',
+  prompt: 'Sharding trong CI có nghĩa là gì?',
+  options: [
+    'Chạy lại test fail trên máy khác',
+    'Chia tập test thành nhiều phần, mỗi job CI chạy một phần song song',
+    'Nén test thành file jar',
+    'Chạy test tuần tự trên một máy'
+  ],
+  answer: 1,
+  explain: 'Đáp án 1 đúng: sharding chia tập test thành N phần, mỗi job CI chạy một phần song song, giảm tổng thời gian pipeline. Đáp án 0 sai (đó là retry/rerun). Đáp án 2 sai (không liên quan jar). Đáp án 3 sai (tuần tự là ngược lại). Cần đảm bảo test độc lập và chia theo thời lượng (LPT) để cân bằng thời gian các job.'
+},
+{
+  id: 'step-autotest-029',
+  lesson: 'lesson-autotest-011',
+  heading: 'Ba loại đỏ, đừng gộp làm một',
+  type: 'predict',
+  prompt: 'Một test fail sau khi merge code mới. Phân loại nào đúng nhất?',
+  options: [
+    'Luôn là bug trong code mới',
+    'Luôn là test viết sai',
+    'Có thể là test flaky, test sai kỳ vọng, hoặc bug thật — cần phân loại trước khi sửa',
+    'Luôn là môi trường CI'
+  ],
+  answer: 2,
+  explain: 'Đáp án 2 đúng: test đỏ có ba nguồn — bug thật, test sai kỳ vọng, test flaky (không ổn định). Phải phân loại (rerun, xem lịch sử, so commit) trước khi sửa. Đáp án 0/2/3 đều sai vì quy kết một nguyên nhân duy nhất.'
+},
+{
+  id: 'step-autotest-030',
+  lesson: 'lesson-autotest-011',
+  heading: 'Cách ly (quarantine) đúng cách',
+  type: 'tapline',
+  prompt: 'Đánh dấu các dòng code sai trong đoạn cấu hình quarantine test.',
+  code: '@Tag("quarantine")\n@Test\nvoid flakyCheckout() { ... }\n\n// CI pipeline:\nmvn test -DexcludedGroups=quarantine\nmvn test -Dgroups=quarantine',
+  bad: [6],
+  explain: 'Dòng 6 (mvn test -Dgroups=quarantine) là chỗ cần lưu ý: job quarantine nên chạy và báo cáo nhưng không nên chặn merge; cần theo dõi tỷ lệ pass và có thời hạn quarantine. Nếu để quarantine vĩnh viễn mà không theo dõi, test sẽ bị bỏ quên. Các dòng khác hợp lý: tag quarantine, exclude khỏi suite chính, chạy riêng.'
+},
+{
+  id: 'step-autotest-031',
+  lesson: 'lesson-autotest-012',
+  heading: 'WireMock: stub và verify',
+  type: 'blank',
+  prompt: 'Điền cụm còn thiếu: WireMock dùng để stub và ___ HTTP.',
+  code: 'WireMock chạy một HTTP server giả; test stub response cho endpoint và ___ rằng client đã gọi đúng request (method, path, body).',
+  blanks: [
+    ['verify', 'kiểm tra', 'xác minh']
+  ],
+  explain: 'Đáp án: verify (kiểm tra/xác minh). WireMock vừa stub response (giả lập) vừa verify request (kiểm tra client gọi đúng method/path/body/headers). Stub + verify giúp test integration không phụ thuộc hệ thống thật.'
+},
+{
+  id: 'step-autotest-032',
+  lesson: 'lesson-autotest-012',
+  heading: 'Testcontainers: Docker cho test',
+  type: 'predict',
+  prompt: 'Testcontainers hữu ích nhất trong trường hợp nào?',
+  options: [
+    'Thay thế unit test bằng integration test',
+    'Khởi động DB/message broker thật trong Docker cho test integration, tự dọn sau test',
+    'Chạy test mà không cần Docker',
+    'Mock toàn bộ network'
+  ],
+  answer: 1,
+  explain: 'Đáp án 1 đúng: Testcontainers khởi động container Docker thật (PostgreSQL, Kafka, Redis...) cho test integration và tự dừng/dọn sau test. Đáp án 0 sai vì không thay unit test. Đáp án 2 sai vì cần Docker. Đáp án 3 sai vì không mock network, mà dùng hệ thống thật trong container.'
+},
 );
