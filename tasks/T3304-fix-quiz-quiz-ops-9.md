@@ -32,10 +32,15 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-qz-ai-070: KHÔNG cần sửa (báo nhầm). Kiểm tra tại commit HEAD và working tree đều cho:
-- correct (idx 2) = 120 ký tự; wrong options = 141 / 118 / 109 ký tự (avg 122.7) → chênh lệch ≤ ~20%, đã cân bằng.
-- explain: 1125 ký tự (≥300), nhắc phương án bằng TÊN (HNSW/IVF/LSH/flat) không nhắc chữ A/B/C/D.
-- q và explain viết tiếng Việt có dấu đầy đủ; không có `{{`/`}` lồng nhau, không backtick, không `${`.
-⇒ qz-ai-070 đã đạt chuẩn, không thay đổi gì trong js/data/quiz-ops.js.
+qz-ai-070: KHÔNG cần sửa — id này đã được sửa từ trước (commit 58c7e415, đã review bởi T3304R) và đang đạt chuẩn; báo nhầm/đã có người sửa, không thay đổi `js/data/quiz-ops.js`.
 
-Verify: `node --check js/data/quiz-ops.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → "OK — không có lỗi."; `node scripts/check-owned.js tasks/T3304-fix-quiz-quiz-ops-9.md` → OK.
+Kiểm tra lại tại working tree (khớp HEAD):
+- 4 options, không trùng; `answer` = 2 (Flat/brute-force) giữ nguyên, vẫn đúng với 5.000 vector 384 chiều.
+- Độ dài: 141 / 118 / 120 / 109; option sai TB 122.7, lệch max so với option đúng 17.5% (≤ ~20%); option ĐÚNG không phải option dài nhất (141 > 120) → không còn đoán được theo độ dài.
+- explain: 1113 ký tự (≥ 300), nêu vì sao đúng (flat chính xác 100%, không xấp xỉ, đơn giản hơn HNSW) và vì sao từng option sai: "HNSW với efSearch lớn nhất", "IVF với 100 clusters", "LSH vì nhanh nhất" — nhắc bằng nội dung, không dùng "phương án A/B/C/D"; ký tự C đơn lẻ chỉ là heading "### Cơ chế".
+- q/options/explain tiếng Việt có dấu đầy đủ; token không dấu còn lại chỉ là từ hợp lệ không cần dấu (kho, khi, sai, trong, tri) và thuật ngữ tiếng Anh (HNSW/IVF/LSH/flat/vector/...).
+- Không backtick, không `${`, không `{{`/`}}` lồng nhau trong explain; không thêm field mới (chỉ id/topic/level/q/options/answer/explain).
+
+Đếm id: `js/data/quiz-ops.js` có 60 id, unique 60, `qz-ai-070` còn nguyên — không mất mục nào của người khác; không sửa mục khác.
+
+Verify: `node --check js/data/quiz-ops.js` OK; `node scripts/build-light-index.js` OK (đã ghi `js/data/index-light.js`); `node scripts/validate.js` → "OK — không có lỗi." (các warning path/assess/steps/related-index là có sẵn, không liên quan id này); `node scripts/check-owned.js tasks/T3304-fix-quiz-quiz-ops-9.md` → "check-owned: OK (js/data/quiz-ops.js)". KHÔNG commit.
