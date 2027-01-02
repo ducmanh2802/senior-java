@@ -26,3 +26,6 @@ Chuẩn đáp án (AGENTS.md mục 6): `**Tóm tắt:**` (1–2 câu) → các m
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
+
+- testing-075 đã được viết lại từ trước (trong HEAD) sang góc hỏi Spring WebFlux / StepVerifier (kiểm chứng từng phần tử, lỗi, hoàn tất, virtual time, publisher lạnh/nóng, backpressure, bẫy blocking trên event loop), không còn trùng với testing-071 (contract testing giữa hai team); id, topic testing, level senior giữ nguyên. Không có thay đổi nội dung nào cần thêm cho js/data/q-soft.js.
+- Đã chạy lại: node --check js/data/q-soft.js (OK), node scripts/build-light-index.js (OK), node scripts/validate.js → OK — không có lỗi, node scripts/check-owned.js tasks/T3197-fix-dup-q-soft.md → check-owned: OK.
