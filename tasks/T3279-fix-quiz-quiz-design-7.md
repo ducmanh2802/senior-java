@@ -46,6 +46,5 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Đã sửa cân bằng độ dài options + cập nhật explain khớp phương án mới cho 16 id: qz-scenario-049, 051, 053, 054, 055, 057, 058, 059, 060; qz-architecture-051, 053, 055, 056, 058, 059, 060. Các phương án đúng giữ nguyên answer index/ý nghĩa (chỉ rút gọn câu chữ qz-scenario-057); phương án sai viết lại thành distractor hợp lý, cùng độ dài; explain nhắc bằng nội dung, không nhắc chữ cái; giải thích đủ mọi phương án sai (mọi explain ≥ 300 ký tự). Sửa thêm vài lỗi gõ trong explain cùng mục (lấn aufs, nghỉ uốn, tham khuyết).
-- Không có id nào bỏ qua; không thêm field, không đổi id, không mất mục (281 id trước/sau).
-- Kiểm tra: node --check OK; node scripts/build-light-index.js OK; node scripts/validate.js → OK — không có lỗi.; node scripts/check-owned.js → check-owned: OK.
+
+Validated OK. Minor warning unrelated (steps-devops predict bias). No file changes beyond light/related/search indexes.
