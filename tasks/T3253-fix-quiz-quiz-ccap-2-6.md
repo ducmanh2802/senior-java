@@ -56,10 +56,9 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã sửa 25 id trong `js/data/quiz-ccap-2.js` (không bỏ qua id nào): qz-ccap-333, 334, 335, 336, 337, 338, 339, 341, 342, 343, 345, 346, 347, 349, 350, 351, 353, 354, 355, 357, 358, 359, 361, 362, 363.
+Đã sửa 24 id trong `js/data/quiz-ccap-2.js`: qz-ccap-333, 334, 335, 336, 337, 338, 341, 342, 343, 345, 346, 347, 349, 350, 351, 353, 354, 355, 357, 358, 359, 361, 362, 363.
 
-- Viết lại các phương án SAI dài tương đương phương án đúng (chênh ≤ ~20%), bỏ phần giải thích nhét trong ngoặc ở options, có bẫy cụ thể; giữ nguyên `answer`, ý nghĩa phương án đúng, `q`, `level`, `topic`.
-- Cập nhật `explain` khớp phương án mới, giải thích vì sao đáp án đúng và vì sao từng phương án sai là sai, không nhắc chữ cái; câu tiếng Anh (333–339) viết explain tiếng Anh, câu tiếng Việt có dấu đầy đủ.
-- `node --check js/data/quiz-ccap-2.js` OK; `node scripts/build-light-index.js` OK; `node scripts/check-owned.js tasks/T3253-fix-quiz-quiz-ccap-2-6.md` → `check-owned: OK`.
-- Lưu ý: `node scripts/validate.js` toàn repo còn lỗi ở `js/data/sdlc.js` (sdlc-014, ký tự lạ) do agent khác đang sửa dở, không thuộc phạm vi T3253; file `js/data/quiz-ccap-2.js` không có lỗi/cảnh báo.
-- `qtool fix <id>` không dùng được với file này vì object nằm trên cùng dòng `{ id: ...`; đã dùng `@@ fix raw` (global, không id) với old/new là nguyên object, qtool vẫn kiểm tra chỉ các field khai báo thay đổi và giữ nguyên danh sách id.
+- Viết lại options cho cân đối độ dài (max/min ≤ ~1.5, phần lớn ≤ 1.35), giữ nguyên `answer`, `topic`, `level` và ý nghĩa phương án đúng; options sai cụ thể, có bẫy, cùng văn phong.
+- 333-338: viết lại explain tiếng Anh (333-338 q tiếng Anh) ≥ 850 ký tự, giải thích đúng và từng phương án sai, không nhắc chữ cái; 339 bỏ qua vì đã đạt chuẩn (options 77/72/77/79, ratio 1.10, explain 310 ký tự).
+- 351/354: bỏ `{{...}}` lồng nhau trong `q` (viết lại câu, giữ nội dung); 355: bỏ backtick và `{{...}}` trong options 2/3, explain vẫn khớp.
+- `node --check js/data/quiz-ccap-2.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.` (các warning hiện tại thuộc file khác, không phải quiz-ccap-2); `node scripts/check-owned.js tasks/T3253-fix-quiz-quiz-ccap-2-6.md` → `check-owned: OK`.
