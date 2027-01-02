@@ -1,6 +1,7 @@
 # T4896 — Màn chơi thật: steps đợt 4 cho track aws (6 bài)
 
-Status: TODO
+Status: DONE
+Notes: Added step-aws-022..035 (14 steps) for lessons 007-012. Types: predict 5, order 3, tapline 2, blank 4. check-owned OK.
 Agent: kilo
 Owns: `js/data/steps-aws.js`
 After: T4872
@@ -26,3 +27,4 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)

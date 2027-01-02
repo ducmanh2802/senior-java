@@ -272,5 +272,189 @@
   ],
   answer: 1,
   explain: 'DynamoDB không có SQL/join và không linh hoạt truy cập theo bất kỳ thuộc tính nào; mỗi cách lọc thường cần GSI tốn WCU và phải thiết kế trước. Với báo cáo ad-hoc/join, RDS/Aurora + SQL (hoặc Athena/Redshift cho dữ liệu lớn) phù hợp. Scan trả tiền cho cả bảng và ngày càng tệ; đổi pk thành khu vực tạo hot partition nếu một khu vực lớn.'
+},
+{
+  id: 'step-aws-022',
+  lesson: 'lesson-aws-007',
+  heading: 'Vòng đời một message SQS',
+  type: 'order',
+  prompt: 'Sắp xếp đúng vòng đời message SQS standard từ khi producer gửi đến khi xử lý xong hoặc vào DLQ.',
+  lines: [
+    'Producer gửi message, trạng thái VISIBLE',
+    'Consumer ReceiveMessage, nhận receipt handle',
+    'Message IN-FLIGHT trong visibility timeout',
+    'Xử lý xong gọi DeleteMessage, message mất',
+    'Nếu hết timeout trước khi xong, message hiện lại VISIBLE, ReceiveCount +1',
+    'ReceiveCount vượt maxReceiveCount, chuyển sang DLQ'
+  ],
+  explain: 'Đúng thứ tự: VISIBLE -> ReceiveMessage -> IN-FLIGHT -> DeleteMessage (thành công) hoặc hết timeout -> VISIBLE lại -> DLQ nếu vượt maxReceiveCount. Receipt handle gắn với lần nhận, nên handle cũ không dùng được sau khi message được giao lại.'
+},
+{
+  id: 'step-aws-023',
+  lesson: 'lesson-aws-007',
+  heading: 'Đặt visibility timeout thế nào, khi nào gia hạn',
+  type: 'predict',
+  prompt: 'Worker gửi email p99 70 giây, visibility timeout để mặc định 30 giây. Điều gì thường xảy ra?',
+  options: [
+    'SQS tự gia hạn timeout theo thời gian xử lý',
+    'Message hiện lại khi worker đang xử lý, xử lý trùng, receiveCount tăng, có thể vào DLQ',
+    'SQS tự xóa message sau 30 giây',
+    'Worker nhận lỗi VisibilityTimeoutExceeded'
+  ],
+  answer: 1,
+  explain: 'Hết 30 giây message hiện lại và consumer khác nhận nó trong khi worker đầu vẫn chạy: xử lý trùng, receiveCount tăng nhanh, đủ lượt thì vào DLQ. SQS không tự xóa, không tự gia hạn (phải gọi ChangeMessageVisibility hoặc đặt timeout lớn hơn p99), và ReceiveMessage không báo lỗi này.'
+},
+{
+  id: 'step-aws-024',
+  lesson: 'lesson-aws-007',
+  heading: 'Consumer phải idempotent: nhận hai lần như nhận một lần',
+  type: 'blank',
+  prompt: 'Điền khái niệm then chốt để consumer SQS an toàn khi nhận trùng message.',
+  code: 'Mỗi message mang mã nghiệp vụ; trong cùng một giao dịch DB kiểm tra bảng ___ (ràng buộc duy nhất trên mã nghiệp vụ); nhập trùng thì bỏ qua và chỉ delete message.',
+  blanks: [['processed_events', 'processedEvents', 'processed events']],
+  explain: 'Bảng đã xử lý (processed_events) với unique constraint trên mã nghiệp vụ là cách chuẩn: nhập trùng bị từ chối, bạn bỏ qua và delete message. Side effect ngoài (email, thanh toán) thì truyền idempotency key nếu bên kia hỗ trợ.'
+},
+{
+  id: 'step-aws-025',
+  lesson: 'lesson-aws-008',
+  heading: 'Ba bước của multipart upload',
+  type: 'order',
+  prompt: 'Sắp xếp đúng 3 bước multipart upload S3.',
+  lines: [
+    'CreateMultipartUpload: khởi tạo, nhận UploadId',
+    'UploadPart: upload từng part, nhận ETag mỗi part',
+    'CompleteMultipartUpload: ghép các part theo ETag và thứ tự part number'
+  ],
+  explain: 'Thứ tự cố định: khởi tạo -> upload part -> complete. ETag của mỗi part được dùng ở bước complete để ghép; thiếu part hoặc ETag sai sẽ fail. Upload dở dang vẫn tính phí lưu trữ cho các part đã upload.'
+},
+{
+  id: 'step-aws-026',
+  lesson: 'lesson-aws-008',
+  heading: 'ETag của object multipart KHÔNG phải MD5 của toàn bộ file',
+  type: 'predict',
+  prompt: 'Sau khi upload xong file 100MB qua multipart, bạn so sánh ETag object với MD5 của file gốc và thấy khác nhau. Kết luận?',
+  options: [
+    'Upload bị lỗi, phải upload lại',
+    'ETag multipart là hash của các ETag part ghép, không phải MD5 toàn file, nên khác là bình thường',
+    'Phải tính MD5 từng part rồi so sánh',
+    'S3 tự sửa ETag về MD5 sau vài phút'
+  ],
+  answer: 1,
+  explain: 'Với multipart, ETag có dạng hash-các-etag-part-sốpart, không phải MD5 của toàn bộ file. Khác nhau là bình thường, không phải lỗi. Nếu cần verify integrity, dùng checksum (SHA-256) trong metadata hoặc so sánh theo từng part.'
+},
+{
+  id: 'step-aws-027',
+  lesson: 'lesson-aws-008',
+  heading: 'Upload dở dang vẫn tính phí',
+  type: 'tapline',
+  prompt: 'Tìm dòng sai trong quy trình multipart upload.',
+  code: '1. CreateMultipartUpload -> UploadId\n2. UploadPart x N -> ETag\n3. Nếu mạng rớt, các part đã upload tự xóa sau 7 ngày\n4. CompleteMultipartUpload -> object hoàn chỉnh\n5. Nếu không complete, phải AbortMultipartUpload để xóa part',
+  bad: [3],
+  explain: 'Dòng 3 sai: các part đã upload không tự xóa ngay; bạn phải AbortMultipartUpload để xóa, nếu không vẫn tính phí lưu trữ. Tốt nhất đặt lifecycle rule abort multipart sau N ngày để tránh rò rỉ chi phí.'
+},
+{
+  id: 'step-aws-028',
+  lesson: 'lesson-aws-009',
+  heading: 'Standard vs FIFO',
+  type: 'predict',
+  prompt: 'Bạn cần xử lý message theo đúng thứ tự theo từng khách hàng, khách hàng khác nhau xử lý song song. Chọn gì?',
+  options: [
+    'Standard queue, sắp xếp lại ở consumer',
+    'FIFO với MessageGroupId = mã khách hàng',
+    'Một queue riêng cho mỗi khách hàng',
+    'SNS topic với filter policy'
+  ],
+  answer: 1,
+  explain: 'FIFO giữ thứ tự trong cùng một message group và cho các group chạy song song, nên group id = mã khách hàng đúng yêu cầu. Group id cố định làm toàn bộ queue tuần tự; standard không đảm bảo thứ tự; filter policy chỉ lọc, không đảm bảo thứ tự.'
+},
+{
+  id: 'step-aws-029',
+  lesson: 'lesson-aws-009',
+  heading: 'Idempotent consumer',
+  type: 'blank',
+  prompt: 'Điền khái niệm then chốt về consumer SQS FIFO.',
+  code: 'Consumer FIFO vẫn phải ___ vì FIFO chỉ deduplicate phía gửi trong 5 phút, không chặn consumer nhận rồi crash trước khi delete.',
+  blanks: [['idempotent', 'idempotent consumer']],
+  explain: 'FIFO deduplicate phía producer trong 5 phút, nhưng consumer crash trước khi delete vẫn có thể xử lý lại. Consumer phải idempotent: mã nghiệp vụ + bảng đã xử lý trong cùng giao dịch.'
+},
+{
+  id: 'step-aws-030',
+  lesson: 'lesson-aws-010',
+  heading: 'Bắt đầu từ gốc: vì sao không cho file chạy qua server',
+  type: 'predict',
+  prompt: 'Client upload file 2GB qua server ứng dụng rồi server đẩy lên S3. Vấn đề chính?',
+  options: [
+    'Server tốn băng thông và CPU, dễ bottleneck và timeout',
+    'S3 không nhận file từ server',
+    'Presigned URL không hoạt động với file lớn',
+    'Chi phí S3 tăng gấp đôi'
+  ],
+  answer: 0,
+  explain: 'Cho file chạy qua server làm server thành bottleneck: băng thông, CPU, timeout, và khó scale. Presigned URL cho client upload trực tiếp S3 giải phóng server và hỗ trợ resume/multipart.'
+},
+{
+  id: 'step-aws-031',
+  lesson: 'lesson-aws-010',
+  heading: 'Cơ chế hoạt động từng bước (upload lớn có resume)',
+  type: 'order',
+  prompt: 'Sắp xếp đúng các bước upload lớn có resume qua presigned URL.',
+  lines: [
+    'Client xin upload từ server, server kiểm tra quyền và tạo presigned URL',
+    'Client upload từng part trực tiếp lên S3 bằng presigned URL',
+    'Nếu mạng rớt, client hỏi S3 phần đã upload và resume từ part thiếu',
+    'Sau khi đủ part, client gọi complete multipart',
+    'Server xác nhận object đã tồn tại và lưu metadata'
+  ],
+  explain: 'Thứ tự: xin quyền -> upload part -> resume nếu rớt -> complete -> server xác nhận. URL hết hạn giữa chừng thì xin URL mới cho part còn thiếu, không upload lại từ đầu.'
+},
+{
+  id: 'step-aws-032',
+  lesson: 'lesson-aws-011',
+  heading: 'Message timer (delay queue): hoãn xử lý có chủ đích',
+  type: 'predict',
+  prompt: 'Bạn muốn gửi email xác nhận đơn sau 5 phút để gom các thay đổi nhỏ. Dùng cơ chế nào?',
+  options: [
+    'Visibility timeout 5 phút',
+    'DLQ với maxReceiveCount',
+    'Message timer (DelaySeconds) khi SendMessage',
+    'FIFO với MessageGroupId'
+  ],
+  answer: 2,
+  explain: 'Message timer (DelaySeconds) hoãn thời điểm message trở nên visible, phù hợp delay có chủ đích. Visibility timeout dùng để tránh giao trùng khi đang xử lý, không phải để hoãn gửi. DLQ chứa message lỗi; FIFO group chỉ giữ thứ tự.'
+},
+{
+  id: 'step-aws-033',
+  lesson: 'lesson-aws-011',
+  heading: 'Visibility timeout: khoá mềm chống giao trùng',
+  type: 'tapline',
+  prompt: 'Tìm dòng sai trong mô tả visibility timeout.',
+  code: '1. Consumer ReceiveMessage -> message IN-FLIGHT\n2. Trong visibility timeout, consumer khác không thấy message\n3. Nếu xử lý xong, gọi DeleteMessage\n4. Nếu hết timeout mà chưa delete, message hiện lại và ReceiveCount +1\n5. Visibility timeout tối đa 12 giờ, đặt càng dài càng tốt cho mọi message',
+  bad: [5],
+  explain: 'Dòng 5 sai: timeout tối đa 12 giờ nhưng đặt càng dài càng tốt là sai. Quá dài làm poison message bị ẩn quá lâu, consumer khác chờ lâu. Nên đặt lớn hơn p99 xử lý thêm đệm; job dài dùng ChangeMessageVisibility để gia hạn.'
+},
+{
+  id: 'step-aws-034',
+  lesson: 'lesson-aws-012',
+  heading: 'Conditional write: khoá lạc quan trong S3',
+  type: 'blank',
+  prompt: 'Điền cơ chế S3 để tránh ghi đè khi hai client cùng cập nhật.',
+  code: 'Dùng header ___ (If-Match với ETag) khi PutObject: nếu ETag đã thay đổi, S3 trả 412 Precondition Failed.',
+  blanks: [['If-Match', 'IfMatch', 'if-match']],
+  explain: 'Conditional write bằng If-Match (ETag) là khoá lạc quan: client gửi ETag kỳ vọng, nếu object đã bị sửa, S3 trả 412 và client đọc lại rồi retry. Tránh mất cập nhật khi nhiều writer cùng lúc.'
+},
+{
+  id: 'step-aws-035',
+  lesson: 'lesson-aws-012',
+  heading: 'ETag KHÔNG phải hash nội dung đáng tin',
+  type: 'predict',
+  prompt: 'Bạn dùng ETag làm checksum để kiểm tra integrity của object tải về. Có vấn đề gì?',
+  options: [
+    'ETag luôn là MD5 nên an toàn',
+    'ETag chỉ dùng cho versioning',
+    'ETag multipart không phải MD5 toàn file và có thể bị client đặt tùy ý, nên không đáng tin làm checksum',
+    'ETag tự động cập nhật sau mỗi GET'
+  ],
+  answer: 2,
+  explain: 'ETag multipart không phải MD5 toàn file; với SSE-C/SSE-KMS ETag còn khác. Client cũng có thể đặt ETag tùy ý trong multipart. Để kiểm tra integrity nên dùng checksum SHA-256 trong metadata hoặc streaming checksum.'
 }
 );
