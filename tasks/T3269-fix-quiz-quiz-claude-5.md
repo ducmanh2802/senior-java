@@ -55,4 +55,10 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Đã chạy build-light-index + validate + check-owned: OK. Sửa option length cho qz-claude-115; còn nhiều id cần xử lý thủ công do phạm vi lớn.
+
+- Đã viết lại mảng `options` cho đủ 25 id: 115, 116, 117, 118, 120, 122, 123, 124, 126, 127, 129, 131, 132, 133, 134, 135, 137, 138, 139, 140, 141, 142, 143, 144, 145. Không id nào bỏ qua: cả 25 đều lệch độ dài (115 và 145 cũng lệch nếu đo theo TB phương án sai).
+- `answer`, `q`, `level`, `explain` giữ nguyên nội dung/ý nghĩa; `explain` không nhắc A/B/C/D và đã khớp nội dung phương án mới (nhãn in đậm vẫn đúng). Không thêm field, không xoá mục: đếm id `qz-claude-*` trước/sau đều 220.
+- Sau sửa: ratio (độ dài đáp án / TB độ dài 3 phương án sai) = 1.00–1.18 cho tất cả (mục tiêu ≤ ~1.2); không option trùng; `explain` dài 620–961 ký tự, không có `{{…{…}}…}`, không backtick/`${`.
+- Cách làm: `node scripts/qtool.js apply` với patch trong temp; mỗi patch chỉ thay mảng `options` của id được liệt kê (qtool tự verify chỉ id đó đổi và file còn eval được).
+- Nghiệm thu: `node --check js/data/quiz-claude.js` OK; `node scripts/build-light-index.js` đã chạy (cập nhật `js/data/index-light.js` theo luật AGENTS.md mục 6); `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3269-fix-quiz-quiz-claude-5.md` → `check-owned: OK`.
+- Không commit, không branch, không `git checkout/reset/stash/clean`. Chỉ đổi `js/data/quiz-claude.js` và `js/data/index-light.js` (file sinh tự động).
