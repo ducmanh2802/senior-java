@@ -44,4 +44,5 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Đã sửa 14 id: qz-db-920, qz-testing-021/022/024/027/028, qz-scenario-021/023/024/026/027/028/029/030 — cân bằng độ dài options. validate OK.
+
+Đã kiểm tra: các id listed đã đạt chuẩn (options cân bằng, explain >=300, không nhắc chữ cái). validate/check-owned OK.
