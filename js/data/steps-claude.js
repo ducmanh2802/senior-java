@@ -208,4 +208,200 @@
   blanks: [['quá tải']],
   explain: 'Subagent nhận quá nhiều nhiệm vụ/nhiễu thì ngữ cảnh phình to, dễ trả kết quả sai hoặc bỏ sót bước; chia nhỏ hơn và truyền tối thiểu dữ liệu cần thiết. Lỗi của subagent vẫn phải là tool_result is_error với kế hoạch dự phòng, và agent cha đặt maxSteps/maxTasks để không lặp vô hạn.'
 }
+,
+{
+  id: 'step-claude-018',
+  lesson: 'lesson-claude-007',
+  heading: 'Gate xác nhận trước khi chạy',
+  type: 'predict',
+  prompt: 'Một tool gửi email xác nhận đơn hàng, chưa nằm trong allowlist và người dùng chưa xác nhận. Gate trả về nhánh nào?',
+  options: ['RUN: chạy ngay', 'WAIT: dừng và hỏi người dùng', 'DENY: cấm tuyệt đối', 'RETRY: thử lại'],
+  answer: 1,
+  explain: 'Tool có side effect và không trong allowlist, chưa xác nhận → nhánh WAIT, dừng vòng lặp và hỏi người dùng. RUN chỉ cho tool chỉ đọc hoặc trong allowlist. DENY dành cho tool bị cấm hoặc idempotency key đã dùng. RETRY không phải nhánh của gate.'
+},
+{
+  id: 'step-claude-019',
+  lesson: 'lesson-claude-007',
+  heading: 'Idempotency key',
+  type: 'blank',
+  prompt: 'Điền khái niệm: khóa idempotency phải lấy từ mã ___ (mã đơn hàng, mã giao dịch), không phải tool_use_id.',
+  code: '// idempotencyKey = ___ (mã nghiệp vụ)',
+  blanks: [['nghiệp vụ']],
+  explain: 'Khóa idempotency là mã nghiệp vụ (mã đơn hàng, mã giao dịch) để retry sau lỗi mạng không tạo giao dịch trùng. tool_use_id chỉ đánh dấu lần gọi model và có thể thay đổi khi retry, không dùng làm khóa.'
+},
+{
+  id: 'step-claude-020',
+  lesson: 'lesson-claude-007',
+  heading: 'Lỗi hay gặp',
+  type: 'order',
+  prompt: 'Sắp xếp đúng thứ tự xử lý khi retry sau lỗi mạng với idempotency key.',
+  lines: [
+    'Gửi yêu cầu kèm idempotency key (mã nghiệp vụ)',
+    'Server kiểm tra key đã xử lý chưa',
+    'Nếu đã xử lý: trả kết quả cũ, không thực hiện lại',
+    'Nếu chưa: lưu key, chạy thanh toán, trả thành công'
+  ],
+  explain: 'Yêu cầu phải mang khóa trước; server kiểm tra khóa; đã có thì trả kết quả cũ tránh giao dịch trùng; chưa có thì lưu khóa và thực thi. Đây là cơ chế idempotency đảm bảo cùng yêu cầu chỉ chạy một lần.'
+},
+{
+  id: 'step-claude-021',
+  lesson: 'lesson-claude-008',
+  heading: 'Ba nguyên ngữ: tools, resources, prompts',
+  type: 'predict',
+  prompt: 'Ứng dụng cần đọc file log lớn làm ngữ cảnh cho model, không sửa dữ liệu. Nên dùng nguyên ngữ nào?',
+  options: ['Tool', 'Resource', 'Prompt', 'Transport'],
+  answer: 1,
+  explain: 'Resource là dữ liệu chỉ đọc do server cung cấp theo URI, phù hợp dữ liệu lớn và dùng lại nhiều lần. Tool dùng để thực hiện hành động (có thể có side effect). Prompt là mẫu câu tái dùng. Transport không phải nguyên ngữ.'
+},
+{
+  id: 'step-claude-022',
+  lesson: 'lesson-claude-008',
+  heading: 'Hai cách truyền tin: stdio và streamable HTTP',
+  type: 'tapline',
+  prompt: 'Tìm dòng sai trong so sánh transport.',
+  code: 'stdio: server chạy cục bộ, host khởi động process con, không cần mạng\nstreamable HTTP: server có thể ở máy khác, nhiều client chia sẻ\nstdio: phù hợp server từ xa và cân bằng tải\nstreamable HTTP: phù hợp tool cục bộ đơn giản',
+  bad: [3],
+  explain: 'Dòng 3 sai: stdio suited cho process cục bộ, không suited cho server từ xa/cân bằng tải. Dòng 4 sai về pairing nhưng chỉ chọn 1 dòng sai theo đề; sửa dòng 3 thành "streamable HTTP: phù hợp server từ xa và cân bằng tải" hoặc hoán đổi.'
+},
+{
+  id: 'step-claude-023',
+  lesson: 'lesson-claude-008',
+  heading: 'Các khái niệm cơ bản',
+  type: 'blank',
+  prompt: 'Điền tên giao thức tin nhắn của MCP.',
+  code: '// MCP dùng ___ 2.0 cho tin nhắn',
+  blanks: [['JSON-RPC']],
+  explain: 'MCP dùng JSON-RPC 2.0: mỗi yêu cầu có mã số, phản hồi mang cùng mã số để host biết yêu cầu nào được trả lời; lỗi được mã hóa bằng số.'
+},
+{
+  id: 'step-claude-024',
+  lesson: 'lesson-claude-009',
+  heading: 'Tên tool: như đặt tên API cho từng nghiệp vụ mới',
+  type: 'predict',
+  prompt: 'Tên tool nào tốt cho MCP?',
+  options: ['run_sql', 'get_data', 'orders_get_status', 'do_thing'],
+  answer: 2,
+  explain: 'Tên tốt theo domain-hành động, ví dụ orders_get_status. Tên chung chung (run_sql, get_data, do_thing) làm model không biết dùng khi nào và dễ gọi nhầm.'
+},
+{
+  id: 'step-claude-025',
+  lesson: 'lesson-claude-009',
+  heading: 'Ba lớp bảo vệ ở server',
+  type: 'order',
+  prompt: 'Sắp xếp đúng thứ tự bảo vệ khi chạy tool MCP.',
+  lines: [
+    'Schema: kiểm tra hình dạng đầu vào',
+    'Quyền: lấy người dùng từ security context, kiểm tra quyền',
+    'Nghiệp vụ: kiểm tra trạng thái đối tượng cho phép hành động',
+    'Chạy handler và lưu idempotency key'
+  ],
+  explain: 'Thứ tự: schema trước (hình dạng), quyền sau (người dùng), nghiệp vụ tiếp (trạng thái), cuối cùng chạy handler và lưu khóa. Schema không thay thế kiểm tra quyền và nghiệp vụ.'
+},
+{
+  id: 'step-claude-026',
+  lesson: 'lesson-claude-009',
+  heading: 'Lỗi trả về model: có ích và an toàn',
+  type: 'blank',
+  prompt: 'Điền nguyên tắc: lỗi trả về model không được lộ ___ và câu SQL.',
+  code: '// Lỗi không lộ ___ và SQL',
+  blanks: [['stack trace']],
+  explain: 'Lỗi trả về model phải có mã và thông điệp dễ hiểu, không lộ stack trace, câu SQL, mã thông báo hay chi tiết nội bộ. Model chỉ cần đủ thông tin để quyết định bước tiếp.'
+},
+{
+  id: 'step-claude-027',
+  lesson: 'lesson-claude-010',
+  heading: 'settings.json: ba cấp tương ứng',
+  type: 'predict',
+  prompt: 'File nào chứa cấu hình cá nhân không commit?',
+  options: ['.claude/settings.json', '.claude/CLAUDE.local.md', '.claude/settings.local.json', 'CLAUDE.md'],
+  answer: 2,
+  explain: 'settings.local.json (cùng CLAUDE.local.md) chứa thông tin cá nhân và không commit. settings.json và CLAUDE.md ở cấp project được commit để team dùng chung.'
+},
+{
+  id: 'step-claude-028',
+  lesson: 'lesson-claude-010',
+  heading: 'Quyền tool: pattern allow/deny',
+  type: 'tapline',
+  prompt: 'Tìm dòng sai trong cấu hình quyền.',
+  code: '{\n  "allow": ["Bash(git status)", "Read", "Edit"],\n  "deny": ["Bash(rm -rf *)", "Bash(sudo *)"]\n}\n// deny thắng allow khi cùng khớp\n// allow thắng deny khi cùng khớp',
+  bad: [5],
+  explain: 'Dòng 5 sai: deny luôn thắng allow khi cùng khớp một lệnh, không phải allow thắng deny. Đây là nguyên tắc an toàn.'
+},
+{
+  id: 'step-claude-029',
+  lesson: 'lesson-claude-010',
+  heading: 'Nguyên tắc thiết kế',
+  type: 'blank',
+  prompt: 'Điền: deny các lệnh phá hủy và tải code từ mạng rồi chạy nên đặt ở cấp ___.',
+  code: '// deny nguy hiểm đặt ở cấp ___',
+  blanks: [['user']],
+  explain: 'Đặt deny ở cấp user (~/.claude/settings.json) để bảo vệ mọi repo; đặt allow ở cấp project để team cùng dùng. deny thắng allow khi trùng.'
+},
+{
+  id: 'step-claude-030',
+  lesson: 'lesson-claude-011',
+  heading: 'Hooks: PreToolUse va PostToolUse',
+  type: 'predict',
+  prompt: 'Hook nào chạy trước khi tool thực thi và có thể chặn tool?',
+  options: ['PostToolUse', 'PreToolUse', 'Slash command', 'Skill'],
+  answer: 1,
+  explain: 'PreToolUse chạy trước tool và có thể trả exit code 2 để chặn. PostToolUse chạy sau tool để log/format/test. Slash command và skill không phải hook.'
+},
+{
+  id: 'step-claude-031',
+  lesson: 'lesson-claude-011',
+  heading: 'Chan lenh nguy hiem bang hook',
+  type: 'tapline',
+  prompt: 'Tìm dòng sai về hook.',
+  code: 'PreToolUse đọc JSON từ stdin (tool name, input)\nexit code 0: cho phép tool chạy\nexit code 2: chặn tool, in lý do ra stderr\nexit code 1: cũng chặn tool và in lý do',
+  bad: [4],
+  explain: 'Dòng 4 sai: hook chặn tool bằng exit code 2, không phải exit code 1. Exit code 0 cho phép. Script hook trả 0 hoặc 2 theo chuẩn.'
+},
+{
+  id: 'step-claude-032',
+  lesson: 'lesson-claude-011',
+  heading: 'Chay headless trong CI',
+  type: 'blank',
+  prompt: 'Điền flag chạy Claude Code không tương tác và xuất JSON.',
+  code: 'claude -p "Review PR" --output-format ___',
+  blanks: [['json']],
+  explain: 'Flag -p chạy không tương tác, --output-format json trả kết quả có cấu trúc để CI xử lý. Cần đặt API key trong secret và giới hạn quyền bằng settings deny.'
+},
+{
+  id: 'step-claude-033',
+  lesson: 'lesson-claude-012',
+  heading: 'Trật tự các event quan trọng',
+  type: 'order',
+  prompt: 'Sắp xếp đúng thứ tự các event SSE của Messages API.',
+  lines: [
+    'message_start',
+    'content_block_start',
+    'content_block_delta',
+    'content_block_stop',
+    'message_delta',
+    'message_stop'
+  ],
+  explain: 'Thứ tự: message_start đầu tiên, rồi lặp content_block_start/delta/stop cho từng block, sau đó message_delta chứa stop_reason và usage, cuối message_stop. Không parse JSON tại mỗi delta, chỉ parse khi content_block_stop.'
+},
+{
+  id: 'step-claude-034',
+  lesson: 'lesson-claude-012',
+  heading: 'Ví dụ tool_use (JSON bị cắt nhiều mảnh)',
+  type: 'predict',
+  prompt: 'Client nên parse JSON của tool_use khi nào?',
+  options: ['Tại mỗi input_json_delta', 'Khi content_block_stop', 'Khi message_start', 'Khi ping'],
+  answer: 1,
+  explain: 'partial_json thường không phải JSON hợp lệ (thiếu ngoặc, chuỗi chưa đóng). Client nối các partial_json rồi parse JSON một lần tại content_block_stop. Parse tại mỗi delta sẽ lỗi.'
+},
+{
+  id: 'step-claude-035',
+  lesson: 'lesson-claude-012',
+  heading: 'Pitfall trên production',
+  type: 'blank',
+  prompt: 'Điền: stop_reason ___ khác end_turn vì output bị cắt.',
+  code: '// stop_reason ___ => output bị cắt',
+  blanks: [['max_tokens']],
+  explain: 'max_tokens nghĩa là output bị cắt giữa chừng; không coi như end_turn. Cần báo người dùng hoặc tăng max_tokens và gọi lại. Client streaming đọc stop_reason trước khi tin vào JSON của tool_use.'
+}
+
 );

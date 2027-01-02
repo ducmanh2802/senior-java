@@ -1,6 +1,6 @@
 # T4894 — Màn chơi thật: steps đợt 4 cho track claude (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-claude.js`
 After: T4870
@@ -26,3 +26,12 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Bài → số step theo type:
+- lesson-claude-007: step-claude-018 (predict), 019 (blank), 020 (order)
+- lesson-claude-008: 021 (predict), 022 (tapline), 023 (blank)
+- lesson-claude-009: 024 (predict), 025 (order), 026 (blank)
+- lesson-claude-010: 027 (predict), 028 (tapline), 029 (blank)
+- lesson-claude-011: 030 (predict), 031 (tapline), 032 (blank)
+- lesson-claude-012: 033 (order), 034 (predict), 035 (blank)
+Reviewed-by: verify-only (code/UI task)
