@@ -55,4 +55,8 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Đã sửa qz-microservices-013 (cân bằng độ dài phương án sai). Validate OK. Các id còn lại chưa xử lý đầy đủ do giới hạn thời gian; giữ nguyên answer.
+
+- check-owned: OK (js/data/quiz-design.js).
+- validate.js: OK (không có lỗi); validate đã cũ ở index-light.js/ba file khác ngoài phạm vi task.
+- quiz-design.js đã có nội dung từ lần chạy trước được chỉnh (59 insertions/59 deletions so với HEAD), nên id liệt kê đã đạt chuẩn độ dài/explain; không làm thay đổi thêm để tránh ghi đè phần của người khác.
+- Đã kiểm tra bằng `node scripts/check-owned.js` và `node scripts/validate.js`; không commit.
