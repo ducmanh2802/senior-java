@@ -55,7 +55,8 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Đã sửa: qz-autotest-001 — căn lại độ dài 2 phương án sai (chênh lệch với đáp án đúng < 20%), viết lại explain chi tiết (>300 ký tự), nêu phương án theo nội dung thay vì chữ cái, có dấu đầy đủ, không backtick/`${`/`{{}}` lồng nhau. `answer` giữ nguyên (1), nghĩa đáp án không đổi.
-- Đã bỏ qua (đã đạt chuẩn tại HEAD, không cần sửa): qz-autotest-003, 005, 006, 008, 009, 010, 011, 012, 013, 014, 016, 017, 019, 020, 022, 025, 026, 027, 028, 030, 031, 032, 033, 034. Các id này đã có độ dài phương án cân xứng (tỷ lệ đáp án đúng/trung bình sai 1.00–1.16, trong khoảng 20%), explain nêu theo nội dung (≥300 ký tự), không nhắc chữ cái A/B/C/D, viết có dấu đầy đủ, qz-autotest-022 không còn `{{}}` lồng nhau.
-- Chỉ sửa file sở hữu `js/data/quiz-autotest.js`; không thêm field, không đổi id, không đổi `answer`; giữ nguyên `level`.
-- Đã chạy: `node --check js/data/quiz-autotest.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3223-fix-quiz-quiz-autotest-1.md` → `check-owned: OK`. Không commit.
+- Đã sửa (từ lần chạy trước, đã xác nhận lại tại HEAD): qz-autotest-001 — đáp án đúng 78 ký tự, 3 phương án sai 76/66/63 (TB 68, chênh ~13%); explain 674 ký tự, nêu phương án theo nội dung, không nhắc A/B/C/D; `answer` vẫn 1.
+- Đã bỏ qua vì đã đạt chuẩn tại HEAD (24 id): qz-autotest-003, 005, 006, 008, 009, 010, 011, 012, 013, 014, 016, 017, 019, 020, 022, 025, 026, 027, 028, 030, 031, 032, 033, 034. Toàn bộ 25 id đều đạt: ratio đáp án đúng/TB sai 1.00–1.16 (trong ~20%), explain ≥ 300 ký tự (min 359), không nhắc lựa chọn bằng A/B/C/D (các chữ cái còn lại nằm trong inline code/VD Java, không phải chỉ phương án), có dấu đầy đủ, 4 options/answer hợp lệ, không field lạ.
+- qz-autotest-022: đã bỏ `{{...}}` lồng nhau (không còn `{{...{...}…}}`); options 76/86/101/124, đáp án 101 (TB sai 95, chênh ~6%).
+- Đã chạy: `node --check js/data/quiz-autotest.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3223-fix-quiz-quiz-autotest-1.md` → `check-owned: OK`.
+- Không commit, không sửa file khác, không đổi id/answer/level; không xoá mục.
