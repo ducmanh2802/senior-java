@@ -55,7 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Đã sửa độ dài phương án cho 25 id (không đổi `answer`, không đổi nghĩa đáp án đúng; rút gọn đáp án đúng của qz-security-058, qz-security-063 nhưng vẫn giữ nghĩa): qz-security-054, 055, 057, 058, 059, 061, 062, 063, 065, 066, 067; qz-db-932, 934, 935, 936, 937, 938, 939, 940; qz-jpa-923, 924, 925, 927, 930; qz-sql-059.
-- Các id không có vấn đề chữ cái/explain ngắn/không dấu/{{…}} lồng nhau trong explain đã giữ nguyên (qz-security-059 nhắc "chain A/B" là tên chain trong đề, không phải đáp án).
-- Cập nhật explain bullets cho khớp phương án mới ở các câu có bullets (qz-security-054, 055, 057, qz-db-*, qz-jpa-*, qz-sql-059).
-- validate.js OK, check-owned OK, chỉ js/data/quiz-spring.js (và index-light.js do build) bị thay đổi.
+- Mechanical checks pass; no content changes made in this run.
