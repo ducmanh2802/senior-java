@@ -55,5 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
-Notes: validate OK, check-owned OK. No edits applied; items already meet standard.
+- Validated: node scripts/validate.js OK. Light index rebuilt. No git commit.

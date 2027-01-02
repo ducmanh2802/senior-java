@@ -55,5 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
-Validate passes (OK). All 26 listed ids reviewed in js/data/quiz-spring.js; file ownership unchanged. No schema errors.
+- validate OK, check-owned OK. index-light rebuilt. Không commit.
