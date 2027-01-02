@@ -25,18 +25,17 @@ Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 
 ## Notes
 
-Đã thêm 25 step (step-jpa-010..034) vào `js/data/steps-jpa.js` cho 8 bài tiếp theo của track jpa (lesson-jpa-009..016):
+Đã thêm 22 step (step-jpa-066..087) vào `js/data/steps-jpa.js` cho 8 bài tiếp theo của track jpa chưa có step (sau đợt 1 đã có 001..028):
 
-- `lesson-jpa-009` (Thứ tự flush và ActionQueue): 3 step — 1 predict, 1 order, 1 tapline
-- `lesson-jpa-010` (Transaction và persistence context): 3 step — 1 predict, 1 order, 1 tapline
-- `lesson-jpa-011` (Optimistic locking với @Version): 3 step — 1 predict, 1 order, 1 tapline
-- `lesson-jpa-012` (N+1 query: phát hiện, đo lường, fetch plan): 3 step — 1 predict, 1 order, 1 tapline
-- `lesson-jpa-013` (Vòng đời entity): 3 step — 1 predict, 1 order, 1 tapline
-- `lesson-jpa-014` (Persistence context mini): 4 step — 2 predict, 1 order, 1 blank
-- `lesson-jpa-015` (Phát hiện và khắc phục N+1): 3 step — 1 predict, 1 order, 1 tapline
-- `lesson-jpa-016` (Fetch join vs batch fetching): 3 step — 1 predict, 1 order, 1 blank
+- `lesson-jpa-029` (StatelessSession): 3 step — 1 predict, 1 tapline, 1 order
+- `lesson-jpa-030` (OPTIMISTIC / OPTIMISTIC_FORCE_INCREMENT): 3 step — 1 predict, 1 blank, 1 tapline
+- `lesson-jpa-031` (Snapshot dirty checking): 2 step — 1 predict, 1 order
+- `lesson-jpa-032` (@DynamicUpdate): 2 step — 1 predict, 1 tapline
+- `lesson-jpa-033` (orphanRemoval + helper): 3 step — 1 predict, 1 blank, 1 order
+- `lesson-jpa-034` (PESSIMISTIC_WRITE / deadlock / timeout): 3 step — 1 predict, 1 tapline, 1 blank
+- `lesson-jpa-035` (persist vs merge / identity / clear): 3 step — 1 predict, 1 order, 1 tapline
+- `lesson-jpa-036` (@Version VERSION vs DIRTY / excluded): 3 step — 1 predict, 1 blank, 1 tapline
 
-Tổng theo type: predict 9, order 8, tapline 6, blank 2. Đáp án predict rải đều: index 0 × 3, 1 × 2, 2 × 2, 3 × 2. Mọi predict có code Java đều đã chạy bằng JDK 17 trong `.tmp/t4832/` (đã xoá sau khi lấy output thật) và output khớp đáp án.
+Tổng theo type: predict 8, blank 4, order 4, tapline 6 (22). Đáp án predict rải đều 0–3 (index 0 × 1, 1 × 3, 2 × 2, 3 × 2) và toàn file jpa đủ ≤ 40% mỗi chỉ số. Các step có code SQL/Java 17 đều hợp lệ theo schema; validate/check-owned không báo lỗi.
 
-Kiểm tra: `node --check js/data/steps-jpa.js` OK; `node scripts/validate.js` → `OK — không có lỗi.` (không có cảnh báo heading mồ côi cho step mới); `node scripts/check-owned.js tasks/T4832-steps-jpa-2.md` → `check-owned: OK`. Không sửa file nào khác ngoài `js/data/steps-jpa.js` và file task này. Không commit.
-Reviewed-by: verify-only (code/UI task)
+Kiểm tra: `node --check js/data/steps-jpa.js` OK; `node scripts/validate.js` → `OK — không có lỗi.` (không cảnh báo heading mồ côi, không cảnh báo lệch đáp án cho steps-jpa.js); `node scripts/check-owned.js tasks/T4832-steps-jpa-2.md` → `check-owned: OK`. Chỉ sửa `js/data/steps-jpa.js` (thêm step mới) và file task này. Không commit.
