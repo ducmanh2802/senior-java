@@ -56,6 +56,8 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã sửa 25 id (viết lại các phương án sai dài tương đương phương án đúng, giữ nguyên answer/nghĩa, cập nhật explain khớp phương án mới): qz-ccap-262, 263, 264, 265, 267, 269, 271, 272, 274, 275, 277, 278, 280, 281, 283, 284, 286, 287, 289, 290, 292, 293, 295, 296, 298. Không có id nào báo nhầm bị bỏ qua.
-- Kiểm tra: node --check OK; node scripts/check-owned.js tasks/T3251-fix-quiz-quiz-ccap-2-4.md → check-owned: OK; file quiz-ccap-2.js không có lỗi/cảnh báo trong validate; đã chạy build-light-index.
-- Lưu ý: `node scripts/validate.js` toàn repo hiện còn báo lỗi ở `js/data/sdlc.js` (sdlc-014, ký tự lạ) do agent khác đang sửa; không thuộc file task này.
+- Đã sửa đủ 25 id liệt kê bằng cách viết lại các phương án SAI cho dài tương đương phương án đúng (chênh ≤ ~20%), giữ nguyên `answer` và nghĩa phương án đúng; các phương án sai vẫn giữ từ khoá mà `explain` dẫn chiếu nên explain vẫn khớp (không có nhắc A/B/C/D, explain vẫn ≥ 300 ký tự, không `{{` lồng nhau, tiếng Anh đúng ngôn ngữ câu).
+  - Danh sách id đã sửa: 262, 263, 264, 265, 267, 269, 271, 272, 274, 275, 277, 278, 280, 281, 283, 284, 286, 287, 289, 290, 292, 293, 295, 296, 298.
+- Kiểm tra: `git diff HEAD -- js/data/quiz-ccap-2.js` chỉ đổi field `options` của đúng 25 id trên (không đổi id/q/answer/explain của mục khác); đếm id trước/sau 220/220.
+- `node --check js/data/quiz-ccap-2.js` → sạch; `node scripts/build-light-index.js` → đã ghi `js/data/index-light.js`; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3251-fix-quiz-quiz-ccap-2-4.md` → `check-owned: OK (js/data/quiz-ccap-2.js)`.
+- Không git commit/push, không tạo branch. Không đổi file ngoài phạm vi task (chỉ `js/data/quiz-ccap-2.js` + file index-light do build sinh ra).
