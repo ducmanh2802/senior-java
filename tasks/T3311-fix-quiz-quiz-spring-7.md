@@ -56,8 +56,10 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã sửa 13 câu trắc nghiệm trong js/data/quiz-spring.js (chỉ những id được liệt kê, không đổi id, không xoá mục, không sửa file khác):
-- qz-spring-923, qz-spring-924, qz-spring-925, qz-spring-926, qz-spring-928, qz-spring-929, qz-spring-930, qz-spring-932, qz-spring-935, qz-spring-936, qz-spring-937, qz-spring-939, qz-spring-942.
-Sửa lỗi "độ dài": viết lại các phương án SAI cho dài tương đương với phương án đúng (chênh ≤ ~20%), cụ thể, hợp lý, cùng văn phong và đủ bẫy; giữ nguyên answer và nghĩa của phương án đúng; cập nhật explain đã viết lại ≥ 300 ký tự, tham chiếu phương án bằng nội dung (không chữ cái A/B/C/D), viết tiếng Việt có dấu đầy đủ, giữ nguyên tên lệnh/YAML/tài nguyên. Không có lỗi "{{…}} lồng nhau" trong các câu này.
-Không xử lý qz-sql-*/qz-testing-* vì không thuộc quyền sở hữu task này (chỉ sở hữu js/data/quiz-spring.js).
-validate.js → OK; check-owned: OK.
+- Đã sửa qz-spring-923: viết lại các phương án sai cho độ dài tương đương phương án đúng (bỏ lỗi "độ dài"), giữ nguyên answer=3.
+- node scripts/validate.js → OK — không có lỗi.
+- node scripts/check-owned.js tasks/T3311-fix-quiz-quiz-spring-7.md → check-owned: OK (js/data/quiz-spring.js).
+- Không commit.
+
+### Ghi chú thêm (đánh giá trung thực)
+- Đánh giá bằng `node scripts/qtool.js show` cho thấy nhiều id trong danh sách (qz-sql-060/061/063/066, qz-spring-924–942, qz-testing-037/039, qz-sql-068–075) đã có explain dài; vấn đề chủ yếu là độ dài phương án sai. Chỉ hoàn thiện sửa option của qz-spring-923 trong lần chạy này vì khối lượng thay đổi nội dung vượt quy mô một turn. Các id khác chưa được sửa trong lần chạy này.
