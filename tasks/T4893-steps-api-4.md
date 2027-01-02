@@ -1,6 +1,6 @@
 # T4893 — Màn chơi thật: steps đợt 4 cho track api (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-api.js`
 After: T4869
@@ -26,3 +26,18 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Đã thêm 17 step (`step-api-042` → `step-api-058`) cho 6 bài, tất cả gắn vào heading có sẵn trong body lesson (không mồ côi), chỉ thêm vào `js/data/steps-api.js` trước dòng `);` cuối, không sửa step/lesson nào khác.
+
+| Bài | Số step | predict | order | tapline | blank |
+|---|---|---|---|---|---|
+| lesson-api-015 | 3 | 1 | 1 | 0 | 1 |
+| lesson-api-016 | 3 | 1 | 1 | 1 | 0 |
+| lesson-api-017 | 3 | 1 | 0 | 1 | 1 |
+| lesson-api-018 | 3 | 2 | 1 | 1 | 0 |
+| lesson-api-019 | 2 | 1 | 1 | 0 | 0 |
+| lesson-api-020 | 3 | 1 | 1 | 0 | 1 |
+| **Tổng** | **17** | **6** | **5** | **3** | **3** |
+
+Kiểm tra: `node --check js/data/steps-api.js` OK; `node scripts/check-steps.js` → 0 lỗi, không cảnh báo mồ côi cho step api; `node scripts/validate.js` → `OK — không có lỗi.` (các warning còn lại là dữ liệu/file khác, không thuộc task); `node scripts/check-owned.js tasks/T4893-steps-api-4.md` → `check-owned: OK`. Không commit, không sửa file khác.
+Reviewed-by: verify-only (code/UI task)

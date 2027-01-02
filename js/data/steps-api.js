@@ -521,4 +521,229 @@
   answer: 2,
   explain: '**Đáp án: không chứa đơn mới đó; trang 3 bắt đầu sau cursor và không lặp/bỏ sót bản ghi cũ.** Cursor là **giá trị** của bản ghi cuối trang 2 (createdAt, id), không phải vị trí/offset. Danh sách sắp giảm dần: đơn mới có createdAt mới nhất nằm **trước** cursor (điều hướng DESC), nên nó thuộc các trang đã qua, không xuất hiện lại ở trang 3. Trang 3 query các bản ghi có (createdAt, id) nhỏ hơn mốc cursor, nên bản ghi cũ sau cursor vẫn trả đúng, không lặp.\n\nVì sao các đáp án khác sai: **2** sai vì đơn mới đứng trước cursor, không phải sau; **3** là mô hình OFFSET — khi có bản ghi chen trước, OFFSET đếm lại từ đầu và trang bị lệch/lặp; **4** sai vì cursor là giá trị tĩnh, không bị ghi đè bởi insert mới; insert mới chỉ làm danh sách phía trước dài hơn, không ảnh hưởng mốc đã chốt.\n\nCảnh báo: nếu bản ghi **cũ** được cập nhật createdAt của nó cho mới hơn (hoặc sort key thay đổi), nó có thể chuyển sang trang trước và không hiện lại ở trang đang xem — vì vậy sort key nên bất biến với nghiệp vụ (ví dụ dùng createdAt lúc tạo, không phải ngày cập nhật). Xoá bản ghi không làm hỏng cursor vì cursor dựa trên giá trị, không phải vị trí.'
 },
+{
+  id: 'step-api-042',
+  lesson: 'lesson-api-015',
+  heading: 'Clock giả: tại sao không dùng System.currentTimeMillis',
+  type: 'order',
+  prompt: 'TokenBucket gọi System.currentTimeMillis() bên trong tryAcquire để biết thời điểm hiện tại. Test muốn kiểm tra mốc nạp token chính xác nên phải Thread.sleep chờ refill. Sắp xếp các bước để sửa thành test deterministic với Clock giả.',
+  lines: [
+    'TokenBucket gọi System.currentTimeMillis() ngay trong tryAcquire để lấy thời điểm hiện tại',
+    'Test dùng Thread.sleep(1000) chờ xô nạp token, nên test chậm và kết quả phụ thuộc máy',
+    'Đổi TokenBucket nhận Clock từ ngoài constructor, có now() và advance(ms), thay vì gọi đồng hồ trực tiếp',
+    'Test tạo FakeClock với mốc now nội bộ và gọi advance(ms) để đẩy thời gian đúng mốc cần kiểm tra',
+    'Cùng FakeClock và cùng thứ tự advance thì kết quả tryAcquire luôn như nhau, test chạy trong mili-giây'
+  ],
+  explain: '**Thứ tự đúng:** (1) bucket gọi đồng hồ hệ thống ngay trong tryAcquire — đó là gốc của vấn đề; (2) test buộc phải Thread.sleep chờ refill vì không kiểm soát được thời gian, nên test chậm và flaky; (3) sửa bằng cách đưa Clock vào constructor (now() và advance(ms)), tách đồng hồ khỏi logic; (4) test tạo FakeClock với mốc now nội bộ và advance(ms) để đặt mốc chính xác; (5) cùng mốc và cùng thứ tự advance thì kết quả cố định, test chạy trong mili-giây.\n\nVì sao thứ tự khác sai: nếu giữ System.currentTimeMillis bên trong bucket thì advance trên FakeClock không có tác dụng, test vẫn flaky; nếu tạo FakeClock nhưng không truyền vào bucket thì test vẫn phải sleep; nếu đặt advance trước khi consume thì mốc nạp tính từ thời điểm sai; nếu để test sleep trước khi inject Clock thì vẫn dùng đồng hồ thật. Nguyên tắc: đồng hồ là dependency, không phải global; test can thiệp bằng advance, không bằng thời gian thực.'
+},
+{
+  id: 'step-api-043',
+  lesson: 'lesson-api-015',
+  heading: 'Giới hạn bộ nhớ: TTL và LRU',
+  type: 'blank',
+  prompt: 'Điền số mili-giây TTL mặc định để xoá bucket của client không còn được dùng (10 phút), tránh map phình vô hạn.',
+  code: 'Map<String, TokenBucket> buckets = new ConcurrentHashMap<>();\nvoid evictIdle(long nowMs) {\n    buckets.entrySet().removeIf(e -> nowMs - e.getValue().lastUsedMs > ___);\n}',
+  blanks: [['600000']],
+  explain: '**Đáp án: 600000** (10 phút x 60 giây x 1000 mili-giây). Bucket của từng client chỉ cần sống khi còn được dùng; nếu không có TTL/LRU, map phình theo số client đã từng gọi (kể cả client spam rồi thoát), gây memory leak. TTL xoá theo thời gian từ lần dùng cuối (lastUsedMs); LRU xoá theo ít dùng nhất khi cháy capacity. Caffeine với expireAfterAccess/expireAfterWrite tự dọn, hoặc job định kỳ; production thường dùng Redis với TTL tự động.\n\nVì sao 600000: đủ dài để client nghỉ ngắn không bị mất bucket, ngắn đủ để client rời đi không giữ memory; giá trị phụ thuộc tần suất truy cập và memory budget, không phải hằng số tuyệt đối. Lỗi hay gặp: xoá bucket ngay khi request xong (client nghỉ 1 giây bị giới hạn lại), không cập nhật lastUsedMs (TTL tính từ lúc tạo), hoặc dùng TTL quá ngắn với client có request thưa. Ngoài ra cần giới hạn số bucket (LRU/maximum) nếu số client rất lớn, và đừng để một client tạo map key không kiểm soát nếu clientId do người dùng tự gửi.'
+},
+{
+  id: 'step-api-044',
+  lesson: 'lesson-api-015',
+  heading: 'Header trả về (chuẩn hoá cho client biết trạng thái)',
+  type: 'predict',
+  prompt: 'Server muốn trả 429 kèm thông tin hạn mức cho client biết trạng thái và phải chờ bao lâu. Cặp header nào phù hợp?',
+  options: [
+    'X-RateLimit-Limit, X-RateLimit-Remaining và X-RateLimit-Reset để cho biết dung lượng, token còn lại và mốc reset; Retry-After (số giây hoặc HTTP-date) khi bị chặn',
+    'Chỉ Retry-After; các header X-RateLimit-* không cần vì client phải tự đoán',
+    'X-RateLimit-Remaining là số request đã dùng trong kỳ, nên client biết còn bao nhiêu',
+    'Không cần header nào vì mã 429 đã đủ thông tin cho client'
+  ],
+  answer: 0,
+  explain: '**Đáp án: 0.** X-RateLimit-Limit là dung lượng (capacity) của gói/khách, X-RateLimit-Remaining là token còn lại sau request (không phải đã dùng), X-RateLimit-Reset là mốc/giây tới khi xô đầy lại (theo quy ước; bài dùng epoch seconds hoặc Retry-After giây). Retry-After là header bắt buộc khi 429, giá trị là số giây (delta-seconds) hoặc HTTP-date; nếu code tính bằng mili-giây thì phải chia 1000 và làm tròn lên trước khi đặt header.\n\nVì sao các đáp án khác sai: **1** thiếu thông tin trạng thái nên client không thể tự điều tiết trước khi bị 429; **2** sai vì Remaining là còn lại, đã dùng là Limit - Remaining (hoặc header riêng); **3** sai vì 429 chỉ nói bị chặn, không nói chờ bao lâu, dẫn tới retry ngay và retry storm. Header này giúp client tự điều tiết trước khi chạm hạn mức, và làm rõ hành vi khi nhiều instance: nếu limit tính cục bộ mỗi instance thì các header phải phản ánh hạn mức thật (Redis/gateway), không phải con số cục bộ.'
+},
+{
+  id: 'step-api-045',
+  lesson: 'lesson-api-016',
+  heading: 'Mã hoá cursor: Base64 của "createdAt|id"',
+  type: 'order',
+  prompt: 'Trang 1 trả 20 bản ghi; server cần tạo nextCursor từ bản ghi cuối trang, client gửi lại ở trang 2, server phải giải mã và validate trước khi query. Sắp xếp đúng thứ tự.',
+  lines: [
+    'Tạo chuỗi raw từ bản ghi cuối trang: createdAt nối "|" nối id',
+    'Encode Base64 URL-safe, không padding, để cursor an toàn khi đưa vào URL/header',
+    'Gửi cursor opaque kèm trang cho client; client chỉ truyền y nguyên ở trang sau, không tự dựng hay parse',
+    'Client gửi lại cursor; server Base64-decode rồi split theo "|" để lấy (createdAt, id)',
+    'Validate: null hoặc rỗng là trang đầu; sai format, split không đúng 2 phần hoặc parse long lỗi thì trả 400'
+  ],
+  explain: '**Thứ tự đúng:** raw phải được tạo từ bản ghi cuối trang trước khi encode; Base64 URL-safe không padding để không có +/ và = vướng URL/header; gửi cursor opaque cho client, client chỉ truyền y nguyên và không tự dựng; server decode/split/validate trước khi query.\n\nVì sao thứ tự khác sai: encode trước khi có raw thì không có dữ liệu; validate trước decode thì không có chuỗi để kiểm tra; gửi cursor cho client trước khi có lastItem thì cursor rỗng/hỏng; bỏ validate thì Base64 sai có thể decode ra chuỗi lỗi, Long.parseLong ném NumberFormatException -> 500, và client sửa cursor để dò dữ liệu. Lưu ý Base64 chỉ là encoding, không phải mã hoá bí mật: client vẫn đọc được createdAt/id; nếu cần chống sửa thì thêm HMAC (bài khác). Cursor phải là điểm ranh giới của bản ghi cuối trang, không phải bản ghi đầu.'
+},
+{
+  id: 'step-api-046',
+  lesson: 'lesson-api-016',
+  heading: 'Lỗi hay gặp',
+  type: 'tapline',
+  prompt: 'Code trả nextCursor cho mọi trang, kể cả trang chưa đầy; trang cuối khiến client gọi tiếp vô hạn. Chạm dòng gốc rễ (đánh số từ 1).',
+  code: 'List<Item> page(List<Item> sorted, String cursor, int size) {\n    List<Item> out = new ArrayList<>();\n    for (Item it : sorted) {\n        if (after(it, cursor)) {\n            out.add(it);\n            if (out.size() == size) break;\n        }\n    }\n    String next = encodeLast(out);\n    return new PageResult(out, next);\n}',
+  bad: [9],
+  explain: '**Dòng 9 là gốc rễ:** {{String next = encodeLast(out);}} chạy cho mọi trang. Phải là {{out.size() == size ? encodeLast(out) : null}} (và prev tương ứng: null ở trang đầu). Nếu trang chưa đầy mà vẫn trả nextCursor, client coi là còn trang, gửi lại cursor của bản ghi cuối vừa xem; server trả trang kế (có thể rỗng hoặc chỉ vài bản) và client có thể lặp hoặc lặp lại bản ghi, làm chậm và gây trùng.\n\nCác dòng khác đúng: after() đóng điều kiện keyset, break khi đủ size, return gói kết quả. Cách sửa: gán next/prev theo điều kiện {{out.size() == size}}, kiểm tra cả hai chiều; next null ở trang cuối, prev null ở trang đầu; UI dừng khi null. Test cần có trang vừa đủ size, trang thiếu 1 phần tử và trang cuối cùng để bắt lỗi này.'
+},
+{
+  id: 'step-api-047',
+  lesson: 'lesson-api-016',
+  heading: 'Yêu cầu index',
+  type: 'predict',
+  prompt: 'Query dùng WHERE (createdAt, id) < (t, i) ORDER BY createdAt DESC, id DESC LIMIT 20. Vì sao cần index kép trên (created_at, id) thay vì chỉ index trên created_at?',
+  options: [
+    'Index trên created_at là đủ vì LIMIT 20 chỉ cần lấy 20 dòng',
+    'Không cần index vì chỉ 20 dòng được trả về',
+    'Index kép cho DB đi thẳng theo thứ tự sắp xếp và so mốc cặp (createdAt, id), không sort toàn bộ; index chỉ trên created_at không định vị được phần tử đồng hạng và vẫn phải sort/skip',
+    'Phải tạo hai index riêng cho created_at và id rồi ghép, thay vì một index kép'
+  ],
+  answer: 2,
+  explain: '**Đáp án: 2.** Index kép (created_at DESC, id DESC) khớp cả ORDER BY và điều kiện range trên cặp; DB quét index theo thứ tự, dừng sau 20 dòng, không sort. Index chỉ trên created_at: khi nhiều bản ghi cùng createdAt, thứ tự giữa chúng không do index quyết định (cần sort hoặc đọc thêm), và không có điều kiện id để nhảy chính xác; DB có thể phải sort/skip. Hai index riêng không ghép được thành một quét theo thứ tự cặp hiệu quả.\n\nVì sao các đáp án khác sai: **0** sai vì LIMIT không bỏ qua công việc tìm/định vị và sort; **1** sai vì 20 dòng vẫn phải tìm đúng vị trí, không index thì full scan + sort; **3** sai vì index riêng không cung cấp thứ tự tổ hợp, DB có thể merge sort nhưng không hiệu quả bằng một index khớp. Index trên cặp cũng giúp cursor tránh kiểu OFFSET: DB đi thẳng tới mốc thay vì quét bỏ. Nếu query có điều kiện lọc khác (ví dụ tenant), cần cân nhắc index bắt đầu bằng cột lọc rồi mới tới (createdAt, id).'
+},
+{
+  id: 'step-api-048',
+  lesson: 'lesson-api-017',
+  heading: 'Đồng hồ giả: tại sao không dùng đồng hồ hệ thống',
+  type: 'tapline',
+  prompt: 'Test dùng Thread.sleep(1000) để chờ token bucket nạp 1 token thay vì advance(1000) trên đồng hồ giả; chạm dòng gốc rễ (đánh số từ 1).',
+  code: 'class TokenBucketTest {\n    @Test\n    void refillIsDeterministic() {\n        FakeClock clock = new FakeClock(0);\n        TokenBucket bucket = new TokenBucket(5, 1, clock);\n        bucket.tryConsume(0);\n        bucket.tryConsume(0);\n        Thread.sleep(1000);          // chờ xô nạp 1 token\n        assertEquals(4, bucket.tokens());\n    }\n}',
+  bad: [8],
+  explain: '**Dòng 8 là gốc rễ:** {{Thread.sleep(1000)}} chờ đồng hồ thật. Test chậm thêm khoảng 1 giây, kết quả phụ thuộc scheduler/CI (nếu refill diễn ra sớm/muộn hơn nửa giây thì assertion flaky), và nó không kiểm tra logic advance. Đúng là gọi {{clock.advance(1000)}} trên FakeClock đã truyền vào bucket, rồi assert 4 (5 - 2 đã tiêu + 1 nạp).\n\nCác dòng khác đúng: constructor nhận clock; hai consume đầu để lại 3 token; assert sau khi nạp. Nếu TokenBucket vẫn gọi System.currentTimeMillis bên trong, advance không có tác dụng -> phải inject clock xuyên suốt; đừng dùng Thread.sleep trong unit test cho logic thời gian. Cũng nên test biên 0ms/1000ms và refill vượt capacity để bắt lỗi clamp.'
+},
+{
+  id: 'step-api-049',
+  lesson: 'lesson-api-017',
+  heading: 'Header trả về',
+  type: 'blank',
+  prompt: 'Điền tên header bắt buộc khi phản hồi 429 để client biết phải đợi bao lâu (tên header không phân biệt hoa thường).',
+  code: 'headers.put("X-RateLimit-Limit", String.valueOf(bucket.capacity));\nheaders.put("X-RateLimit-Remaining", String.valueOf(bucket.tokensAfter));\nheaders.put("X-RateLimit-Reset", String.valueOf(bucket.retryAfterMillis(now)));\nheaders.put(___, String.valueOf(retryAfterMillis));',
+  blanks: [['Retry-After', 'retry-after']],
+  explain: '**Đáp án: Retry-After** (tên header không phân biệt hoa/thường, nên retry-after cũng chấp nhận). 429 là "đang bận/quá hạn mức"; Retry-After nói chờ bao lâu: theo HTTP là delta-seconds hoặc HTTP-date. Nếu server tính bằng mili-giây (ví dụ retryAfterMillis) thì phải chia 1000 và làm tròn lên trước khi đặt header, tránh client đợi thiếu.\n\nVì sao cần: thiếu header này, client thường retry ngay hoặc đoán backoff, tạo retry storm và làm tải backend tăng thay vì giảm. X-RateLimit-* là thông tin trạng thái hạn mức (dung lượng, còn lại, mốc reset), hữu ích để client tự điều tiết trước khi 429; Retry-After là hướng dẫn chờ riêng khi bị từ chối. Option 1 sai vì thiếu trạng thái; option 2 sai vì Remaining là còn lại, không phải đã dùng; option 3 sai vì 429 không nói thời gian chờ.'
+},
+{
+  id: 'step-api-050',
+  lesson: 'lesson-api-017',
+  heading: 'Ví dụ đời thực',
+  type: 'predict',
+  prompt: 'Tenant Free có capacity 10 và refill 1 token/giây, xô đầy. Trong 1 giây client gửi 50 request. Kết quả đúng theo bài học là gì?',
+  options: [
+    '50 request đều pass vì xô nạp liên tục trong 1 giây',
+    'Tất cả 50 request bị 429 vì capacity 10 nhỏ hơn 50',
+    '10 request pass, 40 request bị treo chờ đến khi xô đủ 50 token',
+    '10 request đầu pass nhờ burst; 40 request sau nhận 429 kèm Retry-After 1000 (1 giây); sau 1 giây xô nạp 1 token nên request tiếp theo pass'
+  ],
+  answer: 3,
+  explain: '**Đáp án: 3.** Token bucket cho burst tới capacity (10) và nạp 1 token/giây; sau 10 request xô cạn, 40 request sau bị 429 kèm Retry-After 1000 (1 giây); sau 1 giây nạp 1 token nên request tiếp theo pass. Không queue/giữ request: rate limit từ chối ngay, nếu Thread.sleep trong request thread sẽ chiếm thread Tomcat (200 thread x 1 giây có thể nghẽn toàn bộ).\n\nVì sao các đáp án khác sai: **0** sai vì refill 1 token/giây không đủ cho 50 trong 1 giây và capacity chặn tích lũy; **1** sai vì burst chỉ 10, không phải tất cả; **2** sai vì rate limit từ chối kèm Retry-After chứ không giữ request chờ đủ 50 token. Đây là lý do phải trả Retry-After đúng và client phải tôn trọng nó, thay vì tự retry ngay.'
+},
+{
+  id: 'step-api-051',
+  lesson: 'lesson-api-018',
+  heading: 'Hoạt động hai chiều',
+  type: 'order',
+  prompt: 'Danh sách đã sort giảm dần theo (createdAt, id). Cài phân trang hai chiều: trang tiếp lấy bản ghi cũ hơn mốc, trang trước lấy bản ghi mới hơn, và đặt next/prev cursor chỉ khi trang đầy. Sắp xếp các bước đúng.',
+  lines: [
+    'Sắp xếp giảm dần theo (createdAt DESC, id DESC) để thứ tự ổn định khi nhiều bản ghi cùng createdAt',
+    'Trang tiếp (forward): chọn bản ghi có (createdAt, id) nhỏ hơn mốc cursor, LIMIT size',
+    'Trang trước (backward): chọn bản ghi có (createdAt, id) lớn hơn mốc cursor, LIMIT size',
+    'nextCursor/prevCursor chỉ đặt khi trang đầy (out.size() == size), bằng mã hoá bản ghi cuối trang; nếu không thì null',
+    'Trang đầu trả prevCursor null và trang cuối trả nextCursor null để client dừng đúng chỗ'
+  ],
+  explain: '**Thứ tự đúng:** sắp xếp ổn định trước để tie-breaker (id) có ý nghĩa; trang tiếp dùng điều kiện nhỏ hơn mốc (bỏ qua bản ghi tại mốc vì nó đã thuộc trang trước); trang trước dùng điều kiện lớn hơn mốc (bỏ qua bản ghi tại mốc vì nó đã thuộc trang sau); chỉ đặt cursor khi trang đầy để tránh lặp vô hạn; null ở hai biên để client dừng.\n\nVì sao thứ tự khác sai: dùng < cho cả hai hướng thì trang trước rỗng; dùng > cho trang tiếp thì lặp/skip; gán cursor luôn thì trang cuối vẫn trả nextCursor và client lặp; thiếu tie-breaker id thì nhiều bản ghi cùng createdAt bị lặp/bỏ sót; dùng offset thì lệch khi có bản ghi chen giữa. Lưu ý bản ghi tại mốc thuộc trang đã xem, nên cả hai hướng bỏ qua nó; cursor mới là bản ghi cuối trang vừa trả (ngược lại mốc cũ), nên lần bấm tiếp không lặp.'
+},
+{
+  id: 'step-api-052',
+  lesson: 'lesson-api-018',
+  heading: 'Cài CursorPager trong Java thuần',
+  type: 'tapline',
+  prompt: 'Code gán nextCursor cho mọi trang kể cả trang chưa đầy, nên client lặp vô hạn; chạm dòng gốc rễ (đánh số từ 1).',
+  code: 'static PageResult page(List<Item> sorted, String cursor, boolean forward, int size) {\n    List<Item> out = new ArrayList<>();\n    for (Item it : sorted) {\n        if (matches(it, cursor, forward)) {\n            out.add(it);\n            if (out.size() == size) break;\n        }\n    }\n    String next = encodeLast(out);\n    String prev = cursor;\n    return new PageResult(out, next, prev);\n}',
+  bad: [9],
+  explain: '**Dòng 9 là gốc rễ:** {{String next = encodeLast(out);}} không kiểm tra trang đầy. Phải là {{out.size() == size ? encodeLast(out) : null}}; {{prev}} cũng phải điều kiện: forward thì {{prev = cursor}} (mốc cũ là biên lùi), backward thì {{prev = out.size() == size ? encodeLast(out) : null}}. Nếu next luôn có giá trị, client gọi tiếp với cursor trỏ bản ghi cuối vừa trả; server trả trang kế (có thể rỗng/ngắn) và client có thể lặp/tốn request, không dừng đúng.\n\nCác dòng khác đúng: matches() chọn hướng, break khi đủ size, return gói kết quả. Cách sửa: gán next/prev theo {{out.size() == size}}, đảm bảo null ở trang đầu/cuối; test case trang vừa đủ size, trang thiếu 1 phần tử và trang cuối. Ngoài ra đừng để next trỏ sang bản ghi đã xem; cursor là ranh giới, và nên kiểm tra cả forward/backward để không dùng điều kiện < cho cả hai hướng.'
+},
+{
+  id: 'step-api-053',
+  lesson: 'lesson-api-018',
+  heading: 'Lỗi hay gặp',
+  type: 'predict',
+  prompt: 'Trang đầu trả prevCursor = null. Client vẫn hiển thị nút "Trang trước" và gọi API với prevCursor = null. Cách đúng là gì?',
+  options: [
+    'Gửi prevCursor rỗng để server tự suy ra trang đầu',
+    'Ẩn/disable nút Trang trước ở trang đầu; prevCursor null là biên (không có trang trước), không phải lỗi, và request với null nên được coi là trang đầu',
+    'Server phải trả 500 vì prevCursor null',
+    'Client tự nhảy sang trang cuối để bù cho việc không có trang trước'
+  ],
+  answer: 1,
+  explain: '**Đáp án: 1.** prevCursor null nghĩa là không có trang trước (đã ở trang đầu/đầu danh sách); UI nên ẩn hoặc disable nút, API nên coi null là trang đầu chứ không phải lỗi. Gửi prevCursor rỗng cũng có thể được chấp nhận nếu server parse rỗng như trang đầu, nhưng không cần thiết; 500 sai vì null là hợp lệ; nhảy sang trang cuối sai và có thể bỏ sót.\n\nĐồng nhất với nextCursor null ở trang cuối: client dừng khi null, không gọi thêm. Lỗi hay gặp là xử lý null như lỗi mạng hoặc gọi API với cursor rỗng rồi hiểu lầm là lỗi server; nên ghi rõ contract trong tài liệu (null = không có trang kia) và test cả hai biên. Nếu trang đầu vẫn có dữ liệu, prevCursor null không có nghĩa danh sách rỗng.'
+},
+{
+  id: 'step-api-054',
+  lesson: 'lesson-api-019',
+  heading: 'Nhiều khách độc lập',
+  type: 'order',
+  prompt: 'Rate limiter phải cho mỗi clientId một bucket riêng và khách không ảnh hưởng nhau. Sắp xếp các bước đúng.',
+  lines: [
+    'Lưu bảng ConcurrentHashMap<String, List<TokenBucket>> từ clientId (API key/tenant) tới các bucket của khách đó',
+    'Với clientId mới, tạo danh sách bucket theo chính sách gói và đưa vào bảng bằng computeIfAbsent để chỉ một bucket được tạo',
+    'Với mỗi bucket của khách, nạp token theo thời gian và thử consume 1 token (hoặc cost)',
+    'Chỉ cho qua khi tất cả bucket của khách đều consume được; nếu một bucket từ chối thì dừng và hoàn tiền bucket đã tiêu',
+    'Khách khác dùng bucket của mình, nên spam của khách A không làm khách B bị 429; bucket không dùng được dọn theo TTL/LRU'
+  ],
+  explain: '**Thứ tự đúng:** khoá theo clientId để mỗi khách một tập bucket; tạo bucket một lần nguyên tử bằng computeIfAbsent; consume từng bucket và nạp token theo thời gian; chỉ qua khi tất cả đủ, từ chối thì hoàn tiền các bucket đã tiêu (giới hạn capacity); dọn bucket không dùng để không phình memory.\n\nVì sao thứ tự khác sai: dùng một bucket chung thì khách A spam làm khách B bị 429 (noisy neighbour); tạo bucket mỗi request mà không map thì map phình/race; kiểm tra tất cả trước khi consume thì không có trạng thái để hoàn tiền và có read/write race; không clamp refund thì tạo token từ không; không dọn thì memory leak. Lưu ý computeIfAbsent atomic theo key nhưng cập nhật bên trong bucket vẫn cần synchronized/atomic; với nhiều instance phải đặt bucket ở Redis/gateway (Lua script) chứ không phải map trong JVM.'
+},
+{
+  id: 'step-api-055',
+  lesson: 'lesson-api-019',
+  heading: 'Ví dụ đời thực',
+  type: 'predict',
+  prompt: 'Hệ thống có 10 gateway instance, mỗi instance tự giới hạn 100 request/phút cho một partner. Partner gửi 150 request liên tiếp. Kết quả đúng là gì?',
+  options: [
+    'Hạn mức thực tế khoảng 1000/phút (10 instance x 100), nên 150 request có thể pass ở burst tùy capacity; hạn mức cục bộ không bảo vệ đúng cam kết',
+    'Đúng 100/phút vì tất cả instance cộng lại và chia đều',
+    'Mọi request bị 429 vì mỗi instance chỉ 100',
+    'Partner bị khóa vĩnh viễn sau 150 request'
+  ],
+  answer: 0,
+  explain: '**Đáp án: 0.** Mỗi instance có bộ đếm riêng 100/phút, nên tổng cục bộ khoảng 1000/phút; 150 request liên tiếp có thể pass nếu phân tán qua instance và đủ capacity, nhưng rate trung bình vẫn bị giới hạn bởi mỗi instance. Hạn mức cục bộ không bảo vệ cam kết đa instance và thay đổi khi autoscaling.\n\nVì sao các đáp án khác sai: **1** sai vì không có tổng hợp/chia đều; mỗi instance vẫn 100/phút, partner có thể gửi quá 100 cho một instance; **2** sai vì mỗi instance bucket riêng, không phải tất cả 429; **3** sai vì 429 kèm Retry-After, không phải khóa vĩnh viễn. Cách đúng: bucket chung ở Redis + Lua script đọc-tính-ghi nguyên tử (hoặc API gateway) theo client/tenant, và trả 429 + Retry-After để client backoff. Đây cũng là ví dụ noisy neighbor: một client chiếm tài nguyên ở một instance không được lan sang instance khác nếu có bộ đếm chung.'
+},
+{
+  id: 'step-api-056',
+  lesson: 'lesson-api-020',
+  heading: 'CursorPager: phan trang truoc va sau',
+  type: 'predict',
+  prompt: 'Trang 2 được lấy bằng cursor trỏ sau bản ghi B. Trang 1 là trang trước và chứa B. Nếu client bấm "Trang trước" từ trang 2 với cùng cursor, trang trước có lặp lại B không?',
+  options: [
+    'Có, vì cursor dùng chung cho cả hai hướng nên B xuất hiện ở cả hai trang',
+    'Trang trước rỗng vì B là bản ghi mới nhất',
+    'Không lặp B: cursor là ranh giới, trang trước lấy bản ghi mới hơn mốc (và mốc B đã thuộc trang 1), nên B chỉ ở trang 1',
+    'Phải dùng offset để trùng B'
+  ],
+  answer: 2,
+  explain: '**Đáp án: 2.** Cursor là ranh giới, không phải membership. Trang 2 lấy bằng cursor sau B (forward dùng (createdAt,id) < B), nên B không thuộc trang 2 và đã thuộc trang 1. Bấm "Trang trước" với cùng cursor dùng điều kiện > B, cũng bỏ B, nên trang trước không lặp B; muốn thấy B thì quay lại trang 1. Hai hướng dùng cùng mốc nhưng điều kiện đối nhau, không phải cùng bộ kết quả.\n\nVì sao các đáp án khác sai: **0** sai vì cùng cursor không có nghĩa cùng bộ bản ghi; **1** sai vì trang trước có bản ghi mới hơn mốc (và B thuộc trang 1, không phải trang trước); **3** sai vì không cần offset, và offset lại dễ lệch khi có bản ghi chen. Cần test cả forward sau cursor và backward sau cùng cursor để đảm bảo bản ghi ranh giới chỉ xuất hiện một lần.'
+},
+{
+  id: 'step-api-057',
+  lesson: 'lesson-api-020',
+  heading: 'CursorCodec: ma hoa va ky HMAC',
+  type: 'blank',
+  prompt: 'Điền số phần tử sau khi split theo "|" để đủ id, createdAt và chữ ký HMAC.',
+  code: 'String raw = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);\nString[] parts = raw.split("[|]", -1);\nif (parts.length != ___) throw new IllegalArgumentException("dang sai");\nlong id = Long.parseLong(parts[0]);\nlong createdAt = Long.parseLong(parts[1]);\nString sig = parts[2];',
+  blanks: [['3']],
+  explain: '**Đáp án: 3.** Cursor dạng "id|createdAt|signature": sau Base64 decode và split theo "|" phải có đúng 3 phần: id, createdAt, chữ ký HMAC-SHA256 (base64url). Nếu parts.length != 3 -> cursor hỏng/sai định dạng/bị cắt -> 400 (hoặc 403 nếu đã ký), không parse tiếp. split("[|]", -1) giữ phần tử rỗng ở cuối để phát hiện signature thiếu.\n\nSau đó parse id/createdAt, tính lại HMAC trên "id|createdAt" và so sánh constant-time (MessageDigest.isEqual); không khớp -> từ chối. Base64 không phải mã hoá bí mật: client đọc được id/createdAt; HMAC mới chống sửa. Lỗi hay gặp: split không có -1 (mất phần rỗng), so sánh chuỗi thường (timing), verify sau khi dùng giá trị, hoặc chỉ encode không ký. Cũng nên validate id/createdAt không âm và giới hạn trước khi query.'
+},
+{
+  id: 'step-api-058',
+  lesson: 'lesson-api-020',
+  heading: 'Tra loi mau khi phong vien',
+  type: 'order',
+  prompt: 'Chuẩn bị câu trả lời phỏng vấn 60-90 giây về cursor phân trang. Sắp xếp các điểm nên nêu theo đúng thứ tự tự nhiên (cơ chế -> triển khai -> bảo mật -> hợp đồng API -> trade-off).',
+  lines: [
+    'Nêu ngay: cursor bám theo giá trị (createdAt, id) thay vì OFFSET, nên không trùng/sót khi có bản ghi mới',
+    'Nêu index kép (created_at DESC, id DESC) để DB nhảy thẳng tới mốc, không sort toàn bộ bảng',
+    'Nêu cursor là Base64 URL-safe và có thể ký HMAC nếu client cần chống sửa; Base64 không phải mã hoá bí mật',
+    'Nêu nextCursor/prevCursor chỉ đặt khi trang đầy và null ở biên, để client dừng đúng chỗ',
+    'Nêu trade-off: không nhảy tới trang N tuỳ ý; offset chỉ cho màn hình admin với dữ liệu nhỏ/ít biến động'
+  ],
+  explain: '**Thứ tự đúng:** mở bằng cơ chế (cursor là giá trị, không phải vị trí) vì đây là câu trả lời cốt lõi; sau đó triển khai (index khớp ORDER BY/range) để giải thích tốc độ; bảo mật (Base64 chỉ encoding, HMAC nếu cần) để không nói sai Base64 là mã hoá; hợp đồng API (next/prev null ở biên) để nói cách client dùng; cuối là trade-off (không nhảy trang, offset cho admin) để thể hiện cân nhắc.\n\nVì sao thứ tự khác sai: bắt đầu bằng trade-off thì mất ý định chính và nghe như né câu hỏi; nêu HMAC trước khi giải thích cursor/value thì người nghe chưa hiểu vì sao cần ký; chỉ nói "dùng cursor" mà không có index thì không giải thích được tại sao nhanh; không nhắc null biên thì dễ bị hỏi về vòng lặp vô hạn. Nêu được bốn ý là giá trị mốc, index, mã hoá/ký và null biên là đủ nền tảng; mở bằng **Tóm tắt:** và kết bằng một ví dụ đời thực nếu còn thời gian.'
+},
 );
