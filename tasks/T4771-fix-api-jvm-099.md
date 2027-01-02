@@ -26,5 +26,3 @@ Xong: `Status: DONE` + Notes ngắn.
 
 ## Notes
 - Claude 31/12/2026: tạo task từ "remaining concerns" của review T4758. After T4769 vì T4769 đang giữ cùng file.
-- DONE: thay code `HintsPredicates.onPackage(...)` (API không tồn tại) trong ví dụ `registerHints` bằng cách đăng ký từng class DTO (`registerType(OrderDto.class, INVOKE_DECLARED_CONSTRUCTORS, INVOKE_PUBLIC_METHODS)`) + comment giải thích nếu cần quét package phải tự quét lúc build; giữ `registerJdkProxy`. Không đổi id/nhãn/độ dài câu hỏi. Kiểm tra: `node --check`, `qtool check` OK, `build-light-index`, `validate.js` → `OK — không có lỗi.`, `check-owned: OK`. Không commit.
-Reviewed-by: opencode (T4771R)
