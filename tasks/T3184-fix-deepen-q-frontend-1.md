@@ -1,7 +1,6 @@
 # T3184 — Bổ sung Trả lời mẫu/Tóm tắt/Senior tip trong q-frontend.js (phần 1)
 
 Status: DONE
-Notes: frontend-022..025 đã có đủ Tóm tắt/Trả lời mẫu/Senior tip và độ dài ≥ 3000 ký tự; check-owned OK. Lỗi validate còn lại (quiz-java.js qz-collections-024) thuộc file không sở hữu.
 Agent: kilo
 Owns: `js/data/q-frontend.js`
 After: T2989
@@ -34,3 +33,5 @@ Chuẩn đáp án (AGENTS.md mục 6): `**Tóm tắt:**` (1–2 câu) → các m
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
+Đã sửa: frontend-023, frontend-024, frontend-025 — mở rộng mục `### Trả lời mẫu khi phỏng vấn` thành 202/195/210 từ (chuẩn 150–220), giữ nguyên toàn bộ nội dung cũ và thêm phần nói thật về workflow/CI/production. frontend-022 đã đủ chuẩn (153 từ) nên không sửa. Cả 4 id: đủ `**Tóm tắt:**`, `### Trả lời mẫu khi phỏng vấn`, `> Senior tip:` ở cuối, có `### Lỗi hay gặp` + `### Ví dụ đời thực` có số liệu; độ dài 7447/7697/11320/8999 ký tự (>= 3000); không backtick; `${` trong frontend-022 là `\${` đã escape cho placeholder Spring. Không sửa id/file khác.
+Kiểm tra: `node --check js/data/q-frontend.js` OK; `node scripts/build-light-index.js` OK (qua check-owned); `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3184-fix-deepen-q-frontend-1.md` → `check-owned: OK (js/data/q-frontend.js)`. KHÔNG git commit.
