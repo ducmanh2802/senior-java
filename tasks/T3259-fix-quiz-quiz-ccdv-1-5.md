@@ -56,9 +56,9 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã kiểm và hoàn thiện toàn bộ 25 id được liệt kê (qz-ccdv-167 → qz-ccdv-198, trừ 182, 184 vì không nằm trong danh sách):
-- Sửa độ dài phương án sai cho tương đương phương án đúng (chênh ≤ ~20%) ở qz-ccdv-169, 198, 189 (rút gọn phương án sai quá dài); các id khác đã cân.
-- Viết lại explain ≥ 300 ký tự, giải thích đáp án đúng và từng phương án sai bằng nội dung (không nhắc chữ cái A/B/C/D) cho toàn bộ các id được liệt kê.
-- Gỡ tên model bịa "Fable" khỏi explain qz-ccdv-170; giữ đủ dấu tiếng Việt; giữ nguyên ngôn ngữ tiếng Anh của q/options; không thêm field, không đổi id/answer.
-- node --check js/data/quiz-ccdv-1.js OK; node scripts/build-light-index.js OK; node scripts/check-owned.js tasks/T3259-fix-quiz-quiz-ccdv-1-5.md → check-owned: OK.
-- Lưu ý: node scripts/validate.js đang báo lỗi ở js/data/sdlc.js (file của agent khác: sdlc-014 thiếu task/answer, ký tự Hán "流程") — không thuộc phạm vi file này.
+Đã hoàn thiện toàn bộ 25 id được liệt kê (qz-ccdv-167 → qz-ccdv-198, trừ 182, 184 vì không nằm trong danh sách):
+- Cân lại độ dài phương án sai cho chênh ≤ ~20% so với phương án đúng ở qz-ccdv-169, 171, 172, 173, 176 (viết rõ hơn, giữ nguyên nghĩa và `answer`); cập nhật `explain` khớp nội dung phương án mới.
+- Mọi `explain` của 25 id đều ≥ 300 ký tự, giải thích đáp án đúng và từng phương án sai bằng nội dung (không nhắc chữ cái A/B/C/D).
+- Sửa lỗi chữ ở qz-ccdv-169 ("lệnh tentatives" → câu tiếng Việt có dấu); qz-ccdv-168 bỏ câu tiếng Anh lẫn trong explain; qz-ccdv-170 bỏ tên model bịa "Fable"; qz-ccdv-179 sửa câu diễn đạt sai ("mất cơ năng tự khôi phục").
+- Giữ nguyên ngôn ngữ tiếng Anh của q/options, đủ dấu tiếng Việt trong explain, không thêm field, không đổi id/answer.
+- node --check js/data/quiz-ccdv-1.js OK; node scripts/build-light-index.js OK; node scripts/validate.js → OK — không có lỗi.; node scripts/check-owned.js → check-owned: OK.
