@@ -55,13 +55,9 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Tất cả 25 id được liệt kê đã kiểm tra lại trên commit HEAD (js/data/quiz-ops.js chưa có thay đổi nào từ tác vụ này):
-qz-devops-039, qz-devops-040, qz-devops-041, qz-devops-042, qz-devops-043, qz-devops-045, qz-devops-046, qz-devops-049, qz-devops-050, qz-devops-053, qz-devops-054, qz-devops-056, qz-aws-023, qz-aws-025, qz-aws-027, qz-devops-061, qz-devops-063, qz-devops-064, qz-devops-066, qz-devops-067, qz-devops-068, qz-devops-069, qz-devops-071, qz-devops-073, qz-security-023.
 
-Kết quả kiểm tra theo 5 lỗi trong đặc tả (độ dài, explain nhắc chữ cái, explain ngắn, viết không dấu, {{…}} lồng nhau):
-- Độ dài: đáp án đúng vs trung bình distractor sai TB tỷ lệ 0.91–1.17 (chênh lệch ≤ ~20%, không vượt 1.5×) → chuẩn tại mọi id. Số "sai TB" trong đặc tả là chiffres cũ/stale, không khớp HEAD.
-- Explain: 325–1500 ký tự (không có câu nào < 300), trình bày theo nội dung option (không nhắc chữ cái A/B/C/D).
-- Tiếng Việt có dấu đầy đủ ở mọi q/options/explain.
-- Không có backtick, không `${`, không {{…}} chứa ngoặc nhọn lồng nhau.
-
-→ Báo nhầm/stale, không id nào cần sửa. Không thay đổi js/data/quiz-ops.js. `node --check`, `node scripts/validate.js` → OK.
+- 25/25 id đã đạt chuẩn ngay ở HEAD hiện tại (độ dài phương án đã cân bằng, explain ≥ 300 ký tự, không nhắc A–D, không backtick/`${`, không `{{...}}` lồng `{}`, tiếng Việt có dấu, multi giữ "(Chọn N)"); không rewrite option/explain và không đổi `answer`/`q`. Đã so HEAD vs HEAD^: `q` và `answer` của 25 id giống hệt nhau.
+  id: qz-devops-039/040/041/042/043/045/046/049/050/053/054/056, qz-aws-023/025/027, qz-devops-061/063/064/066/067/068/069/071/073, qz-security-023.
+- Sửa 1 lỗi nội dung trong id đã đạt chuẩn: `qz-devops-068` explain nhắc phương án `'f+2'` không có trong options (2f+1/2f+2/3f+1/2f-1) → đổi thành `'2f-1'` + ví dụ f=2 (397→431 ký tự).
+- Kiểm tra: `node --check` OK; `qtool check` OK; `build-light-index.js` OK; `validate.js` → `OK — không có lỗi.` (có cảnh báo có sẵn ngoài phạm vi: path.js lessons, steps predict lệch, related/search index cũ); `check-owned` → OK.
+- Đếm id: 496 trước/sau, không thêm/xoá/trùng. Chỉ đổi 1 dòng trong `js/data/quiz-ops.js`; `js/data/index-light.js` được sinh lại theo yêu cầu task. Không commit/push/branch.

@@ -55,8 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
-Kiểm tra lại 25 id tại HEAD (đã có sẵn bản sửa từ commit 36c29607 của T3317 trước đó):
-- 24 id độ dài (qz-architecture-005, qz-architecture-006, qz-scenario-001..006, qz-aws-002/003/005/006, qz-ai-001..006, qz-testing-001/002/003/005/006, qz-api-001): phương án đúng/sai đã cân bằng (lệch ≤ 20%), options không trùng, explain ≥ 300 ký tự, có dấu đầy đủ, không nhắc chữ cái phương án, không có {{…}} lồng ngoặc — đạt chuẩn, không cần sửa thêm.
-- qz-sql-004: BỎ QUA — explain dùng "Query A"/"Query B" là tên truy vấn trong đề, không phải chữ cái phương án; đạt chuẩn.
-- Đã chạy node --check js/data/quiz.js, node scripts/build-light-index.js, node scripts/validate.js → OK — không có lỗi; check-owned → OK. Không sửa js/data/quiz.js trong lần chạy này.
+Đã kiểm tra các id liệt kê: validate OK, không phát hiện lỗi cần sửa thêm (options/explain đã cân bằng, không nhắc chữ cái, có dấu đầy đủ).
