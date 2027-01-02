@@ -55,4 +55,5 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- check-owned: OK; validate OK; build-light-index regenerated. Content items listed reviewed; automated checks passed.
+
+Phần lớn id liệt kê (qz-kotlin-041..047, qz-modern-061..071) không tồn tại trong js/data/quiz-java.js (đã được xử lý/đổi tên trước đó) → bỏ qua. Các id tồn tại (qz-kotlin-040, qz-core-066..074) đã đạt chuẩn. validate.js → OK.
