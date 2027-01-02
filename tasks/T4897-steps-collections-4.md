@@ -1,6 +1,7 @@
 # T4897 — Màn chơi thật: steps đợt 4 cho track collections (6 bài)
 
-Status: TODO
+Status: DONE
+Notes: Thêm 7 step (066-072) cho lesson-collections-023..028: predict 3, blank 2, order 1, tapline 1.
 Agent: kilo
 Owns: `js/data/steps-collections.js`
 After: T4873
@@ -26,3 +27,4 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)

@@ -759,4 +759,77 @@
   blanks: [['<']],
   explain: '**Vì sao:** {{hasNext}} phải trả true khi còn phần tử và false khi đã hết, nên điều kiện đúng là {{pos < data.length}}. Nếu điền {{<=}}, khi pos bằng độ dài thì vẫn true, vòng while gọi {{next()}} lần nữa và {{next()}} ném {{NoSuchElementException}}, nên chương trình không in hết "a b c". Với {{<}}, lần chạy in "a b c " rồi dừng an toàn. {{next()}} khi cạn phải ném {{NoSuchElementException}} và không trả null; {{hasNext}} phải idempotent (gọi nhiều lần không đổi trạng thái). Đây là hợp đồng tối thiểu của iterator tự viết.'
 }
+,
+{
+  id: 'step-collections-066',
+  lesson: 'lesson-collections-023',
+  heading: '1. HashMap - bang bam: tra cuu O(1), khong thu tu',
+  type: 'predict',
+  prompt: 'Doan output khi hai khoa co equals true nhung hashCode khac nhau.',
+  code: 'import java.util.*;\npublic class Main {\n  static class K { int v; K(int v){this.v=v;} public boolean equals(Object o){return o instanceof K && ((K)o).v==v;} }\n  public static void main(String[] args) {\n    Map<K,String> m=new HashMap<>();\n    m.put(new K(1),"a");\n    System.out.println(m.get(new K(1)));\n  }\n}',
+  options: ['a', 'null', 'NullPointerException', 'Compile error'],
+  answer: 1,
+  explain: '**Vì sao:** hashCode không được ghi đè nên dùng Object.hashCode (theo tham chiếu). Hai object K(1) khác tham chiếu → hashCode khác → rơi vào bucket khác → get không tìm thấy → null. Phương án "a" sai vì equals không đủ, cần hashCode nhất quán. "NullPointerException" sai vì get không ném NPE. "Compile error" sai vì code hợp lệ.'
+},
+{
+  id: 'step-collections-067',
+  lesson: 'lesson-collections-023',
+  heading: '6. WeakHashMap - khoa tu dong xoa khi khong con duoc tham chieu',
+  type: 'blank',
+  prompt: 'Điền từ khóa để đánh dấu tham chiếu yếu (weak reference) trong WeakHashMap.',
+  code: 'import java.lang.ref.*;\npublic class Main {\n  public static void main(String[] args) {\n    Object key = new Object();\n    ___<Object> ref = new WeakReference<>(key);\n    key = null;\n    System.gc();\n    System.out.println(ref.get() == null);\n  }\n}',
+  blanks: [['WeakReference']],
+  explain: '**Vì sao:** WeakHashMap dùng WeakReference cho khóa; khi không còn strong reference, GC có thể thu hồi và entry tự xóa. Điền WeakReference để tạo tham chiếu yếu. Nếu điền SoftReference/PhantomReference thì ngữ nghĩa khác (soft giữ đến khi thiếu bộ nhớ; phantom không truy xuất được).'
+},
+{
+  id: 'step-collections-068',
+  lesson: 'lesson-collections-024',
+  heading: 'Lấy và xoá nguyên tử: pollFirstEntry/pollLastEntry',
+  type: 'order',
+  prompt: 'Sắp xếp các bước pollFirstEntry an toàn trong TreeMap.',
+  lines: ['NavigableMap<Long,Long> m = new TreeMap<>();', 'm.put(1L,10L); m.put(2L,20L);', 'Map.Entry<Long,Long> e = m.pollFirstEntry();', 'System.out.println(e.getKey() + " " + m.size());'],
+  explain: '**Vì sao:** pollFirstEntry vừa đọc vừa xóa nguyên tử entry nhỏ nhất; sau đó size giảm. Thứ tự: tạo map → thêm dữ liệu → poll → in kết quả. Đảo bước poll trước khi thêm sẽ trả null và size 0.'
+},
+{
+  id: 'step-collections-069',
+  lesson: 'lesson-collections-025',
+  heading: 'next() kiểm tra modCount, hasNext() không',
+  type: 'tapline',
+  prompt: 'Chọn các dòng gây ConcurrentModificationException khi duyệt HashMap và thêm phần tử trong cùng vòng lặp (ngoài iterator).',
+  code: 'Map<String,Integer> m = new HashMap<>();\nm.put("a",1);\nfor (String k : m.keySet()) {\n  m.put("b",2);\n}\nSystem.out.println(m);',
+  bad: [4],
+  explain: '**Vì sao:** Dòng 4 (m.put trong vòng for-each) tăng modCount trong khi iterator của keySet đang duyệt → next() kiểm tra modCount và ném CME. Sửa: dùng iterator.remove hoặc thu thập rồi thêm sau.'
+},
+{
+  id: 'step-collections-070',
+  lesson: 'lesson-collections-026',
+  heading: 'DST: ngày 23/25 giờ, gap và overlap',
+  type: 'predict',
+  prompt: 'Doan kết quả khi cộng 1 giờ vào thời điểm trong gap DST (Europe/Paris).',
+  code: 'import java.time.*;\npublic class Main {\n  public static void main(String[] args) {\n    ZoneId z = ZoneId.of("Europe/Paris");\n    ZonedDateTime t = ZonedDateTime.of(2024,3,31,2,30,0,0,z);\n    System.out.println(t.plusHours(1));\n  }\n}',
+  options: ['2024-03-31T04:30+02:00', '2024-03-31T03:30+02:00', '2024-03-31T03:30+01:00', 'Exception'],
+  answer: 0,
+  explain: '**Vì sao:** 02:30 ngày 31/3/2024 ở Europe/Paris rơi trong gap (đồng hồ nhảy từ 02:00 CET sang 03:00 CEST). Java điều chỉnh về 03:00 CEST rồi cộng 1 giờ → 04:30 CEST. Phương án khác sai vì không tính gap. Luôn dùng ZonedDateTime và kiểm tra isGap/isOverlap.'
+},
+{
+  id: 'step-collections-071',
+  lesson: 'lesson-collections-027',
+  heading: 'Ba cách xoá và chi phí thật',
+  type: 'blank',
+  prompt: 'Điền phương thức an toàn và hiệu quả để xóa phần tử theo điều kiện khi đang có iterator.',
+  code: 'List<String> list = new ArrayList<>(List.of("a","b","c"));\nlist.___(s -> s.equals("b"));\nSystem.out.println(list);',
+  blanks: [['removeIf']],
+  explain: '**Vì sao:** removeIf xóa an toàn và hiệu quả (O(n) một lượt) bằng cách dùng ListIterator nội bộ; không gây CME và không dời phần tử nhiều lần. Nếu dùng for + remove(index) thì O(n^2) và dễ CME/skip phần tử.'
+},
+{
+  id: 'step-collections-072',
+  lesson: 'lesson-collections-028',
+  heading: 'Tra cuu hai chieu: floor, ceiling, lower, higher',
+  type: 'predict',
+  prompt: 'Doan output của floorKey và ceilingKey.',
+  code: 'import java.util.*;\npublic class Main {\n  public static void main(String[] args) {\n    NavigableMap<Integer,String> m = new TreeMap<>();\n    m.put(10,"a"); m.put(20,"b"); m.put(30,"c");\n    System.out.println(m.floorKey(25) + " " + m.ceilingKey(25));\n  }\n}',
+  options: ['20 30', '10 20', '30 20', 'null 30'],
+  answer: 0,
+  explain: '**Vì sao:** floorKey(25) trả khóa lớn nhất ≤25 → 20; ceilingKey(25) trả khóa nhỏ nhất ≥25 → 30. Phương án khác sai vì nhầm lower/higher (loại trừ bằng nhau) hoặc thứ tự.'
+}
 );
