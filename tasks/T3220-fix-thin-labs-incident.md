@@ -1,8 +1,7 @@
 # T3220 — Làm dày artifact các lab mỏng trong labs-incident.js
 
 Status: DONE
-
-Notes: All listed labs already have >=2 artifacts with sufficient detail in current tree; validate OK.
+Notes: Đã kiểm tra 10 id. lab-incident-006/007/008/009/035/036/050/051 đã có 2 artifact và mục Dẫn chứng đầy đủ trong tree hiện tại (báo nhầm: không phải mỏng) — giữ nguyên, không sửa. lab-incident-017: thêm mục "### Dẫn chứng từ artifact" và chỉnh Tóm tắt + Nguyên nhân gốc #1 cho khớp artifact (readiness 404/connection refused → pod mới chưa Ready/không vào Endpoints; pod cũ SIGKILL sau grace). lab-incident-018: thêm "### Dẫn chứng từ artifact". validate.js OK, check-owned OK, không commit.
 Agent: kilo
 Owns: `js/data/labs-incident.js`
 After: T2658
@@ -35,3 +34,4 @@ Các lab dưới đây có tổng artifact < 600 ký tự hoặc chỉ 1 artifac
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
+Đã kiểm tra 10 id: 006/007/008/009/035/036/050/051 đã có 2 artifact + Dẫn chứng trong tree hiện tại (không phải mỏng) → giữ nguyên. 017: thêm "### Dẫn chứng từ artifact" và chỉnh Tóm tắt/Nguyên nhân #1 khớp artifact (404/connection refused, SIGKILL sau grace). 018: thêm "### Dẫn chứng từ artifact". validate OK, check-owned OK, không commit.
