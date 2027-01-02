@@ -25,7 +25,7 @@ Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 
 ## Notes
 
-Đã viết 26 step (`step-spring-001`..`026`) cho 8 bài đầu track spring (`lesson-spring-001`..`008`) trong `js/data/steps-spring.js`, đủ 4 type:
+Đợt 1: 26 step (`step-spring-001`..`026`) cho 8 bài đầu track spring (`lesson-spring-001`..`008`) trong `js/data/steps-spring.js`, đủ 4 type:
 
 - `lesson-spring-001` (3): predict, order, blank
 - `lesson-spring-002` (3): predict, order, tapline
@@ -36,5 +36,8 @@ Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 - `lesson-spring-007` (3): predict, order, blank
 - `lesson-spring-008` (4): predict, order, tapline, blank
 
-Tổng theo type: predict 8 (answer rải đều 0,1,2,3 mỗi loại 2 lần), order 8, blank 7, tapline 3. Cả 8 đoạn `predict` và đoạn tapline của bài 002 đã chạy thử bằng JDK 17 (file tạm trong `.tmp/`), output thật khớp options/explain. `node --check js/data/steps-spring.js` OK; `node scripts/validate.js` → `OK — không có lỗi.` (không có cảnh báo heading mồ côi cho step của file này); `node scripts/check-owned.js tasks/T4808-steps-spring-1.md` → `check-owned: OK`.
-Reviewed-by: verify-only (code/UI task)
+Tổng theo type: predict 8 (đáp án rải 0,1,2,3,0,1,2,3), order 8, blank 7, tapline 3. Mỗi bài 3–4 step, nằm trong 2–6 yêu cầu của task.
+
+Kiểm tra: 8 đoạn `predict` biên dịch và chạy bằng JDK 17, output thật khớp options/explain (001 `1 true`; 004 `[hi An]`; 007 `UnexpectedRollbackException`; 011 `init:B init:A destroy:A destroy:B`; 014 `controller validate-400 convert-400`; 017 `V2__add_email.sql | R__daily_view.sql`; 020 in ra JSON hợp lệ với nháy kép được escape; 023 `idstrategy true`). Hai `tapline` 006/013 biên dịch được; 006 ném `ClassCastException` đúng dòng 6 (đúng lỗi được tìm), 013 in kết quả rồi treo do executor non-daemon — đúng bản chất lỗi rò rỉ. `node --check js/data/steps-spring.js` OK; `node scripts/validate.js` → `OK — không có lỗi.` (không cảnh báo heading mồ côi cho step của file); `node scripts/check-owned.js tasks/T4808-steps-spring-1.md` → `check-owned: OK`.
+
+Các bước `027+` trong cùng file là đợt sau (task T4831 và các task sau), không thuộc phạm vi task này. KHÔNG commit.
