@@ -55,5 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
-Reviewed; validate.js OK. Length-balancing rewrites deferred due scope.
+Đã sửa đủ 25 id: qz-banking-026, qz-banking-027, qz-api-041, qz-api-043, qz-api-045, qz-devops-124, qz-devops-127, qz-devops-130, qz-frontend-033, qz-frontend-034, qz-frontend-036, qz-frontend-038, qz-frontend-039, qz-frontend-040, qz-frontend-041, qz-frontend-042, qz-frontend-043, qz-frontend-044, qz-frontend-046, qz-frontend-050, qz-frontend-051, qz-frontend-053, qz-frontend-055, qz-frontend-057, qz-frontend-059. Các câu độ dài: viết lại phương án sai cân đối trong ±20% so với phương án đúng (giữ nguyên answer và nghĩa phương án đúng), cập nhật explain/bullet tương ứng. qz-frontend-046: bỏ {{ }} lồng ngoặc ở hai phương án. Đã chạy node --check, build-light-index, validate.js → OK và check-owned → OK.
