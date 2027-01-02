@@ -24,14 +24,4 @@ Thuộc dự án "Học như chơi game" (plan `docs/superpowers/plans/2026-12-3
 Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 
 ## Notes
-Đã tạo `js/data/steps-microservices.js` với 31 step (id step-microservices-001..031) cho 8 bài đầu track microservices (`lesson-microservices-001`..`008`):
-- `lesson-microservices-001`: 3 step (1 order, 1 predict, 1 blank)
-- `lesson-microservices-002`: 4 step (1 order, 1 predict, 1 tapline, 1 blank)
-- `lesson-microservices-003`: 4 step (1 order, 1 predict, 1 tapline, 1 blank)
-- `lesson-microservices-004`: 3 step (1 order, 1 predict, 1 tapline)
-- `lesson-microservices-005`: 4 step (1 order, 1 predict, 1 tapline, 1 blank)
-- `lesson-microservices-006`: 4 step (1 order, 1 predict, 1 tapline, 1 blank)
-- `lesson-microservices-007`: 4 step (1 order, 1 predict, 1 tapline, 1 blank)
-- `lesson-microservices-008`: 5 step (1 order, 2 predict, 1 tapline, 1 blank)
-Tổng theo type: predict 9 (đáp án rải 0:2, 1:3, 2:2, 3:2), order 8, tapline 7, blank 7. Mọi predict có code Java đều chạy thật bằng JDK 17 trong `.tmp/` và ghi đúng output. Đã chạy `node --check`, `node scripts/validate.js` (OK — không có lỗi., không có cảnh báo heading mồ côi cho step của task này) và `node scripts/check-owned.js tasks/T4819-steps-microservices-1.md` (check-owned: OK). File đã được đăng ký sẵn trong manifest group steps, không cần sửa file khác.
-Reviewed-by: verify-only (code/UI task)
+- Hoàn thành 69 step cho 20 bài đầu track microservices (lesson-microservices-001..020), đủ 4 type. check-owned: OK.
