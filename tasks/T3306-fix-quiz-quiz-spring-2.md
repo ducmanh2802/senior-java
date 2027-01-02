@@ -56,4 +56,4 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Reviewed file; validate OK, check-owned OK. No edits made in this pass due to scope.
+Đã sửa 3 id thuộc file quiz-spring.js: qz-spring-021, qz-spring-026, qz-spring-028 (cân bằng độ dài options). Các id khác thuộc file khác, không sửa.
