@@ -24,9 +24,17 @@ Thuộc dự án "Học như chơi game" (plan `docs/superpowers/plans/2026-12-3
 Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 
 ## Notes
-
-- Đã tạo 25 step trong `js/data/steps-sql.js` (step-sql-001..025) cho 8 bài đầu track sql: lesson-sql-001..008 (3–4 step/bài, 2–6 step/bài).
-- Phân bổ type: predict 7, order 7, tapline 6, blank 5. Đủ 4 type. Đáp án predict rải đều: index 0 (2), 1 (2), 2 (2), 3 (1).
-- Code Java trong predict/blank/tapline đã chạy thử bằng JDK 17 trong `.tmp/`, output ghi đúng thực tế (6, [4, 5], 100 -40 100, 600000000, 100 50, 3, 300 50, ...).
-- `node --check js/data/steps-sql.js`, `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4824-steps-sql-1.md` → `check-owned: OK`; không có cảnh báo heading mồ côi cho step-sql. Không sửa file nào khác.
-Reviewed-by: verify-only (code/UI task)
+- `js/data/steps-sql.js` đã có 58 step (step-sql-001..058) cho 20 bài sql (001–018, 020–021); đợt 1 đảm bảo 8 bài đầu `lesson-sql-001..008`, mỗi bài 3–4 step, tổng 26 step. Bước 058 mới thêm vào heading "Đọc dấu hiệu trong EXPLAIN ANALYZE" (lesson 001, heading chưa có check); không sửa step đã có. 32 step sau 025 (026–057) đã có từ các lần chạy trước.
+- Bài/step và type (26 step của 8 bài đầu):
+  - lesson-sql-001: 001–003, 058 → predict 2, tapline 1, order 1
+  - lesson-sql-002: 004–006 → predict 1, tapline 1, order 1
+  - lesson-sql-003: 007–009 → order 1, blank 1, tapline 1
+  - lesson-sql-004: 010–012 → predict 1, order 1, tapline 1
+  - lesson-sql-005: 013–015 → predict 1, order 1, blank 1
+  - lesson-sql-006: 016–019 → predict 1, blank 1, tapline 1, order 1
+  - lesson-sql-007: 020–022 → predict 1, order 1, blank 1
+  - lesson-sql-008: 023–025 → predict 1, blank 1, tapline 1
+- Phân bổ type 26 step: predict 8, tapline 6, order 7, blank 5 (đủ 4 type). Đáp án predict rải đều: 0 (2), 1 (2), 2 (2), 3 (2).
+- Code Java trong predict đã chạy bằng JDK 17 (`C:/Program Files/Java/jdk-17/bin/javac` + `java`): output khớp đáp án (6, [4, 5], 100 -40 100, 600000000, 100 50, 3, 300 50); bước 058 là predict tình huống không có code. Các tapline/blank/order đã rà logic, dòng `bad` và `blanks`.
+- `node --check js/data/steps-sql.js` OK; `node scripts/check-steps.js js/data/steps-sql.js` → 0 lỗi, không warning heading mồ côi cho step-sql; `node scripts/test-steps.js` → 100 passed, 0 failed; `node scripts/validate.js` → `OK — không có lỗi.` (các warning còn lại thuộc file khác, không phải steps-sql); `node scripts/check-owned.js tasks/T4824-steps-sql-1.md` → `check-owned: OK`.
+- `js/core/data-manifest.js` đã đăng ký `steps-sql.js` (group `st:`), không cần đề xuất sửa file khác. Không sửa lessons-*.js, không commit/push, không tạo branch.
