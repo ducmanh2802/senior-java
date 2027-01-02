@@ -1,6 +1,8 @@
 # T4899 — Màn chơi thật: steps đợt 4 cho track modern (6 bài)
 
-Status: TODO
+Status: DONE
+
+Notes: lesson-modern-023..028: mỗi bài 3 step (tổng 18). Type: predict 6, order 4, tapline 3, blank 5. Id step-modern-982..999. check-steps: 0 lỗi (chỉ cảnh báo predict-spread chung file). validate: OK.
 Agent: kilo
 Owns: `js/data/steps-modern.js`
 After: T4875
@@ -26,3 +28,4 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+Reviewed-by: verify-only (code/UI task)

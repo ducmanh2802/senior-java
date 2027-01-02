@@ -930,4 +930,241 @@ options: ['2024-03-01 00:30', '2024-03-01 07:30', '2024-03-02 07:30', 'Ném Date
   answer: 2,
   explain: '**Vì sao:** ví dụ nêu partition chứa khoảng 40.000 message và Unknown phát sinh khoảng 300 dòng mỗi ngày; các phương án khác làm tròn/scale sai (4.000/30 hoặc 400.000/3.000). Phương án không số liệu sai vì bài có số liệu minh hoạ. Con số chỉ để hiện quy mô và cho thấy Unknown nhỏ nhưng đều đặn; điều quan trọng là tag lạ phải thành {{UnknownResult}} giữ nguyên raw và đếm metric, không ném lỗi, để không tạo poison message nghẽn partition. Lỗi hay gặp: đọc số như đo chính xác tuyệt đối (đây là minh hoạ), hoặc tưởng Unknown phải tự map sang variant cũ.'
 },
+{
+  id: 'step-modern-982',
+  lesson: 'lesson-modern-023',
+  heading: 'Teeing trong từng nhóm: đếm và tổng trên cùng một phần tử',
+  type: 'predict',
+  prompt: 'Trong báo cáo theo thương gia, groupingBy(merchantId, teeing(counting, summingLong(amountCents), merge)) xử lý mỗi phần tử thế nào?',
+  options: [
+    'Mỗi phần tử đi qua classifier merchantId một lần rồi rẽ vào cả counting và summingLong',
+    'Mỗi phần tử được duyệt hai lần: một lần đếm, một lần tổng',
+    'Tạo một List trung gian cho mỗi nhóm rồi tính sau',
+    'Chỉ tính tổng, không đếm'
+  ],
+  answer: 0,
+  explain: 'groupingBy với downstream teeing: classifier chạy một lần cho mỗi phần tử, sau đó teeing rẽ phần tử vào cả counting và summingLong. Không vật chất hoá danh sách trung gian. Các phương án khác mô tả groupingBy(toList) rồi chạy lại stream, tốn bộ nhớ và thời gian.'
+},
+{
+  id: 'step-modern-983',
+  lesson: 'lesson-modern-023',
+  heading: 'Hợp nhất khoá: phía thiếu là 0, không phải null',
+  type: 'order',
+  prompt: 'Sắp xếp các bước xử lý báo cáo doanh thu theo thương gia từ đầu đến cuối:',
+  lines: [
+    'Đọc danh sách giao dịch Tx(merchantId, amountCents, settled)',
+    'Gom theo merchantId bằng groupingBy',
+    'Trong mỗi nhóm teeing(counting, summingLong) tính count và total',
+    'Gộp kết quả thành MerchantStats(count, totalCents) cho mỗi thương gia',
+    'Map thương gia → MerchantStats, phía thiếu là 0 không phải null'
+  ],
+  explain: 'Thứ tự đúng: đọc dữ liệu → gom theo khoá → tính hai chỉ số trong một lượt bằng teeing → gộp thành record → trả Map. Vì partitioningBy/groupingBy downstream teeing không tạo List trung gian, phía không có giao dịch vẫn trả 0 thay vì null.'
+},
+{
+  id: 'step-modern-984',
+  lesson: 'lesson-modern-024',
+  heading: 'Quy tắc 1: subtype trước, supertype sau',
+  type: 'tapline',
+  prompt: 'Đánh dấu dòng sai trong switch pattern matching (subtype phải đứng trước supertype):',
+  code: 'return switch (t) {\n    case CustomerTier c -> "TỔNG QUÁT";\n    case Vip v -> "VIP";\n    case Regular r -> "REGULAR";\n};',
+  bad: [1],
+  explain: 'Dòng sai là case CustomerTier c đứng trước case Vip v và case Regular r: nhánh tổng quát nuốt hết subtype, khiến các case sau unreachable và compiler báo lỗi. Sửa: đặt Vip và Regular trước, tổng quát (nếu cần) sau cùng.'
+},
+{
+  id: 'step-modern-985',
+  lesson: 'lesson-modern-024',
+  heading: 'Quy tắc 2: nhánh có guard đứng trước nhánh tổng quát cùng kiểu',
+  type: 'predict',
+  prompt: 'Trong switch sealed CustomerTier, vì sao case Vip(var id, var y) when orderCents >= 100 tỷ phải đứng trước case Vip(var id, var y)?',
+  options: [
+    'Để compiler chạy nhanh hơn',
+    'Vì nhánh tổng quát khớp mọi Vip, nếu đứng trước sẽ nuốt nhánh guard và compiler báo unreachable',
+    'Vì guard chỉ được dùng một lần',
+    'Không bắt buộc, đặt đâu cũng được'
+  ],
+  answer: 1,
+  explain: 'Switch xét case theo thứ tự. Nhánh Vip không guard khớp mọi Vip, nên nếu đứng trước, nhánh guard phía sau không bao giờ tới được và Java báo lỗi unreachable pattern. Guard trước, tổng quát sau là hợp lệ.'
+},
+{
+  id: 'step-modern-986',
+  lesson: 'lesson-modern-024',
+  heading: 'Quy tắc 3: case null là nhánh tường minh, không tự có',
+  type: 'blank',
+  prompt: 'Hoàn thành khai báo case null trong switch pattern matching Java 21 (gõ exact):',
+  code: 'return switch (d) {\n    case Approved a -> "OK";\n    ___ -> "KHÔNG XÁC ĐỊNH";\n};',
+  blanks: [['case null']],
+  explain: 'Selector null không match case kiểu nào, nên phải thêm case null tường minh; nếu không, switch ném NullPointerException. Đáp án chấp nhận: "case null" (bỏ mọi khoảng trắng, không phân biệt hoa thường).'
+},
+{
+  id: 'step-modern-987',
+  lesson: 'lesson-modern-025',
+  heading: 'Collector top-K từng bước',
+  type: 'predict',
+  prompt: 'Collector top-K dùng PriorityQueue với comparator reversed; accumulator làm gì khi heap vượt quá K?',
+  options: [
+    'Ném IllegalStateException',
+    'Loại phần tử tệ nhất ở gốc heap bằng poll()',
+    'Sắp xếp lại toàn bộ heap',
+    'Bỏ qua phần tử mới'
+  ],
+  answer: 1,
+  explain: 'Accumulator nhét phần tử mới vào heap rồi nếu size > K thì poll() gốc — phần tử tệ nhất đang giữ. Invariant sau mỗi lần: heap chứa đúng K phần tử tốt nhất đã thấy. Nhét tốn log K.'
+},
+{
+  id: 'step-modern-988',
+  lesson: 'lesson-modern-025',
+  heading: 'Characteristics: khai báo sai là tự phá kết quả',
+  type: 'order',
+  prompt: 'Sắp xếp các bước của collector top-K từ đầu đến cuối:',
+  lines: [
+    'Supplier tạo PriorityQueue rỗng với cmp.reversed()',
+    'Accumulator offer phần tử mới, poll gốc nếu vượt K',
+    'Combiner gộp hai heap rồi cắt liên tục về K',
+    'Finisher chép heap ra list mới rồi sort theo cmp',
+    'Trả list đã sắp đúng thứ tự'
+  ],
+  explain: 'Thứ tự đúng: supplier → accumulator → combiner (cắt lại K) → finisher (sort) → trả kết quả. Combiner phải cắt lại về K, nếu không parallel cho bội số của K. Finisher sort vì PriorityQueue không đảm bảo thứ tự lặp.'
+},
+{
+  id: 'step-modern-989',
+  lesson: 'lesson-modern-025',
+  heading: 'Tie-break: thứ tự hoà phải xác định, nhất là khi chạy song song',
+  type: 'blank',
+  prompt: 'Hoàn thành comparator tie-break cho top-K: tiền giảm dần rồi mã giao dịch tăng dần (gõ exact):',
+  code: 'Comparator<Tx> cmp = Comparator\n    .comparingLong(Tx::amountCents).reversed()\n    .thenComparing(___);',
+  blanks: [['Tx::id']],
+  explain: 'Tie-break xác định: sau khi so tiền giảm dần, so mã giao dịch tăng dần bằng thenComparing(Tx::id). Đáp án chấp nhận: "Tx::id" (bỏ khoảng trắng).'
+},
+{
+  id: 'step-modern-990',
+  lesson: 'lesson-modern-026',
+  heading: 'Vì sao kết quả nghiệp vụ không nên là exception',
+  type: 'predict',
+  prompt: 'Vì sao kết quả duyệt/từ chối đơn vay không nên dùng ném exception?',
+  options: [
+    'Vì exception chạy nhanh hơn switch',
+    'Vì đây là kết quả dự kiến xảy ra thường xuyên; exception phải lăn qua nhiều tầng và dễ quên catch làm crash',
+    'Vì exception không thể mang dữ liệu lý do từ chối',
+    'Vì compiler không kiểm tra exception'
+  ],
+  answer: 1,
+  explain: 'Kết quả duyệt/từ chối là dự kiến, xảy ra thường xuyên. Ném exception buộc call stack lăn qua nhiều tầng để bắt, người gọi dễ quên catch gây crash, và làm code khó đọc. Sealed interface trả kết quả rõ ràng.'
+},
+{
+  id: 'step-modern-991',
+  lesson: 'lesson-modern-026',
+  heading: 'Mô hình bằng sealed interface và record',
+  type: 'tapline',
+  prompt: 'Đánh dấu dòng sai trong khai báo sealed interface LoanDecision:',
+  code: 'sealed interface LoanDecision permits Approved, Rejected, UnderReview, CounterOffer {}\nrecord Approved(long amountCents, double annualRatePercent, int termMonths) implements LoanDecision {}\nrecord Rejected(List<String> reasons) implements LoanDecision {}\nrecord UnderReview(String missingDocument) implements LoanDecision {}\nrecord CounterOffer(long offeredAmountCents, double offeredRatePercent) implements LoanDecision {}\nsealed interface LoanDecision permits Approved, Rejected {}',
+  bad: [5],
+  explain: 'Dòng sai là khai báo lại sealed interface LoanDecision với permits chỉ Approved, Rejected — trùng tên và thu hẹp subtype, làm mất UnderReview và CounterOffer. Sửa: chỉ khai báo một lần với đầy đủ permits.'
+},
+{
+  id: 'step-modern-992',
+  lesson: 'lesson-modern-026',
+  heading: 'Switch pattern matching xử lý từng biến thể',
+  type: 'order',
+  prompt: 'Sắp xếp các bước xử lý LoanDecision bằng switch pattern matching:',
+  lines: [
+    'Nhận LoanDecision d',
+    'case Approved a when số tiền lớn → cần duyệt quản lý',
+    'case Approved a → gửi hợp đồng',
+    'case Rejected r → gửi email từ chối',
+    'case UnderReview u → yêu cầu bổ sung hồ sơ',
+    'case CounterOffer c → trình bày đề xuất điều chỉnh'
+  ],
+  explain: 'Thứ tự đúng: nhận d → nhánh Approved có guard (số lớn) trước Approved chung → Rejected → UnderReview → CounterOffer. Guard trước tổng quát cùng kiểu để tránh unreachable.'
+},
+{
+  id: 'step-modern-993',
+  lesson: 'lesson-modern-027',
+  heading: 'Gom theo thương gia và tính hai chỉ số một lượt',
+  type: 'predict',
+  prompt: 'groupingBy(Tx::merchantId, teeing(counting, summingLong(amountCents), merge)) khác groupingBy(merchantId) mặc định ở điểm nào?',
+  options: [
+    'Mặc định cũng không tạo danh sách trung gian',
+    'Mặc định downstream là toList, tạo List mỗi nhóm; teeing tính hai chỉ số trong một lượt không vật chất hoá',
+    'teeing chỉ đếm, không tính tổng',
+    'groupingBy mặc định nhanh hơn trên mọi dữ liệu'
+  ],
+  answer: 1,
+  explain: 'groupingBy(classifier) mặc định downstream là toList, tạo một List cho mỗi nhóm. Truyền teeing làm downstream tính count và total trong một lượt duyệt, bộ nhớ O(số thương gia) thay vì O(số giao dịch).'
+},
+{
+  id: 'step-modern-994',
+  lesson: 'lesson-modern-027',
+  heading: 'Phân loại đã chốt/chưa chốt bằng partitioningBy',
+  type: 'blank',
+  prompt: 'Hoàn thành downstream lồng partitioningBy + teeing cho báo cáo thương gia (gõ exact):',
+  code: 'Collectors.groupingBy(\n    Tx::merchantId,\n    Collectors.partitioningBy(___,\n        Collectors.teeing(Collectors.counting(), Collectors.summingLong(Tx::amountCents),\n            (count, sum) -> new MerchantStats(count, sum))))',
+  blanks: [['Tx::settled']],
+  explain: 'partitioningBy(Tx::settled) chia mỗi nhóm thương gia thành hai bên true/false, downstream teeing tính count và total. Đáp án chấp nhận: "Tx::settled" (bỏ khoảng trắng).'
+},
+{
+  id: 'step-modern-995',
+  lesson: 'lesson-modern-027',
+  heading: 'Khi nào stream chậm hơn vòng for',
+  type: 'predict',
+  prompt: 'Trường hợp nào vòng for thắng hơn stream trên cùng dữ liệu?',
+  options: [
+    'Dữ liệu lớn (triệu giao dịch) gọi một lần',
+    'Dữ liệu nhỏ gọi liên tục trên đường nóng, chi phí dựng pipeline thua stream',
+    'Dữ liệu nằm trong RAM',
+    'Chạy song song trên nhiều luồng'
+  ],
+  answer: 1,
+  explain: 'Với dữ liệu nhỏ gọi liên tục trên đường nóng, chi phí cố định dựng Stream/Spliterator/lambda/pipeline của stream lớn hơn phần tính toán, nên vòng for trên mảng/ArrayList thường nhanh hơn. Trên dữ liệu lớn gọi một lần, stream dễ đọc và hiệu năng chấp nhận được.'
+},
+{
+  id: 'step-modern-996',
+  lesson: 'lesson-modern-028',
+  heading: 'sealed interface: nhóm hợp lệ mà compiler biết hết',
+  type: 'predict',
+  prompt: 'sealed interface CustomerTier permits Regular, Vip, Wholesale giúp gì?',
+  options: [
+    'Cho phép mọi class implements',
+    'Giới hạn subtype, compiler biết toàn bộ loại tier',
+    'Tự động sinh record',
+    'Chỉ dùng cho class abstract'
+  ],
+  answer: 1,
+  explain: 'sealed interface X permits A, B, C chỉ cho phép A, B, C implements X; compiler biết toàn bộ subtype. "Cho phép mọi class" là ngược lại với sealed; sealed không tự sinh record; và không chỉ dùng cho abstract class.'
+},
+{
+  id: 'step-modern-997',
+  lesson: 'lesson-modern-028',
+  heading: 'Record pattern: bóc component ngay trong case (Java 21)',
+  type: 'tapline',
+  prompt: 'Đánh dấu dòng sai trong switch expression tính giảm giá:',
+  code: 'return switch (tier) {\n    case Regular(var id) -> new Applied(0, "REGULAR");\n    case Vip(var id, var y) -> new Applied(orderCents * 3 / 100, "VIP");\n    case Wholesale(var id, var v) -> new Applied(orderCents * 7 / 100, "WHOLESALE");\n    default -> new Rejected("tier lạ");\n};',
+  bad: [3],
+  explain: 'Dòng sai là default -> new Rejected("tier lạ"): thêm default trên sealed kín tắt kiểm tra exhaustive, tier mới rơi vào default im lặng. Sửa: xoá default, thêm case cho tier mới để compiler bắt buộc xử lý.'
+},
+{
+  id: 'step-modern-998',
+  lesson: 'lesson-modern-028',
+  heading: 'Guard when: điều kiện phụ cho một nhánh',
+  type: 'order',
+  prompt: 'Sắp xếp các bước xử lý PricingResult bằng switch expression exhaustive:',
+  lines: [
+    'Nhận CustomerTier tier và orderCents',
+    'case Regular đơn nhỏ → Rejected (dưới mức)',
+    'case Regular → Applied 0 (không giảm)',
+    'case Vip đơn lớn → Applied giảm 5%',
+    'case Vip → Applied giảm 3%',
+    'case Wholesale → Applied giảm 7%'
+  ],
+  explain: 'Thứ tự đúng: nhận tier và orderCents → Regular guard (đơn nhỏ) trước Regular chung → Vip guard (đơn lớn) trước Vip chung → Wholesale. Guard trước tổng quát cùng kiểu để tránh unreachable.'
+},
+{
+  id: 'step-modern-999',
+  lesson: 'lesson-modern-028',
+  heading: 'PricingResult: kết quả nghiệp vụ thay exception',
+  type: 'blank',
+  prompt: 'Hoàn thành khai báo sealed interface PricingResult (gõ exact):',
+  code: 'sealed interface PricingResult permits ___ {}',
+  blanks: [['Applied, Rejected']],
+  explain: 'PricingResult là sealed interface cho kết quả nghiệp vụ, permits Applied và Rejected. Đáp án chấp nhận: "Applied, Rejected" (bỏ khoảng trắng).'
+},
 );
