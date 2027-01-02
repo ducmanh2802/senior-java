@@ -29,4 +29,3 @@ Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 - Kiểm tra: `node --check js/data/steps-modern.js` OK; `node scripts/check-steps.js` → `check-steps: OK` (không cảnh báo heading mồ côi cho 941–965); `node scripts/validate.js` → `OK — không có lỗi.` (có warn pre-existing `search-index.js: đã cũ` do dữ liệu khác, không phải step, không sửa file ngoài sở hữu); `node scripts/check-owned.js tasks/T4830-steps-modern-2.md` → `check-owned: OK`.
 - Code Java 17 đã biên dịch/chạy bằng JDK 17 (`.tmp`, sau đó xóa): 941, 943, 944, 947, 948, 950, 954, 956, 961, 962 chạy OK — 944 in ra số phần tử ít hơn 1.000.000 (ArrayList không an toàn với parallel, đúng lỗi được tìm); 951/953 ném exception đúng chỗ cố ý. 945, 952, 957, 959, 960, 963, 965 biên dịch được (fragment/đã bọc class); 946 đã kiểm tay bằng bản hoàn chỉnh (`flatMap` + `var`) và in `Ok`.
 - Không commit, không sửa file khác.
-Reviewed-by: verify-only (code/UI task)
