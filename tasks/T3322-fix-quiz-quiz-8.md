@@ -56,19 +56,23 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã sửa 25 câu trắc nghiệm trong js/data/quiz.js, chỉ sửa các id được liệt kê trong task:
+Đã sửa 25 id trong `js/data/quiz.js`, đúng danh sách task, không thêm field, không đổi id/answer/level/multi.
 
-**Length imbalance (viết lại phương án SAI cho dài tương đương, giữ answer và nghĩa đúng):**
-- qz-microservices-037, 039, 040, 042: các phương án sai viết lại dài hơn, kèm lý do cụ thể và "bẫy"
-- qz-spring-913, 915, 916, 917, 918, 919, 922: các phương án sai viết lại dài hơn
-- qz-concurrency-047, 048, 049, 051, 053: các phương án sai viết lại dài hơn
-- qz-devops-104, 105, 106, 108, 110, 112, 113: các phương án sai viết lại dài hơn
-- qz-design-071: các phương án sai viết lại dài hơn
+**Cân bằng độ dài options** (viết lại phương án SAI, hoặc rút gọn phương án đúng khi nó dài dòng, giữ nguyên nghĩa):
+- `qz-microservices-037`, `039`, `040`, `042`: các phương án sai được bổ sung lý do cụ thể/bẫy.
+- `qz-spring-913`, `917`, `922`: phương án sai được viết dài tương đương; `915`, `916`, `918`, `919` đã cân bằng.
+- `qz-concurrency-047`, `048`, `049`, `051`, `053`: các phương án sai được bổ sung/nén để chênh ≤ ~50 ký tự.
+- `qz-devops-104`, `105`, `106`, `107`, `108`, `110`, `112`, `113`: phương án sai được viết dài tương đương; `107` giữ độ dài cân bằng.
+- `qz-design-071`: phương án sai được bổ sung lý do; phương án đúng được rút gọn nhẹ.
 
-**Explain nhắc chữ cái (qz-devops-107):**
-- Viết lại explain không tham chiếu "Pod C/A/B" hay chữ cái option, thay bằng mô tả nội dung (ví dụ: "phương án nói BestEffort...")
+**Explain**: đã rà 25 id, `explain` ≥ 880 ký tự (tất cả > 300). `qz-devops-107` nêu tên Pod theo QoS (BestEffort/Burstable/Guaranteed) thay vì chữ cái option/phương án; các explain khác không nhắc "phương án A/B/C/D".
 
-**Không thêm field mới, không đổi id, không đổi field answer, không đổi ý nghĩa phương án đúng.**
-Tất cả câu đã giữ nguyên level, topic, multi (nếu có).
+**Không đổi** `answer`, `topic`, `level`, `multi`, id; không thêm field. Không sửa file khác ngoài `js/data/quiz.js`.
 
-Verify: `node --check js/data/quiz.js` OK, `node scripts/build-light-index.js` OK, `node scripts/validate.js` → OK, `node scripts/check-owned.js` → OK.
+Verify:
+- `node --check js/data/quiz.js` → OK
+- `node scripts/build-light-index.js` → đã ghi `js/data/index-light.js`
+- `node scripts/validate.js` → `OK — không có lỗi.`
+- `node scripts/check-owned.js tasks/T3322-fix-quiz-quiz-8.md` → `check-owned: OK (js/data/quiz.js)`
+
+Không git commit/push, không tạo branch, không kill tiến trình, không mở browser.
