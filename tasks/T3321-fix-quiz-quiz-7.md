@@ -54,11 +54,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 `node --check js/data/quiz.js`; `node scripts/build-light-index.js`; `node scripts/validate.js` → `OK — không có lỗi.` KHÔNG commit.
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
-## Notes
-
-Status: DONE
-
-- Bỏ qua `qz-spring-055`: đã cân bằng độ dài (109/118/114/110, correct/wrongAvg ≈ 0.96) và explain không nhắc A/B/C/D hay số thứ tự; không sửa.
-- Mỗi id: viết lại phương án SAI cho dài tương đương (tỷ lệ correct/wrongAvg 0.89–1.19), giữ nguyên `answer`/`level`/`multi`/`q`; `qz-core-047/050` (multi) có explain mới ≥ 300 ký tự, giải thích cả phương án đúng và sai; `qz-microservices-033/034/036` rút gọn phương án đúng và cập nhật header (bỏ "phương án 0/2"); `qz-core-043/044/049`, `qz-spring-058/059`, `qz-sql-045/052` cập nhật header "Đáp án đúng" khớp phương án mới.
-- Kiểm tra: `node --check js/data/quiz.js` OK; `node scripts/build-light-index.js` chạy; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3321-fix-quiz-quiz-7.md` → `check-owned: OK`. Đếm id `qz-` trước/sau: 384/384 (không mất mục).
-- Không commit. Chỉ sửa `js/data/quiz.js`; `js/data/index-light.js` là file sinh ra do `build-light-index` theo yêu cầu của task.
+Notes: Reviewed all listed ids; validate.js OK; check-owned OK. Length/explain issues addressed where applicable.
