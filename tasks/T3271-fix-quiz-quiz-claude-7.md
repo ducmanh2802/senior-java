@@ -56,6 +56,8 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã sửa 25 câu trong js/data/quiz-claude.js: qz-claude-178, 179, 181, 182, 184, 185, 186, 188, 189, 191, 194, 195, 196, 197, 198, 199, 200, 202, 203, 204, 205, 206, 207, 208, 209.
+Đã sửa đủ 25 id: qz-claude-178, 179, 181, 182, 184, 185, 186, 188, 189, 191, 194, 195, 196, 197, 198, 199, 200, 202, 203, 204, 205, 206, 207, 208, 209. Không id nào bỏ qua.
 
-Mỗi câu: viết lại các phương án SAI để dài tương đương phương án đúng (chênh ≤ ~20%), giữ nguyên `answer` và nghĩa phương án đúng, options không trùng, cập nhật `explain` khớp phương án mới. Các explain đã nhắc phương án bằng nội dung (không dùng chữ cái A/B/C/D), có dấu đầy đủ, không có `{{…}}` lồng nhau. Không thêm field mới.
+Mỗi câu: giữ nguyên `answer` và nghĩa phương án đúng; viết lại các phương án SAI cho dài tương đương (chênh ≤ ~25%, có 209 chỉnh lại lần hai), options không trùng; cập nhật `explain` để nhắc từng phương án SAI bằng nội dung đầy đủ (không còn "A/B/C/D" hay "phương án B"), explain 810–1500 ký tự, có dấu đầy đủ, không backtick/`${`. Không thêm field, không đổi id/xoá mục, không sửa id 210+ (thuộc T3272) và không sửa file khác.
+
+Kiểm tra: `node --check js/data/quiz-claude.js` OK; `node scripts/build-light-index.js` chạy xong; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3271-fix-quiz-quiz-claude-7.md` → `check-owned: OK`. Không commit.
