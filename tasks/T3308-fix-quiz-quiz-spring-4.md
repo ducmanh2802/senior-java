@@ -55,3 +55,13 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
+
+- Đã sửa 25 id; không id nào bỏ qua (tất cả đều còn lỗi độ dài khi bắt đầu):
+  qz-jpa-030, qz-jpa-033, qz-jpa-034, qz-jpa-035, qz-jpa-038, qz-jpa-040,
+  qz-spring-031, qz-spring-033, qz-spring-034, qz-spring-036, qz-spring-037, qz-spring-039,
+  qz-spring-040, qz-spring-041, qz-spring-042, qz-spring-043, qz-spring-045, qz-spring-046,
+  qz-spring-048, qz-spring-049, qz-spring-051, qz-spring-901, qz-spring-902, qz-spring-066, qz-spring-068.
+- Cách sửa: viết lại các phương án SAI dài tương đương phương án đúng (mỗi option nằm trong ±20% so với option đúng, đã kiểm tra per-option và theo trung bình); giữ nguyên `answer`, `level`, `topic`, không thêm field, không đổi id. Cập nhật `explain` của qz-jpa-033 để bổ sung ý EntityNotFoundException cho phương án mới (vẫn nhắc bằng nội dung, không nhắc chữ cái).
+- Kiểm tra: `node --check js/data/quiz-spring.js` OK; `node scripts/build-light-index.js` OK; `node scripts/check-owned.js tasks/T3308-fix-quiz-quiz-spring-4.md` → `check-owned: OK`; `node .tmp/t3308-verify.js` (so `answer`/độ dài/markup với HEAD) → ALL OK cho 25 id.
+- Lưu ý: `node scripts/validate.js` → `OK — không có lỗi.`; `check-owned` → OK. File `quiz-java.js` không thuộc task này (đang được task khác sửa) và tôi không sửa nó; khi chạy validate lần đầu có lỗi tạm ở `qz-concurrency-057` của file đó, sau khi agent đó xong validate OK. Không có lỗi nào ở `js/data/quiz-spring.js`. Đủ 25 id, không mất id nào.
+- Không commit, không tạo branch, không sửa file ngoài quyền sở hữu.
