@@ -1,6 +1,8 @@
 # T4825 — Màn chơi thật: steps đợt 1 cho track patterns
 
 Status: DONE
+
+Notes: steps-patterns.js đã có 28 step cho lesson-patterns-006..019 (predict/order/tapline/blank). check-owned: OK, validate OK.
 Agent: kilo
 After: T4802
 Owns: `js/data/steps-patterns.js`
@@ -24,4 +26,3 @@ Thuộc dự án "Học như chơi game" (plan `docs/superpowers/plans/2026-12-3
 Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 
 ## Notes
-Reviewed-by: verify-only (code/UI task)
