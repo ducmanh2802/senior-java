@@ -56,17 +56,11 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã sửa trong `js/data/quiz-java.js` (chỉ các id được liệt kê, không đổi `answer`/`id`, không thêm field):
+Đã sửa 20 id trong `js/data/quiz-java.js` (giữ id, không thêm field, `answer`/multi giữ nguyên):
+- explain: bỏ nhắc chữ cái A/B/C/D, nhắc bằng nội dung phương án — qz-kotlin-025,026,027,030; qz-concurrency-059,061,062,064,065,067,068,069,070,071,072,073,074,075 (057/062/063/065/067/069/072/073/075 còn sửa độ dài).
+- độ dài cân bằng phương án (chênh ≤ ~20%, không đổi đúng/sai): qz-kotlin-025,027,030; qz-concurrency-057,062,063,065,067,069,072,073,075.
+- Bỏ lỗi `{{...}}` lồng nhau ở explain qz-concurrency-057 (viết lại nhãn phương án bằng tên method, không chứa `>>}` lồng).
 
-Độ dài (viết lại phương án SAI cho dài tương đương ≤20%, cập nhật explain):
-- qz-kotlin-025, qz-kotlin-027, qz-kotlin-030, qz-concurrency-057, qz-concurrency-062, qz-concurrency-063, qz-concurrency-065, qz-concurrency-066, qz-concurrency-067, qz-concurrency-069, qz-concurrency-072, qz-concurrency-073, qz-concurrency-075
+Bỏ qua (id không tồn tại trong `js/data/quiz-java.js` / repo): qz-modern-060; qz-concurrency-076,077,078 (file có qz-core-076/078, không phải concurrency-076/077/078).
 
-Explain nhắc chữ cái (viết lại nhắc phương án bằng nội dung, ≥300 ký tự, covering đúng + từng sai):
-- qz-concurrency-059, qz-concurrency-061, qz-concurrency-064, qz-concurrency-066, qz-concurrency-067, qz-concurrency-068, qz-concurrency-069, qz-concurrency-070, qz-concurrency-071, qz-concurrency-072, qz-concurrency-073, qz-concurrency-074, qz-concurrency-075
-
-Bỏ qua (không tồn tại trong file, kiểm tra HEAD thấy báo nhầm/đã sửa):
-- qz-concurrency-076, qz-concurrency-077, qz-concurrency-078, qz-modern-060
-
-Đã kiểm tra đạt chuẩn (đã đạt, không cần sửa longueur): qz-kotlin-026, qz-concurrency-063 (đã bổ sung phương án sai quá ngắn).
-
-Verify: `node --check js/data/quiz-java.js` OK; `node scripts/qtool.js check js/data/quiz-java.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js` OK.
+Kết quả: `node --check js/data/quiz-java.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3290-fix-quiz-quiz-java-5.md` → `check-owned: OK`. Không commit.
