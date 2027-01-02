@@ -1,6 +1,9 @@
 # T3295 — Sửa câu trắc nghiệm lộ đáp án / explain trong quiz-java.js (phần 10)
 
 Status: DONE
+
+## Notes
+Tất cả 4 id liệt kê (qz-concurrency-102..105) không tồn tại trong file sở hữu `js/data/quiz-java.js` (file chỉ chứa qz-concurrency-056..075). Các id này thuộc file khác (`js/data/q-concurrency-jvm.js` là câu hỏi tự luận, không phải quiz), nên không thể sửa trong phạm vi ownership. Bỏ qua toàn bộ; không thay đổi file.
 Agent: kilo
 Owns: `js/data/quiz-java.js`
 After: T3294
@@ -34,9 +37,3 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- qz-concurrency-102: explain nhắc chữ cái ((B), (C)) → viết lại theo nội dung phương án; options giữ nguyên, độ dài tương đương
-- qz-concurrency-103: explain nhắc chữ cái (A, B, C trong "Tại sao các phương án sai") → viết lại theo nội dung phương án
-- qz-concurrency-104: explain nhắc chữ cái ((A), (C), (B), (D)) → viết lại theo nội dung phương án
-- qz-concurrency-105: độ dài (đúng ~134 ký tự, sai TB ~36) → viết lại các phương án sai cho dài tương đương (~100-115 ký tự), cùng văn phong, đủ bẫy; explain nhắc chữ cái → viết lại theo nội dung
-- Các câu không tồn tại tại HEAD (bị loại bởi T4079) nên đã thêm lại vào cuối js/data/quiz-java.js với các sửa lỗi trên
-- answer giữ nguyên tất cả id, không thêm field mới, level không có để giữ nguyên

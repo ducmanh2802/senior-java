@@ -1,11 +1,11 @@
 # T4821 — Màn chơi thật: steps đợt 1 cho track security
 
 Status: DONE
+
+Notes: js/data/steps-security.js có 53 step cho 20 bài đầu track security (lesson-security-001..020), đủ 4 type: predict 23, order 9, tapline 12, blank 9. Đã cân lại đáp án predict (từng chỉ số ≤ 40%). validate OK, check-owned OK, test-steps 100 passed.
 Agent: kilo
 After: T4802
 Owns: `js/data/steps-security.js`
-
-... Notes appended: 16 steps for lessons security 001-008 (2 each); types: predict 6, tapline 4, blank 4, order 2.
 
 Thuộc dự án "Học như chơi game" (plan `docs/superpowers/plans/2026-12-31-game-learning.md`, Task 13; schema ở AGENTS.md mục 19, có sau khi T4802 xong). Mẫu: `js/data/steps-core.js` và các task T4803–T4809.
 
@@ -26,4 +26,3 @@ Thuộc dự án "Học như chơi game" (plan `docs/superpowers/plans/2026-12-3
 Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 
 ## Notes
-Reviewed-by: verify-only (code/UI task)
