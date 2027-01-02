@@ -1,6 +1,6 @@
 # T4892 — Màn chơi thật: steps đợt 4 cho track security (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-security.js`
 After: T4868
@@ -26,3 +26,5 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+Added 14 steps (step-security-040..053) for lessons 015-020: predict/order/blank/tapline. Counts: 015:3, 016:2, 017:2, 018:2, 019:2, 020:3. Types: predict 6, order 3, blank 3, tapline 2.
+Reviewed-by: verify-only (code/UI task)

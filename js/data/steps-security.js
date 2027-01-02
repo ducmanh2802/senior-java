@@ -410,5 +410,162 @@
   options: ['Vì database không có khóa chính', 'Vì URL luôn mã hóa', 'Vì id tăng dần dễ đoán/enumerate và server không kiểm owner', 'Vì user không đăng nhập'],
   answer: 2,
   explain: 'Đúng vì id nguyên tăng dần cho attacker cách 1 để quét, còn thiếu kiểm ownership là lỗ hổng trực tiếp. Phương án sai: database vẫn có khóa chính; URL không nhất thiết mã hóa; không đăng nhập là lỗi AuthN khác, IDOR cần đã xác thực.'
+},
+{
+  id: 'step-security-040',
+  lesson: 'lesson-security-015',
+  heading: 'Từ chối alg sai',
+  type: 'predict',
+  prompt: 'Server verify JWT và đọc alg từ header rồi chọn thuật toán theo header. Attacker gửi token alg "none" không signature. Điều gì xảy ra?',
+  options: ['Bị từ chối vì thiếu signature', 'Server chấp nhận token không chữ ký', 'Chữ ký vẫn được kiểm', 'exp tự động chặn'],
+  answer: 1,
+  explain: 'Đúng vì server tin header nên alg none làm bỏ qua kiểm chữ ký. Phương án sai: nếu không cố định alg thì none hợp lệ; exp không liên quan; chữ ký không được kiểm khi alg none.'
+},
+{
+  id: 'step-security-041',
+  lesson: 'lesson-security-015',
+  heading: 'Kiểm tra exp',
+  type: 'order',
+  prompt: 'Sắp xếp các bước verify JWT đúng thứ tự (từ đầu tới cuối).',
+  lines: [
+    'Cố định alg = HS256',
+    'Tách đúng 3 phần với 2 dấu chấm',
+    'Tính lại HMAC trên header.payload và so MessageDigest.isEqual',
+    'Kiểm tra exp: now < exp',
+    'Kiểm tra aud và iss'
+  ],
+  explain: 'Thứ tự này bảo đảm không tin dữ liệu chưa kiểm chứng: alg cố định trước, tách phần, verify chữ ký, rồi mới đọc claim exp/aud/iss.'
+},
+{
+  id: 'step-security-042',
+  lesson: 'lesson-security-016',
+  heading: 'So sánh hằng thời gian',
+  type: 'predict',
+  prompt: 'So sánh hash mật khẩu bằng String.equals trong hệ thống login. Rủi ro chính là gì?',
+  options: ['equals chậm hơn isEqual', 'equals thoát sớm ở byte khác đầu tiên, rò rỉ timing', 'equals không hỗ trợ hex', 'equals luôn false'],
+  answer: 1,
+  explain: 'Đúng vì equals dừng ngay khi gặp byte khác đầu tiên, thời gian phản hồi tiết lộ vị trí khác biệt. Phương án sai: tốc độ không phải vấn đề; equals xử lý chuỗi hex bình thường; equals không luôn false.'
+},
+{
+  id: 'step-security-043',
+  lesson: 'lesson-security-016',
+  heading: 'PBKDF2',
+  type: 'blank',
+  prompt: 'Điền tên lớp JDK dùng để tính PBKDF2.',
+  code: '___ f = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");\nbyte[] hash = f.generateSecret(spec).getEncoded();',
+  blanks: [['SecretKeyFactory']],
+  explain: 'SecretKeyFactory là API JDK để tạo key từ password với thuật toán PBKDF2WithHmacSHA256.'
+},
+{
+  id: 'step-security-044',
+  lesson: 'lesson-security-017',
+  heading: 'Phát hiện tái sử dụng và thu hồi cả chuỗi',
+  type: 'order',
+  prompt: 'Sắp xếp luồng verify và xoay vòng refresh token.',
+  lines: [
+    'Nhận token từ client',
+    'Kiểm tra chữ ký HMAC-SHA256',
+    'Kiểm tra exp (now < exp)',
+    'Kiểm tra jti có phải bản hiệu lực',
+    'Nếu khớp: xoay vòng cấp token mới',
+    'Nếu không khớp: thu hồi cả chuỗi'
+  ],
+  explain: 'Luồng này kiểm chữ ký và exp trước, sau đó mới dùng jti để quyết định xoay vòng hay phát hiện tái sử dụng.'
+},
+{
+  id: 'step-security-045',
+  lesson: 'lesson-security-017',
+  heading: 'Bẫy production',
+  type: 'tapline',
+  prompt: 'Tìm dòng sai trong pseudo-code xử lý refresh token.',
+  code: 'if (jti.equals(activeJti)) {\n  rotate();\n} else {\n  grantNewToken();\n}',
+  bad: [2],
+  explain: 'Dòng 2 (rotate) đặt trong nhánh khớp là đúng; dòng sai là nhánh else cấp token mới cho token cũ. Đúng ra phải thu hồi cả chuỗi khi jti không khớp.'
+},
+{
+  id: 'step-security-046',
+  lesson: 'lesson-security-018',
+  heading: 'Salt và pepper khác nhau ở đâu',
+  type: 'predict',
+  prompt: 'Pepper bị rò qua biến môi trường nhưng DB không lộ. Hậu quả?',
+  options: ['Không sao vì DB còn an toàn', 'Pepper mất tác dụng defense in depth, cần xoay vòng pepper', 'Salt tự động thay pepper', 'PBKDF2 không cần salt nữa'],
+  answer: 1,
+  explain: 'Đúng vì pepper chỉ là lớp phòng thêm; rò pepper thì attacker có đủ đầu vào để dò. Phương án sai: salt không thay pepper; PBKDF2 vẫn cần salt; DB an toàn không bù cho pepper bị lộ.'
+},
+{
+  id: 'step-security-047',
+  lesson: 'lesson-security-018',
+  heading: 'Trộn pepper bằng HMAC-SHA256 rồi PBKDF2',
+  type: 'blank',
+  prompt: 'Điền tên thuật toán HMAC dùng để trộn pepper vào mật khẩu.',
+  code: 'Mac mac = Mac.getInstance("___");\nmac.init(new SecretKeySpec(pepper, "HmacSHA256"));',
+  blanks: [['HmacSHA256']],
+  explain: 'Dùng HMAC-SHA256 với pepper làm khoá để tạo peppered, sau đó đưa qua PBKDF2.'
+},
+{
+  id: 'step-security-048',
+  lesson: 'lesson-security-019',
+  heading: 'Thứ tự kiểm tra bắt buộc',
+  type: 'order',
+  prompt: 'Sắp xếp các bước verify JWT có aud, iss, nbf, leeway.',
+  lines: [
+    'Cố định alg = HS256',
+    'Tách đúng 3 phần',
+    'Kiểm chữ ký HMAC',
+    'Kiểm exp với leeway',
+    'Kiểm nbf với leeway',
+    'Kiểm iss và aud'
+  ],
+  explain: 'Thứ tự đúng để không tin dữ liệu chưa kiểm chứng và xử lý clock skew trước khi kiểm claim.'
+},
+{
+  id: 'step-security-049',
+  lesson: 'lesson-security-019',
+  heading: 'Leeway: dung sai cho lệch đồng hồ',
+  type: 'tapline',
+  prompt: 'Tìm dòng sai trong cấu hình kiểm tra JWT.',
+  code: 'if (now >= exp) reject();\nif (now < nbf) reject();\nif (!aud.equals(expectedAud)) reject();',
+  bad: [1],
+  explain: 'Dòng 1 sai vì không có leeway: should be now >= exp + leeway. Dòng 2 cũng nên now < nbf - leeway, nhưng bad chỉ dòng 1 theo bài; sửa leeway để tránh 401 oan.'
+},
+{
+  id: 'step-security-050',
+  lesson: 'lesson-security-020',
+  heading: 'Username enumeration: thời gian phản hồi cũng là thông tin',
+  type: 'predict',
+  prompt: 'Form login trả về sai nhanh khi username không tồn tại, chậm khi có. Attacker làm gì?',
+  options: ['Không làm được gì', 'Đo thời gian để liệt kê username có thật', 'Chỉ dò được password', 'Server tự chặn'],
+  answer: 1,
+  explain: 'Đúng vì chênh lệch thời gian tiết lộ username tồn tại. Phương án sai: attacker dùng timing để enumerate; password chưa dò ở bước này; server không tự chặn nếu không có dummy hash.'
+},
+{
+  id: 'step-security-051',
+  lesson: 'lesson-security-020',
+  heading: 'Bẫy production',
+  type: 'blank',
+  prompt: 'Điền tên phương thức so sánh hằng thời gian nên dùng.',
+  code: 'boolean ok = MessageDigest.___(storedHash, computedHash);',
+  blanks: [['isEqual']],
+  explain: 'MessageDigest.isEqual duyệt hết mảng và không thoát sớm, tránh timing attack.'
+},
+{
+  id: 'step-security-052',
+  lesson: 'lesson-security-020',
+  heading: 'Bẫy production',
+  type: 'tapline',
+  prompt: 'Tìm dòng sai trong đoạn login dummy hash.',
+  code: 'String stored = users.get(username);\nif (stored == null) stored = DUMMY_STORED;\nboolean ok = verify(password, stored);\nreturn ok;',
+  bad: [4],
+  explain: 'Dòng 4 sai vì khi username không tồn tại vẫn phải trả false. Đúng: return stored != DUMMY_STORED && ok.'
+},
+{
+  id: 'step-security-053',
+  lesson: 'lesson-security-015',
+  heading: 'JWT là gì',
+  type: 'predict',
+  prompt: 'JWT payload chứa password hash. Rủi ro?',
+  options: ['Không sao vì đã hash', 'Payload chỉ Base64URL, ai cũng đọc được', 'Chữ ký mã hóa payload', 'exp chặn đọc'],
+  answer: 1,
+  explain: 'Đúng vì JWT ký không mã hóa, payload ai cũng giải mã được. Phương án sai: hash vẫn lộ thông tin; chữ ký không mã hóa; exp không chặn đọc.'
 }
 );
