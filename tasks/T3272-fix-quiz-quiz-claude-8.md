@@ -37,14 +37,12 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
 - Đã sửa 6 id: `qz-claude-210`, `qz-claude-211`, `qz-claude-213`, `qz-claude-215`, `qz-claude-217`, `qz-claude-218`.
-  Viết lại 3 phương án sai cho dài tương đương phương án đúng (chênh ≤ ~20%, correct không còn là "đáp án dài nhất" rõ rệt),
-  giữ nguyên answer/nghĩa đáp án đúng; cập nhật phần "Vì sao các phương án khác sai" trong `explain` theo nội dung mới
-  (không nhắc A/B/C/D, ≥ 300 ký tự, nêu rõ từng phương án sai).
-- `qz-claude-220`: bỏ qua vì file hiện tại đã ở trạng thái đạt chuẩn (options 97/115/98/93, correct 115, avgWrong 96,
-  explain 816, content-based, không nhắc chữ cái) — có lẽ từ lần chạy trước bị gián đoạn; không sửa thêm để tránh regress.
+  Viết lại các phương án sai cho dài tương đương phương án đúng (chênh ≤ ~20%, tỉ lệ 0.81–1.13), giữ nguyên `answer`
+  và nghĩa đáp án đúng; cập nhật phần "Vì sao các phương án khác sai" trong `explain` theo nội dung phương án mới,
+  nêu theo nội dung (không nhắc chữ cái), tất cả `explain` ≥ 900 ký tự.
+- `qz-claude-220`: bỏ qua vì đã đạt chuẩn sẵn trong file (options 97/115/98/93, tỉ lệ 0.81–0.85, explain 816 ký tự,
+  nêu theo nội dung, không nhắc chữ cái).
 - Kiểm tra: `node --check js/data/quiz-claude.js` OK; `node scripts/build-light-index.js` OK;
   `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3272-fix-quiz-quiz-claude-8.md` → `check-owned: OK`.
-- Không commit, không branch, không sửa file khác (chỉ `js/data/quiz-claude.js` và file task này).
-- Lưu ý: file có 220 mục; 219 mục còn lại không sửa theo phạm vi task (chỉ 7 id được liệt kê).
+- Không commit; chỉ sửa `js/data/quiz-claude.js` và file task này (ngoài `js/data/index-light.js` do script sinh).
