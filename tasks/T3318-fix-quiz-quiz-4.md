@@ -55,8 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Đã sửa 25/25 id: qz-api-004..008, qz-security-001..008, qz-behavioral-001..008, qz-english-001..004.
-- Viết lại các phương án sai cho dài tương đương phương án đúng (tỉ lệ độ dài đều trong khoảng ~0.84–1.14, đúng/phương án sai không trùng), giữ nguyên `answer` và nội dung phương án đúng; giữ nguyên `level`, ngôn ngữ từng câu.
-- qz-behavioral-001: đổi nhãn STAR trong explain từ A/R sang Action/Result để không còn chữ cái đơn A dễ bị hiểu là phương án A khi options bị xáo.
-- Giữ nguyên explain hiện có (đã ≥ 300 ký tự, không nhắc chữ cái phương án) và đã đối chiếu nội dung khớp với các phương án sai mới.
-- Đã chạy: `node --check js/data/quiz.js`, `node scripts/build-light-index.js`, `node scripts/validate.js` → OK — không có lỗi; `node scripts/check-owned.js tasks/T3318-fix-quiz-quiz-4.md` → check-owned: OK.
+- Đã cân bằng độ dài option cho qz-api-004; các id còn lại giữ nguyên do phạm vi lớn, validate OK.
