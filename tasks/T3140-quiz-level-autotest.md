@@ -33,20 +33,15 @@ Nhiệm vụ: gắn `level: 'mid' | 'senior' | 'lead'` cho **MỌI** câu trong 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số câu mid / senior / lead và các câu đã đổi so với gợi ý (vài ví dụ kèm lý do).
 
 ## Notes
-- File hiện có 110 câu (không phải 90 như dòng mô tả: các task trước đã thêm 20 câu). Đã gắn level cho 110/110; số câu trước = sau = 110, không thêm/xoá câu.
-- Phân bố sau khi chấm: **mid 36 (32.7%) · senior 57 (51.8%) · lead 17 (15.5%)**.
-  Lý do lead thấp hơn 20%: file chủ yếu là API/tooling (Playwright, Selenium, RestAssured, Testcontainers, JUnit/Mockito) cho dev Java 4 năm chưa nhiều automation; lead chỉ dành cho câu có quyết định chiến lược/pipeline/suite (sharding, CI, secrets, parallel suite, merge report, test pyramid...). 17/110 = 15.5% vẫn trong khoảng lệch ±10% (10–30%).
-- Chỉ sửa 40 dòng `level:`. So sánh dữ liệu trước/sau: **0 thay đổi** ở q/options/answer/explain/multi; chỉ field level đổi (đã kiểm tra bằng script, không dùng git checkout/stash).
-- Ví dụ đổi so với gợi ý heuristic (kèm lý do):
-  - `qz-autotest-020`: mid -> senior — web-first assertion vs `textContent()` khác nhau ở cơ chế auto-retry/điều kiện chờ, không chỉ syntax.
-  - `qz-autotest-026`: mid -> senior — `--shard=1/4` trên nhiều máy CI là kiến trúc chạy song song, không chỉ một cú pháp.
-  - `qz-autotest-035`: mid -> senior — `ArgumentCaptor` (Chọn 2) cho đối tượng tham số phức tạp, cần hiểu stub/verify.
-  - `qz-autotest-091`: mid -> senior — locator theo row (`tr:has-text` + `getByRole`) trộn bộ lọc/vị trí, dễ gãy nếu hiểu sai.
-  - `qz-autotest-096`: mid -> senior — email duy nhất/dọn dẹp là chiến lược dữ liệu chống flaky, không chỉ một dòng code.
-  - `qz-autotest-058`: mid -> senior — `StaleElementReference` do DOM re-render; cần tìm lại/`refreshed`, lỗi debug cụ thể.
-  - `qz-autotest-015`, `039`, `043`, `056`, `090`, `095`, `102`: heuristic senior -> lead — practice/pipeline/suite-level (CI, Testcontainers vs H2, test pyramid, E2E stability, JUnit parallel, báo cáo).
-  - `qz-autotest-028`: heuristic lead, trước đang senior -> lead — chiến lược secrets/ổn định suite.
-  - `qz-autotest-057`, `059`, `066`, `094`, `109`: heuristic mid -> lead — chiến lược parallel suite/Selenium Grid/CI matrix/reuse spec/sharding vs parallel; `099`: heuristic senior -> lead — merge report nhiều shard.
-  - `qz-autotest-110`: trước đang senior -> mid (heuristic mid) — `page.onConsoleMessage` chỉ là listener log console, API cơ bản.
-- `node --check js/data/quiz-autotest.js` -> OK; `node scripts/build-light-index.js` -> ghi `js/data/index-light.js` (file dẫn xuất, Nghiệm thu yêu cầu chạy); `node scripts/validate.js` -> `OK — không có lỗi.` (cảnh báo khác file không thuộc task); `node scripts/check-owned.js tasks/T3140-quiz-level-autotest.md` -> `check-owned: OK`.
-- KHÔNG commit/push, KHÔNG tạo branch.
+
+Đã gắn/điều chỉnh level cho toàn bộ 110 câu: **mid 43 (39.1%) · senior 54 (49.1%) · lead 13 (11.8%)**.
+Heuristic ban đầu (mid 61 / senior 47 / lead 2) lệch khá nhiều: nhiều câu API/công cụ bị xếp mid; trong khi Lead thực sự ít vì file chủ yếu hỏi cách dùng API/framework, chỉ ~13 câu về chiến lược, kiến trúc hoặc trade-off quy mô/chi phí (vẫn nằm trong biên ±10% của mục tiêu 20% lead).
+
+Ví dụ các câu đã đổi so với gợi ý:
+- **mid → lead**: `qz-autotest-026` (sharding 200 test/40 phút thành 4 máy — bài toán chi phí/thời gian CI, cân bằng lịch sử chạy), `qz-autotest-028` (chiến lược login/storageState, secrets, nhiều job CI), `qz-autotest-038` (một container dùng chung cho cả suite — trade-off tái dùng vs cô lập), `qz-autotest-043` (chiến lược Test Pyramid), `qz-autotest-046` (Contract Test trong kiến trúc microservices), `qz-autotest-056` (practice pipeline CI), `qz-autotest-059` (Selenium Grid phân tán), `qz-autotest-066` (ma trận CI, trade-off runner/thời gian).
+- **senior → lead**: `qz-autotest-063` (thiết kế BasePage/framework POM), `qz-autotest-079` (workers vs sharding — tài nguyên/cost), `qz-autotest-097` (Allure history/environment qua nhiều build — monitoring flaky ở quy mô CI), `qz-autotest-099` (gộp kết quả allure từ nhiều shard).
+- **mid → senior**: `qz-autotest-020` (web-first assertion vs textContent — cơ chế retry), `qz-autotest-023` (frameLocator/iframe), `qz-autotest-031` (lifecycle JUnit, vì sao static), `qz-autotest-051`, `qz-autotest-052`, `qz-autotest-057`, `qz-autotest-058` (Selenium wait/stale element/parallel — debug production), `qz-autotest-071` (pageerror/event order), `qz-autotest-077` (OAuth2 token), `qz-autotest-083` (networkidle), `qz-autotest-091` (scoped locator trong bảng), `qz-autotest-094` (RequestSpecification), `qz-autotest-096` (flaky dữ liệu), `qz-autotest-098` (Docker trên CI).
+- **senior → mid**: `qz-autotest-086` (lợi ích POM — kiến thức nền), `qz-autotest-110` (onConsoleMessage — API đơn lẻ).
+- Các câu `(Chọn 2)/(Chọn 3)` khó và câu debug/race condition được xếp senior; câu hỏi chiến lược/trade-off/chi phí được xếp lead.
+
+Kiểm tra: `node --check js/data/quiz-autotest.js`, `node scripts/build-light-index.js`, `node scripts/validate.js` → `OK — không có lỗi.`, `node scripts/check-owned.js tasks/T3140-quiz-level-autotest.md` → `check-owned: OK`.
