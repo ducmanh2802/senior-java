@@ -55,4 +55,11 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Sửa explain chữ cái cho qz-core-075,078,079,080,081,083,084; cân bằng độ dài options qz-core-084. Các id modern/kotlin/collections trong danh sách không tồn tại trong quiz-java.js (báo nhầm) nên bỏ qua.
+
+- Đã sửa trong lần này (js/data/quiz-java.js, `answer` giữ nguyên):
+  - qz-core-078: option 3 85→103 ký tự để cân bằng với đáp án 114 (trước đó vẫn lệch ~25%).
+  - qz-core-084: option 0 95→118 ký tự để cân bằng với các option sai 108–125.
+- Đã kiểm tra, đã đạt chuẩn từ lần chạy trước (giữ nguyên):
+  - qz-core-075 (multi, answer [0,1]), qz-core-079, qz-core-080, qz-core-081, qz-core-083 (multi, answer [0,2]): explain không nhắc A/B/C/D, ≥ 300 ký tự, giải thích đúng và từng option sai. Option 075/083 đã được chỉnh từ trước; độ dài không được liệt kê là lỗi cho hai id này nên không sửa thêm.
+- Bỏ qua vì id không tồn tại trong quiz-java.js hiện tại (file còn 125 id: core 021–104, modern 007–016, kotlin 021–040, collections 007–030): qz-modern-072..080 (9), qz-kotlin-054/057/058 (3), qz-collections-052/055/057/058/059/061 (6). Các id này có trong backup cũ `.tmp/quiz-java-old.js` nhưng không có ở HEAD; danh sách task đã cũ. Không thêm/xoá mục.
+- Kiểm tra: `node --check` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3293-fix-quiz-quiz-java-8.md` → `check-owned: OK`. Đếm id 125 trước/sau. Không commit, không sửa file khác (index-light.js chỉ bị sinh lại theo yêu cầu task).
