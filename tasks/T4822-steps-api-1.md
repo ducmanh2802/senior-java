@@ -30,4 +30,5 @@ Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 - Bài và số step: lesson-api-001 (3), lesson-api-002 (3), lesson-api-003 (3), lesson-api-004 (3), lesson-api-005 (3), lesson-api-006 (4), lesson-api-007 (3), lesson-api-008 (3).
 - 3 đoạn `predict` có code Java (step-api-014, step-api-017, step-api-024) đã chạy thật bằng JDK 17 trong `.tmp/` và ghi đúng output: `MTAwMHw0Mg -> 1000 42`, `105.0 reject`, `1000`.
 - `steps-api.js` đã có trong manifest; không sửa file nào khác. `node --check`, `node scripts/validate.js` (OK), `node scripts/check-owned.js tasks/T4822-steps-api-1.md` (OK).
+- Ghi chú: các đợt sau (T4869, T4893) đã nối tiếp thêm step-api-026..058 cho lessons 009–020 trên cùng file; bước này chỉ giữ nguyên các step đợt 1, không sửa.
 Reviewed-by: verify-only (code/UI task)
