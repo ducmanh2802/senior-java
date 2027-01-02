@@ -25,6 +25,7 @@ Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 
 ## Notes
 
-## Notes
-- Added step-jvm-033..040 (8 steps) for lessons 009-016: predict/order/blank/tapline.
-Reviewed-by: verify-only (code/UI task)
+Đợt 2 xong: 8 bài `lesson-jvm-029` → `lesson-jvm-036`, 24 step mới `step-jvm-082`…`step-jvm-105`, mỗi bài 3 step (không sửa step đợt 1).
+Type: predict 8, order 8, blank 5, tapline 3; đáp án predict rải 2/2/2/2.
+Kiểm tra: `node --check js/data/steps-jvm.js` OK; `node scripts/validate.js` → `OK — không có lỗi.` (không cảnh báo `steps-jvm`); `node scripts/check-owned.js tasks/T4829-steps-jvm-2.md` → `check-owned: OK`; `node scripts/test-steps.js` → 100 passed, 0 failed.
+Đã thêm: `js/data/steps-jvm.js` (giữ CRLF, không đổi file khác).
