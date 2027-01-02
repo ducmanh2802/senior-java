@@ -56,7 +56,24 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-- Đã `git diff HEAD -- js/data/quiz-autotest.js` trước khi sửa và bảo toàn toàn bộ diff có sẵn trong working tree (sửa qz-autotest-001 và các `level` do task khác) — không đụng vào. Ở HEAD các id này phần lớn đã đạt chuẩn từ đợt DONE trước (explain đều ≥300 ký tự, 067 đã bỏ nhắc chữ cái), nên chỉ sửa phần còn lỗi.
-- Phần còn lỗi (đáp án đúng dài hơn TB phương án sai >~20%): qz-autotest-036 (1.220), 046 (1.221), 050 (1.235), 057 (1.219) — đã nới phương án sai `options[0]` của từng câu cho dài tương đương, giữ nguyên nghĩa, `answer`/`multi`/`level`/id và không thêm field. Ratio sau sửa: 036 = 1.101, 046 = 1.151, 050 = 1.167, 057 = 1.138; explain hiện có vẫn khớp nội dung phương án mới.
-- Các id còn lại trong danh sách đã đạt chuẩn khi kiểm tra lại từng id (ratio câu đơn ≤1.20, explain ≥300 ký tự nêu đúng + từng phương án sai bằng nội dung, 067 không còn nhắc chữ cái trong explain) nên không sửa thêm. Riêng 043/045/047/067 là câu `multi`, task chỉ nêu lỗi explain/chữ cái cho các id này nên giữ nguyên options.
-- Kiểm tra: `node --check js/data/quiz-autotest.js` OK; `node scripts/qtool.js check js/data/quiz-autotest.js` → OK (lỗi ở file khác, không phải file này); `node scripts/check-owned.js tasks/T3224-fix-quiz-quiz-autotest-2.md` → `check-owned: OK`. `node scripts/validate.js`: không có lỗi thuộc `quiz-autotest.js`; toàn repo còn lỗi ở `sdlc.js` (sdlc-014 thiếu answer/task, ký tự lạ) của agent khác, không thuộc sở hữu của task này. Không chạy `build-light-index.js` vì phạm vi được giao chỉ gồm `quiz-autotest.js` + file task này; integrator rebuild index khi tích hợp. Không commit.
+Working tree đã có nội dung từ lần chạy trước (commit 1516b82f) cho phần lớn 25 id; tôi re-verify toàn bộ và chỉ sửa phần còn lỗi. Không id nào bị mất: quiz-autotest.js 100 → 110 câu (101–110 do T4638 thêm, không phải id của task).
+
+Đã sửa trong lần này (chỉ `options`, giữ nguyên `answer`/`level`/`multi`/id, không thêm field, không backtick/`${`):
+- 036 options[0] "+ với nhau" (71→80 ký tự), ratio 3.87→1.18.
+- 046 options[0] "+ toàn" (75→80), ratio 3.44→1.19.
+- 050 options[2] "+ toàn bộ" (73→81), ratio 3.00→1.19.
+- 057 options[0] "+ hoàn toàn" (80→90), ratio 1.97→1.17.
+
+21 id còn lại đã đạt chuẩn từ lần trước (báo nhầm/do người sửa trước), không sửa lại: 038, 040, 041, 042, 043, 044, 045, 047, 048, 049, 051, 052, 053, 058, 059, 063, 064, 067, 069, 070, 071. Trong đó 067 explain đã bỏ 4 chỗ nhắc chữ cái (1308→1343 ký tự, hiện chỉ nêu nội dung "test 1/test 2"); 042/043/045/047 explain đã viết lại ≥900 ký tự nêu đáp án đúng + từng phương án sai bằng nội dung.
+
+Multi `043/045/047/067`: task chỉ nêu explain/chữ cái cho các id này, không nêu độ dài options, nên giữ options theo luật "chỉ sửa đúng lỗi". Ratio hiện 1.26/2.25/1.74/3.17 (đo gộp 2 đáp án đúng / TB 2 sai); nếu owner muốn siết thêm thì nên làm task riêng, tránh đổi answer của câu multi.
+
+058: match "A)" trong checker là false positive từ "SPA)" — explain không nhắc chữ cái, chỉ nêu nội dung; các id còn lại letter = 0.
+
+Kiểm tra:
+- `node --check js/data/quiz-autotest.js` → OK.
+- `node scripts/qtool.js check js/data/quiz-autotest.js` → OK.
+- `node scripts/build-light-index.js` → đã ghi `js/data/index-light.js` (753.9 KB; file sinh, rebuild theo Nghiệm thu).
+- `node scripts/validate.js` → `OK — không có lỗi.` (chỉ cảnh báo có sẵn ở path.js/assess.js/steps-*/related-index.js/search-index.js, không thuộc quiz-autotest.js).
+- `node scripts/check-owned.js tasks/T3224-fix-quiz-quiz-autotest-2.md` → `check-owned: OK (js/data/quiz-autotest.js)`.
+- Diff `js/data/quiz-autotest.js` so HEAD: đúng 4 dòng options ở 036/046/050/057, không đổi id/answer/level/multi/field khác. Không commit.
