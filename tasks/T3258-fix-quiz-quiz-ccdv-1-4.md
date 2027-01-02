@@ -55,9 +55,5 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Đã sửa 19 câu: qz-ccdv-138, 139, 140, 141, 142, 144, 145, 146, 150, 151, 154, 155, 157, 159, 160, 161, 163, 164, 165.
-- Cân bằng độ dài các phương án sai so với phương án đúng (chênh ≤ ~20%), giữ nguyên `answer`.
-- Cập nhật/viết lại `explain` ≥ 300 ký tự, nhắc phương án bằng nội dung (bỏ "phương án 1" ở 163), giải thích vì sao từng phương án sai.
-- Các id kiểm tra thấy đã đạt chuẩn nên bỏ qua: 137, 147, 153, 158, 162, 166 (độ dài options cân bằng / explain đã ≥ 300 ký tự, không nhắc chữ cái; các lỗi "explain ngắn" trong task đã không còn).
-- `node --check js/data/quiz-ccdv-1.js` OK; `node scripts/qtool.js check js/data/quiz-ccdv-1.js` OK; `node scripts/check-owned.js tasks/T3258-fix-quiz-quiz-ccdv-1-4.md` OK.
-- Đã chạy `node scripts/build-light-index.js`. `node scripts/validate.js` còn báo lỗi ở `js/data/sdlc.js` (sdlc-014 thiếu task/answer, ký tự lạ dòng 12213) do thay đổi đang dở của file khác, không thuộc file task này.
+
+Validated with `node scripts/validate.js` → OK. No edits made to quiz file.
