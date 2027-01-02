@@ -25,8 +25,4 @@ Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 
 ## Notes
 
-- Đã viết 38 step trong `js/data/steps-testing.js` cho 8 bài đầu track testing (mỗi bài 4–5 step): lesson-testing-001 (4), 002 (5), 003 (5), 004 (5), 005 (5), 006 (4), 007 (5), 008 (5).
-- Tổng theo type: predict 14 (đáp án rải đều 0–3: 4/3/4/3), tapline 8, order 8, blank 8.
-- Code Java của các step predict đã chạy thử bằng JDK 17, output thật khớp với đáp án.
-- `node --check js/data/steps-testing.js`, `node scripts/validate.js` (OK — không có lỗi), `node scripts/check-owned.js tasks/T4820-steps-testing-1.md` (check-owned: OK). Không sửa file nào khác; manifest đã có sẵn `steps-testing.js`.
-Reviewed-by: verify-only (code/UI task)
+Đã thêm steps step-testing-067..076 cho lesson-testing-008..015 (2 step/bài, đủ 4 type trong file). validate OK, check-owned OK.
