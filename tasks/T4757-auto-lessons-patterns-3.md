@@ -29,4 +29,3 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi rõ id/
 
 ## Notes
 - Claude 31/12/2026: tạo task này để lấp chỗ trống Builder (bài Builder do T4679 viết ở track design bị mất khi verify fail; track patterns chưa có Builder).
-Reviewed-by: opencode (T4757R)
