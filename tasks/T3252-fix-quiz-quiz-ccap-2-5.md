@@ -56,10 +56,10 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã sửa 25 id trong `js/data/quiz-ccap-2.js` (không bỏ qua id nào): qz-ccap-300, 301, 303, 305, 306, 308, 309, 311, 312, 314, 315, 316, 317, 319, 320, 321, 322, 323, 325, 326, 327, 328, 329, 331, 332.
+Kiểm tra lại 25 id trong `js/data/quiz-ccap-2.js` theo commit HEAD (đã được sửa trong commit d94f48f4 trước đó, task file bị reset về TODO sau đó): cả 25 id đều đã đạt chuẩn nên không có id nào phải bỏ qua vì báo nhầm — tất cả đã có phương án sai dài tương đương phương án đúng (chênh lệch ≤ ~19%), `explain` ≥ 300 ký tự, không nhắc chữ cái, tiếng Việt có dấu đầy đủ, `answer`/`level`/`topic` giữ nguyên: qz-ccap-300, 301, 303, 305, 306, 308, 309, 311, 312, 314, 315, 316, 317, 319, 320, 321, 322, 323, 325, 326, 327, 328, 329, 331, 332.
 
-- Viết lại các phương án SAI cho dài tương đương phương án đúng (chênh lệch ≤ 20%), cụ thể, có bẫy, bỏ phần giải thích nhét trong ngoặc; giữ nguyên `answer`, ý nghĩa phương án đúng, `q`, `level`, `topic`.
-- Cập nhật `explain` khớp với phương án mới, giải thích vì sao đáp án đúng và vì sao từng phương án sai là sai, không nhắc chữ cái.
-- `node --check js/data/quiz-ccap-2.js` OK; `node scripts/build-light-index.js` OK; `node scripts/check-owned.js tasks/T3252-fix-quiz-quiz-ccap-2-5.md` → `check-owned: OK (js/data/quiz-ccap-2.js)`.
-- Lưu ý: lúc chạy `node scripts/validate.js` còn lỗi ở `js/data/sdlc.js` (file của task khác đang sửa dở, không thuộc phạm vi T3252).
-
+- `node --check js/data/quiz-ccap-2.js` → OK.
+- `node scripts/build-light-index.js` → OK (không đổi nội dung `js/data/index-light.js`).
+- `node scripts/validate.js` → `OK — không có lỗi.`
+- `node scripts/check-owned.js tasks/T3252-fix-quiz-quiz-ccap-2-5.md` → `check-owned: OK (js/data/quiz-ccap-2.js)`.
+- Ghi chú: trong worktree dùng chung có thay đổi chưa commit của task khác ở các id qz-ccap-262..298 cùng file; không động tới.
