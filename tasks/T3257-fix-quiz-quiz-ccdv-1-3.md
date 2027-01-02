@@ -55,8 +55,8 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Đã sửa 23 id: qz-ccdv-097, 101, 103, 105, 108, 110, 111, 113, 117, 119, 122, 123, 124, 126, 127, 128, 129, 130, 131, 132, 133, 134, 136.
-- Viết lại phương án SAI cho dài tương đương phương án ĐÚNG (mọi phương án chênh ≤ 20%, tỉ lệ đúng/trung bình sai 0.88–1.16); rút gọn phương án đúng của qz-ccdv-119 và cập nhật explain quote tương ứng. Không đổi `answer`, `id`, `level`, `topic`; options không trùng.
-- Explain giữ ≥ 300 ký tự (đều 800+), tham chiếu phương án bằng nội dung, không nhắc chữ cái; quote vẫn khớp phương án mới.
-- Bỏ qua 2 id vì đã đạt chuẩn từ trước (báo nhầm/đã sửa): qz-ccdv-096 (tỉ lệ độ dài 1.01, explain 1305) và qz-ccdv-135 (tỉ lệ 1.02, explain 923); không có tham chiếu chữ cái.
-- Lưu ý: `node scripts/validate.js` còn lỗi ở `sdlc.js` (ký tự Hán, sdlc-014 thiếu trường) do agent khác đang sửa, không thuộc file này; `node scripts/check-owned.js tasks/T3257-fix-quiz-quiz-ccdv-1-3.md` → OK; `node scripts/validate.js` không có lỗi nào cho quiz-ccdv-1.js.
+Đã sửa 20 id còn lệch độ dài: qz-ccdv-097, 101, 103, 105, 108, 110, 111, 113, 117, 119, 122, 123, 124, 127, 129, 131, 132, 133, 134, 136.
+- Viết lại các phương án SAI cho dài tương đương phương án ĐÚNG (mọi phương án lệch ≤ ~17%, tỉ lệ đúng/trung bình sai 0.84–1.09); qz-ccdv-119 rút gọn phương án đúng nhưng giữ nguyên nghĩa, cập nhật quote trong explain; không đổi `answer`, `id`, `level`, `topic`; options không trùng.
+- Cập nhật explain qz-ccdv-101, 105, 119 cho quote khớp phương án mới; các explain đã ≥ 800 ký tự, tham chiếu bằng nội dung, không nhắc chữ cái.
+- Bỏ qua 5 id đã đạt chuẩn sẵn trong file: qz-ccdv-096 (lệch 12%, explain 1305), 126 (lệch ≤ 18%, explain 972), 128 (lệch đúng/trung bình sai 0.93, explain 960), 130 (lệch ≤ 10%, explain 880), 135 (lệch ≤ 11%, explain 923).
+- `node --check`, `node scripts/build-light-index.js`, `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js` → OK.
