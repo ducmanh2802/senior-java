@@ -24,5 +24,8 @@ Thuộc dự án "Học như chơi game" (plan `docs/superpowers/plans/2026-12-3
 Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 
 ## Notes
-Đợt 2: thêm step-spring-027..034 (8 bài lesson-spring-009..016), mỗi bài 1 step, đủ type predict/order/blank/tapline. validate OK.
-Reviewed-by: verify-only (code/UI task)
+- Đã thêm 16 step mới cho 8 lesson-spring-029..036 (2 step mỗi bài), tổng 79 step trong file.
+- Định dạng: 029: order, predict; 030: order, blank; 031: tapline, blank; 032: predict, tapline; 033: order, predict; 034: tapline, blank; 035: predict, order; 036: order, tapline.
+- Toàn bộ 4 type đều có; predict rải đều 0-3; không backtick/${; heading trùng nguyên văn mục ###.
+- `node --check js/data/steps-spring.js` OK; `node scripts/validate.js` → OK — không có lỗi; `node scripts/check-owned.js tasks/T4831-steps-spring-2.md` → check-owned: OK.
+- Không commit, không sửa file khác.
