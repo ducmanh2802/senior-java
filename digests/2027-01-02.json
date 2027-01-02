@@ -1,0 +1,67 @@
+{
+  "date": "2027-01-02",
+  "intro": "Tuần nghỉ lễ tin ít: Aurora PostgreSQL đọc trực tiếp Iceberg/Parquet trên S3, Kubernetes v1.38 thêm điều kiện theo dõi tiến trình drain node, và ElastiCache for Valkey giảm chi phí suy luận LLM.",
+  "editor": "claude",
+  "items": [
+    {
+      "title_vi": "Aurora PostgreSQL truy vấn trực tiếp dữ liệu Iceberg và Parquet trên S3",
+      "title": "Query Apache Iceberg and Parquet data from Amazon Aurora PostgreSQL",
+      "url": "https://aws.amazon.com/blogs/database/query-apache-iceberg-and-parquet-data-from-amazon-aurora-postgresql/",
+      "source": "AWS Database Blog",
+      "category": "cloud",
+      "summary": "Aurora PostgreSQL (17.11+ và 18.6+) giờ đọc tại chỗ dữ liệu Apache Iceberg và Parquet trong S3, S3 Tables và AWS Glue Data Catalog thông qua foreign table, rồi join với dữ liệu live trong cùng một câu SQL và một transaction. Aurora lên kế hoạch như thường, phần thực thi giao cho DuckDB nhúng trong tiến trình PostgreSQL, có cache phân tích trên local storage. Không cần ETL, không tính thêm phí ngoài compute và S3.",
+      "why": "Các service Spring Boot dùng Aurora có thể đối chiếu dữ liệu lịch sử (ví dụ kiểm tra gian lận) ngay trong một truy vấn, không phải dựng pipeline copy dữ liệu. Cần hiểu giới hạn: truy vấn phân tích chạy trên cùng instance nên phải kiểm soát tài nguyên.",
+      "interview_q": "Bạn cần kết hợp dữ liệu giao dịch live trong PostgreSQL với lịch sử nhiều năm trong data lake: bạn chọn ETL định kỳ hay truy vấn trực tiếp (foreign table), và đánh đổi gì?",
+      "related": ["db-001", "aws-001"],
+      "tags": ["aurora", "postgresql", "iceberg"]
+    },
+    {
+      "title_vi": "Kubernetes v1.38: báo cáo tiến trình kubectl drain qua Node conditions (alpha)",
+      "title": "Kubernetes v1.38: Reporting Node Drain Progress",
+      "url": "https://kubernetes.io/blog/2026/12/31/kubernetes-v1-38-kubectl-drain-node-conditions/",
+      "source": "Kubernetes Blog",
+      "category": "devops",
+      "summary": "Kubernetes v1.38 thêm khả năng alpha để kubectl drain công bố hai Node condition là DrainInProgress và Drained. Mặc định tắt, bật bằng biến môi trường KUBECTL_DRAIN_NODE_CONDITIONS=true (cần kubectl v1.38+). Cập nhật qua subresource nodes/status nên người chạy cần quyền patch. Drained=True chỉ nghĩa là tiêu chí của lần drain đó đã thoả, chưa chắc Node hết Pod.",
+      "why": "Node drain là bước quen thuộc khi nâng cấp cluster hay bảo trì; tín hiệu rõ ràng giúp automation và dashboard biết khi nào pod Java đã được di dời, liên quan tới graceful shutdown và PodDisruptionBudget.",
+      "interview_q": "Khi drain một node đang chạy các pod Spring Boot, bạn đảm bảo không mất request như thế nào (PDB, preStop, terminationGracePeriod, readiness)?",
+      "related": ["devops-001"],
+      "tags": ["kubernetes", "drain"]
+    },
+    {
+      "title_vi": "Tổng kết ElastiCache tại re:Invent 2026: Valkey, giảm chi phí LLM inference, serverless",
+      "title": "Amazon ElastiCache re:Invent 2026 recap",
+      "url": "https://aws.amazon.com/blogs/database/amazon-elasticache-reinvent-2026-recap/",
+      "source": "AWS Database Blog",
+      "category": "cloud",
+      "summary": "Bài điểm lại ba chủ đề: giảm chi phí suy luận LLM bằng KV cache phân tán, gộp cache, vector store và search trên một engine Valkey, và mặc định dùng serverless. Theo AWS, hơn 70% cache ElastiCache Serverless đã chạy Valkey; Valkey 9.2 có Sorted Set dùng B+ tree (nhanh khoảng 2 lần) và kiến trúc replication mới bỏ buffer bộ nhớ gấp đôi khi full sync. Khách hàng nêu số liệu như Nutanix được gấp 6 lần request trên cùng GPU.",
+      "why": "Redis/Valkey là cache phổ biến nhất trong hệ Spring; biết hướng phát triển của Valkey giúp chọn engine, dung lượng và chiến lược cache cho dịch vụ mới.",
+      "interview_q": "Bạn chọn ElastiCache Serverless hay cluster tự quản cho cache của một service lưu lượng biến động, và sẽ đo gì để quyết định?",
+      "related": ["aws-002"],
+      "tags": ["valkey", "elasticache", "cache"]
+    },
+    {
+      "title_vi": "Tối ưu Well-Architected với AWS Ops Agent: thiết kế optimization profile",
+      "title": "Best practices for Well-Architected optimization with AWS Ops Agent – Part 1",
+      "url": "https://aws.amazon.com/blogs/architecture/best-practices-for-well-architected-optimization-with-aws-ops-agent-part-1/",
+      "source": "AWS Architecture Blog",
+      "category": "cloud",
+      "summary": "Well-Architected optimization (thuộc AWS Support, tích hợp AWS Ops Agent) phân tích tài khoản liên tục và đưa khuyến nghị ưu tiên theo bốn trụ cột: chi phí, bảo mật, khả năng chịu lỗi, hiệu năng. Khuyến nghị làm mới mỗi hai tuần, có thể review IaC (CloudFormation, CDK, Terraform) theo yêu cầu. Phần 1 hướng dẫn thiết kế optimization profile: tài khoản, Region, trụ cột, mục tiêu kinh doanh, ngữ cảnh ứng dụng.",
+      "why": "Senior thường phải giải thích và cải thiện chi phí/độ tin cậy của hệ thống trên AWS; công cụ này cho khung ưu tiên dựa trên mục tiêu thay vì review một lần.",
+      "interview_q": "Bạn sẽ ưu tiên thế nào khi một hệ thống AWS có hàng chục khuyến nghị về chi phí, bảo mật và resilience cùng lúc?",
+      "related": ["aws-003"],
+      "tags": ["aws", "well-architected"]
+    },
+    {
+      "title_vi": "6 công cụ nên dùng cùng Claude Code",
+      "title": "6 Best Tools to Pair with Claude Code",
+      "url": "https://www.docker.com/blog/best-tools-claude-code/",
+      "source": "Docker Blog",
+      "category": "company",
+      "summary": "Tác giả giới thiệu sáu công cụ: Docker Sandboxes (chạy agent trong microVM riêng để có thể tắt permission prompt), Context7 (tài liệu thư viện đúng phiên bản), language server plugin, Playwright MCP, GitHub CLI và ccusage để theo dõi chi phí. Lưu ý sandbox không đọc ~/.claude nên cấu hình cần đặt trong dự án.",
+      "why": "Dev Java ngày càng dùng coding agent; cô lập agent bằng VM và cấp tài liệu đúng phiên bản giúp giảm rủi ro và lỗi do API cũ.",
+      "interview_q": "Bạn kiểm soát rủi ro thế nào khi cho một coding agent chạy lệnh và sửa code tự động trong dự án production?",
+      "related": ["ai-001"],
+      "tags": ["ai", "docker"]
+    }
+  ]
+}
