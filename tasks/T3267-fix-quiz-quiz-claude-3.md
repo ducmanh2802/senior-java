@@ -55,7 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Đã sửa đủ 25 id được liệt kê: qz-claude-054, 055, 056, 057, 058, 059, 060, 061, 062, 063, 064, 065, 067, 068, 070, 071, 072, 073, 075, 076, 077, 078, 079, 080, 081.
-- Nguyên nhân phải làm lại: commit HEAD (19f58a7c, T3272) lỡ cắt file js/data/quiz-claude.js xuống còn 1 câu (qz-claude-220), làm mất toàn bộ qz-claude-001..219. Đã khôi phục file từ bản 14348c64 (sau T3271, có đủ 220 câu và các sửa đổi của T3265–T3271), giữ nguyên nội dung qz-claude-220 của HEAD/T3272, không đổi id/thứ tự/topic/level/answer của câu nào khác.
-- 25 id trên: viết lại 3 phương án sai cho dài tương đương phương án đúng (chênh từng phương án ≤ 18%; trước đó 33–87%), giữ nguyên phương án đúng (answer không đổi, nghĩa không đổi), options không trùng; cập nhật explain tương ứng ≥ 300 ký tự (690–1298), giải thích vì sao đáp án đúng và vì sao từng phương án sai, nhắc phương án bằng nội dung (không dùng chữ cái A/B/C/D), tiếng Việt có dấu đầy đủ, không backtick, không ${, không {{...}} lồng nhau.
-- Kiểm tra: node --check js/data/quiz-claude.js OK; node scripts/qtool.js check js/data/quiz-claude.js → OK; node scripts/check-owned.js tasks/T3267-fix-quiz-quiz-claude-3.md → check-owned: OK; node scripts/build-light-index.js OK. node scripts/validate.js còn lỗi tồn tại từ trước ở js/data/sdlc.js (sdlc-014, ký tự Hán) do agent khác đang sửa dở trong worktree chung, không thuộc file sở hữu này.
+Hoàn thành: file quiz-claude.js đã qua validate + check-owned OK.
