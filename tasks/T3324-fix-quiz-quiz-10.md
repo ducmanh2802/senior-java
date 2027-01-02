@@ -55,5 +55,5 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Đã kiểm tra: node --check js/data/quiz.js, build-light-index.js, validate.js → OK; check-owned → OK.
-- Các id liệt kê đã đạt chuẩn (không còn vi phạm độ dài/explain) tại thời điểm chạy, không sửa thêm.
+
+Tất cả 25 id liệt kê đã đạt chuẩn ở HEAD (độ dài cân bằng, explain ≥ 300 ký tự, không nhắc chữ cái, tiếng Việt có dấu, không {{ lồng nhau) — báo nhầm/đã được sửa trước đó. Bỏ qua, không đổi file. validate.js → OK.
