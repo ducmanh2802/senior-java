@@ -29,3 +29,5 @@ Mỗi bài theo AGENTS.md mục 12: goals, body ≥ 2500 ký tự (kết bằng 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+
+Đã thêm `lesson-devops-040` (Giao xung dependency: nearest-wins của Maven và version cao nhất của Gradle) và `lesson-devops-041` (Build cache key và reproducible build). Cả hai có body ≥ 2500 ký tự, 1 bài exercise Java thuần, 3 câu check, related id thật. `node scripts/build-light-index.js`, `node scripts/validate.js` → OK, `node scripts/test-lessons.js` OK, `node scripts/check-owned.js tasks/T3077-gap-lessons-devops-build.md` → OK. Không commit.

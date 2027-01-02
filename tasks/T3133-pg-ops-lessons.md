@@ -24,7 +24,7 @@ Mỗi bài có 2–4 câu check, `### Liên hệ phỏng vấn`. Chạy `node sc
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
-Đã thêm 2 bài học:
-- lesson-db-034 (order 34): MVCC, VACUUM và transaction wraparound — `MvccTable` (insert/update/delete/snapshot/vacuum/freezeNearWraparound), 7 test, 4 câu check.
-- lesson-db-035 (order 35): WAL, backup, PITR và replication/failover — `WalSim` (append/replayToTime/lastLsn), 7 test, 4 câu check.
-Kiểm tra: `node --check js/data/lessons-db.js` OK; `node scripts/test-lessons.js lesson-db-034` → 7/7; `node scripts/test-lessons.js lesson-db-035` → 7/7; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → OK — không có lỗi.; `node scripts/check-owned.js tasks/T3133-pg-ops-lessons.md` → OK. Nội dung viết đầy đủ dấu tiếng Việt. KHÔNG commit.
+Đã hoàn thiện 2 bài học (id/order nối tiếp lớn nhất khi làm task):
+- lesson-db-034 (order 34): MVCC, VACUUM và transaction wraparound — `MvccTable` (insert/delete/snapshot/vacuum/freezeNearWraparound), 6 test, 4 câu check, sơ đồ ~~~flow.
+- lesson-db-035 (order 35): WAL, backup, PITR và replication/failover — `WalSim` (append/replayToTime/lastLsn), 7 test, 4 câu check, sơ đồ ~~~flow.
+Kiểm tra: `node --check js/data/lessons-db.js` OK; `node scripts/test-lessons.js` → 908/908 OK (034: 6/6, 035: 7/7, chạy lại 3 lần); `node scripts/build-light-index.js` OK; `node scripts/validate.js` → OK — không có lỗi.; `node scripts/check-owned.js tasks/T3133-pg-ops-lessons.md` → OK. Nội dung 034/035 viết đầy đủ dấu tiếng Việt (bổ sung cho bản có sẵn từ lần chạy trước, giữ nguyên code/test/reference). KHÔNG commit.
