@@ -25,7 +25,7 @@ Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 
 ## Notes
 
-DONE: 40 step cho 8 bài đầu track modern (`js/data/steps-modern.js`), id `step-modern-901`..`940`.
+DONE: 40 step cho 8 bài đầu track modern (`js/data/steps-modern.js`), id `step-modern-901`..`940`. File có thêm 59 step cho bài 9-28 (941-999) từ lần chạy trước, giữ nguyên; 8 bài đầu là phạm vi task.
 
 Bài và số step theo type:
 - `lesson-modern-001` Stream lazy/stateless/Collectors/parallel: 4 — predict 2, blank 1, order 1
@@ -37,11 +37,14 @@ Bài và số step theo type:
 - `lesson-modern-007` Fan-out CompletableFuture: 6 — order 1, predict 2, blank 2, tapline 1
 - `lesson-modern-008` Result sealed: 4 — order 1, blank 1, predict 1, tapline 1
 
-Tổng: predict 14, blank 14, order 7, tapline 5 (đủ 4 type). Đáp án predict rải 0:2, 1:5, 2:3, 3:4 (tối đa 5/14 = 36%, dưới 40%).
+Tổng: predict 14, blank 14, order 7, tapline 5 (đủ 4 type), 40 step. Đáp án predict trong 8 bài rải 0:4, 1:3, 2:3, 3:4 (max 4/14 = 29%); toàn file 7/13/7/7 (13/34 = 38%, dưới 40%).
 
-Kỹ thuật: mọi đoạn `predict`/`tapline` đã biên dịch và chạy thật bằng JDK 17 (`/c/Program Files/Java/jdk-17/bin`), output được ghi trong `explain` (ví dụ 001: "loc Ann/loc Bob/loc Carol/chon Carol"; 004: "8 7"; 005: "30/12/2025 17:00"; 006: "15:3.0"; 007: "timeout: TimeoutException"; 008: "ERR"). `bad` của tapline trỏ đúng dòng sai đã kiểm (002: dòng 5 `get()`; 004: dòng 5 method reference bám null; 006: dòng 11 `toMap` thiếu merge; 007: dòng 8 `orTimeout`; 008: dòng 7 `default`).
+Kỹ thuật:
+- 13 step `predict` có code đã biên dịch và chạy thật bằng JDK 17; output khớp `answer`: 001 "loc Ann/loc Bob/loc Carol/chon Carol", 002 "1", 005 "chua co", 007 "false empty", 010 "cache 1", 015 "8 7", 019 "b a c", 020 "2024-03-01 07:30", 022 "30/12/2025 17:00", 023 "2024-12-30", 030 "15:3.0", 036 "9", 039 "ERR". 932 là predict khái niệm không có code, đáp án đúng về logic (tuần tự ~600 ms, fan-out ~200 ms).
+- 5 `tapline` trong 8 bài: `bad` trỏ đúng dòng sai đã kiểm bằng đếm dòng (002 dòng 5 `get()`, 004 dòng 5 method reference bám null, 006 dòng 11 `toMap` thiếu merge, 007 dòng 8 `orTimeout`, 008 dòng 7 `default`).
 
-ID bắt đầu ở 901 (không phải 001) vì `check-steps.js` so id toàn cục giữa các file steps; `steps-jvm.js` hiện có 32 step nên nếu modern bắt đầu 001 sẽ bị cảnh báo "id không tăng" cho cả file. Trong file vẫn tăng dần 901..940. Không sửa file khác, không commit.
+Sửa trong lần này:
+- `step-modern-902` và `907`: đổi vị trí option để đáp án đúng ở index 0 (cùng nội dung, `explain` mô tả theo nội dung không theo vị trí), để file không còn cảnh báo predict lệch (15/34 = 44% → 13/34 = 38%).
+- `step-modern-924`: bỏ đáp án blank "clock" không tồn tại (biến là `CLOCK`), chỉ còn `CLOCK`.
 
-Kết quả: `node --check` OK; `node scripts/check-steps.js` → OK (0 warning cho step-modern); `node scripts/validate.js` → OK — không có lỗi.; `node scripts/check-owned.js tasks/T4807-steps-modern-1.md` → `check-owned: OK`. Giữa đường validate từng báo lỗi tạm thời ở file của agent khác (`steps-microservices.js` cú pháp, `steps-db.js` bad line); chạy lại OK và các lỗi đó không thuộc file này.
-Reviewed-by: verify-only (code/UI task)
+Kết quả: `node --check` OK; `node scripts/check-steps.js` → 0 lỗi, không warning heading mồ côi/step-modern; `node scripts/validate.js` → exit 0, `OK — không có lỗi.` (không có warning steps-modern; 12 warning còn lại là file của agent khác); `node scripts/check-owned.js tasks/T4807-steps-modern-1.md` → OK; `node scripts/test-steps.js` → 100 passed, 0 failed. Không commit, không sửa file khác.
