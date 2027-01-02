@@ -24,7 +24,7 @@ Thuộc dự án "Học như chơi game" (plan `docs/superpowers/plans/2026-12-3
 Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 
 ## Notes
-- 2026-01-01: 27 step cho 8 bài đầu track concurrency (lesson-concurrency-001..008), gắn vào các heading chưa có check.
+- 2027-01-02: 27 step cho 8 bài đầu track concurrency (lesson-concurrency-001..008) trong `js/data/steps-concurrency.js`, gắn vào các `###` chưa có check.
   - 001 JMM: 3 step (blank 1, order 1, tapline 1) — DCL cần volatile, chuỗi happens-before, cờ dừng không volatile.
   - 002 synchronized/lock/Atomic: 3 step (tapline 1, order 1, predict 1) — wait/notify phải while, invariant chuyển tiền, CAS AtomicReference.
   - 003 ExecutorService: 4 step (predict 1, order 1, tapline 1, blank 1) — shutdown/awaitTermination, sizing/Little, core>max, RejectedExecutionException.
@@ -34,7 +34,5 @@ Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
   - 007 Rate limiter/Semaphore: 3 step (predict 1, order 1, tapline 1) — concurrency vs rate, sliding window, Thread.sleep flaky.
   - 008 Producer-consumer: 3 step (predict 1, tapline 1, blank 1) — size/peek bounded, queue unbounded OOM, poll null.
 - Tổng: predict 6 (đáp án 0×2, 1×2, 2×1, 3×1), order 7, tapline 9, blank 5; đủ 4 type.
-- 6 đoạn predict đã biên dịch/chạy bằng JDK 17, output ghi đúng: 006 "true b / false b"; 007 "a done"; 011 "false true 95"; 018 "false true 42 false"; 022 "1.5"; 025 "2 1".
-- `node --check`, `node scripts/check-steps.js`, `node scripts/validate.js` (OK — không có lỗi), `node scripts/check-owned.js ...` (check-owned: OK) đều pass. Không commit.
-
-Reviewed-by: verify-only (code/UI task)
+- 6 đoạn predict đã compile/run bằng JDK 17 (`/c/Program Files/Java/jdk-17`), output thật khớp lựa chọn đã chọn: 006 "true b / false b"; 007 "a done"; 011 "false true 95"; 018 "false true 42 false"; 022 "1.5"; 025 "2 1".
+- `node --check js/data/steps-concurrency.js` OK; `node scripts/check-steps.js js/data/steps-concurrency.js` → 0 lỗi, không warning heading mồ côi cho concurrency; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4805-steps-concurrency-1.md` → `check-owned: OK`. Không commit.
