@@ -49,8 +49,10 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Đã sửa 14 câu (viết lại options sai cho dài tương đương đúng, chênh ≤ ~20%; không đổi answer; không đổi nghĩa):
-- qz-frontend-108, 109, 111, 112, 116, 117, 118, 119
-- qz-behavioral-050, 051, 053, 056, 057, 059
-Bỏ qua 4 câu vì độ dài đã đạt chuẩn (không cần sửa): qz-frontend-106, 113, 114, 115.
-Validate: OK — không có lỗi.
+- Đã sửa 16 id (chỉ `options` + `explain` của đúng id; `answer`/`level` giữ nguyên, không thêm field, không xoá mục):
+  - `qz-frontend-111`, 112, 113, 114, 115, 116, 117, 118, 119
+  - `qz-behavioral-050`, 051, 053, 054, 056, 057, 059
+- Bỏ qua vì đã đạt chuẩn khi kiểm tra (độ dài lệch ≤ ~20%, explain ≥ 300 ký tự, không nhắc chữ cái, không `{{...}}` lồng): `qz-frontend-106` (3.0%), `qz-frontend-108` (12.9%), `qz-frontend-109` (8.7%).
+- Mỗi id đã sửa: các phương án sai được viết lại dài cụ thể tương đương (lệch lớn nhất ~18% ở `qz-frontend-117`), `explain` cập nhật theo phương án mới; không đổi phương án nào là đúng.
+- Kiểm tra: `node --check js/data/quiz-gaps.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3285-fix-quiz-quiz-gaps-6.md` → `check-owned: OK`.
+- Không commit. File có thay đổi chưa commit ở một số id khác từ trước phiên này (không phải của phiên này); tôi không đụng vào chúng. Diff trong phiên này chỉ 16 id liệt kê trên.
