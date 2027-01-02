@@ -56,4 +56,11 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Tất cả id liệt kê (qz-jvm-*, qz-core-023, qz-concurrency-022/024/025/026, qz-modern-025..028) không tồn tại trong js/data/quiz-java.js (file không chứa topic jvm); qz-collections-023/025/026 kiểm tra thấy đã đạt chuẩn (options cân bằng, explain ≥ 300 ký tự, không nhắc chữ cái, có dấu). Bỏ qua toàn bộ, không sửa file dữ liệu.
+- Đã kiểm tra đủ 25 id trong task. Chỉ `qz-collections-023`, `qz-collections-025`, `qz-collections-026` tồn tại trong `js/data/quiz-java.js`. 22 id còn lại (`qz-jvm-009..024` trừ 012/015/021, `qz-core-023`, `qz-concurrency-022/024/025/026`, `qz-modern-025..028`) không có trong file này và không có ở bất kỳ `js/data/*.js` nào (số id đã bị đổi/di chuyển ở các commit sau) → bỏ qua theo luật task, không sửa file khác.
+- Độ dài ghi trong task cho 3 id này (107/52, 98/48, 120/35) không khớp nội dung hiện tại (snapshot cũ); vẫn kiểm tra và sửa theo tiêu chuẩn: đáp án ≤ 1.5× TB các phương án khác, explain ≥ 300 ký tự, không nhắc chữ cái.
+- Đã sửa 3 id (giữ id/topic/level/answer, chỉ đổi options/explain):
+  - `qz-collections-023`: options 39/41/36/34 (đáp án 39, TB 37, ratio 1.05); bỏ tham chiếu B/C/D, explain 960 ký tự, nêu rõ 3 phương án sai theo nội dung.
+  - `qz-collections-025`: options 24/32/22/22 (đáp án 32, TB 22.7, ratio 1.41); explain 1188 ký tự, giải thích đúng + 3 phương án sai theo nội dung.
+  - `qz-collections-026`: options 8/8/11/9 (đáp án 8, TB 9.3, ratio 0.86); explain 1117 ký tự, không nhắc chữ cái.
+- Kiểm tra: `node --check js/data/quiz-java.js` OK; `node scripts/qtool.js check js/data/quiz-java.js` OK; `node scripts/build-light-index.js` đã chạy (regenerate `js/data/index-light.js` theo yêu cầu nhiệm vụ, không sửa tay); `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3287-fix-quiz-quiz-java-2.md` → `check-owned: OK`.
+- Không commit, không tạo branch, không sửa file ngoài `js/data/quiz-java.js` (chỉ file sinh `index-light.js` do build-light-index viết).
