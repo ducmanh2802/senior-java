@@ -56,11 +56,14 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã kiểm tra lại cả 25 id theo HEAD hiện tại; phần lớn đã được các commit trước sửa đạt chuẩn nên bỏ qua (không có lỗi còn lại): qz-architecture-043, 044, 045, 047, qz-design-051, 052, 053, 054, 055, 056, 057, 059, 060, 062, 063, 065, 066, 069, 070, qz-microservices-043, 044, 045 (đã cân bằng độ dài, explain không còn nhắc chữ cái, 052/055 không còn {{…}} lồng nhau).
+Đã kiểm tra lại cả 25 id trên dữ liệu hiện tại và sửa trong `js/data/quiz-design.js`:
+- qz-architecture-045: bỏ nhắc chữ cái trong explain (viết rõ module A/module B thay cho "B) vào A").
+- qz-architecture-047: rút gọn phương án sai "replay song song" còn 143 ký tự cho cân với đáp án đúng 131.
+- qz-architecture-048: viết lại 3 phương án sai ~155–171 ký tự (đáp án đúng 176), cập nhật explain theo nội dung mới.
+- qz-architecture-050: rút gọn đáp án đúng còn 168 ký tự, viết lại 3 phương án sai ~162–169 ký tự, cập nhật explain.
+- qz-design-051, 053, 054, 067, 069: cân bằng độ dài các phương án (~91–129 ký tự, chênh ≤ 20%) và giữ explain khớp nội dung.
+- qz-microservices-043: cân bằng độ dài (đáp án đúng 95, sai 87–96 ký tự).
 
-Đã sửa trong js/data/quiz-design.js:
-- qz-architecture-048: viết lại 3 phương án sai dài ~160 ký tự cho cân với đáp án đúng 176 (tỷ lệ 1,14), cập nhật explain theo nội dung mới.
-- qz-architecture-050: rút gọn đáp án đúng còn 180 ký tự, viết lại 3 phương án sai ~163–172 ký tự (tỷ lệ 1,08), cập nhật explain.
-- qz-design-067: viết lại 3 phương án sai ~121–150 ký tự (tỷ lệ 0,89), cập nhật explain giải thích port/adapter đầy đủ hơn.
+Đã đạt chuẩn từ trước, bỏ qua: qz-architecture-043, 044; qz-design-052, 055 (không còn {{…}} lồng nhau), 056, 057, 059, 060, 062, 063, 065, 066, 070; qz-microservices-044, 045 (explain đã nhắc nội dung, không nhắc chữ cái).
 
 Kiểm tra: node --check js/data/quiz-design.js; node scripts/build-light-index.js; node scripts/validate.js → OK — không có lỗi.; node scripts/check-owned.js tasks/T3276-fix-quiz-quiz-design-4.md → check-owned: OK.
