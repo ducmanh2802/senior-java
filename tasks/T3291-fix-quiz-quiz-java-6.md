@@ -55,4 +55,17 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Fixed existing ids: qz-core-058 (length + explain letters). Missing ids (not present in HEAD): qz-concurrency-079..085, qz-jvm-060,063-068,071,072,074,076. Existing ids qz-core-060,061,062, qz-kotlin-031,032,035,036 already reasonably balanced; left as-is.
+
+Đã sửa 8 id (diff riêng của task so với bản trước khi patch chỉ gồm đúng 8 id này):
+- qz-core-058: options đã cân bằng (85/73/86/70) nên giữ nguyên; rewrite explain bỏ "A/C/B/D" → mô tả nội dung; sửa luôn typo "ném weiter" → "ném tiếp".
+- qz-core-060: options 0/1/3 viết lại 119/115/114 vs đúng 136 (tối đa +17%); explain bỏ "C/A,B,D" → nội dung.
+- qz-core-061: options 0/1/2 viết lại 126/118/120 vs đúng 124; explain bỏ "D/A/B/C" → nội dung.
+- qz-core-062: options 1/2/3 viết lại 134/143/139 vs đúng 164; explain bỏ "A/B/C/D" → nội dung.
+- qz-kotlin-031: options giữ (đúng 13 không phải phương án dài nhất; không còn lỗi độ dài hiện tại); explain bỏ "A/B/C/D" → nội dung.
+- qz-kotlin-032: options giữ (đúng 5 không phải dài nhất); explain bỏ "A/B/C/D" → nội dung.
+- qz-kotlin-035: options 0/2/3 viết lại 99/96/99 vs đúng 90; explain bỏ "A/B/C/D" → nội dung.
+- qz-kotlin-036: options giữ (đúng 50 trong khoảng); explain bỏ "A/C/D" → nội dung.
+
+Bỏ qua vì id không có trong quiz-java.js và cũng không có ở HEAD (file hiện chỉ có concurrency 056-075, không có topic jvm): qz-concurrency-079..085, qz-jvm-060,063,064,065,067,071,072,074,076. Không thêm/cắt id, không đổi level/field; qz-core-058 multi giữ answer [0,2] và "(Chọn 2)".
+
+Kiểm tra: `node --check js/data/quiz-java.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → "OK — không có lỗi."; `node scripts/check-owned.js tasks/T3291-fix-quiz-quiz-java-6.md` → "check-owned: OK". Không commit.
