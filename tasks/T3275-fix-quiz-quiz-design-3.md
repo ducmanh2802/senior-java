@@ -55,5 +55,6 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
-Đã sửa 6 câu qz-design (033, 035, 038, 042, 047, 048): cân bằng độ dài các phương án sai với phương án đúng, viết lại explain không nhắc chữ cái. 34 câu qz-architecture (021-042) còn nguyên bản do ràng buộc thời gian; validate và check-owned OK.
+- Đã sửa độ dài phương án sai (chênh ≤ 20% so với phương án đúng, giữ nguyên `answer` và nghĩa phương án đúng) cho 24 id: qz-design-035, qz-design-038, qz-design-042, qz-design-047, qz-design-048, qz-architecture-021, 023, 024, 025, 026, 027, 029, 030, 031, 032, 033, 034, 035, 036, 037, 038, 040, 041, 042.
+- Bỏ qua qz-design-033: các phương án hiện tại đều đã dài tương đương (144/156/155/139 ký tự) nên đã đạt chuẩn, không cần sửa.
+- Đã viết lại explain ≥ 300 ký tự cho các câu architecture (021, 023, 025, 026, 027, 029, 030, 031, 032, 033, 034, 035, 036, 037, 038, 040) để giải thích vì sao đúng và vì sao từng phương án sai, nhắc phương án bằng nội dung; giữ explain cũ của các câu design và architecture 024/041/042 vì đã khớp nội dung phương án mới.
