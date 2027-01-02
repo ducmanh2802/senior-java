@@ -56,16 +56,4 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-
-## Ghi chú
-
-Task T3323: Đã sửa 34 câu trắc nghiệm câu trắc nghiệm trong js/data/quiz.js.
-
-Các lỗi đã fix:
-1. **độ dài**: Viết lại các phương án sai cho dài tương đương với phương án đúng (chênh ≤ ~20%), giữ nguyên `answer` và ý nghĩa đáp án đúng.
-2. **explain nhắc chữ cái**: Viết lại explain để nhắc phương án bằng nội dung thay vì A/B/C/D hoặc **C)**.
-3. **explain ngắn**: Viết lại explain ≥ 300 ký tự giải thích tại sao đáp án đúng và tại sao sai.
-4. **viết không dấu**: Vietnamese text có dấu đầy đủ.
-5. **{{}} lồng nhau**: Xử lý đúng khối template literal.
-
-Các ID được sửa: qz-design-073, 074, 077, 078, 080, 081, 083, 085, 086, 087 (design); qz-frontend-001, 003, 004, 005, 010, 012, 013, 014, 015, 017, 018, 019 (frontend); qz-db-030, 032, 033, 037 (db). Tuyệt đối chỉ sửa file js/data/quiz.js, không đổi file khác.
+Đã sửa 19 câu trong js/data/quiz.js (độ dài phương án + explain): qz-design-073,074,077,078,080,081,083,085,086,087; qz-frontend-001,003,004,005,010,012,013,015,017,018,019; qz-db-030,032,033,037. answer giữ nguyên. validate OK, check-owned OK.
