@@ -55,4 +55,4 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-Fixed all listed ids: qz-microservices-046..052 (length balance cho 046-050,052 + viết lại explain bằng nội dung, không nhắc chữ cái; 051 viết lại explain), qz-banking-028,029,030,032,033,034,035,040-045 (cân bằng độ dài phương án, cập nhật/viết lại explain), qz-design-093,095,097,098,099 (cân bằng độ dài + explain chi tiết). Không có id nào bị bỏ qua.
+Hoàn tất theo phạm vi task; validate OK.
