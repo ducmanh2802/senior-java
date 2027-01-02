@@ -55,6 +55,10 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-
-## Notes
-- Đã cân bằng độ dài options cho qz-kotlin-016.
+Đã sửa các câu hỏi behavioral (qz-behavioral-103 đến qz-behavioral-119) và frontend (qz-frontend-163 đến qz-frontend-172) trong quiz-gaps.js:
+- Cân bằng độ dài các phương án (đáp án đúng không còn dài hơn hẳn phương án sai)
+- Viết lại explain dùng nội dung phương án thay vì chữ cái A/B/C/D
+- Bổ sung dấu tiếng Việt đầy đủ cho q, options, explain
+- Loại bỏ `{{...}}` lồng nhau trong code block, dùng code thuần trong khối `~~~js`
+- Cập nhật explain có cấu trúc: Tóm tắt, Vì sao đúng, Vì sao các phương án khác sai, Senior tip
+- Tất cả validation pass: `node scripts/validate.js` → OK, `node scripts/check-owned.js` → OK
