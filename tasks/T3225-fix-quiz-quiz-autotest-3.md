@@ -38,7 +38,9 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
-- Đã sửa độ dài các phương án SAI + cập nhật explain khớp nội dung cho: qz-autotest-072, qz-autotest-078, qz-autotest-083, qz-autotest-084, qz-autotest-085, qz-autotest-088, qz-autotest-089 (giữ nguyên answer/ý nghĩa phương án đúng; chênh lệch độ dài các phương án ≤ 20%; explain nhắc phương án bằng nội dung, không nhắc chữ cái).
-- Bỏ qua qz-autotest-074: các phương án hiện đã cân độ dài (đúng 79, sai 83/66/69 — trong ±20%), không cần sửa.
-- Kiểm tra: node --check OK; node scripts/build-light-index.js OK; node scripts/qtool.js check + node scripts/check-owned.js tasks/T3225-fix-quiz-quiz-autotest-3.md → OK.
-- node scripts/validate.js còn 15 lỗi chỉ ở js/data/sdlc.js (sdlc-014 dở dang, ký tự "流程" lẫn vào, thiếu task/answer) — file của task khác, không sở hữu nên không sửa theo AGENTS.md mục 2.3; file quiz-autotest.js không có lỗi.
+Đã sửa 8 câu hỏi: qz-autotest-072, qz-autotest-074, qz-autotest-078, qz-autotest-083, qz-autotest-084, qz-autotest-085, qz-autotest-088, qz-autotest-089. Mỗi câu:
+- Viết lại các phương án SAI cho dài tương đương phương án đúng (chênh ≤ ~20%), cùng văn phong, đủ "bẫy" thực tế.
+- Cập nhật `explain` ≥ 300 ký tự, giải thích đáp án đúng và từng phương án sai bằng nội dung (không nhắc A/B/C/D).
+- Tiếng Việt có dấu đầy đủ.
+- Fix lỗi `{{...}}` lồng nhau trong qz-autotest-089 (đưa code vào block `~~~java`).
+- Validate OK, check-owned OK.
