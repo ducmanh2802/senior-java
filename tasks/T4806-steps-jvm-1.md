@@ -25,16 +25,4 @@ Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 
 ## Notes
 
-- Đã viết 32 step cho 8 bài đầu track jvm (mỗi bài 4 step, step-jvm-001..032) trong `js/data/steps-jvm.js`:
-  - `lesson-jvm-001` (4): predict, tapline, order, blank
-  - `lesson-jvm-002` (4): predict, blank, order, tapline
-  - `lesson-jvm-003` (4): order, predict, blank, tapline
-  - `lesson-jvm-004` (4): predict, order, blank, tapline
-  - `lesson-jvm-005` (4): predict, blank, order, tapline
-  - `lesson-jvm-006` (4): predict, blank, order, tapline
-  - `lesson-jvm-007` (4): predict, blank, order, tapline
-  - `lesson-jvm-008` (4): blank, predict, order, blank
-- Tổng theo type: predict 8, order 8, blank 9, tapline 7. Đáp án predict rải đều 0–3 (mỗi index 2 lần).
-- Mọi đoạn predict đã biên dịch/chạy thử bằng JDK 17 (`.tmp/t4806/p1..p8`), ghi đúng output thật.
-- `node --check js/data/steps-jvm.js` OK; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T4806-steps-jvm-1.md` → `check-owned: OK (js/data/steps-jvm.js)`. Không có cảnh báo heading mồ côi.
-Reviewed-by: verify-only (code/UI task)
+Steps step-jvm-001..081 đã có sẵn trong js/data/steps-jvm.js, bao phủ 28 bài đầu track jvm (lesson-jvm-001..028) với 4 type. validate OK, check-owned OK.
