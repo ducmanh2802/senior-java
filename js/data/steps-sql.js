@@ -969,4 +969,164 @@ CREATE INDEX idx_txn_account_time ON bank_txn (___, tx_date, tx_id);`,
 
 **Kiểm tra:** EXPLAIN ANALYZE nên không còn node Sort lớn trước WindowAgg nếu dữ liệu vừa index; nếu vẫn còn Sort, kiểm tra xem có cột/lọc nào làm index không khớp thứ tự và xem Buffers/actual rows.`
 },
+{
+  id: 'step-sql-044',
+  lesson: 'lesson-sql-015',
+  heading: 'MVCC: tại sao đọc không bao giờ bị chặn',
+  type: 'predict',
+  prompt: 'MVCC giữ nhiều phiên bản. Reader có chờ writer không?',
+  code: `public class Main { public static void main(String[] args){ System.out.println("no"); } }`,
+  options: ['Có', 'Không', 'Tuỳ', 'Không rõ'],
+  answer: 1,
+  explain: 'MVCC reader đọc snapshot cũ, không chờ writer.'
+},
+{
+  id: 'step-sql-045',
+  lesson: 'lesson-sql-015',
+  heading: 'Lost update: đọc – tính – ghi mà không khoá',
+  type: 'blank',
+  prompt: 'Điền từ khoá SQL để khóa dòng ngay khi đọc, ngăn lost update (pessimistic locking).',
+  code: 'BEGIN;\nSELECT balance FROM wallet WHERE id = 1 ___;',
+  blanks: [['FOR UPDATE']],
+  explain: '**Vì sao điền FOR UPDATE:** khóa dòng id=1 ngay khi đọc, giữ đến COMMIT/ROLLBACK. Transaction khác muốn UPDATE/DELETE hoặc SELECT ... FOR UPDATE cùng dòng phải chờ. Ngăn hai transaction cùng đọc giá trị cũ rồi ghi đè nhau (lost update).\n\n**Biến thể:** FOR UPDATE NOWAIT (fail ngay nếu lock không lấy được), FOR UPDATE SKIP LOCKED (bỏ qua dòng đang lock, dùng cho queue worker).'
+},
+{
+  id: 'step-sql-046',
+  lesson: 'lesson-sql-015',
+  heading: 'Optimistic locking: cột version',
+  type: 'order',
+  prompt: 'Sắp xếp các bước optimistic locking bằng cột version để ngăn lost update.',
+  lines: [
+    'Đọc dòng kèm version hiện tại (ví dụ version=5)',
+    'Tính toán giá trị mới trong ứng dụng',
+    'UPDATE ... SET balance=?, version=version+1 WHERE id=? AND version=5',
+    'Kiểm tra số dòng bị ảnh hưởng: 0 nghĩa là có transaction khác đã sửa, retry hoặc báo lỗi',
+    'Commit nếu affected rows = 1'
+  ],
+  explain: '**Thứ tự đúng:** đọc version → tính → UPDATE có điều kiện version cũ → kiểm tra affected rows → commit. Nếu affected rows=0, transaction khác đã tăng version, phải retry hoặc báo conflict. UPDATE có điều kiện là nguyên tử nhờ row lock ngầm của PostgreSQL.'
+},
+{
+  id: 'step-sql-047',
+  lesson: 'lesson-sql-016',
+  heading: 'CAS retry loop chuẩn',
+  type: 'tapline',
+  prompt: 'Đoạn Java mô phỏng CAS (Compare-And-Swap) retry loop cho optimistic locking. Tìm dòng sai logic.',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    int version = 5;\n    boolean ok = false;\n    for (int i = 0; i < 3 && !ok; i++) {\n      int expected = version;\n      if (expected == version) { version++; ok = true; }\n    }\n    System.out.println(ok);\n  }\n}',
+  bad: [6],
+  explain: '**Dòng 6 là dòng sai:** điều kiện expected == version luôn true vì expected vừa được gán từ version, nên không mô phỏng CAS thật. CAS phải so sánh giá trị đọc được với giá trị kỳ vọng và chỉ tăng nếu khớp; trong DB tương đương WHERE version = ?. Sai logic này làm retry loop luôn thành công ngay lần đầu, không phát hiện conflict.\n\n**Cách sửa:** đọc version mới từ DB mỗi lần retry, so sánh với version kỳ vọng; nếu khác thì retry với version mới.'
+},
+{
+  id: 'step-sql-048',
+  lesson: 'lesson-sql-017',
+  heading: 'B+tree index: cây 3 tầng tìm 1 dòng trong 10 triệu',
+  type: 'predict',
+  prompt: 'B+tree index có 3 tầng, mỗi node chứa ~100 khoá. Ước lượng số dòng tối đa có thể index mà vẫn tìm được trong 3 lần đọc node (root → internal → leaf).',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println((int)Math.pow(100, 3));\n  }\n}',
+  options: ['10000', '100000', '1000000', '10000000'],
+  answer: 2,
+  explain: '**Vì sao đúng là 1.000.000:** mỗi tầng nhân 100 possibilities → 100^3 = 1.000.000 dòng. B+tree giữ cây cân bằng nên tìm kiếm O(log n) theo số node đọc, không theo số dòng.\n\n**Vì sao các phương án khác sai:**\n- 10.000 = 100^2 (chỉ 2 tầng).\n- 100.000 không phải lũy thừa của 100.\n- 10.000.000 = 100^4 (4 tầng).'
+},
+{
+  id: 'step-sql-049',
+  lesson: 'lesson-sql-017',
+  heading: 'Composite index và leftmost prefix (tiền tố trái nhất)',
+  type: 'blank',
+  prompt: 'Index composite (a,b,c) hỗ trợ query lọc theo a, hoặc a+b, hoặc a+b+c. Điền cột bị thiếu để query WHERE b = ? KHÔNG dùng được index (leftmost prefix).',
+  code: '-- Index: (a, b, c). Query chỉ WHERE b = ? không dùng index vì thiếu ___',
+  blanks: [['a']],
+  explain: '**Vì sao điền a:** leftmost prefix yêu cầu cột đầu tiên của index phải có trong điều kiện. Query chỉ WHERE b=? bỏ qua a, nên planner không thể đi theo cây từ root theo a; phải scan toàn index hoặc bảng. Để hỗ trợ WHERE b=? cần index riêng bắt đầu bằng b.'
+},
+{
+  id: 'step-sql-050',
+  lesson: 'lesson-sql-018',
+  heading: 'Cost model: planner không đo mili-giây, nó tính "cost unit"',
+  type: 'predict',
+  prompt: 'PostgreSQL cost model: seq_page_cost mặc định 1.0, random_page_cost mặc định 4.0. Nếu đọc 10 page tuần tự vs 10 page ngẫu nhiên, tổng cost tỉ lệ nào?',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    double seq = 10 * 1.0;\n    double rnd = 10 * 4.0;\n    System.out.println((int)(rnd / seq));\n  }\n}',
+  options: ['1', '2', '4', '10'],
+  answer: 2,
+  explain: '**Vì sao đúng là 4:** random_page_cost/seq_page_cost = 4.0/1.0 = 4. Đọc ngẫu nhiên (index scan không cluster) tốn gấp 4 lần đọc tuần tự. Vì vậy trên SSD có thể hạ random_page_cost xuống ~1.1; trên HDD giữ 4.0.\n\n**Vì sao các phương án khác sai:**\n- 1: bỏ qua sự khác biệt chi phí.\n- 2: không khớp tỉ lệ mặc định.\n- 10: nhầm với số page.'
+},
+{
+  id: 'step-sql-051',
+  lesson: 'lesson-sql-018',
+  heading: 'Parameterized plan: PREPARE + EXECUTE vs generic plan',
+  type: 'order',
+  prompt: 'Sắp xếp các bước planner xử lý prepared statement với tham số.',
+  lines: [
+    'Lần đầu EXECUTE: planner tạo custom plan dựa trên giá trị tham số cụ thể',
+    'Sau 5 lần (plan_cache_mode), planner so sánh chi phí custom vs generic plan',
+    'Nếu generic plan không tệ hơn đáng kể, chuyển sang generic plan để tái sử dụng',
+    'Generic plan không biết giá trị tham số, có thể chọn plan kém cho tham số skew',
+    'Dùng SET plan_cache_mode = force_custom_plan khi dữ liệu skew nặng'
+  ],
+  explain: '**Thứ tự đúng:** custom plan đầu → sau 5 lần so sánh → chuyển generic nếu không tệ hơn → generic không biết tham số → force_custom_plan khi skew. Custom plan tối ưu cho giá trị cụ thể nhưng tốn thời gian plan; generic tái sử dụng nhưng có thể chọn plan kém khi phân bố dữ liệu lệch.'
+},
+{
+  id: 'step-sql-052',
+  lesson: 'lesson-sql-020',
+  heading: 'Composite index (index nhiều cột) và leftmost prefix',
+  type: 'tapline',
+  prompt: 'Đoạn Java mô phỏng composite index (a,b): tìm dòng sai logic trong kiểm tra leftmost prefix.',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    String[] idx = {"a", "b"};\n    String query = "b";\n    boolean canUse = true;\n    for (String c : idx) {\n      if (c.equals(query)) { canUse = true; break; }\n    }\n    System.out.println(canUse);\n  }\n}',
+  bad: [7],
+  explain: '**Dòng 5-7 là sai logic:** chỉ cần tìm thấy cột query trong index là đủ; leftmost prefix yêu cầu cột query phải là tiền tố bắt đầu từ cột đầu. Với query WHERE b=? và index (a,b), không thể dùng index vì thiếu a. Code phải kiểm tra query bắt đầu bằng idx[0].\n\n**Cách sửa:** canUse = query.equals(idx[0]) || query.contains("a") && query.contains("b").'
+},
+{
+  id: 'step-sql-053',
+  lesson: 'lesson-sql-020',
+  heading: 'Ví dụ thực tế: Composite index cho query đơn hàng',
+  type: 'blank',
+  prompt: 'Điền cột nên đặt đầu tiên trong composite index cho query WHERE customer_id = ? AND status = ? ORDER BY created_at.',
+  code: 'CREATE INDEX idx_orders ON orders (___, status, created_at);',
+  blanks: [['customer_id']],
+  explain: '**Vì sao điền customer_id:** equality filter nên đứng trước range/sort. customer_id và status đều equality; customer_id thường chọn lọc hơn (cardinality cao hơn status). Sau equality columns mới đến cột ORDER BY created_at để tránh sort. Thứ tự equality columns nên theo selectivity giảm dần.'
+},
+{
+  id: 'step-sql-054',
+  lesson: 'lesson-sql-021',
+  heading: 'Covering index và index-only scan',
+  type: 'predict',
+  prompt: 'Index-only scan (quét chỉ index, không đọc bảng) khả thi khi tất cả cột SELECT đều có trong index và visibility map đánh dấu page là all-visible. Nếu visibility map chưa all-visible cho một page, PostgreSQL phải làm gì?',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println("heap fetch required");\n  }\n}',
+  options: ['Bỏ qua page đó', 'Heap fetch để kiểm tra visibility', 'Rebuild index', 'Trả lỗi'],
+  answer: 1,
+  explain: '**Vì sao đúng là Heap fetch để kiểm tra visibility:** index-only scan cần visibility map all-visible để biết mọi tuple trong page đều visible với mọi transaction. Nếu page chưa all-visible, PostgreSQL phải heap fetch để kiểm tra tuple visibility, làm index-only scan thoái hoá thành bitmap/regular scan.\n\n**Vì sao các phương án khác sai:**\n- Bỏ qua page: mất dữ liệu.\n- Rebuild index: không liên quan runtime.\n- Trả lỗi: không; DB tự xử lý.'
+},
+{
+  id: 'step-sql-055',
+  lesson: 'lesson-sql-021',
+  heading: 'Khi nào dùng covering index',
+  type: 'order',
+  prompt: 'Sắp xếp các bước quyết định có nên tạo covering index (INCLUDE) hay không.',
+  lines: [
+    'Xác định query nóng (hot query) chạy thường xuyên với cùng tập cột SELECT',
+    'Kiểm tra EXPLAIN: có Heap Fetches > 0 trong Index Only Scan',
+    'Thêm INCLUDE (col1, col2) vào index hiện có để bao phủ cột SELECT',
+    'Đo lại Heap Fetches và thời gian query',
+    'Cân nhắc chi phí ghi: index lớn hơn làm UPDATE/INSERT chậm hơn'
+  ],
+  explain: '**Thứ tự đúng:** xác định hot query → kiểm tra Heap Fetches → thêm INCLUDE → đo lại → cân nhắc write cost. Covering index đánh đổi write performance và dung lượng để đọc nhanh hơn. INCLUDE chỉ thêm payload vào leaf node, không ảnh hưởng thứ tự cây.'
+},
+{
+  id: 'step-sql-056',
+  lesson: 'lesson-sql-016',
+  heading: 'Mô hình dữ liệu: WalletState (immutable)',
+  type: 'blank',
+  prompt: 'Điền từ khoá Java để đảm bảo WalletState không bị sửa sau khi tạo (immutable), hỗ trợ thread-safe cho concurrent test.',
+  code: 'public ___ class WalletState {\n  public final int balance;\n  public final int version;\n  public WalletState(int b, int v) { balance = b; version = v; }\n}',
+  blanks: [['final']],
+  explain: '**Vì sao điền final:** class final ngăn subclass override; field final đảm bảo giá trị không đổi sau construction. Immutable object thread-safe, không cần lock khi đọc, phù hợp mô phỏng MVCC snapshot trong bài tập concurrency.'
+},
+{
+  id: 'step-sql-057',
+  lesson: 'lesson-sql-017',
+  heading: 'Khi nào index KHÔNG giúp (hoặc ít giúp)',
+  type: 'predict',
+  prompt: 'Query SELECT * FROM orders WHERE status = shipped trả về 80% bảng. Index trên status có giúp không?',
+  code: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println("prefer seq scan");\n  }\n}',
+  options: ['Có, luôn dùng index', 'Có nếu index covering', 'Phụ thuộc version PG', 'Không, planner chọn seq scan'],
+  answer: 3,
+  explain: '**Vì sao đúng là Không, planner chọn seq scan:** khi selectivity thấp (trả về phần lớn bảng), đọc index rồi heap fetch tốn hơn sequential scan. Planner so sánh cost và chọn seq scan.\n\n**Vì sao các phương án khác sai:**\n- Có, luôn dùng index: sai; index không luôn tốt.\n- Có nếu index covering: covering có thể giúp nhưng với 80% rows vẫn thường seq scan.\n- Phụ thuộc version PG: planner cost model ổn định, không phải version.'
+},
 );

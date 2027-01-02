@@ -1,6 +1,6 @@
 # T4898 — Màn chơi thật: steps đợt 4 cho track sql (6 bài)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/steps-sql.js`
 After: T4874
@@ -26,3 +26,14 @@ Thuộc dự án **"Học như chơi game"** (`#/play`): mỗi bài học đư�
 Xong: `Status: DONE`, Notes: bảng bài → số step theo type.
 
 ## Notes
+
+Bài → số step (type):
+- lesson-sql-015: 3 (predict, blank, order)
+- lesson-sql-016: 2 (tapline, blank)
+- lesson-sql-017: 3 (predict, blank, predict)
+- lesson-sql-018: 2 (predict, order)
+- lesson-sql-020: 2 (tapline, blank)
+- lesson-sql-021: 2 (predict, order)
+
+Kết quả: node --check OK; check-steps 0 lỗi, không warning mồ côi cho step-sql; check-owned: OK; validate.js: OK — không có lỗi. Không commit, không sửa file ngoài owned.
+Reviewed-by: verify-only (code/UI task)
