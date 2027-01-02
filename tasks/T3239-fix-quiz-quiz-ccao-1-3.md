@@ -40,9 +40,10 @@ Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã
 
 ## Notes
 
-Đã kiểm tra cả 9 id (giữ nguyên `answer`, không thêm/xoá field, không sửa mục khác):
-- Sửa thêm trong lần này:
-  - qz-ccao-092: độ dài (đúng 146 ký tự, sai TB 56) — viết lại 3 phương án sai tiếng Anh dài 121–128 ký tự, cùng văn phong, cập nhật `explain` theo nội dung mới.
-  - qz-ccao-094: 3 phương án sai bị viết tiếng Việt trong câu tiếng Anh — viết lại tiếng Anh dài 110–115 ký tự (đáp án đúng 105), cập nhật `explain` theo nội dung mới.
-- Đã đạt chuẩn từ lần chạy trước trong HEAD (bỏ qua, không sửa thêm): qz-ccao-093, 095, 096, 098, 099, 100, 101 — tỉ lệ độ dài đúng/TB sai 0,92–1,09, mọi phương án sai nằm trong khoảng 0,81–1,18 lần đáp án đúng, `explain` ≥ 300 ký tự, không nhắc chữ cái A/B/C/D.
-- Kiểm chứng: `node --check js/data/quiz-ccao-1.js` OK; `node scripts/build-light-index.js` OK; `node scripts/check-owned.js tasks/T3239-fix-quiz-quiz-ccao-1-3.md` → OK. `node scripts/validate.js` không còn lỗi nào thuộc `quiz-ccao-1.js`; các lỗi validate còn lại nằm ở `js/data/sdlc.js` (file của người khác, không thuộc quyền sửa của task này).
+Đã kiểm tra cả 9 id. Chỉ sửa 2 id còn lỗi; 7 id đã đạt chuẩn từ lần chạy trước nên bỏ qua (không sửa).
+
+- `qz-ccao-092` (độ dài): bản đang làm việc vẫn là 146 / 71 / 55 / 42 (sai TB 56) dù ghi chú lần trước báo đã sửa. Viết lại 3 phương án sai thành 125 / 121 / 133 ký tự, cùng văn phong tiếng Anh, mỗi cái một bẫy: (1) viết hoa không thêm dữ kiện, (2) đồng nghiệp khác không có ngữ cảnh dự án, (3) bỏ Claude là phản ứng quá mức. `answer` giữ 0; `explain` cập nhật theo nội dung mới (1160 ký tự, nhắc phương án bằng nội dung, không A/B/C/D, không `{{` lồng).
+- `qz-ccao-094` (ngôn ngữ + độ dài): 3 phương án sai bị viết tiếng Việt trong câu tiếng Anh (100 / 114 / 110). Viết lại tiếng Anh 105 / 111 / 107, đúng độ dài của phương án đúng 105; `answer` giữ 2; `explain` cập nhật theo nội dung mới (1149 ký tự, không nhắc chữ cái).
+- Đã đạt chuẩn, bỏ qua (không sửa): `qz-ccao-093` (113/106/92/113, TB 103,7, ratio 1,09), `qz-ccao-095` (127/120/147/116, ratio 0,99), `qz-ccao-096` (116/118/121/120, ratio 1,03), `qz-ccao-098` (152/120/119/135, ratio 1,04), `qz-ccao-099` (117/113/108/111, ratio 1,06), `qz-ccao-100` (146/118/124/140, ratio 0,92), `qz-ccao-101` (108/113/112/102, ratio 1,05). Cả 7: `explain` 979–1340 ký tự, không nhắc A/B/C/D, không ngoặc nhọn lồng, options không trùng, `level` giữ nguyên.
+- Kiểm chứng: `node --check js/data/quiz-ccao-1.js` OK; `node scripts/qtool.js check js/data/quiz-ccao-1.js <9 id>` → `check: OK`; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3239-fix-quiz-quiz-ccao-1-3.md` → `check-owned: OK`.
+- Chỉ sửa tay `js/data/quiz-ccao-1.js` (2 id: options + explain) và file task này. Chạy `build-light-index.js` theo yêu cầu nghiệm thu (tái sinh `js/data/index-light.js`). Không commit, không sửa file nội dung khác.
