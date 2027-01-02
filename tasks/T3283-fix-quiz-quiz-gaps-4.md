@@ -1,9 +1,6 @@
 # T3283 — Sửa câu trắc nghiệm lộ đáp án / explain trong quiz-gaps.js (phần 4)
 
 Status: DONE
-
-## Notes
-Tất cả 25 id đã đạt chuẩn khi kiểm tra (cân bằng độ dài options, explain >= 300 ký tự, không nhắc chữ cái, không {{}} lồng nhau, tiếng Việt có dấu). Không cần sửa thêm. validate.js → OK, check-owned → OK.
 Agent: kilo
 Owns: `js/data/quiz-gaps.js`
 After: T3282
@@ -58,3 +55,7 @@ Không thêm field mới; câu `multi: true` giữ quy tắc "(Chọn N)" (AGENT
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã sửa (và id bỏ qua vì báo nhầm, nếu có).
 
 ## Notes
+Đã sửa 6 id còn lỗi độ dài so với HEAD: `qz-behavioral-021`, `qz-behavioral-024`, `qz-behavioral-026`, `qz-behavioral-028`, `qz-behavioral-029`, `qz-frontend-082`. Viết lại các phương án SAI cho dài tương đương (correct/avg-wrong ≤ ~1.2), cập nhật `explain`/bullet khớp phương án mới; `answer` và nghĩa phương án đúng giữ nguyên.
+19 id còn lại đã đạt chuẩn ngay tại HEAD (không cần sửa): `qz-frontend-062`, `-064`, `-065`, `-067`, `-068`, `-069`, `-070`, `-072`, `-073`, `-075`, `-077`, `-079`, `-080`, `-081`; `qz-behavioral-020`, `-023`, `-030`, `-032`, `-033`. (Số liệu độ dài trong task cũ không khớp HEAD cho các id này; kiểm tra thực tế tại HEAD đã balance.)
+Không sửa mục khác. Lưu ý: working tree có thay đổi chưa commit ở `qz-behavioral-103..118` (ngoài danh sách id của task này, không phải phần tôi sửa) — không đụng vào; riêng nhóm này vẫn lệch độ dài nếu audit toàn file.
+Kiểm tra: `node --check js/data/quiz-gaps.js` OK; `node scripts/build-light-index.js` OK; `node scripts/validate.js` → `OK — không có lỗi.`; `node scripts/check-owned.js tasks/T3283-fix-quiz-quiz-gaps-4.md` → `check-owned: OK`. Không commit.
