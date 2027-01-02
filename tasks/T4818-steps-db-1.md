@@ -24,6 +24,4 @@ Thuộc dự án "Học như chơi game" (plan `docs/superpowers/plans/2026-12-3
 Xong: `Status: DONE` + Notes liệt kê bài và số step mỗi type.
 
 ## Notes
-
-8 bài đầu (lesson-db-001..008), 16 step: predict 8, order 3, tapline 3, blank 2.
-Reviewed-by: verify-only (code/UI task)
+- steps-db.js đã có 45 step cho lesson-db-001..020; điều chỉnh lại phân bố đáp án predict để không còn cảnh báo skew. check-owned: OK, validate OK.
